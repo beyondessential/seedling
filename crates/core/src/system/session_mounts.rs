@@ -146,12 +146,13 @@ impl SessionMounts {
     /// Remove the translations of the session on `net_name`. Returns whether
     /// it holds none, so its prefix may be freed: a session never registered
     /// holds none. One whose translations could not be removed is withdrawn,
-    /// and its prefix is freed once a later write replaces them.
+    /// and its prefix is freed once a later write replaces them, so a second
+    /// removal of a withdrawn session does not free it either.
     // spec: INFRA#mount-endpoint-addressing
     async fn deregister(&self, data_plane: &dyn DataPlane, db: &DbHandle, net_name: &str) -> bool {
         let mut state = self.state.lock().await;
         if state.live.remove(net_name).is_none() {
-            return true;
+            return !state.withdrawn.contains(net_name);
         }
         let removed = match data_plane.remove_session_mounts(net_name).await {
             Ok(()) => {
@@ -530,6 +531,16 @@ pub(crate) mod tests {
             "stale translations would match its prefix"
         );
         assert!(mounts.failure().is_some());
+
+        mounts
+            .remove_session_network(
+                &crate::system::unavailable::UnavailableContainerRuntime,
+                &plane,
+                &db,
+                NET,
+            )
+            .await;
+        assert!(prefix_held(&db), "nor does removing it again free it");
 
         plane.refuse_sessions(false);
         mounts
