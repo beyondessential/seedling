@@ -92,6 +92,7 @@ The design:
 - [x] Startup: install the isolation table before startup cleanup and before any actuation or shell session can start. On failure, gate actuation and session start, file `packet_filter_failed` with subject `isolation`, and retry with back-off from the reconcile loop.
 - [x] Unit tests in `crates/linux/src/data_plane/tests.rs` for each chain's statements, and a core test that a failed install withholds actuation and files the fault, then clears it on success.
 - Built with chains `pod_sources`, `nat64_marks`, `forwarding`, `to_host` and `nat64_drops` (nft's parser rejects `mark` and `input` as chain names). Retry pacing copies the backends' (5s doubling to a 300s cap, held there) rather than `RetryGate`, which cycles back down. Faults spec amended so `packet_filter_failed` carries the subject `isolation` for this table.
+- [x] Once installed, the table is re-applied on every reconcile iteration, so a hand flush or a firewall manager's reload is undone within a tick; a failed re-apply drops back to missing (fault, gate, back-off). Earlier sessions' translations are reset only on a run's first install. The sessions table is likewise written whole after every successful rules apply while a session is live.
 
 ### Translation table
 
