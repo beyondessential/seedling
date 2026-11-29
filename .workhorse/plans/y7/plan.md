@@ -106,12 +106,13 @@ The design:
 
 ### Shell session mounts
 
-- [ ] `crates/core/src/system/reconcile/rules.rs`: split `build_mount_rules` so one pod's mount rules can be built from a stored backend view. The reconciler keeps the backend view of its last successful apply where sessions can read it.
-- [ ] `DataPlane` gains `reset_sessions()`, `set_session_mounts(session, rules)` and `remove_session_mounts(session)`. The Linux implementation keeps table `seedling_sessions` (one nat prerouting chain) and rewrites it wholesale from its registry on each change. Stub implementation records the calls.
-- [ ] Startup calls `reset_sessions()` alongside the isolation install.
-- [ ] `oi/shells/session.rs`: after creating the network, build and register the session's mount rules before creating its container. Deregister on every path that removes the session network. A registration failure ends startup like a network failure.
-- [ ] After each successful rules apply, the reconciler rewrites every registered session's rules from the new backend view.
-- [ ] Tests with the stub runtime: a session with mounts registers rules for its prefix before its container starts and deregisters on each exit path; a backend change reaches a live session's rules.
+- [x] `crates/core/src/system/reconcile/rules.rs`: split `build_mount_rules` so one pod's mount rules can be built from a stored backend view. The reconciler keeps the backend view of its last successful apply where sessions can read it.
+- [x] `DataPlane` gains `reset_sessions()`, `set_session_mounts(session, rules)` and `remove_session_mounts(session)`. The Linux implementation keeps table `seedling_sessions` (one nat prerouting chain) and rewrites it wholesale from its registry on each change. Stub implementation records the calls.
+- [x] Startup calls `reset_sessions()` alongside the isolation install.
+- [x] `oi/shells/session.rs`: after creating the network, build and register the session's mount rules before creating its container. Deregister on every path that removes the session network. A registration failure ends startup like a network failure.
+- [x] After each successful rules apply, the reconciler rewrites every registered session's rules from the new backend view.
+- [x] Tests with the stub runtime: a session with mounts registers rules for its prefix before its container starts and deregisters on each exit path; a backend change reaches a live session's rules.
+- Pods and sessions build mount rules from one `BackendView` through `mount_rules`. A core registry (`system/session_mounts.rs`) keeps each session's app, prefix and mounts so it can rebuild after an apply. A failed removal keeps the session's prefix allocated until a later write succeeds, so stale rules never match a new pod. The startup reset of `seedling_sessions` is part of the isolation install, so nothing starts while earlier session rules could remain. Other write failures file `packet_filter_failed` with subject `sessions` (faults spec amended).
 
 ### Docs
 
