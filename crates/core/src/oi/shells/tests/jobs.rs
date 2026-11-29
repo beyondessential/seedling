@@ -20,15 +20,13 @@ use crate::{
         test_support::{Loopback, TestOi, loopback},
     },
     system::{
-        System,
+        SessionTable, System,
         backends::Backends,
         session_mounts::{
             SessionMount,
             tests::{backends, tools_mounts},
         },
-        stub::{
-            SessionCall, StubContainerRuntime, StubDataPlane, StubNetworkProxy, StubProcessManager,
-        },
+        stub::{StubContainerRuntime, StubDataPlane, StubNetworkProxy, StubProcessManager},
         types::ExecHandle,
     },
 };
@@ -349,10 +347,7 @@ fn the_end_of_a_running_session_removes_its_mount_translations() {
         drop(output);
         run_to_exit(&state, &events(&state), session_id, &stop, live, io).await;
 
-        assert_eq!(
-            plane.session_calls().last(),
-            Some(&SessionCall::Remove(net_name.clone()))
-        );
+        assert_eq!(plane.session_writes().last(), Some(&SessionTable::new()));
         assert!(plane.session_mounts().is_empty());
     });
 }

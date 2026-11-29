@@ -1298,8 +1298,8 @@ mod tests {
             },
             runtime::identity::InstanceId,
             system::{
+                SessionTable,
                 session_mounts::tests::{backends, tools_job},
-                stub::SessionCall,
             },
         };
 
@@ -1408,8 +1408,8 @@ mod tests {
                     Arc::clone(&state),
                     Arc::clone(&container),
                 );
-                plane.on_session_call(move |call| {
-                    if let SessionCall::Set(net_name, _) = call {
+                plane.on_session_write(move |sessions| {
+                    for net_name in sessions.keys() {
                         at_registration
                             .lock()
                             .push((container.exec_attempts(), prefix_recorded(&state, net_name)));
@@ -1440,16 +1440,15 @@ mod tests {
                 };
                 assert!(failed.contains("exec failed"), "{failed}");
 
-                let calls = plane.session_calls();
-                let [
-                    SessionCall::Reset,
-                    SessionCall::Set(set, rules),
-                    SessionCall::Remove(removed),
-                ] = &calls[..]
-                else {
-                    panic!("{calls:?}");
+                let writes = plane.session_writes();
+                let [reset, registered, removed] = &writes[..] else {
+                    panic!("{writes:?}");
                 };
-                assert_eq!((set, removed), (&net_name, &net_name));
+                assert!(reset.is_empty() && removed.is_empty(), "{writes:?}");
+                let Some(rules) = registered.get(&net_name) else {
+                    panic!("{writes:?}");
+                };
+                assert_eq!(registered.len(), 1, "{writes:?}");
                 let [(execs, Some(prefix))] = at_registration.lock()[..] else {
                     panic!("registered once, with the session's prefix allocated");
                 };
@@ -1487,8 +1486,8 @@ mod tests {
             let stop = StopSignal::new();
             {
                 let stop = stop.clone();
-                plane.on_session_call(move |call| {
-                    if matches!(call, SessionCall::Set(..)) {
+                plane.on_session_write(move |sessions| {
+                    if !sessions.is_empty() {
                         stop.request();
                     }
                 });
@@ -1497,15 +1496,12 @@ mod tests {
             oi.block_on(async {
                 let link = loopback().await;
                 let (mut io, _client_recv) = open_streams(&link).await;
-                let (target, net_name) = target(".mount(db.port(5432))");
+                let (target, _) = target(".mount(db.port(5432))");
 
                 let ran = host(&state, &stop).run_job(target, &mut io).await;
                 assert!(matches!(ran, Ok(None)), "the job never runs");
 
-                assert_eq!(
-                    plane.session_calls().last(),
-                    Some(&SessionCall::Remove(net_name))
-                );
+                assert_eq!(plane.session_writes().last(), Some(&SessionTable::new()));
                 assert!(plane.session_mounts().is_empty());
                 assert_eq!(container.exec_attempts(), 0);
                 assert!(no_session_networks(&state).await);
@@ -1567,10 +1563,10 @@ mod tests {
                     .run_job(target, &mut io)
                     .await;
                 assert_eq!(container.exec_attempts(), 1, "the container is asked for");
-                assert!(
-                    matches!(plane.session_calls()[..], [SessionCall::Reset]),
-                    "only the isolation install's reset: {:?}",
-                    plane.session_calls()
+                assert_eq!(
+                    plane.session_writes(),
+                    [SessionTable::new()],
+                    "only the isolation install's reset"
                 );
             });
         }

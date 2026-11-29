@@ -26,8 +26,8 @@ use seedling_protocol::names::AppName;
 use super::{
     BoxError, BoxFuture, ContainerFilter, ContainerHealth, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStatus, ContainerSummary, DataPlane, DataPlaneRules, ExecHandle,
-    ExecOutput, ImageSummary, MountRule, NetworkProxy, NetworkSummary, ProcessManager, ProxyConfig,
-    ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
+    ExecOutput, ImageSummary, NetworkProxy, NetworkSummary, ProcessManager, ProxyConfig,
+    ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
 };
@@ -912,15 +912,7 @@ impl NetworkProxy for StubNetworkProxy {
     }
 }
 
-/// A shell session mount call the stub data plane was given.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionCall {
-    Reset,
-    Set(String, Vec<MountRule>),
-    Remove(String),
-}
-
-type SessionCallHook = Box<dyn Fn(&SessionCall) + Send + Sync>;
+type SessionWriteHook = Box<dyn Fn(&SessionTable) + Send + Sync>;
 
 /// Stub `DataPlane`: no-ops everything. nftables / routing-table effects
 /// aren't observable through any OI surface so there's nothing for tests
@@ -928,16 +920,16 @@ type SessionCallHook = Box<dyn Fn(&SessionCall) + Send + Sync>;
 /// proceeds. It counts installs of the isolation rules, which a test can make
 /// fail, and reports whatever failure to follow the host's addresses a test
 /// sets. It holds shell sessions' mount translations as the host does, records
-/// each session call, and can be made to fail them.
+/// each write of them, and can be made to fail those writes.
 #[derive(Default)]
 pub struct StubDataPlane {
     isolation_installs: AtomicUsize,
     refuse_isolation: AtomicBool,
     host_addresses_failure: Mutex<Option<String>>,
-    session_mounts: Mutex<BTreeMap<String, Vec<MountRule>>>,
-    session_calls: Mutex<Vec<SessionCall>>,
+    session_mounts: Mutex<SessionTable>,
+    session_writes: Mutex<Vec<SessionTable>>,
     refuse_sessions: AtomicBool,
-    on_session_call: Mutex<Option<SessionCallHook>>,
+    on_session_write: Mutex<Option<SessionWriteHook>>,
 }
 
 impl StubDataPlane {
@@ -957,47 +949,28 @@ impl StubDataPlane {
         *self.host_addresses_failure.lock() = failure.map(str::to_owned);
     }
 
-    /// The mount translations each shell session holds.
-    pub fn session_mounts(&self) -> BTreeMap<String, Vec<MountRule>> {
+    /// The mount translations each shell session holds: those of the last
+    /// write that succeeded.
+    pub fn session_mounts(&self) -> SessionTable {
         self.session_mounts.lock().clone()
     }
 
-    /// Every shell session mount call so far, failed or not.
-    pub fn session_calls(&self) -> Vec<SessionCall> {
-        self.session_calls.lock().clone()
+    /// Every write of shell sessions' mount translations so far, failed or
+    /// not.
+    pub fn session_writes(&self) -> Vec<SessionTable> {
+        self.session_writes.lock().clone()
     }
 
-    /// Make every later shell session mount call fail, or succeed again.
+    /// Make every later write of shell sessions' mount translations fail, or
+    /// succeed again.
     pub fn refuse_sessions(&self, refuse: bool) {
         self.refuse_sessions.store(refuse, Ordering::SeqCst);
     }
 
-    /// Call `hook` with each later shell session mount call, as it is made.
-    pub fn on_session_call(&self, hook: impl Fn(&SessionCall) + Send + Sync + 'static) {
-        *self.on_session_call.lock() = Some(Box::new(hook));
-    }
-
-    /// Record `call`, then apply `change` to the held translations unless
-    /// session calls are refused or `change` must happen whatever the outcome.
-    fn session_call(
-        &self,
-        call: SessionCall,
-        always: bool,
-        change: impl FnOnce(&mut BTreeMap<String, Vec<MountRule>>),
-    ) -> Result<(), BoxError> {
-        if let Some(hook) = &*self.on_session_call.lock() {
-            hook(&call);
-        }
-        self.session_calls.lock().push(call);
-        let refused = self.refuse_sessions.load(Ordering::SeqCst);
-        if always || !refused {
-            change(&mut self.session_mounts.lock());
-        }
-        if refused {
-            Err("the session mount translations were refused".into())
-        } else {
-            Ok(())
-        }
+    /// Call `hook` with each later write of shell sessions' mount
+    /// translations, as it is made.
+    pub fn on_session_write(&self, hook: impl Fn(&SessionTable) + Send + Sync + 'static) {
+        *self.on_session_write.lock() = Some(Box::new(hook));
     }
 }
 
@@ -1033,33 +1006,20 @@ impl DataPlane for StubDataPlane {
         self.host_addresses_failure.lock().clone()
     }
 
-    fn reset_sessions<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
-        let result = self.session_call(SessionCall::Reset, true, BTreeMap::clear);
-        async move { result }.boxed()
-    }
-
-    fn set_session_mounts<'a>(
+    fn write_sessions<'a>(
         &'a self,
-        session: &'a str,
-        rules: &'a [MountRule],
+        sessions: &'a SessionTable,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
-        let result = self.session_call(
-            SessionCall::Set(session.to_owned(), rules.to_vec()),
-            false,
-            |held| {
-                held.insert(session.to_owned(), rules.to_vec());
-            },
-        );
-        async move { result }.boxed()
-    }
-
-    fn remove_session_mounts<'a>(
-        &'a self,
-        session: &'a str,
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
-        let result = self.session_call(SessionCall::Remove(session.to_owned()), true, |held| {
-            held.remove(session);
-        });
+        if let Some(hook) = &*self.on_session_write.lock() {
+            hook(sessions);
+        }
+        self.session_writes.lock().push(sessions.clone());
+        let result = if self.refuse_sessions.load(Ordering::SeqCst) {
+            Err("the session mount translations were refused".into())
+        } else {
+            *self.session_mounts.lock() = sessions.clone();
+            Ok(())
+        };
         async move { result }.boxed()
     }
 

@@ -4,7 +4,9 @@
 //! starts at once, without waiting for the reconciler to apply rules that
 //! include it. Its translations are built from the backends of the last rules
 //! the reconciler applied, held by the data plane apart from those rules, and
-//! rebuilt whenever the reconciler applies rules again.
+//! rebuilt whenever the reconciler applies rules again. Every write gives the
+//! data plane the translations of every live session, so it holds nothing of
+//! its own and one write that succeeds replaces whatever an earlier one left.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +20,7 @@ use crate::{
     defs::service::ServicePort,
     runtime::db::DbHandle,
     system::{
-        BoxError, ContainerRuntime, DataPlane,
+        BoxError, ContainerRuntime, DataPlane, SessionTable,
         reconcile::rules::{BackendView, mount_rules},
         types::MountRule,
     },
@@ -38,9 +40,6 @@ struct Live {
     mount: SessionMount,
     /// The translations the data plane holds for the session.
     held: Vec<MountRule>,
-    /// Whether rebuilding the translations from the latest backends failed,
-    /// leaving the session on older ones.
-    behind: bool,
 }
 
 #[derive(Default)]
@@ -54,13 +53,16 @@ struct State {
     /// translations are gone, so no other pod network is given a prefix that
     /// stale translations still match.
     withdrawn: BTreeSet<String>,
+    /// Whether rebuilding the translations from the latest backends failed,
+    /// leaving the live sessions on older ones.
+    behind: bool,
     /// The last failure to write the translations.
     last_failure: Option<String>,
 }
 
 impl State {
     fn failure(&self) -> Option<String> {
-        let failing = !self.withdrawn.is_empty() || self.live.values().any(|live| live.behind);
+        let failing = !self.withdrawn.is_empty() || (self.behind && !self.live.is_empty());
         failing.then(|| {
             self.last_failure
                 .clone()
@@ -73,6 +75,14 @@ impl State {
             .as_deref()
             .map(|backends| mount_rules(backends, &mount.app, mount.prefix, &mount.mounts))
             .unwrap_or_default()
+    }
+
+    /// The translations the data plane holds for every live session.
+    fn held(&self) -> SessionTable {
+        self.live
+            .iter()
+            .map(|(net_name, live)| (net_name.clone(), live.held.clone()))
+            .collect()
     }
 
     /// Record that a write replaced every session's translations: nothing an
@@ -129,16 +139,13 @@ impl SessionMounts {
         }
         let mut state = self.state.lock().await;
         let rules = state.rules_for(&mount);
-        data_plane.set_session_mounts(net_name, &rules).await?;
+        let mut sessions = state.held();
+        sessions.insert(net_name.to_owned(), rules.clone());
+        data_plane.write_sessions(&sessions).await?;
         state.replaced(db);
-        state.live.insert(
-            net_name.to_owned(),
-            Live {
-                mount,
-                held: rules,
-                behind: false,
-            },
-        );
+        state
+            .live
+            .insert(net_name.to_owned(), Live { mount, held: rules });
         self.settle(&state);
         Ok(())
     }
@@ -154,7 +161,7 @@ impl SessionMounts {
         if state.live.remove(net_name).is_none() {
             return !state.withdrawn.contains(net_name);
         }
-        let removed = match data_plane.remove_session_mounts(net_name).await {
+        let removed = match data_plane.write_sessions(&state.held()).await {
             Ok(()) => {
                 state.replaced(db);
                 true
@@ -209,57 +216,27 @@ impl SessionMounts {
     ) {
         let mut state = self.state.lock().await;
         state.backends = Some(backends);
-        let names: Vec<String> = state.live.keys().cloned().collect();
-        let mut written = false;
-        for net_name in names {
-            let Some(live) = state.live.get(&net_name) else {
-                continue;
-            };
-            let rules = state.rules_for(&live.mount);
-            if rules == live.held && !live.behind {
-                continue;
-            }
-            written = true;
-            match data_plane.set_session_mounts(&net_name, &rules).await {
-                Ok(()) => {
-                    state.replaced(db);
+        if state.live.is_empty() && state.withdrawn.is_empty() {
+            return;
+        }
+        let sessions: SessionTable = state
+            .live
+            .iter()
+            .map(|(net_name, live)| (net_name.clone(), state.rules_for(&live.mount)))
+            .collect();
+        match data_plane.write_sessions(&sessions).await {
+            Ok(()) => {
+                state.replaced(db);
+                for (net_name, rules) in sessions {
                     if let Some(live) = state.live.get_mut(&net_name) {
                         live.held = rules;
-                        live.behind = false;
                     }
                 }
-                Err(e) => {
-                    state.failed(
-                        &format!(
-                            "updating the mount translations of the shell session on {net_name}"
-                        ),
-                        &e,
-                    );
-                    if let Some(live) = state.live.get_mut(&net_name) {
-                        live.behind = true;
-                    }
-                }
+                state.behind = false;
             }
-        }
-        if !state.withdrawn.is_empty() || (!written && !state.live.is_empty()) {
-            let rewritten = match state.live.iter().next() {
-                Some((net_name, live)) => data_plane.set_session_mounts(net_name, &live.held).await,
-                None => data_plane.reset_sessions().await,
-            };
-            match rewritten {
-                Ok(()) => state.replaced(db),
-                Err(e) => {
-                    let what = match state.withdrawn.is_empty() {
-                        true => "rewriting the shell session mount translations",
-                        false => "removing stale shell session mount translations",
-                    };
-                    state.failed(what, &e);
-                    // Behind until a write lands, so the failure is filed
-                    // and the next pass writes again.
-                    for live in state.live.values_mut() {
-                        live.behind = true;
-                    }
-                }
+            Err(e) => {
+                state.failed("writing the mount translations of shell sessions", &e);
+                state.behind = true;
             }
         }
         self.settle(&state);
@@ -283,10 +260,7 @@ pub(crate) mod tests {
     use crate::{
         defs::resource::{Resource, ResourceKind},
         runtime::site_services::resolve::{EmptyLookup, ResolveCtx},
-        system::{
-            stub::{SessionCall, StubDataPlane},
-            types::ForwardProto,
-        },
+        system::{stub::StubDataPlane, types::ForwardProto},
     };
 
     const NET: &str = "seedling-demo-tools-1";
@@ -435,11 +409,11 @@ pub(crate) mod tests {
             .unwrap();
         let held = plane.session_mounts()[NET].clone();
 
-        let calls = plane.session_calls().len();
+        let writes = plane.session_writes().len();
         mounts.follow(&plane, &db, backends()).await;
         assert_eq!(
-            plane.session_calls()[calls..],
-            [SessionCall::Set(NET.to_owned(), held.clone())],
+            plane.session_writes()[writes..],
+            [SessionTable::from([(NET.to_owned(), held.clone())])],
             "unchanged backends still write the table, once"
         );
 
@@ -463,7 +437,7 @@ pub(crate) mod tests {
             .register(&plane, &db, NET, session(""))
             .await
             .unwrap();
-        assert!(plane.session_calls().is_empty());
+        assert!(plane.session_writes().is_empty());
 
         allocated(&db);
         mounts
@@ -474,7 +448,7 @@ pub(crate) mod tests {
                 NET,
             )
             .await;
-        assert!(plane.session_calls().is_empty());
+        assert!(plane.session_writes().is_empty());
         assert!(!prefix_held(&db), "its prefix is freed");
     }
 
@@ -546,7 +520,7 @@ pub(crate) mod tests {
         mounts
             .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
             .await;
-        assert_eq!(plane.session_calls().last(), Some(&SessionCall::Reset));
+        assert_eq!(plane.session_writes().last(), Some(&SessionTable::new()));
         assert!(!prefix_held(&db), "freed once nothing matches it");
         assert_eq!(mounts.failure(), None);
     }

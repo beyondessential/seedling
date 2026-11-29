@@ -4255,10 +4255,8 @@ mod tests {
         });
 
         assert_eq!(
-            plane.session_calls().last(),
-            Some(&crate::system::stub::SessionCall::Remove(
-                net_name.to_owned()
-            ))
+            plane.session_writes().last(),
+            Some(&crate::system::SessionTable::new())
         );
         assert!(plane.session_mounts().is_empty());
     }
@@ -6398,23 +6396,9 @@ mod tests {
             None
         }
 
-        fn reset_sessions<'a>(
+        fn write_sessions<'a>(
             &'a self,
-        ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn set_session_mounts<'a>(
-            &'a self,
-            _session: &'a str,
-            _rules: &'a [crate::system::types::MountRule],
-        ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn remove_session_mounts<'a>(
-            &'a self,
-            _session: &'a str,
+            _sessions: &'a crate::system::SessionTable,
         ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
             Box::pin(async { Ok(()) })
         }

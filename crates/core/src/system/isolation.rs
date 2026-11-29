@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::system::DataPlane;
+use crate::system::{DataPlane, SessionTable};
 
 /// The delay after the first failed install.
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -128,10 +128,13 @@ impl Isolation {
         let was_installed = matches!(state.standing, Standing::Installed);
         let installed = match data_plane.ensure_isolation().await {
             Ok(()) if state.earlier_sessions_removed => Ok(()),
-            Ok(()) => data_plane.reset_sessions().await.map_err(|e| {
-                format!("removing the mount translations of earlier shell sessions failed: {e}")
-                    .into()
-            }),
+            Ok(()) => data_plane
+                .write_sessions(&SessionTable::new())
+                .await
+                .map_err(|e| {
+                    format!("removing the mount translations of earlier shell sessions failed: {e}")
+                        .into()
+                }),
             Err(e) => Err(e),
         };
         match installed {
@@ -173,7 +176,7 @@ impl Isolation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::stub::{SessionCall, StubDataPlane};
+    use crate::system::stub::StubDataPlane;
 
     // spec: INFRA#pod-network-sources
     #[tokio::test]
@@ -234,8 +237,8 @@ mod tests {
         isolation.retry_now().await;
         assert!(isolation.ensure(&plane).await.is_ok());
         assert_eq!(
-            plane.session_calls(),
-            [SessionCall::Reset],
+            plane.session_writes(),
+            [SessionTable::new()],
             "live sessions' translations are kept when the rules are restored"
         );
     }

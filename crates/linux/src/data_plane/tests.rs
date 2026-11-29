@@ -15,7 +15,7 @@ use super::{
         dnat_lb, ingress_rule_stmts, loopback_masquerade_stmts, nat64_ingress_rule_stmts,
         output_ingress_rule_stmts, service_dnat_output_stmts, service_dnat_prerouting_stmts,
     },
-    sessions::{reset_batch, sessions_batch},
+    sessions::sessions_batch,
     translation_batch,
 };
 
@@ -883,9 +883,10 @@ fn the_sessions_table_is_replaced_whole_with_every_sessions_translations() {
 
     let table = json!({"family": "inet", "name": "seedling_sessions"});
     assert_eq!(cmds[0], json!({"add": {"table": table}}));
-    assert_eq!(cmds[1], json!({"flush": {"table": table}}));
+    assert_eq!(cmds[1], json!({"delete": {"table": table}}));
+    assert_eq!(cmds[2], json!({"add": {"table": table}}));
     assert_eq!(
-        cmds[2],
+        cmds[3],
         json!({"add": {"chain": {
             "family": "inet",
             "table": "seedling_sessions",
@@ -896,7 +897,7 @@ fn the_sessions_table_is_replaced_whole_with_every_sessions_translations() {
             "policy": "accept",
         }}})
     );
-    let rules: Vec<_> = cmds[3..]
+    let rules: Vec<_> = cmds[4..]
         .iter()
         .map(|c| {
             let rule = &c["add"]["rule"];
@@ -924,13 +925,15 @@ fn the_sessions_table_is_replaced_whole_with_every_sessions_translations() {
 
 // spec: INFRA#mount-endpoint-addressing
 #[test]
-fn resetting_the_sessions_table_deletes_whatever_it_held() {
-    let batch = serde_json::to_value(reset_batch().to_nftables()).unwrap();
+fn writing_no_sessions_deletes_whatever_the_table_held() {
+    let batch =
+        serde_json::to_value(sessions_batch(&std::collections::BTreeMap::new()).to_nftables())
+            .unwrap();
     let cmds = batch["nftables"].as_array().unwrap();
     let table = json!({"family": "inet", "name": "seedling_sessions"});
     assert_eq!(cmds[0], json!({"add": {"table": table}}));
     assert_eq!(cmds[1], json!({"delete": {"table": table}}));
     assert_eq!(cmds[2], json!({"add": {"table": table}}));
     assert_eq!(cmds[3]["add"]["chain"]["name"], "prerouting");
-    assert_eq!(cmds.len(), 4, "no translation survives a reset");
+    assert_eq!(cmds.len(), 4, "no translation survives");
 }

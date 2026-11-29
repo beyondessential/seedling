@@ -989,8 +989,10 @@ reconciliation apply that includes it, so its mount translations can't
 live in the translation table. They live in `seedling_sessions`, in one
 nat prerouting chain at the same priority (-100) and in the same shape
 as a pod's mount rules, scoped to the session's /64. The data plane is
-the table's only writer, and replaces it whole, in one batch, from
-every live session's translations on each change.
+the table's only writer. It holds no translations of its own: each
+write is handed every live session's translations, and deletes and
+recreates the table with them in one batch, so a write that succeeds
+also removes whatever an earlier failed one left.
 
 - After a session's pod network is created and before its container
   starts, the session registers its mounts. The translations are built
@@ -1010,8 +1012,8 @@ every live session's translations on each change.
   until a later write replaces the table, so stale translations never
   match a new pod.
 - Sessions don't survive a restart (stray shell containers are
-  removed), so the runtime deletes and recreates the sessions table at
-  startup, as part of installing the isolation table.
+  removed), so the runtime writes the sessions table empty at startup,
+  as part of installing the isolation table.
 
 ### Startup install and faults
 
