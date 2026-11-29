@@ -4073,8 +4073,25 @@ mod tests {
             ))
         };
 
+        let net = "seedling-demo-tools-1";
+        oi.block_on(system.session_mounts.register(
+            &*plane,
+            &oi.state.db,
+            net,
+            crate::system::session_mounts::SessionMount {
+                app: AppName::new_unchecked("demo"),
+                prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
+                mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db.port(5432))"),
+            },
+        ))
+        .unwrap();
         plane.refuse_sessions(true);
-        oi.block_on(system.session_mounts.reset(&*plane));
+        oi.block_on(system.session_mounts.remove_session_network(
+            &*system.container,
+            &*plane,
+            &oi.state.db,
+            net,
+        ));
         oi.block_on(reconciler.tick());
         assert!(filed(&oi), "{:?}", active_kinds(&oi, "_system"));
         assert!(

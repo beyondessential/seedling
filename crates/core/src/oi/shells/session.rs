@@ -1441,7 +1441,11 @@ mod tests {
                 assert!(failed.contains("exec failed"), "{failed}");
 
                 let calls = plane.session_calls();
-                let [SessionCall::Set(set, rules), SessionCall::Remove(removed)] = &calls[..]
+                let [
+                    SessionCall::Reset,
+                    SessionCall::Set(set, rules),
+                    SessionCall::Remove(removed),
+                ] = &calls[..]
                 else {
                     panic!("{calls:?}");
                 };
@@ -1517,8 +1521,9 @@ mod tests {
                 container,
                 _dir,
             } = stub_rig();
-            plane.refuse_sessions(true);
             let state = Arc::clone(&oi.state);
+            oi.block_on(state.driver.ensure_isolation()).unwrap();
+            plane.refuse_sessions(true);
 
             oi.block_on(async {
                 let link = loopback().await;
@@ -1562,7 +1567,11 @@ mod tests {
                     .run_job(target, &mut io)
                     .await;
                 assert_eq!(container.exec_attempts(), 1, "the container is asked for");
-                assert!(plane.session_calls().is_empty());
+                assert!(
+                    matches!(plane.session_calls()[..], [SessionCall::Reset]),
+                    "only the isolation install's reset: {:?}",
+                    plane.session_calls()
+                );
             });
         }
     }

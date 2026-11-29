@@ -60,8 +60,7 @@ struct State {
 
 impl State {
     fn failure(&self) -> Option<String> {
-        let failing = !self.withdrawn.is_empty()
-            || self.live.values().any(|live| live.behind);
+        let failing = !self.withdrawn.is_empty() || self.live.values().any(|live| live.behind);
         failing.then(|| {
             self.last_failure
                 .clone()

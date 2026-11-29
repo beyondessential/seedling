@@ -165,4 +165,24 @@ mod tests {
         assert!(isolation.ensure(&plane).await.is_ok());
         assert_eq!(plane.isolation_installs(), installs, "installed once");
     }
+
+    // spec: INFRA#mount-endpoint-addressing
+    #[tokio::test]
+    async fn the_rules_are_not_installed_until_earlier_session_translations_are_removed() {
+        let plane = StubDataPlane::default();
+        let isolation = Isolation::default();
+
+        plane.refuse_sessions(true);
+        let Err(missing) = isolation.ensure(&plane).await else {
+            panic!("installed with earlier session translations left");
+        };
+        assert!(
+            missing.to_string().contains("earlier shell sessions"),
+            "{missing}"
+        );
+
+        plane.refuse_sessions(false);
+        isolation.retry_now().await;
+        assert!(isolation.ensure(&plane).await.is_ok());
+    }
 }
