@@ -153,7 +153,12 @@ pub(super) fn nat64_mark_rules() -> Vec<Vec<Statement<'static>>> {
         ]
     };
     let mut pod = to_nat64();
-    pod.push(or_mark(MARK_POD_NAT64));
+    // The isolation bits are cleared as the pod bit is set, so only the rule
+    // below can produce the mounted state. The kernel already clears a mark a
+    // pod sets on its own packets as they leave the container's network
+    // namespace, but the drops that read these bits are a boundary, and this
+    // keeps them from resting on that.
+    pod.push(set_pod_mark());
     let mut mount = to_nat64();
     mount.extend([match_ct_status_dnat(), or_mark(MARK_MOUNT)]);
     vec![pod, mount]
@@ -291,6 +296,21 @@ fn match_mark(mask: u32, value: u32) -> Statement<'static> {
 }
 
 /// `meta mark set meta mark | <bit>`, keeping every other bit of the mark.
+/// `meta mark set meta mark & ~MARK_MASK | MARK_POD_NAT64`: the isolation
+/// bits taken from whatever the packet carries, and the pod bit set.
+fn set_pod_mark() -> Statement<'static> {
+    Statement::Mangle(Mangle {
+        key: meta(MetaKey::Mark),
+        value: Expression::BinaryOperation(Box::new(BinaryOperation::OR(vec![
+            Expression::BinaryOperation(Box::new(BinaryOperation::AND(
+                meta(MetaKey::Mark),
+                Expression::Number(!MARK_MASK),
+            ))),
+            Expression::Number(MARK_POD_NAT64),
+        ]))),
+    })
+}
+
 fn or_mark(bit: u32) -> Statement<'static> {
     Statement::Mangle(Mangle {
         key: meta(MetaKey::Mark),

@@ -348,7 +348,12 @@ fn pod_traffic_to_the_nat64_prefix_is_marked_and_mounted_traffic_doubly() {
     };
     let or_mark = |bit: u32| json!({"mangle": {"key": {"meta": {"key": "mark"}}, "value": {"|": [{"meta": {"key": "mark"}}, bit]}}});
     let mut pod = to_nat64();
-    pod.push(or_mark(MARK_POD_NAT64));
+    // The pod bit is set and the mount bit cleared in the one statement, so a
+    // mount bit the packet arrived with cannot stand in for a translation.
+    pod.push(json!({"mangle": {
+        "key": {"meta": {"key": "mark"}},
+        "value": {"|": [{"&": [{"meta": {"key": "mark"}}, !MARK_MASK]}, MARK_POD_NAT64]},
+    }}));
     let mut mount = to_nat64();
     mount.extend([ct_status_dnat(), or_mark(MARK_MOUNT)]);
 
