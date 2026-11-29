@@ -31,6 +31,8 @@ SEEDLING_LOG="${SEEDLING_LOG:-seedling=info,warn}" \
     --data-dir "$data" --listen "127.0.0.1:$oi_port" \
     --audit-log "$data/audit.log" > "$work/daemon.log" 2>&1 &
 daemon_pid=$!
+trap 'kill "$daemon_pid" 2>/dev/null' EXIT
+trap 'exit 1' INT TERM
 
 i=0
 until grep -q "seedling ready" "$work/daemon.log"; do
@@ -62,6 +64,7 @@ cat > "$RIG_INFO_FILE" <<INFO
 }
 INFO
 
+trap - EXIT INT TERM
 SEEDLING_WEB_LOG="${SEEDLING_WEB_LOG:-seedling_web=info,warn}" \
     exec "$BIN/seedling-web" --dev-no-auth --daemon-trust-any \
     --listen "$RIG_HOST:$RIG_PORT" --wt-listen "$RIG_HOST:$wt_port" \
