@@ -10,3 +10,5 @@ A lease is the daemon and `seedling-web` at the commit, on 127.0.0.1, with the w
 Needs `cargo` and `node`/`npm` on the PATH the manager runs with. Recipe steps run with a home of the rig's own, so `lib.sh` points rustup and cargo at the person's `~/.rustup` and `~/.cargo`, unless `RUSTUP_HOME` or `CARGO_HOME` is set, so a build shares the person's toolchain, crate cache and compiler wrapper.
 
 There is no Postgres, so `rig reset` does nothing: release the lease and take another for a fresh daemon.
+
+The web UI's app bar shows the host's name, and the CLI records the person's OS username against what it pushes. Before committing a snapshot captured from a lease, replace both with placeholders (`host-01`, `operator`).
