@@ -2153,10 +2153,6 @@ impl Reconciler {
     // Idle teardown
     // -----------------------------------------------------------------------
 
-    /// Stop and remove any shell containers (labelled `seedling.session=shell`)
-    /// that have no corresponding active entry in the shell registry.
-    /// This cleans up containers and their pod networks that were left behind
-    /// after a seedling restart or an unclean session exit.
     /// Settle the fault for shell sessions' mount translations from what was
     /// last reported of them.
     // spec: INFRA#mount-endpoint-addressing
@@ -2176,6 +2172,10 @@ impl Reconciler {
         }
     }
 
+    /// Stop and remove any shell containers (labelled `seedling.session=shell`)
+    /// that have no corresponding active entry in the shell registry.
+    /// This cleans up containers and their pod networks that were left behind
+    /// after a seedling restart or an unclean session exit.
     async fn reconcile_stray_shells(&self) {
         use crate::system::types::ContainerFilter;
 
