@@ -724,8 +724,8 @@ tables. Each has a single writer, and no write to one touches another:
 | Table                | Holds                                                | Written                                                  |
 |----------------------|------------------------------------------------------|----------------------------------------------------------|
 | `seedling_net`       | translation: ingress, mount and service DNAT, the `host_v4_nat64` set, loopback masquerade | replaced on every rules apply; the set also between applies |
-| `seedling_isolation` | isolation: pod sources, forwarding policy, pod traffic to the host, NAT64 marks and drops | once per run, at startup                       |
-| `seedling_sessions`  | the mount translations of live shell sessions        | emptied at startup; replaced whenever a session's translations change |
+| `seedling_isolation` | isolation: pod sources, forwarding policy, pod traffic to the host, NAT64 marks and drops | at startup, then replaced on every reconciliation tick |
+| `seedling_sessions`  | the mount translations of live shell sessions        | emptied at startup; replaced on every rules apply while a session is live, and whenever a session's translations change |
 
 In outline:
 
@@ -795,9 +795,14 @@ it is down. Workload units are transient systemd units that don't
 survive a reboot, so after a reboot nothing starts a workload before
 the runtime has installed the table.
 
-The runtime installs the table once per run. If it is removed by hand
-(for instance by `nft flush ruleset`), pods run without isolation until
-the daemon is restarted.
+Once installed, the table is replaced with the same rules on every
+reconciliation tick that isn't idle, in one atomic batch, so the rules
+never lapse during the replace. If something removes or alters it (an
+`nft flush ruleset`, a firewall manager reloading its own ruleset), the
+next tick restores it, within five seconds while any app is installed.
+If restoring it fails, the table counts as missing again: the
+`isolation` fault is filed and new workloads and shell sessions are held
+back, as at startup.
 
 | Chain         | Hook, priority          | Does                                                              |
 |---------------|-------------------------|-------------------------------------------------------------------|
@@ -995,9 +1000,11 @@ every live session's translations on each change.
 - If registering fails, the session doesn't start: its network is
   removed and it reports the error.
 - After each successful apply of the translation table, every live
-  session's translations are rebuilt from the new backends. While an
-  apply is withheld or fails, sessions keep the last applied backends,
-  as pods' mount rules do.
+  session's translations are rebuilt from the new backends, and the
+  sessions table is written whole even when nothing changed, so
+  translations removed by hand come back with the translation table.
+  While an apply is withheld or fails, sessions keep the last applied
+  backends, as pods' mount rules do.
 - When a session ends, on every path that removes its network, its
   translations are removed. If that fails, its /64 stays allocated
   until a later write replaces the table, so stale translations never
@@ -1029,7 +1036,7 @@ subject. Each is a condition:
 | Subject          | Filed when                                                         | Clears when                                          |
 |------------------|--------------------------------------------------------------------|------------------------------------------------------|
 | (empty)          | applying the translation table fails                               | the translation table is next applied                |
-| `isolation`      | installing the isolation table, or emptying the sessions table, fails; states that no workloads or shell sessions will start until it is installed | the install succeeds |
+| `isolation`      | installing or replacing the isolation table, or emptying the sessions table at startup, fails; states that no workloads or shell sessions will start until it is installed | the install succeeds |
 | `host_addresses` | the address listener fails                                         | the listener follows the host's addresses again      |
 | `sessions`       | writing shell sessions' translations fails, other than as a session starts | the table holds what the live sessions need |
 
@@ -1089,7 +1096,8 @@ Reload avahi after editing: `systemctl reload avahi-daemon`.
 Within each reconciliation tick:
 
 0. **Isolation gate** — install the isolation table if it is still
-   missing and its retry delay has passed, and settle the
+   missing and its retry delay has passed, or replace it if it is
+   installed, and settle the
    `packet_filter_failed` faults for `isolation`, `host_addresses` and
    `sessions`. While the table is missing, the tick stops once the
    backends have been probed.
