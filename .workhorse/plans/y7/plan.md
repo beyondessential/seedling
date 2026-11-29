@@ -116,5 +116,5 @@ The design:
 
 ### Docs
 
-- [ ] `docs/networking.md`: the three tables and their owners, bridge naming and the taken prefixes, the isolation chains, NAT64 marks (bits and mask) and the Jool behaviour they rely on, and the forward chain section replaced.
-- [ ] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`.
+- [x] `docs/networking.md`: the three tables and their owners, bridge naming and the taken prefixes, the isolation chains, NAT64 marks (bits and mask) and the Jool behaviour they rely on, and the forward chain section replaced.
+- [x] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`.
