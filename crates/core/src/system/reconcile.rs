@@ -1449,6 +1449,29 @@ impl Reconciler {
         more
     }
 
+    /// Replace each network whose bridge is not named as the runtime names it
+    /// now, when that could not be done at startup.
+    // spec: INFRA#pod-networks
+    async fn check_pod_bridges(&self) {
+        let node_prefix = self.node_prefix;
+        let recorded = match self
+            .db
+            .call(move |db| crate::runtime::pod_networks::recorded_prefixes(db, &node_prefix))
+        {
+            Ok(recorded) => recorded,
+            Err(e) => {
+                warn!(error = %e, "could not read the pod network records; checking bridge names later");
+                return;
+            }
+        };
+        let checked = crate::system::startup_cleanup::replace_misnamed_networks(
+            &*self.driver.container,
+            Some(&recorded),
+        )
+        .await;
+        self.driver.set_pod_bridges_checked(checked);
+    }
+
     async fn iterate(&mut self) -> bool {
         // spec: INFRA#pod-network-sources
         // spec: INFRA#forwarding-policy
@@ -1511,6 +1534,10 @@ impl Reconciler {
 
         if isolation.is_err() {
             return true;
+        }
+
+        if !self.driver.pod_bridges_checked() {
+            self.check_pod_bridges().await;
         }
 
         self.retry_host_probes().await;
@@ -4018,6 +4045,50 @@ mod tests {
             oi.block_on(oi.state.driver.ensure_isolation()).is_err(),
             "a shell session would not start while the rules cannot be restored"
         );
+    }
+
+    // spec: INFRA#pod-networks
+    #[test]
+    fn a_misnamed_network_is_replaced_once_the_startup_check_could_not_run() {
+        use crate::system::ContainerRuntime as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        container.seed_network("seedling-old-web", "podman3");
+        let backends =
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process);
+        let system = Arc::new(crate::system::System::for_tests(
+            backends,
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        ));
+        system.set_pod_bridges_checked(false);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        let node_prefix = oi.state.node_prefix;
+        oi.state.db.call(move |db| {
+            crate::runtime::pod_networks::allocated_prefix(
+                db,
+                &node_prefix,
+                "seedling-old-web",
+                ResourceKind::Deployment,
+            )
+            .unwrap()
+        });
+        let mut reconciler = test_reconciler(&oi);
+
+        oi.block_on(reconciler.tick());
+
+        let networks = oi.block_on(container.list_networks("seedling-")).unwrap();
+        assert!(
+            networks.iter().all(|n| n.name != "seedling-old-web"),
+            "the misnamed network is replaced: {networks:?}"
+        );
+        assert!(system.pod_bridges_checked());
     }
 
     // spec: INFRA#pod-traffic-to-the-host

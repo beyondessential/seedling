@@ -34,17 +34,22 @@ use super::{
 /// `recorded` is the prefix recorded for each pod network, `None` when the
 /// records could not be read. A pod network with no readable record is kept,
 /// as what its bridge should be named cannot be told.
+///
+/// Returns whether every network was checked and each misnamed one replaced:
+/// `false` when the networks could not be listed, when the records could not
+/// be read, or when a replacement failed.
 pub async fn replace_misnamed_networks(
     container: &dyn ContainerRuntime,
     recorded: Option<&HashMap<String, Ipv6Net>>,
-) {
+) -> bool {
     let nets = match container.list_networks("seedling-").await {
         Ok(nets) => nets,
         Err(e) => {
             tracing::warn!(error = %e, "could not list networks; leaving their bridge names unchecked");
-            return;
+            return false;
         }
     };
+    let mut complete = recorded.is_some();
     for net in nets {
         let chosen = match net.name.as_str() {
             PROXY_NETWORK => PROXY_BRIDGE.to_owned(),
@@ -63,14 +68,16 @@ pub async fn replace_misnamed_networks(
             %chosen,
             "network's bridge is not named as the runtime names it; replacing the network"
         );
-        remove_network_with_containers(container, &net.name).await;
+        complete &= remove_network_with_containers(container, &net.name).await;
     }
+    complete
 }
 
 /// Remove the network `name` and every container connected to it, which the
 /// network cannot be removed without. A container that cannot be listed or
-/// removed leaves the network in place.
-async fn remove_network_with_containers(container: &dyn ContainerRuntime, name: &str) {
+/// removed leaves the network in place. Returns whether the network was
+/// removed.
+async fn remove_network_with_containers(container: &dyn ContainerRuntime, name: &str) -> bool {
     let on_it = match container
         .list(ContainerFilter {
             network: Some(name),
@@ -81,18 +88,22 @@ async fn remove_network_with_containers(container: &dyn ContainerRuntime, name: 
         Ok(found) => found,
         Err(e) => {
             tracing::warn!(network = %name, error = %e, "could not list the network's containers; leaving it in place");
-            return;
+            return false;
         }
     };
     for c in on_it {
         tracing::info!(network = %name, container = %c.name, "removing container to replace its network");
         if let Err(e) = container.remove_container(&c.name, true).await {
             tracing::warn!(network = %name, container = %c.name, error = %e, "failed to remove container; leaving its network in place");
-            return;
+            return false;
         }
     }
-    if let Err(e) = container.remove_network(name).await {
-        tracing::warn!(network = %name, error = %e, "failed to remove network");
+    match container.remove_network(name).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(network = %name, error = %e, "failed to remove network");
+            false
+        }
     }
 }
 
@@ -386,7 +397,7 @@ mod tests {
             ("seedling-new-web", "fd5e:ed00:0:0401::/64"),
         ]);
 
-        replace_misnamed_networks(&rt, Some(&recorded)).await;
+        assert!(replace_misnamed_networks(&rt, Some(&recorded)).await);
 
         assert_eq!(network_names(&rt).await, ["seedling-new-web"]);
         assert_eq!(containers(&rt).await, ["new-web"]);
@@ -427,8 +438,11 @@ mod tests {
         rt.seed_network("seedling-unrecorded", "podman3");
         rt.seed_container_on("unrecorded", "seedling-unrecorded", &[(APP_LABEL, "a")]);
 
-        replace_misnamed_networks(&rt, Some(&HashMap::new())).await;
-        replace_misnamed_networks(&rt, None).await;
+        assert!(replace_misnamed_networks(&rt, Some(&HashMap::new())).await);
+        assert!(
+            !replace_misnamed_networks(&rt, None).await,
+            "unread records leave pod networks unchecked"
+        );
 
         assert_eq!(network_names(&rt).await, ["seedling-unrecorded"]);
         assert_eq!(containers(&rt).await, ["unrecorded"]);
@@ -441,7 +455,7 @@ mod tests {
         rt.seed_container_on("seedling-caddy-blue", PROXY_NETWORK, &[]);
         rt.refuse_network_listing(true);
 
-        replace_misnamed_networks(&rt, Some(&HashMap::new())).await;
+        assert!(!replace_misnamed_networks(&rt, Some(&HashMap::new())).await);
 
         rt.refuse_network_listing(false);
         assert_eq!(network_names(&rt).await, [PROXY_NETWORK]);

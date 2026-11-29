@@ -1,4 +1,11 @@
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use sha2::{Digest, Sha256};
@@ -378,9 +385,26 @@ pub struct System {
     pub isolation: isolation::Isolation,
     /// The mount translations of live shell sessions.
     pub session_mounts: session_mounts::SessionMounts,
+    /// Whether this run has checked the bridge names of the existing networks
+    /// and replaced each misnamed one. Until it has, a network created before
+    /// an upgrade may be on a bridge the isolation rules do not match, so a
+    /// pod can be on an unfiltered bridge.
+    pod_bridges_checked: AtomicBool,
 }
 
 impl System {
+    /// Whether the bridge names of the existing networks have been checked;
+    /// see [`startup_cleanup::replace_misnamed_networks`].
+    pub fn pod_bridges_checked(&self) -> bool {
+        self.pod_bridges_checked.load(Ordering::Acquire)
+    }
+
+    /// Record whether the bridge names of the existing networks have been
+    /// checked.
+    pub fn set_pod_bridges_checked(&self, checked: bool) {
+        self.pod_bridges_checked.store(checked, Ordering::Release);
+    }
+
     /// Install the isolation rules unless they are installed, or the delay
     /// since the last failed install has yet to pass.
     pub async fn ensure_isolation(&self) -> Result<(), isolation::IsolationMissing> {
@@ -507,12 +531,16 @@ impl System {
         }
         let (container, process) = (backends.container(), backends.process());
 
+        // spec: INFRA#pod-networks
         // Before Caddy comes up, so that a proxy network it would otherwise
-        // run on is replaced first.
-        if backends.unavailable_reason().is_none() {
-            startup_cleanup::replace_misnamed_networks(&*container, recorded_pod_prefixes.as_ref())
-                .await;
-        }
+        // run on is replaced first. A check that could not run or finish is
+        // retried from the reconciliation loop.
+        let pod_bridges_checked = backends.unavailable_reason().is_none()
+            && startup_cleanup::replace_misnamed_networks(
+                &*container,
+                recorded_pod_prefixes.as_ref(),
+            )
+            .await;
 
         // spec: PRX#proxy-lifecycle — bring Caddy up best-effort. A failure
         // here (image build, container start, health check) must NOT take down
@@ -556,6 +584,7 @@ impl System {
             backends,
             isolation,
             session_mounts,
+            pod_bridges_checked: AtomicBool::new(pod_bridges_checked),
         });
         Ok((system, caddy_admin_client))
     }
@@ -608,6 +637,8 @@ impl System {
             backends,
             isolation: isolation::Isolation::default(),
             session_mounts: session_mounts::SessionMounts::default(),
+            // No network here predates an upgrade.
+            pod_bridges_checked: AtomicBool::new(true),
         });
         Ok((system, caddy_admin_client))
     }
@@ -639,6 +670,8 @@ impl System {
             backends,
             isolation: isolation::Isolation::default(),
             session_mounts: session_mounts::SessionMounts::default(),
+            // No network here predates an upgrade.
+            pod_bridges_checked: AtomicBool::new(true),
         });
         Ok((system, caddy_admin_client))
     }
@@ -666,6 +699,8 @@ impl System {
             backends,
             isolation: isolation::Isolation::default(),
             session_mounts: session_mounts::SessionMounts::default(),
+            // No network here predates an upgrade.
+            pod_bridges_checked: AtomicBool::new(true),
         }
     }
 }
