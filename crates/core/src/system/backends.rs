@@ -14,12 +14,15 @@ use futures_util::FutureExt;
 use ipnet::{Ipv4Net, Ipv6Net};
 use parking_lot::{Mutex, RwLock};
 
-use crate::system::{
-    BoxError, BoxFuture, ContainerRuntime, ProcessManager,
-    priority::AppStandings,
-    types::{
-        ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, ExecHandle, ExecOutput,
-        ImageSummary, NetworkSummary, TransientUnitSpec, UnitState, UnitSummary,
+use crate::{
+    runtime::retry::Backoff,
+    system::{
+        BoxError, BoxFuture, ContainerRuntime, ProcessManager,
+        priority::AppStandings,
+        types::{
+            ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, ExecHandle,
+            ExecOutput, ImageSummary, NetworkSummary, TransientUnitSpec, UnitState, UnitSummary,
+        },
     },
 };
 
@@ -284,8 +287,8 @@ struct Standing {
     container: Option<String>,
     /// Why the process supervisor is unavailable, while it is.
     process: Option<String>,
-    /// The delay after the next failed round of probes.
-    delay: Duration,
+    /// The spacing between rounds of probes.
+    backoff: Backoff,
     /// The earliest the next round of probes may run.
     next_probe: Instant,
 }
@@ -331,7 +334,7 @@ impl Backends {
             standing: Mutex::new(Standing {
                 container: container_down,
                 process: process_down,
-                delay: FIRST_PROBE_DELAY,
+                backoff: Backoff::new(FIRST_PROBE_DELAY, MAX_PROBE_DELAY),
                 next_probe: Instant::now() + FIRST_PROBE_DELAY,
             }),
         }
@@ -420,8 +423,7 @@ impl Backends {
             } else if process_failure.is_some() {
                 standing.process = process_failure;
             }
-            standing.next_probe = Instant::now() + standing.delay;
-            standing.delay = (standing.delay * 2).min(MAX_PROBE_DELAY);
+            standing.next_probe = Instant::now() + standing.backoff.failed();
         }
         self.unavailable_reason()
     }
@@ -538,7 +540,7 @@ pub(crate) mod tests {
         for _ in 0..12 {
             backends.probe_now();
             assert!(block_on(backends.probe_unavailable()).is_some());
-            let delay = backends.standing.lock().delay;
+            let delay = backends.standing.lock().backoff.delay();
             assert!(delay >= last, "the spacing never shrinks while down");
             assert!(delay <= MAX_PROBE_DELAY);
             last = delay;

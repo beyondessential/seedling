@@ -38,7 +38,10 @@ use snafu::{ResultExt, Snafu};
 use tokio::{sync::Mutex, task::JoinHandle};
 
 use seedling_core::{
-    runtime::nat64_prefix::{NAT64_PREFIX_NET, synth_v4},
+    runtime::{
+        nat64_prefix::{NAT64_PREFIX_NET, synth_v4},
+        retry::Backoff,
+    },
     system::{proxy_ipv4_subnet, resolver::resolver_ipv4_subnet},
 };
 
@@ -276,9 +279,10 @@ fn report(failure: &ListenerFailure, value: Option<String>) {
 }
 
 async fn follow(written: WrittenSet, failure: ListenerFailure) {
-    let mut delay = FIRST_RETRY_DELAY;
+    let mut backoff = Backoff::new(FIRST_RETRY_DELAY, MAX_RETRY_DELAY);
     loop {
-        let e = follow_once(&written, &failure, &mut delay).await;
+        let e = follow_once(&written, &failure, &mut backoff).await;
+        let delay = backoff.failed();
         tracing::error!(
             error = %e,
             retry_in = ?delay,
@@ -286,16 +290,15 @@ async fn follow(written: WrittenSet, failure: ListenerFailure) {
         );
         report(&failure, Some(e.to_string()));
         tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(MAX_RETRY_DELAY);
     }
 }
 
 /// Subscribe, rewrite the set, and follow notifications until something
-/// fails. Resets `delay` once subscribed.
+/// fails. Resets `backoff` once subscribed.
 async fn follow_once(
     written: &WrittenSet,
     failure: &ListenerFailure,
-    delay: &mut Duration,
+    backoff: &mut Backoff,
 ) -> FollowError {
     let (connection, handle, mut messages) =
         match rtnetlink::new_multicast_connection(&[MulticastGroup::Ipv4Ifaddr]) {
@@ -308,7 +311,7 @@ async fn follow_once(
         return e;
     }
     report(failure, None);
-    *delay = FIRST_RETRY_DELAY;
+    backoff.reset();
     tracing::info!("following the host's IPv4 addresses");
 
     while let Some((msg, _)) = messages.next().await {

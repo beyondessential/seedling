@@ -15,7 +15,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::system::{DataPlane, SessionTable};
+use crate::{
+    runtime::retry::Backoff,
+    system::{DataPlane, SessionTable},
+};
 
 /// The delay after the first failed install.
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -41,8 +44,6 @@ enum Standing {
     Installed,
     Missing {
         reason: String,
-        /// The delay after the next failed install.
-        delay: Duration,
         /// The earliest the next install may run.
         next_attempt: Instant,
     },
@@ -57,6 +58,8 @@ pub struct Isolation {
 
 struct State {
     standing: Standing,
+    /// The spacing between failed installs.
+    backoff: Backoff,
     /// Whether the mount translations of an earlier run's shell sessions have
     /// been removed. That happens once per run: after the first install, the
     /// translations held are those of live sessions.
@@ -69,9 +72,9 @@ impl Default for Isolation {
             state: tokio::sync::Mutex::new(State {
                 standing: Standing::Missing {
                     reason: "no install has been tried yet".to_owned(),
-                    delay: FIRST_RETRY_DELAY,
                     next_attempt: Instant::now(),
                 },
+                backoff: Backoff::new(FIRST_RETRY_DELAY, MAX_RETRY_DELAY),
                 earlier_sessions_removed: false,
             }),
         }
@@ -111,20 +114,18 @@ impl Isolation {
         reapply: bool,
     ) -> Result<(), IsolationMissing> {
         let mut state = self.state.lock().await;
-        let delay = match &state.standing {
+        match &state.standing {
             Standing::Installed if !reapply => return Ok(()),
-            Standing::Installed => FIRST_RETRY_DELAY,
+            Standing::Installed => {}
             Standing::Missing {
                 reason,
-                delay,
                 next_attempt,
             } => {
                 if Instant::now() < *next_attempt {
                     return Err(IsolationMissing(reason.clone()));
                 }
-                *delay
             }
-        };
+        }
         let was_installed = matches!(state.standing, Standing::Installed);
         let installed = match data_plane.ensure_isolation().await {
             Ok(()) if state.earlier_sessions_removed => Ok(()),
@@ -140,6 +141,7 @@ impl Isolation {
         match installed {
             Ok(()) => {
                 state.standing = Standing::Installed;
+                state.backoff.reset();
                 state.earlier_sessions_removed = true;
                 if !was_installed {
                     tracing::info!("the isolation rules are installed");
@@ -148,6 +150,7 @@ impl Isolation {
             }
             Err(e) => {
                 let reason = e.to_string();
+                let delay = state.backoff.failed();
                 tracing::error!(
                     error = %reason,
                     retry_in = ?delay,
@@ -156,7 +159,6 @@ impl Isolation {
                 );
                 state.standing = Standing::Missing {
                     reason: reason.clone(),
-                    delay: (delay * 2).min(MAX_RETRY_DELAY),
                     next_attempt: Instant::now() + delay,
                 };
                 Err(IsolationMissing(reason))
@@ -192,10 +194,7 @@ mod tests {
         );
         assert_eq!(plane.isolation_installs(), 1, "no install inside the delay");
 
-        let delay = |isolation: &Isolation| match &isolation.state.try_lock().unwrap().standing {
-            Standing::Missing { delay, .. } => *delay,
-            Standing::Installed => panic!("not installed"),
-        };
+        let delay = |isolation: &Isolation| isolation.state.try_lock().unwrap().backoff.delay();
         assert_eq!(delay(&isolation), FIRST_RETRY_DELAY * 2);
         for _ in 0..10 {
             isolation.retry_now().await;
