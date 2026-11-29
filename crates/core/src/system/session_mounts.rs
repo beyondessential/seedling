@@ -196,7 +196,9 @@ impl SessionMounts {
 
     /// Take `backends`, those of rules just applied, and rebuild every live
     /// session's translations from them. Translations a failed write left
-    /// behind are replaced too.
+    /// behind are replaced too, and the table is written whole even when
+    /// nothing changed, so translations something else on the host removed
+    /// are restored.
     // spec: INFRA#mount-endpoint-addressing
     pub(crate) async fn follow(
         &self,
@@ -207,6 +209,7 @@ impl SessionMounts {
         let mut state = self.state.lock().await;
         state.backends = Some(backends);
         let names: Vec<String> = state.live.keys().cloned().collect();
+        let mut written = false;
         for net_name in names {
             let Some(live) = state.live.get(&net_name) else {
                 continue;
@@ -215,6 +218,7 @@ impl SessionMounts {
             if rules == live.held && !live.behind {
                 continue;
             }
+            written = true;
             match data_plane.set_session_mounts(&net_name, &rules).await {
                 Ok(()) => {
                     state.replaced(db);
@@ -236,14 +240,25 @@ impl SessionMounts {
                 }
             }
         }
-        if !state.withdrawn.is_empty() {
+        if !state.withdrawn.is_empty() || (!written && !state.live.is_empty()) {
             let rewritten = match state.live.iter().next() {
                 Some((net_name, live)) => data_plane.set_session_mounts(net_name, &live.held).await,
                 None => data_plane.reset_sessions().await,
             };
             match rewritten {
                 Ok(()) => state.replaced(db),
-                Err(e) => state.failed("removing stale shell session mount translations", &e),
+                Err(e) => {
+                    let what = match state.withdrawn.is_empty() {
+                        true => "rewriting the shell session mount translations",
+                        false => "removing stale shell session mount translations",
+                    };
+                    state.failed(what, &e);
+                    // Behind until a write lands, so the failure is filed
+                    // and the next pass writes again.
+                    for live in state.live.values_mut() {
+                        live.behind = true;
+                    }
+                }
             }
         }
         self.settle(&state);
@@ -402,15 +417,38 @@ pub(crate) mod tests {
             "the session reaches the backend the apply routed to"
         );
 
-        let calls = plane.session_calls().len();
+        assert_eq!(mounts.failure(), None);
+    }
+
+    // spec: INFRA#mount-endpoint-addressing
+    #[tokio::test]
+    async fn the_table_is_written_on_each_apply_so_translations_removed_by_hand_return() {
+        let plane = StubDataPlane::default();
+        let db = DbHandle::open_in_memory().unwrap();
+        let mounts = SessionMounts::default();
+        let backends = || backends(&["fd5e:ed11:9000:4001::2"]);
+        mounts.follow(&plane, &db, backends()).await;
         mounts
-            .follow(&plane, &db, backends(&["fd5e:ed11:9000:4002::2"]))
-            .await;
+            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .await
+            .unwrap();
+        let held = plane.session_mounts()[NET].clone();
+
+        let calls = plane.session_calls().len();
+        mounts.follow(&plane, &db, backends()).await;
         assert_eq!(
-            plane.session_calls().len(),
-            calls,
-            "unchanged backends rewrite nothing"
+            plane.session_calls()[calls..],
+            [SessionCall::Set(NET.to_owned(), held.clone())],
+            "unchanged backends still write the table, once"
         );
+
+        plane.refuse_sessions(true);
+        mounts.follow(&plane, &db, backends()).await;
+        assert!(mounts.failure().is_some(), "a failed write is reported");
+
+        plane.refuse_sessions(false);
+        mounts.follow(&plane, &db, backends()).await;
+        assert_eq!(plane.session_mounts()[NET], held);
         assert_eq!(mounts.failure(), None);
     }
 
