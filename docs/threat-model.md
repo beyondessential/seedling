@@ -313,6 +313,17 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
   ([INFRA#pod-networks](../.workhorse/specs/runtime/infrastructure.md#pod-networks)). Cross-pod traffic
   goes through declared services or external service mappings, never via
   shared bridges.
+- The packet filter enforces that separation, independent of the
+  rules that change with each app: a pod can only send from its own
+  prefix, traffic between pod networks is dropped unless a mount
+  translation admitted it, and pod traffic to the host's own addresses,
+  NAT64-translated traffic included, is dropped other than replies,
+  mounts and neighbour discovery
+  ([INFRA#pod-network-sources](../.workhorse/specs/runtime/infrastructure.md#pod-network-sources),
+  [INFRA#forwarding-policy](../.workhorse/specs/runtime/infrastructure.md#forwarding-policy),
+  [INFRA#pod-traffic-to-the-host](../.workhorse/specs/runtime/infrastructure.md#pod-traffic-to-the-host)).
+  The rules are installed before any workload starts and are left in
+  place when the daemon stops.
 - A central NAT64 + DNS resolver presents IPv4 hosts to IPv6-only pods,
   with curated A/AAAA records under the seedling-managed zones; pods do
   not see the host's `/etc/resolv.conf`

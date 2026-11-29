@@ -77,10 +77,47 @@ address. Containers route it via their pod bridge gateway; nftables prerouting D
 the packet before any forwarding decision. No address assignment to bridge interfaces is
 needed.
 
+A shell session's container gets a pod network of its own in the same
+way, with a /64 allocated for the session and released when it ends.
+
+### Bridge names
+
+Seedling names every bridge it creates, passing the name to Podman when
+it creates the network:
+
+| Network                     | Bridge                                   |
+|-----------------------------|------------------------------------------|
+| pod network (or session)    | `sdp-` + the /64's subnet ID, e.g. `sdp-0401` for `fd5e:XXYY:ZZWW:0401::/64` |
+| `seedling-proxy`            | `sdl-proxy`                              |
+| `seedling-resolver`         | `sdl-resolver`                           |
+
+The subnet ID is the four hex digits between the node's /48 and the /64
+(the `KKUU` group above). A pod network's name is unique because its
+prefix is allocated and recorded, and every name fits Linux's
+15-character limit on interface names.
+
 The bridge interface only exists in the kernel while at least one
-container is connected to the network. On startup, seedling's bridge
-reconciliation phase silently skips interfaces that don't exist yet
-(ENODEV) and retries on the next tick once the container has attached.
+container is connected to the network: netavark creates it for the
+first container and deletes it once the last one leaves, and reuses the
+configured name each time it creates it again. The packet filter
+matches pod bridges by the pattern `sdp-*` (see [Packet
+filtering](#packet-filtering)), so a bridge is covered from the moment
+it exists, with no rule to update.
+
+Interface names starting `sdp-` and `sdl-` are taken by seedling.
+**Operators must not create interfaces with either prefix.** An
+interface named `sdp-…` is treated as a pod bridge: every IPv4 packet
+arriving on it, and every IPv6 packet whose source is outside the node
+prefix, is dropped.
+
+A network created before seedling named its bridges carries a
+Podman-assigned name (`podman3` and the like). At startup, before Caddy
+is brought up, seedling removes every pod, proxy or resolver network
+whose bridge is not named as above, together with the containers on it,
+and reconciliation creates them again under the right name. A pod
+network whose recorded prefix cannot be read is left alone, as is
+everything when the network listing cannot be read or the container
+runtime is unavailable.
 
 ## Service routing
 
@@ -109,6 +146,11 @@ These routes provide IP-level reachability and ECMP load balancing at
 the address layer. Before adding new routes each tick, all existing
 seedling-managed routes (static /128s in `fd5e::/16`) are deleted.
 
+Only Caddy and the host reach a service by its address. A pod reaches a
+service through its mount endpoint (see [Service
+mounts](#service-mounts)); a packet from a pod addressed to a service
+address is not translated, and the forwarding policy drops it.
+
 ## Port translation (service DNAT)
 
 The BSL port model distinguishes **service ports** (endpoint-side) from
@@ -117,18 +159,24 @@ The BSL port model distinguishes **service ports** (endpoint-side) from
 but the service exposes port 80.
 
 The IP routes above only translate addresses, not ports. Port
-translation is handled by nftables DNAT rules in the prerouting chain:
+translation is handled by nftables DNAT rules in the translation
+table's prerouting chain, for traffic arriving from the proxy network:
 
-    meta nfproto ipv6 ip6 daddr <service_ip> tcp dport 80 dnat ip6 to [<pod_ip>]:3000
+    iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <service_ip> tcp dport 80 \
+      dnat ip6 to [<pod_ip>]:3000
+
+The output chain carries the same rules without the `iifname` guard,
+for traffic originating on the host. Traffic addressed to a service
+address from anywhere else is not translated.
 
 For multiple backends, nftables `numgen inc mod N` provides round-robin
 load balancing:
 
-    meta nfproto ipv6 ip6 daddr <svc_ip> tcp dport 80 \
+    iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <svc_ip> tcp dport 80 \
       dnat ip6 to numgen inc mod 2 map { 0: <pod1>, 1: <pod2> } : 3000
 
 Service DNAT rules are rebuilt from scratch on every reconciliation tick
-alongside all other nftables rules.
+alongside the rest of the translation table.
 
 ## Service mounts
 
@@ -150,6 +198,13 @@ Mount rules resolve backends at rule-building time using the same
 backend collection as service DNAT rules. This avoids a double-DNAT
 problem: nftables only processes the prerouting chain once per packet,
 so chaining mount DNAT → service DNAT would not work.
+
+A mount is the only way one pod's traffic reaches another pod: the
+forwarding policy accepts the translated connection because its
+destination was rewritten, and drops anything else between pod
+networks. The mount rules of running pods live in the translation
+table; those of shell sessions live in the sessions table (see [Shell
+session mounts](#shell-session-mounts)).
 
 ## Site service backend resolution
 
@@ -273,12 +328,28 @@ For IPv6:
     meta nfproto ipv6 fib daddr type local tcp dport <port>
     dnat ip6 to [<caddy_ipv6>]:<port>
 
-For IPv4 (dual-stack):
+For IPv4:
 
     meta nfproto ipv4 fib daddr type local tcp dport <port>
     dnat ip to <caddy_ipv4>:<port>
 
-The prerouting chain carries both the IPv6 and the IPv4 rules. The
+Caddy always has an IPv4 address, taken from the proxy network's own
+`10.89.255.0/24`, whatever the host's uplink, IPv6-only hosts included.
+Bringing Caddy up waits until its container holds both its IPv6 and its
+IPv4 address on the proxy network; one still missing either at the
+deadline fails with a `caddy_failed` fault naming the missing address.
+
+For a pod reaching an ingress port by one of the host's IPv4 addresses
+through NAT64 (`64:ff9b::<a.b.c.d>`), the prerouting chain also carries:
+
+    iifname "sdp-*" ip6 daddr @host_v4_nat64 tcp dport <port>
+    dnat ip6 to [<caddy_ipv6>]:<port>
+
+The rewrite happens before Jool sees the packet, so it reaches Caddy
+over IPv6 and never NAT64. See [The `host_v4_nat64`
+set](#the-host_v4_nat64-set).
+
+The prerouting chain carries the IPv6, IPv4 and NAT64 rules. The
 output chain carries the IPv6 rules only, for the same ports and
 protocols, so it catches host-originated IPv6 traffic (e.g.,
 `curl http://[::1]:80`) via the `fib daddr type local` guard and leaves
@@ -553,10 +624,12 @@ using [Jool](https://nicmx.github.io/Jool/):
    are both set to `1`.
 
 Because the instance runs in Jool's netfilter mode, no explicit `ip -6
-route` for `64:ff9b::/96` is needed: Jool installs a netfilter hook
-that catches matching packets before they reach the routing decision.
-No pool4 is configured, so Jool masquerades translated IPv4 traffic
-using the host's primary IPv4 address.
+route` for `64:ff9b::/96` is needed: Jool installs a netfilter hook at
+IPv6 prerouting that catches matching packets before they reach the
+routing decision. No pool4 is configured, so Jool uses the host's own
+universe-scope IPv4 addresses, at ports 61001 to 65535, as the source
+of translated IPv4 traffic. How the hook interacts with seedling's
+packet filter is under [NAT64 marks](#nat64-marks).
 
 The translator is set up by the reconciler, before any pod is touched,
 whenever an app is installed, and torn down when none is
@@ -629,10 +702,10 @@ For a pod reaching an IPv4-only host `ipv4only.example.com`:
    the pod bridge gateway.
 4. On the host, before any forwarding decision, Jool's netfilter hook
    matches the destination against pool6, translates to IPv4,
-   rewrites the source to the host's IPv4 address, and creates a
-   conntrack entry.
+   rewrites the source to one of the host's IPv4 addresses, and
+   records a session for the flow.
 5. The IPv4 packet egresses via the host's normal IPv4 uplink.
-6. Replies arrive as IPv4, Jool's conntrack reverses the translation,
+6. Replies arrive as IPv4, Jool's session reverses the translation,
    and the resulting IPv6 packet is routed back to the pod via its
    bridge.
 
@@ -643,47 +716,324 @@ IPv4-only hosts this flips — see "Forcing translation on IPv4-only
 hosts" below — and every flow, dual-stack or not, ends up going
 through the translator.
 
-## nftables table structure
+## Packet filtering
 
-All rules live in a single `inet` (dual-stack) table:
+Seedling keeps its packet rules in three `inet` (dual-stack) nftables
+tables. Each has a single writer, and no write to one touches another:
+
+| Table                | Holds                                                | Written                                                  |
+|----------------------|------------------------------------------------------|----------------------------------------------------------|
+| `seedling_net`       | translation: ingress, mount and service DNAT, the `host_v4_nat64` set, loopback masquerade | replaced on every rules apply; the set also between applies |
+| `seedling_isolation` | isolation: pod sources, forwarding policy, pod traffic to the host, NAT64 marks and drops | once per run, at startup                       |
+| `seedling_sessions`  | the mount translations of live shell sessions        | emptied at startup; replaced whenever a session's translations change |
+
+In outline:
 
     table inet seedling_net {
+      set host_v4_nat64 { type ipv6_addr; flags interval; }
       chain prerouting {
         type nat hook prerouting priority dstnat; policy accept;
-        # ingress DNAT (IPv6 + IPv4)
-        # mount DNAT
-        # service DNAT
+        # ingress DNAT (IPv6, IPv4, and pod NAT64 to @host_v4_nat64)
+        # mount DNAT (running pods)
+        # service DNAT (from sdl-proxy only)
       }
       chain output {
         type nat hook output priority dstnat; policy accept;
-        # ingress DNAT (same targets as prerouting)
+        # ingress DNAT (IPv6)
+        # service DNAT
       }
       chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
         # loopback masquerade (hairpin NAT for localhost access)
       }
-      chain forward {
-        type filter hook forward priority filter; policy accept;
-        # ct state established,related accept
-        # ct status dnat accept
-        # accept saddr <node/48> daddr <node/48>
-        # drop unsolicited new inbound to <node/48>
+    }
+
+    table inet seedling_isolation {
+      chain pod_sources { type filter hook prerouting priority raw; policy accept; }
+      chain nat64_marks { type filter hook prerouting priority -90; policy accept; }
+      chain forwarding  { type filter hook forward priority filter; policy accept; }
+      chain to_host     { type filter hook input priority filter; policy accept; }
+      chain nat64_drops { type filter hook postrouting priority filter; policy accept; }
+    }
+
+    table inet seedling_sessions {
+      chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        # mount DNAT (live shell sessions)
       }
     }
 
-The entire table is flushed and rebuilt atomically on every
-reconciliation tick. The forward chain accepts established/related and
-DNAT-redirected traffic, accepts intra-node traffic sourced and
-destined within the node's `/48`, and drops unsolicited new inbound
-flows directed into that `/48`. The postrouting chain carries
-masquerade rules for loopback-sourced traffic (see [Loopback hairpin
-NAT](#loopback-hairpin-nat) above).
+### The translation table
 
-Jool's netfilter hook for NAT64 translation is installed by the jool
-kernel module and lives outside this table. A pod packet destined for
-`64:ff9b::/96` is caught by the Jool hook before any routing decision,
-translated to IPv4, and then takes the host's normal IPv4 output path
-— not the `inet seedling_net` forward chain above.
+`seedling_net` is absolute state. Every apply replaces it in one atomic
+batch (create, flush, then its chains, set and rules), so it always
+matches the reconciler's last computed rules. Idle teardown applies it
+empty, and clearing the data plane deletes it. A translation table
+removed by hand comes back with the next apply. The postrouting chain
+carries masquerade rules for loopback-sourced traffic (see [Loopback
+hairpin NAT](#loopback-hairpin-nat) above).
+
+Writes to the translation table and the sessions table, and the
+address listener's writes to the `host_v4_nat64` set, are serialised
+under one lock.
+
+### The isolation table
+
+`seedling_isolation` holds the rules that keep pods apart from one
+another and from the host. Every rule in it depends only on the node
+prefix, the fixed bridge names and the NAT64 prefix, never on any app,
+so it is built from the node prefix alone. It is replaced in one batch
+(create, flush, then its chains and rules), which the kernel applies
+atomically, so the rules never lapse during a replace.
+
+The runtime installs it at startup, before anything can start a
+container on a pod network (see [Startup install and
+faults](#startup-install-and-faults)). It never removes it: not on idle
+teardown, not when the data plane is cleared, and not when the daemon
+stops. Workload containers outlive the runtime and need the rules while
+it is down. Workload units are transient systemd units that don't
+survive a reboot, so after a reboot nothing starts a workload before
+the runtime has installed the table.
+
+The runtime installs the table once per run. If it is removed by hand
+(for instance by `nft flush ruleset`), pods run without isolation until
+the daemon is restarted.
+
+| Chain         | Hook, priority          | Does                                                              |
+|---------------|-------------------------|-------------------------------------------------------------------|
+| `pod_sources` | prerouting, -300 (raw)  | drops sources a pod network may not send from                     |
+| `nat64_marks` | prerouting, -90         | marks pod traffic to the NAT64 prefix                             |
+| `forwarding`  | forward, 0 (filter)     | drops forwarded traffic into the node prefix that nothing admits  |
+| `to_host`     | input, 0 (filter)       | drops pod traffic to the host's own addresses                     |
+| `nat64_drops` | postrouting, 0 (filter) | drops marked NAT64 traffic routed towards the proxy, resolver or a pod |
+
+#### Pod sources
+
+    iifname != "lo" ip6 saddr <node/48> fib saddr . iif oif missing drop
+    iifname "sdp-*" meta nfproto ipv4 drop
+    iifname "sdp-*" ip6 saddr != { <node/48>, ::, fe80::/10 } drop
+
+The first rule puts each internal /64 on the one interface its route
+points at. A pod can't send from another pod's address, nor from the
+proxy's or the resolver's, and node-prefix sources arriving from an
+uplink are dropped. The other two drop every IPv4 packet from a pod
+bridge (pod networks have no IPv4) and every IPv6 source outside the
+node prefix, except the unspecified and link-local addresses neighbour
+discovery and SLAAC use. Together, a pod bridge passes only sources
+within its own /64.
+
+The chain runs at raw priority, ahead of every DNAT (-100) and of Jool
+(-75). Every other rule that scopes traffic by source prefix, mount
+translations above all, relies on it.
+
+#### Forwarding policy
+
+    ct state { established, related } accept
+    ct status dnat accept
+    iifname "sdl-proxy" accept
+    ip6 saddr <node/48> ip6 daddr <resolver_addr> tcp dport 53 accept
+    ip6 saddr <node/48> ip6 daddr <resolver_addr> udp dport 53 accept
+    ip6 daddr <node/48> drop
+
+`ct status dnat` is a blanket accept because every DNAT seedling
+performs is a grant: ingress redirection, mount translation, and
+service translation for traffic from the proxy or the host. Caddy may
+reach anything, as its upstreams are service addresses, translated to
+pods. Pods reach CoreDNS at `<node/48>:fd00::53` on port 53 and nothing
+else on the resolver network.
+
+Everything else addressed to the node prefix is dropped: one pod to
+another, a pod to a service address, a pod to Caddy directly, and
+unsolicited inbound traffic from an uplink. A pod still reaches another
+app's ingress through Caddy, by the host's own addresses, as any client
+on the network does. Traffic addressed outside the node prefix passes,
+having already met the pod sources chain.
+
+#### Pod traffic to the host
+
+    iifname "sdp-*" ct state { established, related } accept
+    iifname "sdp-*" ct status dnat accept
+    iifname "sdp-*" icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
+    iifname "sdp-*" drop
+    meta nfproto ipv4 meta mark & 0x03000000 == 0x01000000 drop
+
+The input hook only sees packets addressed to the host, so no address
+list is needed: the kernel's routing decision counts every address the
+host holds at that moment, on any interface, multicast included.
+Replies to the host's own connections into a pod, such as health probes
+and port-forward relays, are established. From a pod, only mount
+translation rewrites a destination to the host (a mount of a site
+service whose endpoint is one of the host's addresses), and a mount is a
+grant. Everything else from a pod to the host is dropped, so a pod
+cannot reach its gateway, the in-process DNS forwarder, or any host
+service, nor ping the host.
+
+The last rule catches a pod's NAT64 traffic translated to one of the
+host's IPv4 addresses; see below.
+
+### NAT64 marks
+
+When seedling manages NAT64, Jool turns a pod's IPv6 packet into an
+IPv4 one that no longer looks like it came from a pod. As read from
+Jool's source (4.1.15, netfilter mode, no pool4):
+
+- Jool translates at IPv6 prerouting, priority `dstnat + 25` (-75),
+  after the translation and sessions tables' DNAT (-100) and the
+  `nat64_marks` chain (-90).
+- It sends the IPv4 result straight to output. The IPv4 packet never
+  passes IPv4 prerouting, forward or output. Addressed to the host, it
+  meets only the input hook, on `lo`, with no conntrack entry. Routed
+  out, it meets only postrouting.
+- With no pool4, its pool is the host's own universe-scope IPv4
+  addresses, ports 61001 to 65535. A packet translated to one of those
+  addresses at a port in that range is hairpinned inside Jool into
+  another session's mapping and sent out as IPv6, meeting only IPv6
+  postrouting.
+- Jool copies the IPv6 packet's mark into the IPv4 route lookup and onto
+  the translated packet, including through a hairpin.
+
+So after translation the interface and the connection no longer say
+where the packet came from, but the mark does. The `nat64_marks` chain
+sets two bits, after DNAT and before Jool:
+
+    iifname "sdp-*" ip6 daddr 64:ff9b::/96 meta mark set meta mark | 0x01000000
+    iifname "sdp-*" ip6 daddr 64:ff9b::/96 ct status dnat meta mark set meta mark | 0x02000000
+
+| Bit       | Value        | Set on                                                        |
+|-----------|--------------|---------------------------------------------------------------|
+| pod NAT64 | `0x01000000` | every packet from a pod bridge to `64:ff9b::/96`              |
+| mount     | `0x02000000` | those whose destination a mount translation rewrote           |
+
+The mask is `0x03000000`. The bits are ORed in, leaving every other bit
+of the mark alone. They sit above the `0xff0000` mask Tailscale routes
+by and the low 16 bits other host tools use for policy routing. **Leave
+the bits in `0x03000000` to seedling**: a host rule that routes by them
+or sets them changes what is dropped.
+
+The drops match the marks exactly, with no address list:
+
+- IPv4 input (`to_host`): the pod bit without the mount bit. This
+  catches every local delivery of a pod's NAT64 traffic, whatever
+  addresses the host holds at that moment.
+- IPv4 postrouting out `sdl-proxy` or `sdl-resolver` (`nat64_drops`):
+  the same. Caddy's and CoreDNS's IPv4 addresses are not the host's, so
+  traffic to them is routed out rather than delivered.
+- IPv6 postrouting out `sdp-*` (`nat64_drops`): the pod bit, mount or
+  not. Only a Jool hairpin brings a pod's own mark back out towards a
+  pod.
+
+The mount bit lets a pod reach a site service it mounts whose IPv4
+endpoint, reached through NAT64, is one of the host's addresses or
+within the proxy or resolver network.
+
+When the network provides NAT64 rather than seedling, Jool isn't
+active. A pod's packets to `64:ff9b::/96` are still marked, but they
+leave as plain forwarded IPv6, and nothing reads the marks. Seedling
+installs no routing rule on them, so they don't change how the packets
+are routed, which is why the bits sit outside the masks host tools
+commonly route by.
+
+On an IPv6-only host where Jool is active, the only IPv4 routes are the
+proxy and resolver bridges and the host's gateways on them, which the
+mark drops already cover.
+
+### The `host_v4_nat64` set
+
+The NAT64 marks drop a pod's traffic to the host's IPv4 addresses, but
+traffic to an ingress port must still reach Caddy. The `host_v4_nat64`
+set in the translation table lists, in `64:ff9b::` form:
+
+- each IPv4 address the host holds, as a /128;
+- the proxy and resolver IPv4 subnets, as `64:ff9b::a59:ff00/120` and
+  `64:ff9b::a59:fe00/120`. Host addresses within them, such as the
+  bridge gateways, are covered by these rather than listed, as the
+  set's intervals may not overlap.
+
+The ingress rule for pod traffic to `@host_v4_nat64` (see [nftables
+ingress rules](#nftables-ingress-rules)) rewrites it to Caddy's IPv6
+address before Jool sees it, so it is forwarded to Caddy and never
+translated.
+
+The set is kept current two ways:
+
+- Each apply of the translation table reads the IPv4 addresses the host
+  holds and writes the set whole. An apply that cannot read them fails.
+- Between applies, a listener follows the kernel's IPv4 address
+  notifications and adds or deletes single elements. It tracks each
+  address per interface, so an address held on two interfaces stays
+  until both release it. On a point-to-point link it takes the local
+  address, not the peer's. If the kernel reports dropped notifications,
+  it rewrites the set whole.
+
+Both go through the lock that serialises writes to the translation
+table, so a notification cannot land in a table that is about to be
+replaced. Before the first apply, and after the data plane is cleared,
+the listener writes nothing and leaves the set to the next apply.
+
+When the listener fails (subscribing, reading, writing, or its
+subscription closing), it reports the failure, subscribes again after a
+delay that starts at one second and doubles up to a minute, where it
+stays, and on subscribing rewrites the set whole. While the set lags an
+address change, pod traffic to an ingress port on a new address isn't
+redirected, and falls to the NAT64 mark drops: it fails closed.
+
+### Shell session mounts
+
+A shell session's container starts at once, without waiting for a
+reconciliation apply that includes it, so its mount translations can't
+live in the translation table. They live in `seedling_sessions`, in one
+nat prerouting chain at the same priority (-100) and in the same shape
+as a pod's mount rules, scoped to the session's /64. The data plane is
+the table's only writer, and replaces it whole, in one batch, from
+every live session's translations on each change.
+
+- After a session's pod network is created and before its container
+  starts, the session registers its mounts. The translations are built
+  from the backends of the last successful apply of the translation
+  table; before any apply, the session holds none and gains them with
+  the first. A session that mounts nothing is not registered.
+- If registering fails, the session doesn't start: its network is
+  removed and it reports the error.
+- After each successful apply of the translation table, every live
+  session's translations are rebuilt from the new backends. While an
+  apply is withheld or fails, sessions keep the last applied backends,
+  as pods' mount rules do.
+- When a session ends, on every path that removes its network, its
+  translations are removed. If that fails, its /64 stays allocated
+  until a later write replaces the table, so stale translations never
+  match a new pod.
+- Sessions don't survive a restart (stray shell containers are
+  removed), so the runtime deletes and recreates the sessions table at
+  startup, as part of installing the isolation table.
+
+### Startup install and faults
+
+At startup, before it connects to the container runtime, replaces
+misnamed networks or brings Caddy up, the runtime installs the isolation
+table and empties the sessions table. A failure doesn't stop the
+daemon, but until both succeed:
+
+- each reconciliation iteration settles its faults, probes the
+  backends and goes no further, so no workload container is started;
+- shell sessions and volume shells refuse to start, with the reason.
+
+The install is tried again on each iteration, and by each session
+start, once a delay has passed: five seconds after the first failure,
+doubling up to five minutes, where it stays for as long as the install
+keeps failing. Containers already running from before a restart keep
+the isolation table that survived the restart.
+
+The runtime files `packet_filter_failed` faults on `_system`, one per
+subject. Each is a condition:
+
+| Subject          | Filed when                                                         | Clears when                                          |
+|------------------|--------------------------------------------------------------------|------------------------------------------------------|
+| (empty)          | applying the translation table fails                               | the translation table is next applied                |
+| `isolation`      | installing the isolation table, or emptying the sessions table, fails; states that no workloads or shell sessions will start until it is installed | the install succeeds |
+| `host_addresses` | the address listener fails                                         | the listener follows the host's addresses again      |
+| `sessions`       | writing shell sessions' translations fails, other than as a session starts | the table holds what the live sessions need |
+
+A withheld apply neither files nor clears the empty-subject fault.
 
 ## Host service interactions
 
@@ -702,11 +1052,12 @@ The fix is to constrain avahi to the host's uplink interface(s) in
     [server]
     allow-interfaces=eth0
 
-(`deny-interfaces=` also works, but seedling bridge names are picked by
-netavark at creation time — typically `podman0`, `podman1`, ... — and
-`avahi-daemon.conf` supports neither wildcards nor drop-in snippets, so
-an allow-list scoped to the real uplink is much easier to maintain than
-a deny-list that grows with every pod.)
+(`deny-interfaces=` also works, but each pod and shell session has a
+bridge of its own (`sdp-0401`, `sdp-0a17`, ...; see [Bridge
+names](#bridge-names)), and `avahi-daemon.conf` supports neither
+wildcards nor drop-in snippets, so an allow-list scoped to the real
+uplink is much easier to maintain than a deny-list that grows with every
+pod.)
 
 Reload avahi after editing: `systemctl reload avahi-daemon`.
 
@@ -716,27 +1067,36 @@ Reload avahi after editing: `systemctl reload avahi-daemon`.
 
 1. Derive the node `/48` prefix from `/etc/machine-id`.
 2. Decide NAT64 activation (`--nat64` mode + RFC 7050 probe in `auto`).
-3. If NAT64 is to be active, load the `jool` kernel module, create the
-   jool instance, and enable IPv4+IPv6 forwarding. Failure here is
-   fatal.
-4. Probe the host's IPv6 egress (rtnetlink-only: default v6 route +
+   The translator itself is set up by the reconciler (see
+   "NAT64 egress — Translator" above).
+3. Probe the host's IPv6 egress (rtnetlink-only: default v6 route +
    at least one global unicast source). The result decides whether
    CoreDNS's DNS64 plugin should force-translate dual-stack names;
    see "Forcing translation on IPv4-only hosts" under NAT64.
-5. Start the in-process DNS forwarder (unless `--dns-upstreams` is
+4. Start the in-process DNS forwarder (unless `--dns-upstreams` is
    set). It retry-binds until the resolver bridge comes up on the
    first tick.
-6. Build system-driver handles (container runtime, process manager,
-   data plane) and spawn the reconciliation loop.
+5. Build system-driver handles: install the isolation table and empty
+   the sessions table (a failure is retried from the loop; see
+   [Startup install and faults](#startup-install-and-faults)), connect
+   to the container runtime and process manager, replace networks whose
+   bridge is misnamed (see [Bridge names](#bridge-names)), and bring
+   Caddy up best-effort.
+6. Spawn the reconciliation loop.
 
 ### Per-tick phases
 
 Within each reconciliation tick:
 
+0. **Isolation gate** — install the isolation table if it is still
+   missing and its retry delay has passed, and settle the
+   `packet_filter_failed` faults for `isolation`, `host_addresses` and
+   `sessions`. While the table is missing, the tick stops once the
+   backends have been probed.
 1. **Observe + actuate (concurrent)** — `tokio::join!` runs four
    phases side by side:
    - **Pods** — observe and actuate containers for each app; collect
-     running pod IPs and update the bridge-name map.
+     running pod IPs.
    - **Volumes** — observe and actuate volume resources.
    - **Caddy** — ensure the Caddy container is running and healthy.
    - **Resolver** — ensure the CoreDNS container is running and
@@ -753,18 +1113,21 @@ Within each reconciliation tick:
 4. **Apply (concurrent)** — another `tokio::join!` writes the three
    data-plane surfaces in parallel:
    - `ip -6 route replace` for every service;
-   - the single-table atomic nftables reload (ingress / mount /
-     service DNAT rules, plus loopback-masquerade and forward-chain
-     policy);
+   - the atomic replacement of the translation table (ingress, mount
+     and service DNAT rules, the `host_v4_nat64` set, and loopback
+     masquerade);
    - the Caddy admin API `POST /config/`.
    Each write's success or failure is recorded as a system fault.
+   After a successful translation table apply, every live shell
+   session's mount translations are rebuilt from the new backends.
 5. **Emit + retire** — surface state-change events and retire any
    unscheduled excess instances.
 
 ### Idle teardown
 
-When no apps remain registered, the reconciler flushes routes and
-nftables rules, tears down the Caddy and resolver containers and
+When no apps remain registered, the reconciler flushes routes,
+applies an empty translation table (the isolation and sessions tables
+stay), tears down the Caddy and resolver containers and
 their networks, and removes the jool NAT64 instance. The jool kernel
 module stays loaded and forwarding sysctls stay set. The translator
 is reinstalled on the first subsequent tick that sees a registered
