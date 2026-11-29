@@ -1454,9 +1454,12 @@ impl Reconciler {
         // spec: INFRA#forwarding-policy
         // spec: INFRA#pod-traffic-to-the-host
         // No workload starts until the isolation rules are installed. The
-        // install is retried here after a growing delay, and the fault is
-        // settled whether or not the backends are reachable.
-        let isolation = self.driver.ensure_isolation().await;
+        // install is retried here after a growing delay, and once installed
+        // the rules are applied again each iteration, so rules removed by
+        // something else on the host come back and a failure to restore them
+        // is filed. The fault is settled whether or not the backends are
+        // reachable.
+        let isolation = self.driver.reassert_isolation().await;
         // spec: FLT#host-faults
         match &isolation {
             Err(e) => self.file_system_fault_for(
@@ -3999,6 +4002,21 @@ mod tests {
                 .any(|u| u.name.starts_with("seedling-resolver-")),
             "actuation goes on once the rules are installed: {:?}",
             units(&oi)
+        );
+
+        let installs = plane.isolation_installs();
+        oi.block_on(reconciler.tick());
+        assert!(
+            plane.isolation_installs() > installs,
+            "installed rules are applied again each iteration"
+        );
+
+        plane.refuse_isolation(true);
+        oi.block_on(reconciler.tick());
+        assert!(isolation_fault(&oi), "filed when restoring the rules fails");
+        assert!(
+            oi.block_on(oi.state.driver.ensure_isolation()).is_err(),
+            "a shell session would not start while the rules cannot be restored"
         );
     }
 

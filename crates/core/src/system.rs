@@ -387,6 +387,13 @@ impl System {
         self.isolation.ensure(&*self.data_plane).await
     }
 
+    /// Apply the isolation rules again if they are installed, restoring any
+    /// that something else on the host removed; otherwise as
+    /// [`Self::ensure_isolation`].
+    pub async fn reassert_isolation(&self) -> Result<(), isolation::IsolationMissing> {
+        self.isolation.reassert(&*self.data_plane).await
+    }
+
     /// The reason the daemon is running in degraded mode, if it is.
     pub fn degraded_reason(&self) -> Option<String> {
         self.backends.unavailable_reason()

@@ -3,9 +3,15 @@
 //!
 //! Until they are installed, no workload container and no shell session may
 //! start: a container on a pod network without them could reach every other
-//! pod and the host. Installing them also removes the mount translations held
-//! for shell sessions of an earlier run, which could otherwise match a prefix
-//! given to a new pod and grant it that session's mounts.
+//! pod and the host. The first install of a run also removes the mount
+//! translations held for shell sessions of an earlier run, which could
+//! otherwise match a prefix given to a new pod and grant it that session's
+//! mounts.
+//!
+//! Once installed, the rules are applied again on each reconciliation pass,
+//! so rules something else on the host removed (a hand flush of the ruleset,
+//! a firewall manager reloading its own) are restored, and a failure to
+//! restore them puts the rules back to missing.
 
 use std::time::{Duration, Instant};
 
@@ -46,33 +52,68 @@ enum Standing {
 pub struct Isolation {
     // Held across an install, so concurrent callers wait for its outcome
     // rather than starting another.
-    standing: tokio::sync::Mutex<Standing>,
+    state: tokio::sync::Mutex<State>,
+}
+
+struct State {
+    standing: Standing,
+    /// Whether the mount translations of an earlier run's shell sessions have
+    /// been removed. That happens once per run: after the first install, the
+    /// translations held are those of live sessions.
+    earlier_sessions_removed: bool,
 }
 
 impl Default for Isolation {
     fn default() -> Self {
         Self {
-            standing: tokio::sync::Mutex::new(Standing::Missing {
-                reason: "no install has been tried yet".to_owned(),
-                delay: FIRST_RETRY_DELAY,
-                next_attempt: Instant::now(),
+            state: tokio::sync::Mutex::new(State {
+                standing: Standing::Missing {
+                    reason: "no install has been tried yet".to_owned(),
+                    delay: FIRST_RETRY_DELAY,
+                    next_attempt: Instant::now(),
+                },
+                earlier_sessions_removed: false,
             }),
         }
     }
 }
 
 impl Isolation {
-    /// Install the rules through `data_plane`, and remove every shell
-    /// session's mount translations, unless that is done or the delay since
-    /// the last failed install has yet to pass. No session can register
-    /// translations before this succeeds, so none of those removed is live.
+    /// Install the rules through `data_plane`, unless they are installed or
+    /// the delay since the last failed install has yet to pass. The first
+    /// install of a run also removes every shell session's mount
+    /// translations. No session can register translations before it
+    /// succeeds, so none of those removed is live.
     ///
     /// Each failed install doubles the delay up to a fixed maximum, at which
     /// it stays, so installing goes on for as long as it fails.
     pub(crate) async fn ensure(&self, data_plane: &dyn DataPlane) -> Result<(), IsolationMissing> {
-        let mut standing = self.standing.lock().await;
-        let delay = match &*standing {
-            Standing::Installed => return Ok(()),
+        self.install(data_plane, false).await
+    }
+
+    /// As [`Self::ensure`], except that rules already installed are applied
+    /// again, so rules something else on the host removed or altered are
+    /// restored. A failed apply counts as a failed install: the rules are
+    /// missing until an install succeeds.
+    // spec: INFRA#pod-network-sources
+    // spec: INFRA#forwarding-policy
+    // spec: INFRA#pod-traffic-to-the-host
+    pub(crate) async fn reassert(
+        &self,
+        data_plane: &dyn DataPlane,
+    ) -> Result<(), IsolationMissing> {
+        self.install(data_plane, true).await
+    }
+
+    async fn install(
+        &self,
+        data_plane: &dyn DataPlane,
+        reapply: bool,
+    ) -> Result<(), IsolationMissing> {
+        let mut state = self.state.lock().await;
+        let delay = match &state.standing {
+            Standing::Installed if !reapply => return Ok(()),
+            Standing::Installed => FIRST_RETRY_DELAY,
             Standing::Missing {
                 reason,
                 delay,
@@ -84,7 +125,9 @@ impl Isolation {
                 *delay
             }
         };
+        let was_installed = matches!(state.standing, Standing::Installed);
         let installed = match data_plane.ensure_isolation().await {
+            Ok(()) if state.earlier_sessions_removed => Ok(()),
             Ok(()) => data_plane.reset_sessions().await.map_err(|e| {
                 format!("removing the mount translations of earlier shell sessions failed: {e}")
                     .into()
@@ -93,8 +136,11 @@ impl Isolation {
         };
         match installed {
             Ok(()) => {
-                *standing = Standing::Installed;
-                tracing::info!("the isolation rules are installed");
+                state.standing = Standing::Installed;
+                state.earlier_sessions_removed = true;
+                if !was_installed {
+                    tracing::info!("the isolation rules are installed");
+                }
                 Ok(())
             }
             Err(e) => {
@@ -105,7 +151,7 @@ impl Isolation {
                     "installing the isolation rules failed; no workload or shell session \
                      starts until they are installed"
                 );
-                *standing = Standing::Missing {
+                state.standing = Standing::Missing {
                     reason: reason.clone(),
                     delay: (delay * 2).min(MAX_RETRY_DELAY),
                     next_attempt: Instant::now() + delay,
@@ -118,7 +164,7 @@ impl Isolation {
     /// Let the next install run at once, whatever the delay.
     #[cfg(test)]
     pub(crate) async fn retry_now(&self) {
-        if let Standing::Missing { next_attempt, .. } = &mut *self.standing.lock().await {
+        if let Standing::Missing { next_attempt, .. } = &mut self.state.lock().await.standing {
             *next_attempt = Instant::now();
         }
     }
@@ -127,7 +173,7 @@ impl Isolation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::stub::StubDataPlane;
+    use crate::system::stub::{SessionCall, StubDataPlane};
 
     // spec: INFRA#pod-network-sources
     #[tokio::test]
@@ -143,7 +189,7 @@ mod tests {
         );
         assert_eq!(plane.isolation_installs(), 1, "no install inside the delay");
 
-        let delay = |isolation: &Isolation| match &*isolation.standing.try_lock().unwrap() {
+        let delay = |isolation: &Isolation| match &isolation.state.try_lock().unwrap().standing {
             Standing::Missing { delay, .. } => *delay,
             Standing::Installed => panic!("not installed"),
         };
@@ -164,6 +210,34 @@ mod tests {
         let installs = plane.isolation_installs();
         assert!(isolation.ensure(&plane).await.is_ok());
         assert_eq!(plane.isolation_installs(), installs, "installed once");
+    }
+
+    // spec: INFRA#pod-network-sources
+    #[tokio::test]
+    async fn installed_rules_are_reapplied_and_missing_again_when_that_fails() {
+        let plane = StubDataPlane::default();
+        let isolation = Isolation::default();
+
+        assert!(isolation.reassert(&plane).await.is_ok());
+        assert!(isolation.reassert(&plane).await.is_ok());
+        assert_eq!(plane.isolation_installs(), 2, "applied on every reassert");
+
+        plane.refuse_isolation(true);
+        assert!(isolation.reassert(&plane).await.is_err());
+        assert!(
+            isolation.ensure(&plane).await.is_err(),
+            "missing until an install succeeds"
+        );
+        assert_eq!(plane.isolation_installs(), 3, "no install inside the delay");
+
+        plane.refuse_isolation(false);
+        isolation.retry_now().await;
+        assert!(isolation.ensure(&plane).await.is_ok());
+        assert_eq!(
+            plane.session_calls(),
+            [SessionCall::Reset],
+            "live sessions' translations are kept when the rules are restored"
+        );
     }
 
     // spec: INFRA#mount-endpoint-addressing
