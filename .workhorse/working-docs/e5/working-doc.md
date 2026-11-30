@@ -50,16 +50,17 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 ### Seedling's own backups
 
 - Seedling backs up two types of its own, which no app declares:
-  - **Configuration:** what the operator asked for and would find annoying to recreate. App definitions with their provenance, parameter values including secrets, operator settings, and certificates an operator supplied. Backed up whenever it changes.
+  - **Configuration:** what the operator asked for and would find annoying to recreate. App definitions with their provenance, parameter values including secrets, each app's [seed](../../specs/runtime/secrets.md#app-seeds), operator settings, and certificates an operator supplied. Backed up whenever it changes.
   - **Investigation material:** logs and the audit log. Backed up frequently.
 - Runtime state is not backed up: instance and container identities, network state, operations and their journal, observations, and certificates the runtime obtained itself. A rebuilt host derives it again from configuration.
-- Secret values travel in the configuration backup decrypted, protected by the repository's own encryption. The host's secret key never leaves the host; a restoring host encrypts the values under its own key.
+- Secret values and app seeds travel in the configuration backup decrypted, protected by the repository's own encryption. The host's secret key never leaves the host; a restoring host encrypts the values under its own key.
 - The Canopy registration is not backed up.
 
 ### Recovering a host
 
 - An operator recovers a lost host by installing a blank OS and Seedling, enrolling it in Canopy as the same server, restoring a configuration snapshot, then restoring each app's workload backups, then starting the apps.
 - Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives.
+- Restoring configuration registers each app with its backed-up seed rather than a fresh one, so values derived from the seed, such as generated database passwords, match what the restored volumes hold. With the secret key sealed to the TPM, this is the only way back from a hardware failure: moving the disk to new hardware no longer works.
 - The operator picks the configuration snapshot from the time of the workload snapshots being restored, so each app's definition and parameters match its data.
 
 ### DNS names
