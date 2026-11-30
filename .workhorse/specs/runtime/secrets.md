@@ -106,7 +106,7 @@ The runtime MUST NOT create a replacement seed for an app that has one it cannot
 > [!NOTE]
 > An app registered again under the same name is a different app, with a different seed, and an app moved to another host is registered there afresh.
 > Values derived from the old seed and written into volumes or external stores no longer match what the definition derives.
-> Restoring a host from its database and secret key keeps every app's seed.
+> Restoring a host from its database and secret key keeps every app's seed, on other hardware only once the key has been [unsealed](#changing-form).
 
 ### App seed rotation
 
