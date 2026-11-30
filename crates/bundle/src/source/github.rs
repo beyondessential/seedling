@@ -98,13 +98,24 @@ pub struct Downloaded {
 }
 
 /// A client for GitHub's API, with the token it authenticates with.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Github {
     client: reqwest::Client,
     api: String,
     token: Option<String>,
     /// The archive limit, [`ARCHIVE_LIMIT`] outside tests.
     limit: u64,
+}
+
+// The token reaches private repositories, so it is never printed.
+impl std::fmt::Debug for Github {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Github")
+            .field("api", &self.api)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Github {

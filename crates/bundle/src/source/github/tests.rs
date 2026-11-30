@@ -115,6 +115,14 @@ fn github_folder_urls_split_into_every_ref_and_path() {
     assert!(GithubUrl::parse("./local/folder").is_none());
 }
 
+#[test]
+fn the_token_is_never_printed() {
+    let client = Github::new("seedling-test", Some("ghp_sekrit".to_owned())).unwrap();
+    let shown = format!("{client:?}");
+    assert!(!shown.contains("ghp_sekrit"), "{shown}");
+    assert!(shown.contains("<redacted>"), "{shown}");
+}
+
 // spec: WEB#github-folders
 #[test]
 fn a_url_with_an_empty_or_dot_segment_is_not_a_folder_url() {
