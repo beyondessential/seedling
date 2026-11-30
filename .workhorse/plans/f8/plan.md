@@ -1,6 +1,6 @@
 # Seal the secret key to the TPM
 
-Where the host has a TPM and the daemon was not started with `--without-tpm`, the secret key lives sealed in `seedling.db.key.sealed`; otherwise it stays plain in `seedling.db.key`, with the runtime converting between the two at start (SEC#secret-key, SEC#sealing, SEC#changing-form, LINUX#secret-key-sealing). `/server/status` reports the form as `secret_key` (STS#server-status), and the console shows it on the host's name (UI#operator-capabilities).
+Where the host has a TPM and the daemon was not started with `--without-tpm`, the secret key lives sealed in `seedling.db.key.sealed`; otherwise it stays plain in `seedling.db.key`, with the runtime converting between the two at start (SEC#secret-key, SEC#sealing, SEC#changing-form, LINUX#secret-key-sealing). `/server/status` reports the form as `secret_key` (STS#server-status), and the console shows it on a Host page (UI#operator-capabilities).
 
 ## Tech notes
 
@@ -11,7 +11,7 @@ Where the host has a TPM and the daemon was not started with `--without-tpm`, th
 - **Seal:** a keyed-hash sealed-data object holding the 32-byte key, created under a primary storage key derived from the owner (storage) hierarchy with a fixed template, empty auth, no policy, so no PCRs. The primary is re-derived on every start rather than persisted at a handle, so nothing outside the file needs to survive. The object carries `noDA` so unsealing never feeds dictionary-attack lockout.
 - **Sealed file format:** a short versioned envelope (magic, format version, then the marshalled public and private areas). The version lets the template change later without guessing at old files.
 - **Writes:** reuse `write_new_private_file` for the new form (0600, `create_new`), fsync the file and the data directory, then remove the old file. A crash between the two leaves both files, which the both-files rule settles on the next start.
-- **Console placement:** a tooltip on the navbar's hostname rather than an icon beside it. The safety mode switcher right beside the hostname already uses a lock for read mode, so a lock for the key would read as part of it, and an unsealed key is a legitimate setup that doesn't warrant a standing marker.
+- **Console placement:** a Host page (`/host`), reached by its own icon link in the app bar like the other areas, showing the server status as a key/value table: name, version, uptime, OI fingerprint and secret key. Sealed reads as plain text; unsealed shows an outlined warning `unsealed` chip with the reason. See the Host mockups.
 - **Test launchers:** `--stub-backends` keeps its meaning; the e2e fixture and the DAST stack pass `--without-tpm`, so a developer's own TPM is never touched by a test daemon.
 
 ## Checklist
@@ -44,8 +44,9 @@ Where the host has a TPM and the daemon was not started with `--without-tpm`, th
 
 - [ ] Add `secret_key` to `get_status` in `crates/core/src/oi/handler/status.rs`, cited STS#server-status, and extend its test
 - [ ] `seedling-ctl status` prints the response as JSON, so it shows the member with no change; confirm in its test or snapshot if one exists
-- [ ] Console (UI#operator-capabilities): add `secret_key` to `StatusSummary` in `crates/web/frontend/src/components/Navbar.tsx` and give the hostname a tooltip naming the form: "Secret key sealed to the TPM", "Secret key unsealed: no TPM", "Secret key unsealed: started with --without-tpm". Cite `// spec: UI#operator-capabilities`
-- [ ] Extend `Navbar.test.tsx` with a fixture per form, checking the tooltip text
+- [ ] Console (UI#operator-capabilities): `crates/web/frontend/src/routes/Host.tsx` reading `/server/status` into a key/value table (Name, Version, Up, OI fingerprint, Secret key), with a refresh button, at the 900px container width; the secret key row reads "Sealed to the TPM", or an outlined warning `unsealed` chip with "The host has no TPM" or "Started with `--without-tpm`"
+- [ ] Register the `/host` route in `App.tsx`, and add a `Dns` icon link with the tooltip "Host" to `Navbar.tsx` after the restart history link
+- [ ] `Host.test.tsx`: a fixture per key form checking the row's text and chip, a failed read shown as an error rather than an empty table, and `—` for a value the status leaves `null`
 
 ### Build and packaging
 
