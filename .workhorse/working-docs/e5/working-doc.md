@@ -25,7 +25,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 - Seedling hosts start greenfield. bestool's daemon conflicts with Seedling: a host runs one or the other, and Seedling takes on the daemon's responsibilities on its own hosts.
 - An operator enrols a Seedling host in Canopy with the enrolment ticket and passphrase Canopy issues for a pre-created server record. Seedling claims the record, and holds the device key and server identity from then on.
-- Seedling keeps the registration (server identity, device key, API address) in its database, the device key protected under its [secret key](../../specs/runtime/secrets.md#secret-key) like the other secret values it holds.
+- Seedling keeps the registration (server identity, device key, API address) in its database, the device key protected under its [secret key](../../specs/runtime/secrets.md#secret-key) like the other secret values it holds. Where the host has a TPM, the secret key is sealed to it by default, which binds the registration to the machine along with every other secret; that has its own entry in the breakdown.
 - An operator can export the host's registration under a generated passphrase and import it on another host, as bestool does, to move a host's identity to new hardware.
 - Every Canopy call Seedling makes goes over its own connection, under the host's identity. The relay and offers go, and so does the Canopy access setting: unenrolling is how an operator turns Canopy off. A host that is not enrolled has no Canopy features.
 - While the host is not enrolled, each app relying on Canopy holds a fault saying so, filed at once.
