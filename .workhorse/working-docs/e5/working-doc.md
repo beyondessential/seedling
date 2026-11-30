@@ -100,7 +100,7 @@ Each has an entry in the card's breakdown.
 - [x] What happens to the relay and offers? Removed.
 - [x] Which of bestool's other functions Seedling takes on? Host facts, host-level checks, and registration export and import.
 - [x] How the conflict with bestool's daemon is enforced? In Seedling's deb and its systemd units, on the packaging card; Seedling itself does not look for the daemon.
-- [ ] What Canopy needs for backups now that Seedling is the only source on the host: routing `backup_now` to the `seedling` source alone, or the per-type owning source of Canopy Q5.
+- [x] What Canopy needs for backups now that Seedling is the only source on the host? Canopy Q5 as it stands: per-type owning source, with operator reassignment for converting an existing bestool host.
 - [ ] Who backs up Seedling's own state directory, which bestool covered.
 - [ ] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault.
 - [ ] Where Seedling keeps its registration: bestool's machine-bound encrypted file under Seedling's directory, or Seedling's own secret store.
