@@ -10,106 +10,110 @@ use nftables::{
         BinaryOperation, CT, Expression, Fib, FibFlag, FibResult, Map, Meta, MetaKey,
         NamedExpression, NgMode, Numgen, Payload, PayloadField, Prefix, SetItem,
     },
-    schema::{Chain, NfListObject, Rule, Table},
-    stmt::{Match, NAT, NATFamily, Operator, Statement},
+    schema::{
+        Chain, Element, FlushObject, NfCmd, NfListObject, Rule, Set, SetFlag, SetType,
+        SetTypeValue, Table,
+    },
+    stmt::{Mangle, Match, NAT, NATFamily, Operator, Statement},
     types::{NfChainPolicy, NfChainType, NfFamily, NfHook},
 };
 
-use seedling_core::system::types::{ForwardProto, IngressRule, MountRule, ServiceDnatRule};
+use seedling_core::system::{
+    POD_BRIDGE_PREFIX, PROXY_BRIDGE,
+    types::{ForwardProto, IngressRule, MountRule, ServiceDnatRule},
+};
 
 pub(super) const TABLE: &str = "seedling_net";
 pub(super) const CHAIN_PRE: &str = "prerouting";
 pub(super) const CHAIN_OUT: &str = "output";
 pub(super) const CHAIN_POST: &str = "postrouting";
-pub(super) const CHAIN_FWD: &str = "forward";
+/// The host's IPv4 addresses, and the proxy and resolver IPv4 subnets, in
+/// `64:ff9b::` form.
+pub(super) const SET_HOST_V4_NAT64: &str = "host_v4_nat64";
 pub(super) const PRIO_DSTNAT: i32 = -100;
 pub(super) const PRIO_SRCNAT: i32 = 100;
-pub(super) const PRIO_FILTER: i32 = 0;
 
 /// Netfilter protocol number for IPv6 (`NFPROTO_IPV6`).
 /// Used to guard inet-table ingress rules so they only match IPv6 packets.
 pub(super) const NFPROTO_IPV6: u32 = 10;
 pub(super) const NFPROTO_IPV4: u32 = 2;
 
-pub(super) fn table() -> Table<'static> {
+/// Connection mark bit set on every connection the translation and sessions
+/// tables translate. The isolation table admits a translated connection by
+/// this bit rather than by its NAT status, which a destination NAT by any
+/// other software on the host sets as well.
+///
+/// It sits apart from the isolation table's packet mark bits, so a host rule
+/// that copies connection marks into packet marks cannot set those.
+pub(super) const CT_MARK_TRANSLATED: u32 = 0x0400_0000;
+
+pub(super) fn table(name: &'static str) -> Table<'static> {
     Table {
         family: NfFamily::INet,
-        name: Cow::Borrowed(TABLE),
+        name: Cow::Borrowed(name),
         handle: None,
     }
 }
 
-pub(super) fn nft_table() -> NfListObject<'static> {
-    NfListObject::Table(table())
+pub(super) fn base_chain(
+    table: &'static str,
+    name: &'static str,
+    kind: NfChainType,
+    hook: NfHook,
+    prio: i32,
+) -> NfListObject<'static> {
+    NfListObject::Chain(Chain {
+        family: NfFamily::INet,
+        table: Cow::Borrowed(table),
+        name: Cow::Borrowed(name),
+        newname: None,
+        handle: None,
+        _type: Some(kind),
+        hook: Some(hook),
+        prio: Some(prio),
+        dev: None,
+        policy: Some(NfChainPolicy::Accept),
+    })
 }
 
 pub(super) fn prerouting_chain() -> NfListObject<'static> {
-    NfListObject::Chain(Chain {
-        family: NfFamily::INet,
-        table: Cow::Borrowed(TABLE),
-        name: Cow::Borrowed(CHAIN_PRE),
-        newname: None,
-        handle: None,
-        _type: Some(NfChainType::NAT),
-        hook: Some(NfHook::Prerouting),
-        prio: Some(PRIO_DSTNAT),
-        dev: None,
-        policy: Some(NfChainPolicy::Accept),
-    })
-}
-
-pub(super) fn forward_chain() -> NfListObject<'static> {
-    NfListObject::Chain(Chain {
-        family: NfFamily::INet,
-        table: Cow::Borrowed(TABLE),
-        name: Cow::Borrowed(CHAIN_FWD),
-        newname: None,
-        handle: None,
-        _type: Some(NfChainType::Filter),
-        hook: Some(NfHook::Forward),
-        prio: Some(PRIO_FILTER),
-        dev: None,
-        policy: Some(NfChainPolicy::Accept),
-    })
+    base_chain(
+        TABLE,
+        CHAIN_PRE,
+        NfChainType::NAT,
+        NfHook::Prerouting,
+        PRIO_DSTNAT,
+    )
 }
 
 pub(super) fn output_chain() -> NfListObject<'static> {
-    NfListObject::Chain(Chain {
-        family: NfFamily::INet,
-        table: Cow::Borrowed(TABLE),
-        name: Cow::Borrowed(CHAIN_OUT),
-        newname: None,
-        handle: None,
-        _type: Some(NfChainType::NAT),
-        hook: Some(NfHook::Output),
-        prio: Some(PRIO_DSTNAT),
-        dev: None,
-        policy: Some(NfChainPolicy::Accept),
-    })
+    base_chain(
+        TABLE,
+        CHAIN_OUT,
+        NfChainType::NAT,
+        NfHook::Output,
+        PRIO_DSTNAT,
+    )
 }
 
 pub(super) fn postrouting_chain() -> NfListObject<'static> {
-    NfListObject::Chain(Chain {
-        family: NfFamily::INet,
-        table: Cow::Borrowed(TABLE),
-        name: Cow::Borrowed(CHAIN_POST),
-        newname: None,
-        handle: None,
-        _type: Some(NfChainType::NAT),
-        hook: Some(NfHook::Postrouting),
-        prio: Some(PRIO_SRCNAT),
-        dev: None,
-        policy: Some(NfChainPolicy::Accept),
-    })
+    base_chain(
+        TABLE,
+        CHAIN_POST,
+        NfChainType::NAT,
+        NfHook::Postrouting,
+        PRIO_SRCNAT,
+    )
 }
 
 pub(super) fn rule_obj(
+    table: &'static str,
     chain: &'static str,
     stmts: Vec<Statement<'static>>,
 ) -> NfListObject<'static> {
     NfListObject::Rule(Rule {
         family: NfFamily::INet,
-        table: Cow::Borrowed(TABLE),
+        table: Cow::Borrowed(table),
         chain: Cow::Borrowed(chain),
         expr: Cow::Owned(stmts),
         handle: None,
@@ -148,15 +152,26 @@ pub(super) fn match_eq(
 /// Produces `meta nfproto <num>` — used to restrict inet-table rules to a
 /// single address family without splitting the table by family.
 pub(super) fn match_nfproto(proto_num: u32) -> Statement<'static> {
+    match_eq(meta(MetaKey::Nfproto), Expression::Number(proto_num))
+}
+
+pub(super) fn meta(key: MetaKey) -> Expression<'static> {
+    Expression::Named(NamedExpression::Meta(Meta { key }))
+}
+
+pub(super) fn match_meta_eq(key: MetaKey, value: &'static str) -> Statement<'static> {
+    match_eq(meta(key), Expression::String(Cow::Borrowed(value)))
+}
+
+/// `iifname "sdp-*"` or `oifname "sdp-*"`: any pod network's bridge.
+pub(super) fn match_pod_bridge(key: MetaKey) -> Statement<'static> {
     match_eq(
-        Expression::Named(NamedExpression::Meta(Meta {
-            key: MetaKey::Nfproto,
-        })),
-        Expression::Number(proto_num),
+        meta(key),
+        Expression::String(Cow::Owned(format!("{POD_BRIDGE_PREFIX}*"))),
     )
 }
 
-pub(super) fn dnat_ip6(addr: String, port: u16) -> Statement<'static> {
+fn dnat_ip6(addr: String, port: u16) -> Statement<'static> {
     Statement::DNAT(Some(NAT {
         addr: Some(Expression::String(Cow::Owned(addr))),
         family: Some(NATFamily::IP6),
@@ -165,7 +180,7 @@ pub(super) fn dnat_ip6(addr: String, port: u16) -> Statement<'static> {
     }))
 }
 
-pub(super) fn dnat_ip4(addr: String, port: u16) -> Statement<'static> {
+fn dnat_ip4(addr: String, port: u16) -> Statement<'static> {
     Statement::DNAT(Some(NAT {
         addr: Some(Expression::String(Cow::Owned(addr))),
         family: Some(NATFamily::IP),
@@ -179,27 +194,23 @@ pub(super) fn ingress_rule_stmts(rule: &IngressRule) -> Vec<Vec<Statement<'stati
     let mut rules = ingress_rule_stmts_v6(rule);
 
     let make_v4 = |proto: &'static str, dnat: Statement<'static>| {
-        vec![
+        let mut stmts = vec![
             match_nfproto(NFPROTO_IPV4),
             match_fib_daddr_local(),
             match_eq(payload_expr(proto, "dport"), Expression::Number(ext_port)),
-            dnat,
-        ]
+        ];
+        stmts.extend(translation(dnat));
+        stmts
     };
 
-    if let Some(v4) = &rule.caddy_v4 {
-        let ip4 = match v4.ip() {
-            IpAddr::V4(ip) => ip.to_string(),
-            IpAddr::V6(ip) => ip.to_string(),
-        };
-        let dnat4 = dnat_ip4(ip4, v4.port());
-        match rule.proto {
-            ForwardProto::Tcp => rules.push(make_v4("tcp", dnat4)),
-            ForwardProto::Udp => rules.push(make_v4("udp", dnat4)),
-            ForwardProto::Both => {
-                rules.push(make_v4("tcp", dnat4.clone()));
-                rules.push(make_v4("udp", dnat4));
-            }
+    // spec: INFRA#ingress-redirection
+    let dnat4 = dnat_ip4(rule.caddy_v4.ip().to_string(), rule.caddy_v4.port());
+    match rule.proto {
+        ForwardProto::Tcp => rules.push(make_v4("tcp", dnat4)),
+        ForwardProto::Udp => rules.push(make_v4("udp", dnat4)),
+        ForwardProto::Both => {
+            rules.push(make_v4("tcp", dnat4.clone()));
+            rules.push(make_v4("udp", dnat4));
         }
     }
 
@@ -207,28 +218,110 @@ pub(super) fn ingress_rule_stmts(rule: &IngressRule) -> Vec<Vec<Statement<'stati
 }
 
 fn ingress_rule_stmts_v6(rule: &IngressRule) -> Vec<Vec<Statement<'static>>> {
-    let ext_port = rule.external_port as u32;
+    ingress_redirects(rule, |dport| {
+        vec![match_nfproto(NFPROTO_IPV6), match_fib_daddr_local(), dport]
+    })
+}
 
-    let make_v6 = |proto: &'static str, dnat: Statement<'static>| {
+/// Pod traffic to an ingress port on one of the host's IPv4 addresses, or
+/// within the proxy or resolver network, by its NAT64 form, redirected to the
+/// proxy's IPv6 address. It is rewritten before NAT64 would translate it, so
+/// it never reaches the host over IPv4.
+pub(super) fn nat64_ingress_rule_stmts(rule: &IngressRule) -> Vec<Vec<Statement<'static>>> {
+    // spec: INFRA#pod-traffic-to-the-host
+    ingress_redirects(rule, |dport| {
         vec![
-            match_nfproto(NFPROTO_IPV6),
-            match_fib_daddr_local(),
-            match_eq(payload_expr(proto, "dport"), Expression::Number(ext_port)),
-            dnat,
+            match_pod_bridge(MetaKey::Iifname),
+            match_eq(
+                payload_expr("ip6", "daddr"),
+                Expression::String(Cow::Owned(format!("@{SET_HOST_V4_NAT64}"))),
+            ),
+            dport,
         ]
-    };
+    })
+}
 
+/// One rule per protocol of `rule`, each the statements `guard` makes from
+/// the ingress port's match, followed by the redirection to the proxy's IPv6
+/// address.
+fn ingress_redirects(
+    rule: &IngressRule,
+    guard: impl Fn(Statement<'static>) -> Vec<Statement<'static>>,
+) -> Vec<Vec<Statement<'static>>> {
+    let ext_port = rule.external_port as u32;
     let ip6 = match rule.caddy_v6.ip() {
         IpAddr::V6(ip) => ip.to_string(),
         IpAddr::V4(ip) => format!("::ffff:{ip}"),
     };
     let dnat6 = dnat_ip6(ip6, rule.caddy_v6.port());
 
+    let make = |proto: &'static str| {
+        let mut stmts = guard(match_eq(
+            payload_expr(proto, "dport"),
+            Expression::Number(ext_port),
+        ));
+        stmts.extend(translation(dnat6.clone()));
+        stmts
+    };
+
     match rule.proto {
-        ForwardProto::Tcp => vec![make_v6("tcp", dnat6)],
-        ForwardProto::Udp => vec![make_v6("udp", dnat6)],
-        ForwardProto::Both => vec![make_v6("tcp", dnat6.clone()), make_v6("udp", dnat6)],
+        ForwardProto::Tcp => vec![make("tcp")],
+        ForwardProto::Udp => vec![make("udp")],
+        ForwardProto::Both => vec![make("tcp"), make("udp")],
     }
+}
+
+fn host_v4_nat64_set() -> Set<'static> {
+    Set {
+        family: NfFamily::INet,
+        table: Cow::Borrowed(TABLE),
+        name: Cow::Borrowed(SET_HOST_V4_NAT64),
+        handle: None,
+        set_type: SetTypeValue::Single(SetType::Ipv6Addr),
+        policy: None,
+        flags: Some([SetFlag::Interval].into_iter().collect()),
+        elem: None,
+        timeout: None,
+        gc_interval: None,
+        size: None,
+        comment: None,
+    }
+}
+
+fn host_v4_nat64_elements(elements: &[Ipv6Net]) -> Element<'static> {
+    Element {
+        family: NfFamily::INet,
+        table: Cow::Borrowed(TABLE),
+        name: Cow::Borrowed(SET_HOST_V4_NAT64),
+        elem: Cow::Owned(
+            elements
+                .iter()
+                .map(|net| match net.prefix_len() {
+                    128 => Expression::String(Cow::Owned(net.addr().to_string())),
+                    len => prefix_expr(net.network().to_string(), len),
+                })
+                .collect(),
+        ),
+    }
+}
+
+pub(super) fn add_host_v4_nat64(element: Ipv6Net) -> NfCmd<'static> {
+    NfCmd::Add(NfListObject::Element(host_v4_nat64_elements(&[element])))
+}
+
+pub(super) fn delete_host_v4_nat64(element: Ipv6Net) -> NfCmd<'static> {
+    NfCmd::Delete(NfListObject::Element(host_v4_nat64_elements(&[element])))
+}
+
+/// The commands that leave the `host_v4_nat64` set holding exactly
+/// `elements`, creating it if it does not exist. Flushing the table leaves
+/// its sets' elements in place, so the set is flushed on its own.
+pub(super) fn replace_host_v4_nat64(elements: &[Ipv6Net]) -> [NfCmd<'static>; 3] {
+    [
+        NfCmd::Add(NfListObject::Set(Box::new(host_v4_nat64_set()))),
+        NfCmd::Flush(FlushObject::Set(Box::new(host_v4_nat64_set()))),
+        NfCmd::Add(NfListObject::Element(host_v4_nat64_elements(elements))),
+    ]
 }
 
 /// Produces `fib daddr type == "local"` — matches packets whose destination
@@ -268,7 +361,7 @@ pub(super) fn mount_rule_stmts(rule: &MountRule) -> Vec<Vec<Statement<'static>>>
     let mount_port = rule.mount_port as u32;
 
     let make = |proto: &'static str| {
-        vec![
+        let mut stmts = vec![
             match_eq(
                 payload_expr("ip6", "saddr"),
                 prefix_expr(pod_addr.clone(), pod_len),
@@ -278,8 +371,9 @@ pub(super) fn mount_rule_stmts(rule: &MountRule) -> Vec<Vec<Statement<'static>>>
                 Expression::String(Cow::Owned(mount_addr.clone())),
             ),
             match_eq(payload_expr(proto, "dport"), Expression::Number(mount_port)),
-            dnat_lb(&rule.backends),
-        ]
+        ];
+        stmts.extend(translation(dnat_lb(&rule.backends)));
+        stmts
     };
 
     match rule.proto {
@@ -289,8 +383,30 @@ pub(super) fn mount_rule_stmts(rule: &MountRule) -> Vec<Vec<Statement<'static>>>
     }
 }
 
-// spec: INFRA#service-translation
-pub(super) fn service_dnat_rule_stmts(rule: &ServiceDnatRule) -> Vec<Vec<Statement<'static>>> {
+/// Service translation for traffic arriving from the proxy network, for the
+/// prerouting chain.
+pub(super) fn service_dnat_prerouting_stmts(
+    rule: &ServiceDnatRule,
+) -> Vec<Vec<Statement<'static>>> {
+    // spec: INFRA#service-translation
+    // Only the proxy reaches a service by its address; a pod reaches it
+    // through its mount endpoint.
+    service_dnat_stmts(rule, &[match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE)])
+}
+
+/// Service translation for traffic originating on the host, for the output
+/// chain.
+pub(super) fn service_dnat_output_stmts(rule: &ServiceDnatRule) -> Vec<Vec<Statement<'static>>> {
+    // spec: INFRA#service-translation
+    service_dnat_stmts(rule, &[])
+}
+
+/// One rule per protocol translating `rule`'s service address and port, each
+/// starting with `guard`.
+fn service_dnat_stmts(
+    rule: &ServiceDnatRule,
+    guard: &[Statement<'static>],
+) -> Vec<Vec<Statement<'static>>> {
     if rule.backends.is_empty() {
         return vec![];
     }
@@ -299,15 +415,16 @@ pub(super) fn service_dnat_rule_stmts(rule: &ServiceDnatRule) -> Vec<Vec<Stateme
     let svc_port = rule.service_port as u32;
 
     let make = |proto: &'static str| {
-        let mut stmts = vec![
+        let mut stmts = guard.to_vec();
+        stmts.extend([
             match_nfproto(NFPROTO_IPV6),
             match_eq(
                 payload_expr("ip6", "daddr"),
                 Expression::String(Cow::Owned(svc_ip.clone())),
             ),
             match_eq(payload_expr(proto, "dport"), Expression::Number(svc_port)),
-        ];
-        stmts.push(dnat_lb(&rule.backends));
+        ]);
+        stmts.extend(translation(dnat_lb(&rule.backends)));
         stmts
     };
 
@@ -316,6 +433,43 @@ pub(super) fn service_dnat_rule_stmts(rule: &ServiceDnatRule) -> Vec<Vec<Stateme
         ForwardProto::Udp => vec![make("udp")],
         ForwardProto::Both => vec![make("tcp"), make("udp")],
     }
+}
+
+/// `ct mark set ct mark | CT_MARK_TRANSLATED` followed by `dnat`, the
+/// destination NAT statement. Every rule that rewrites a destination does so
+/// through this, so the connection it starts carries the mark the isolation
+/// table admits it by.
+// spec: INFRA#forwarding-policy
+// spec: INFRA#pod-traffic-to-the-host
+fn translation(dnat: Statement<'static>) -> [Statement<'static>; 2] {
+    let set_mark = Statement::Mangle(Mangle {
+        key: ct_mark(),
+        value: Expression::BinaryOperation(Box::new(BinaryOperation::OR(vec![
+            ct_mark(),
+            Expression::Number(CT_MARK_TRANSLATED),
+        ]))),
+    });
+    [set_mark, dnat]
+}
+
+/// `ct mark & CT_MARK_TRANSLATED == CT_MARK_TRANSLATED`: packets of a
+/// connection the runtime translated.
+pub(super) fn match_ct_translated() -> Statement<'static> {
+    match_eq(
+        Expression::BinaryOperation(Box::new(BinaryOperation::AND(
+            ct_mark(),
+            Expression::Number(CT_MARK_TRANSLATED),
+        ))),
+        Expression::Number(CT_MARK_TRANSLATED),
+    )
+}
+
+fn ct_mark() -> Expression<'static> {
+    Expression::Named(NamedExpression::CT(CT {
+        key: Cow::Borrowed("mark"),
+        family: None,
+        dir: None,
+    }))
 }
 
 /// DNAT to one or more backends. Single backend: plain DNAT. Multiple
@@ -398,27 +552,6 @@ pub(super) fn loopback_masquerade_stmts() -> Vec<Vec<Statement<'static>>> {
     ]
 }
 
-// spec: INFRA#forwarding-policy
-pub(super) fn ct_state_established_related_accept() -> Vec<Statement<'static>> {
-    let ct_expr = Expression::Named(NamedExpression::CT(CT {
-        key: Cow::Borrowed("state"),
-        family: None,
-        dir: None,
-    }));
-    let states = Expression::List(vec![
-        Expression::String(Cow::Borrowed("established")),
-        Expression::String(Cow::Borrowed("related")),
-    ]);
-    vec![
-        Statement::Match(Match {
-            left: ct_expr,
-            right: states,
-            op: Operator::IN,
-        }),
-        Statement::Accept(None),
-    ]
-}
-
 /// Produces `ct status & dnat == dnat` — matches packets belonging to
 /// connections that had a DNAT rule applied.
 pub(super) fn match_ct_status_dnat() -> Statement<'static> {
@@ -435,28 +568,4 @@ pub(super) fn match_ct_status_dnat() -> Statement<'static> {
         right: Expression::String(Cow::Borrowed("dnat")),
         op: Operator::EQ,
     })
-}
-
-// spec: INFRA#forwarding-policy
-pub(super) fn ct_status_dnat_accept() -> Vec<Statement<'static>> {
-    vec![match_ct_status_dnat(), Statement::Accept(None)]
-}
-
-// spec: INFRA#forwarding-policy
-pub(super) fn seedling_forward_stmts(node_prefix: &Ipv6Net) -> Vec<Statement<'static>> {
-    let pfx = prefix_expr(node_prefix.network().to_string(), node_prefix.prefix_len());
-    vec![
-        match_eq(payload_expr("ip6", "saddr"), pfx.clone()),
-        match_eq(payload_expr("ip6", "daddr"), pfx),
-        Statement::Accept(None),
-    ]
-}
-
-// spec: INFRA#forwarding-policy
-pub(super) fn drop_unsolicited_inbound_stmts(node_prefix: &Ipv6Net) -> Vec<Statement<'static>> {
-    let pfx = prefix_expr(node_prefix.network().to_string(), node_prefix.prefix_len());
-    vec![
-        match_eq(payload_expr("ip6", "daddr"), pfx),
-        Statement::Drop(None),
-    ]
 }

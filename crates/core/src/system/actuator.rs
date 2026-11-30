@@ -71,6 +71,15 @@ pub enum ActuateError {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
         backtrace: snafu::Backtrace,
     },
+    #[snafu(display(
+        "pod network {network} is on bridge {bridge}, not {chosen}, and could not be removed to be created again"
+    ))]
+    MisnamedPodNetwork {
+        network: String,
+        bridge: String,
+        chosen: String,
+        backtrace: snafu::Backtrace,
+    },
     #[snafu(display("{source}"))]
     PodNetwork {
         source: crate::runtime::pod_networks::AllocationError,

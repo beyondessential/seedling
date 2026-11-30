@@ -10,6 +10,7 @@ Applies to the host-level state the [runtime](../overview.md#runtime) keeps bene
 
 | term | meaning |
 | --- | --- |
+| neighbour discovery | The ICMPv6 messages by which nodes on a link resolve each other's link-layer addresses and confirm reachability, [RFC 4861](https://www.rfc-editor.org/rfc/rfc4861). |
 | unique local address | An IPv6 address within `fc00::/7`, routable only within a site, [RFC 4193](https://www.rfc-editor.org/rfc/rfc4193). |
 
 ## Terminology
@@ -20,7 +21,7 @@ The IPv6 /48 unique local prefix the runtime derives for its host, within which 
 
 ### Pod network
 
-The IPv6 bridge network, with its own /64 prefix within the host prefix, to which one pod instance is connected.
+The IPv6 bridge network, with its own /64 prefix within the host prefix, to which one pod instance, or the container of one [shell session](../interface/shells.md#shell-session), is connected.
 
 ### Mount endpoint
 
@@ -72,7 +73,7 @@ If the machine identifier cannot be read or is empty, the runtime MUST NOT start
 
 ## Pod networks
 
-The runtime MUST connect each pod instance to a pod network of its own.
+The runtime MUST connect each pod instance, and each shell session's container, to a pod network of its own.
 A pod network MUST be IPv6 only, and the runtime MUST NOT allocate an IPv4 subnet on it.
 Its prefix MUST be a /64 within the host prefix, disjoint from every address the runtime reserves for its own infrastructure.
 Its gateway MUST be the first host address of its prefix (`<prefix>::1`).
@@ -95,10 +96,20 @@ If a listing cannot be read, the runtime MUST NOT remove any pod network on the 
 
 The runtime MUST NOT remove the networks of its own infrastructure containers during this cleanup.
 
+## Pod network sources
+
+The runtime MUST drop every packet arriving from a pod network whose source address lies outside that network's prefix, before redirecting, translating or forwarding it.
+The runtime MUST apply this rule ahead of translation by [NAT64](nat64.md#translator) as well, and to every IPv4 packet, as a pod network holds no IPv4 prefix.
+The runtime MUST NOT drop an IPv6 packet under this rule for having a link-local or unspecified source address.
+The runtime MUST keep this rule in force whenever a container on a pod network is running: before it first applies the rules it holds as absolute state, while an application of them is withheld, and across a restart of the runtime.
+
+> [!NOTE]
+> Every other rule that scopes traffic by its source prefix relies on this one: without it, a container that can send raw packets could take on another pod's address and be translated or forwarded as that pod.
+
 ## Mount endpoint addressing
 
 The mount endpoint MUST be the address `<host prefix>:fffe::1`, the same for every pod on the host.
-The runtime MUST resolve the hostname `localmount` to the mount endpoint in every pod that mounts a service.
+The runtime MUST resolve the hostname `localmount` to the mount endpoint in every pod that mounts a service, and in the container of every shell session whose [job](../language/job.md) mounts one.
 
 > [!NOTE]
 > The mount endpoint is reached through translation, so no network interface needs to carry the address.
@@ -109,6 +120,9 @@ The runtime MUST scope each translation to the mounting pod's network prefix.
 Several pods MAY mount services at the same port, each reaching its own mounted service.
 Where a mounted service has several backends, the runtime MUST distribute new connections across them.
 
+The runtime MUST translate traffic from a shell session's container to the services its job mounts as it does for a pod, scoped to the session's pod network.
+The runtime MUST have those translations in place before the session's container starts, and MUST keep them until the session ends.
+
 ## Service addresses
 
 The runtime MUST NOT give two services on a host the same address.
@@ -118,10 +132,14 @@ A service's address MUST differ from every address the runtime reserves for its 
 ## Service translation
 
 The runtime MUST translate traffic addressed to a service's address and declared service port to the address and pod-side port of one of the service's backends.
-The translation MUST apply to traffic forwarded through the host and to traffic originating on the host.
+The translation MUST apply to traffic arriving from the [proxy network](proxy.md#proxy-addresses) and to traffic originating on the host.
+The runtime MUST NOT translate traffic addressed to a service's address that arrives from anywhere else.
 Where a service has several backends, the runtime MUST distribute new connections across them.
 
-The runtime MUST apply the service translation, mount translation, [ingress redirection](#ingress-redirection) and forwarding policy rules together, as one atomic replacement of the rules it last applied.
+> [!NOTE]
+> A pod reaches a service through the mount endpoint, never through the service's address.
+
+The runtime MUST apply the service translation, mount translation and [ingress redirection](#ingress-redirection) rules together, as one atomic replacement of the rules it last applied.
 These rules are [absolute state](reconciliation.md#absolute-state).
 
 ## Ingress redirection
@@ -139,7 +157,7 @@ The runtime MUST redirect a port for a protocol only where the proxy serves a [c
 An ingress, redirect or site ingress attachment that is left out of the proxy configuration, whether for a [conflict](../language/ingress.md#claims-across-apps) or because the attachment's target cannot be resolved, MUST NOT cause its port to be redirected.
 
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
-Where the proxy has an IPv4 address, the runtime MUST also redirect IPv4 traffic to it.
+The runtime MUST redirect IPv4 traffic to the proxy's IPv4 address.
 The runtime MUST NOT redirect the ports of an app that is uninstalling.
 
 ## Host-originated traffic
@@ -155,7 +173,35 @@ A connection from a host process over the loopback interface that the runtime re
 The runtime MUST drop forwarded packets addressed to the host prefix, except:
 
 - packets of a connection already accepted, or related to one;
-- packets of a connection whose destination the runtime's ingress redirection rewrote;
-- packets whose source address is also within the host prefix.
+- packets of a connection whose destination the runtime rewrote, by ingress redirection, mount translation or service translation;
+- packets arriving from the proxy network;
+- TCP and UDP packets from within the host prefix, addressed to the [resolver address](resolver.md#resolver-addresses) at port 53.
 
-The runtime MUST NOT drop or otherwise filter forwarded traffic addressed outside the host prefix.
+The runtime MUST NOT forward a packet from one pod network to another unless it belongs to a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote, or is related to one.
+The runtime MUST keep this policy in force whenever a container on a pod network is running: before it first applies the rules it holds as absolute state, while an application of them is withheld, and across a restart of the runtime.
+
+Other than under the [pod network source](#pod-network-sources) rule, the runtime MUST NOT drop or otherwise filter forwarded traffic addressed outside the host prefix.
+
+> [!NOTE]
+> A pod still reaches another app's ingress through the proxy, by the host's own addresses, as any client on the network does.
+
+## Pod traffic to the host
+
+The runtime MUST drop packets arriving from a pod network and addressed to any of the host's own addresses, except:
+
+- packets of a connection already accepted, or related to one;
+- packets of a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote;
+- neighbour discovery messages.
+
+The runtime MUST count as the host's own addresses every address the host holds when the packet arrives, on any interface, including the multicast addresses it listens on.
+
+The runtime MUST treat traffic from a pod network that [NAT64](nat64.md#translator) translates to one of the host's own IPv4 addresses, or to an address within the [proxy](proxy.md#proxy-addresses) or [resolver](resolver.md#resolver-addresses) network, as addressed to the host.
+The runtime MUST redirect such traffic at an ingress port to the proxy, as it [redirects](#ingress-redirection) traffic arriving from the network.
+It MUST drop the rest of it, except packets of a connection whose destination mount translation rewrote, and packets of a connection already accepted or related to one.
+
+The runtime MUST keep this rule in force whenever a container on a pod network is running: before it first applies the rules it holds as absolute state, while an application of them is withheld, and across a restart of the runtime.
+
+> [!NOTE]
+> Replies to the host's own connections into a pod, such as its probes and port-forward relays, are packets of an accepted connection.
+> Traffic from a pod to an ingress port on one of the host's addresses is redirected to the proxy before it would reach the host, so it is forwarded rather than delivered here.
+> A mount is a grant, so a pod mounting a [site service](site-resources.md#site-service) whose endpoint is one of the host's own addresses reaches the host at that endpoint.

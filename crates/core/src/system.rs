@@ -1,4 +1,11 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use sha2::{Digest, Sha256};
@@ -15,6 +22,7 @@ use crate::system::{
 pub mod actuator;
 pub mod backends;
 pub mod host_probes;
+pub mod isolation;
 pub mod nat64;
 pub mod observer;
 pub mod priority;
@@ -26,6 +34,7 @@ pub mod breadcrumb;
 pub(crate) mod caddy;
 pub mod journal;
 pub mod resolver;
+pub mod session_mounts;
 pub mod startup_cleanup;
 pub mod stub;
 pub(crate) mod unavailable;
@@ -67,6 +76,33 @@ pub fn first_host_v6(prefix: &Ipv6Net) -> Option<std::net::Ipv6Addr> {
     (prefix.prefix_len() <= 126).then(|| std::net::Ipv6Addr::from(u128::from(prefix.network()) + 1))
 }
 
+/// The start of every pod network's bridge name. Packet filter rules match pod
+/// bridges by it.
+pub const POD_BRIDGE_PREFIX: &str = "sdp-";
+
+/// The bridge name of the proxy network.
+pub const PROXY_BRIDGE: &str = "sdl-proxy";
+
+/// The proxy network's IPv4 subnet, which it has whatever the host's uplink,
+/// so the proxy always has an IPv4 address to redirect IPv4 traffic to.
+// spec: PRX#proxy-addresses
+pub fn proxy_ipv4_subnet() -> ipnet::Ipv4Net {
+    "10.89.255.0/24".parse().expect("valid IPv4 subnet")
+}
+
+/// The bridge name of the resolver network.
+pub const RESOLVER_BRIDGE: &str = "sdl-resolver";
+
+/// The bridge name of the pod network holding `prefix`: [`POD_BRIDGE_PREFIX`]
+/// and the /64's subnet ID, the bits between the host's /48 and the /64, as
+/// four hex digits.
+///
+/// Unique because the prefix is allocated and recorded, and within Linux's
+/// 15-character limit on interface names.
+pub fn pod_bridge_name(prefix: &Ipv6Net) -> String {
+    format!("{POD_BRIDGE_PREFIX}{:04x}", prefix.network().segments()[3])
+}
+
 // spec: INFRA#pod-networks
 pub fn first_host_v4(prefix: &ipnet::Ipv4Net) -> Option<std::net::Ipv4Addr> {
     (prefix.prefix_len() <= 30).then(|| std::net::Ipv4Addr::from(u32::from(prefix.network()) + 1))
@@ -85,6 +121,10 @@ pub use types::{
 
 /// Boxed, type-erased error returned by all backend trait methods.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+/// The mount translations of every shell session, keyed by each session's pod
+/// network name.
+pub type SessionTable = std::collections::BTreeMap<String, Vec<MountRule>>;
 
 /// Heap-allocated, Send future returned by dyn-compatible async trait methods.
 pub use futures_util::future::BoxFuture;
@@ -126,10 +166,12 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     // Networks — one IPv6 /64 per pod instance.
     // The host bridge is assigned ::1 (gateway) and ::2 (mount endpoint).
     fn network_exists<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>>;
-    /// Returns the Linux bridge interface name assigned to the network.
+    /// Create the network with its bridge interface named `bridge_name`, and
+    /// return the bridge name the runtime reports for it.
     fn create_network<'a>(
         &'a self,
         name: &'a str,
+        bridge_name: &'a str,
         prefix: Ipv6Net,
         ipv4: Option<Ipv4Net>,
     ) -> BoxFuture<'a, Result<String, BoxError>>;
@@ -256,9 +298,9 @@ pub trait NetworkProxy: Send + Sync + 'static {
 }
 
 pub trait DataPlane: Send + Sync + 'static {
-    /// Atomically replace the complete set of packet-filtering rules the
-    /// runtime owns. Idempotent. Covers ingress DNAT, FORWARD policy, and
-    /// mount DNAT6.
+    /// Atomically replace the packet rules the runtime holds as absolute
+    /// state. Idempotent. Covers ingress redirection, service translation and
+    /// mount translation.
     fn apply_rules<'a>(&'a self, rules: &'a DataPlaneRules) -> BoxFuture<'a, Result<(), BoxError>>;
 
     /// Replace the complete set of IPv6 service routes in the routing table.
@@ -268,7 +310,29 @@ pub trait DataPlane: Send + Sync + 'static {
         routes: &'a [ServiceRoute],
     ) -> BoxFuture<'a, Result<(), BoxError>>;
 
-    /// Remove all rules and routes owned by seedling. Called on shutdown.
+    /// Install the isolation rules, which keep pods apart from one another
+    /// and from the host, replacing them atomically if they are installed.
+    /// Idempotent. Nothing removes them: workload containers outlive the
+    /// runtime.
+    fn ensure_isolation<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
+
+    /// Why the rules that depend on the host's own addresses are not following
+    /// changes to them, or `None` while they are. The rules held as absolute
+    /// state take the addresses the host holds whenever they are applied, and
+    /// follow them between applies.
+    fn host_addresses_failure(&self) -> Option<String>;
+
+    /// Replace the mount translations of every shell session with
+    /// `sessions`, each session's translations keyed by its pod network name,
+    /// atomically. Whatever was held before, an earlier failed write's
+    /// leftovers or the sessions of an earlier run included, is gone once
+    /// this succeeds, and on failure what was held is unchanged.
+    fn write_sessions<'a>(
+        &'a self,
+        sessions: &'a SessionTable,
+    ) -> BoxFuture<'a, Result<(), BoxError>>;
+
+    /// Remove the rules held as absolute state, and the routes.
     fn clear_all<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
 }
 
@@ -307,9 +371,44 @@ pub struct System {
     /// [`Self::container`] and [`Self::process`] become the working ones when
     /// a probe reaches them.
     pub backends: backends::Backends,
+    /// Whether the isolation rules are installed. While they are not, no
+    /// workload container and no shell session starts.
+    pub isolation: isolation::Isolation,
+    /// The mount translations of live shell sessions.
+    pub session_mounts: session_mounts::SessionMounts,
+    /// Whether this run has checked the bridge names of the existing networks
+    /// and replaced each misnamed one. Until it has, a network created before
+    /// an upgrade may be on a bridge the isolation rules do not match, so a
+    /// pod can be on an unfiltered bridge.
+    pod_bridges_checked: AtomicBool,
 }
 
 impl System {
+    /// Whether the bridge names of the existing networks have been checked;
+    /// see [`startup_cleanup::replace_misnamed_networks`].
+    pub fn pod_bridges_checked(&self) -> bool {
+        self.pod_bridges_checked.load(Ordering::Acquire)
+    }
+
+    /// Record whether the bridge names of the existing networks have been
+    /// checked.
+    pub fn set_pod_bridges_checked(&self, checked: bool) {
+        self.pod_bridges_checked.store(checked, Ordering::Release);
+    }
+
+    /// Install the isolation rules unless they are installed, or the delay
+    /// since the last failed install has yet to pass.
+    pub async fn ensure_isolation(&self) -> Result<(), isolation::IsolationMissing> {
+        self.isolation.ensure(&*self.data_plane).await
+    }
+
+    /// Apply the isolation rules again if they are installed, restoring any
+    /// that something else on the host removed; otherwise as
+    /// [`Self::ensure_isolation`].
+    pub async fn reassert_isolation(&self) -> Result<(), isolation::IsolationMissing> {
+        self.isolation.reassert(&*self.data_plane).await
+    }
+
     /// The reason the daemon is running in degraded mode, if it is.
     pub fn degraded_reason(&self) -> Option<String> {
         self.backends.unavailable_reason()
@@ -378,13 +477,28 @@ impl System {
     /// Initialize all system backends, ensure Caddy is running, and return the
     /// assembled `System` handle alongside the Caddy admin client handle.
     ///
+    /// `recorded_pod_prefixes` is the prefix recorded for each pod network, or
+    /// `None` when the records could not be read; see
+    /// [`startup_cleanup::replace_misnamed_networks`].
+    ///
     /// Errors from individual backends are returned as boxed trait objects so
     /// callers do not need to depend on internal error types.
     pub async fn setup(
         platform: Platform,
         node_prefix: Ipv6Net,
         data_dir: &Path,
+        recorded_pod_prefixes: Option<HashMap<String, Ipv6Net>>,
     ) -> Result<SystemSetup, BoxError> {
+        // spec: INFRA#pod-network-sources
+        // spec: INFRA#forwarding-policy
+        // spec: INFRA#pod-traffic-to-the-host
+        // Before anything that might start a container on a pod network. A
+        // failure is retried from the reconciliation loop, which starts no
+        // workload until an install succeeds.
+        let isolation = isolation::Isolation::default();
+        let _ = isolation.ensure(&*platform.data_plane).await;
+        let session_mounts = session_mounts::SessionMounts::default();
+
         // spec: INFRA#unavailable-backends — bring up the container runtime
         // and process manager best-effort. If either connection fails
         // the daemon must NOT crash-loop: either being down is a
@@ -407,6 +521,17 @@ impl System {
             );
         }
         let (container, process) = (backends.container(), backends.process());
+
+        // spec: INFRA#pod-networks
+        // Before Caddy comes up, so that a proxy network it would otherwise
+        // run on is replaced first. A check that could not run or finish is
+        // retried from the reconciliation loop.
+        let pod_bridges_checked = backends.unavailable_reason().is_none()
+            && startup_cleanup::replace_misnamed_networks(
+                &*container,
+                recorded_pod_prefixes.as_ref(),
+            )
+            .await;
 
         // spec: PRX#proxy-lifecycle — bring Caddy up best-effort. A failure
         // here (image build, container start, health check) must NOT take down
@@ -448,6 +573,9 @@ impl System {
             journal: platform.journal,
             translator: platform.translator,
             backends,
+            isolation,
+            session_mounts,
+            pod_bridges_checked: AtomicBool::new(pod_bridges_checked),
         });
         Ok((system, caddy_admin_client))
     }
@@ -472,7 +600,7 @@ impl System {
 
         let container = Arc::new(stub::StubContainerRuntime::new(volumes_root));
         let process = Arc::new(stub::StubProcessManager::new(Arc::clone(&container)));
-        let data_plane_arc: Arc<dyn DataPlane> = Arc::new(stub::StubDataPlane);
+        let data_plane_arc: Arc<dyn DataPlane> = Arc::new(stub::StubDataPlane::default());
         let proxy: Arc<dyn NetworkProxy> = Arc::new(stub::StubNetworkProxy);
 
         let volume_store = volume_store::VolumeStore::new(data_dir, storage)?;
@@ -498,6 +626,10 @@ impl System {
             journal,
             translator: Arc::new(stub::StubTranslator),
             backends,
+            isolation: isolation::Isolation::default(),
+            session_mounts: session_mounts::SessionMounts::default(),
+            // No network here predates an upgrade.
+            pod_bridges_checked: AtomicBool::new(true),
         });
         Ok((system, caddy_admin_client))
     }
@@ -522,11 +654,15 @@ impl System {
             container: backends.container(),
             process: backends.process(),
             proxy: Arc::new(stub::StubNetworkProxy),
-            data_plane: Arc::new(stub::StubDataPlane),
+            data_plane: Arc::new(stub::StubDataPlane::default()),
             volume_store,
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslator),
             backends,
+            isolation: isolation::Isolation::default(),
+            session_mounts: session_mounts::SessionMounts::default(),
+            // No network here predates an upgrade.
+            pod_bridges_checked: AtomicBool::new(true),
         });
         Ok((system, caddy_admin_client))
     }
@@ -543,7 +679,7 @@ impl System {
             container: backends.container(),
             process: backends.process(),
             proxy,
-            data_plane: Arc::new(stub::StubDataPlane),
+            data_plane: Arc::new(stub::StubDataPlane::default()),
             volume_store: volume_store::VolumeStore::new(
                 data_dir,
                 Arc::new(stub::StubVolumeStorage),
@@ -552,6 +688,10 @@ impl System {
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslator),
             backends,
+            isolation: isolation::Isolation::default(),
+            session_mounts: session_mounts::SessionMounts::default(),
+            // No network here predates an upgrade.
+            pod_bridges_checked: AtomicBool::new(true),
         }
     }
 }
@@ -608,6 +748,37 @@ mod gateway_tests {
                 .parse::<std::net::Ipv6Addr>()
                 .unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod bridge_name_tests {
+    use super::{POD_BRIDGE_PREFIX, PROXY_BRIDGE, RESOLVER_BRIDGE, pod_bridge_name};
+
+    /// Linux refuses interface names longer than this.
+    const IFNAMSIZ_CHARS: usize = 15;
+
+    #[test]
+    fn a_pod_bridge_is_named_after_its_subnet_id() {
+        let name = |p: &str| pod_bridge_name(&p.parse().unwrap());
+        assert_eq!(name("fd5e:1234:5678:0a1b::/64"), "sdp-0a1b");
+        assert_eq!(name("fd5e:1234:5678:4::/64"), "sdp-0004");
+        assert_eq!(name("fd5e:1234:5678:ffff::/64"), "sdp-ffff");
+        assert_ne!(
+            name("fd5e:1234:5678:0400::/64"),
+            name("fd5e:1234:5678:0401::/64")
+        );
+    }
+
+    #[test]
+    fn every_bridge_name_fits_an_interface_name() {
+        let widest = pod_bridge_name(&"fd5e:1234:5678:ffff::/64".parse().unwrap());
+        for name in [widest.as_str(), PROXY_BRIDGE, RESOLVER_BRIDGE] {
+            assert!(name.len() <= IFNAMSIZ_CHARS, "{name} is too long");
+        }
+        assert!(widest.starts_with(POD_BRIDGE_PREFIX));
+        assert!(!PROXY_BRIDGE.starts_with(POD_BRIDGE_PREFIX));
+        assert!(!RESOLVER_BRIDGE.starts_with(POD_BRIDGE_PREFIX));
     }
 }
 

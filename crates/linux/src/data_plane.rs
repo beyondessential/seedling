@@ -1,3 +1,5 @@
+use std::sync::{Arc, PoisonError};
+
 use ipnet::Ipv6Net;
 use nftables::{
     batch::Batch,
@@ -5,16 +7,19 @@ use nftables::{
     schema::{FlushObject, NfCmd, NfListObject},
 };
 use rtnetlink::Handle;
-use snafu::Snafu;
+use snafu::{ResultExt, Snafu};
 use tracing::error;
 
 use seedling_core::system::{
-    BoxError, BoxFuture, DataPlane,
+    BoxError, BoxFuture, DataPlane, SessionTable,
     types::{DataPlaneRules, ServiceRoute},
 };
 
+mod host_addresses;
+mod isolation;
 mod nft;
 pub mod routes;
+mod sessions;
 
 #[derive(Debug, Snafu)]
 pub enum DataPlaneError {
@@ -23,6 +28,8 @@ pub enum DataPlaneError {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
         backtrace: snafu::Backtrace,
     },
+    #[snafu(display("{source}"))]
+    HostAddresses { source: host_addresses::ReadError },
     #[snafu(display("rtnetlink error: {source}"))]
     Netlink {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
@@ -33,78 +40,55 @@ pub enum DataPlaneError {
 pub struct NftablesDataPlane {
     node_prefix: Ipv6Net,
     handle: Handle,
+    /// Held across every write to the translation and sessions tables, which
+    /// it serialises with each other and with the address listener.
+    host_v4_nat64: host_addresses::WrittenSet,
+    listener_failure: host_addresses::ListenerFailure,
+    _listener: host_addresses::AbortOnDrop,
 }
 
 impl NftablesDataPlane {
     pub fn new(node_prefix: Ipv6Net) -> std::io::Result<Self> {
         let (connection, handle, _) = rtnetlink::new_connection()?;
         tokio::spawn(connection);
+        let host_v4_nat64 = host_addresses::WrittenSet::default();
+        let listener_failure = host_addresses::ListenerFailure::default();
+        // spec: INFRA#pod-traffic-to-the-host
+        let listener = host_addresses::spawn_listener(
+            Arc::clone(&host_v4_nat64),
+            Arc::clone(&listener_failure),
+        );
         Ok(Self {
             node_prefix,
             handle,
+            host_v4_nat64,
+            listener_failure,
+            _listener: listener,
         })
     }
 }
 
 impl NftablesDataPlane {
-    // spec: INFRA#host-originated-traffic
     async fn apply_rules_impl(&self, rules: &DataPlaneRules) -> Result<(), DataPlaneError> {
-        let mut batch = Batch::new();
-        batch.add(nft::nft_table());
-        batch.add_cmd(NfCmd::Flush(FlushObject::Table(nft::table())));
-        batch.add(nft::prerouting_chain());
-        batch.add(nft::output_chain());
-        batch.add(nft::postrouting_chain());
-        batch.add(nft::forward_chain());
-
-        for rule in &rules.ingress {
-            for stmts in nft::ingress_rule_stmts(rule) {
-                batch.add(nft::rule_obj(nft::CHAIN_PRE, stmts));
-            }
-            for stmts in nft::output_ingress_rule_stmts(rule) {
-                batch.add(nft::rule_obj(nft::CHAIN_OUT, stmts));
-            }
-        }
-
-        for rule in &rules.mounts {
-            for stmts in nft::mount_rule_stmts(rule) {
-                batch.add(nft::rule_obj(nft::CHAIN_PRE, stmts));
-            }
-        }
-
-        for rule in &rules.service_dnat {
-            for stmts in nft::service_dnat_rule_stmts(rule) {
-                batch.add(nft::rule_obj(nft::CHAIN_PRE, stmts.clone()));
-                batch.add(nft::rule_obj(nft::CHAIN_OUT, stmts));
-            }
-        }
-
-        for stmts in nft::loopback_masquerade_stmts() {
-            batch.add(nft::rule_obj(nft::CHAIN_POST, stmts));
-        }
-
-        // spec: INFRA#forwarding-policy
-        batch.add(nft::rule_obj(
-            nft::CHAIN_FWD,
-            nft::ct_state_established_related_accept(),
-        ));
-        batch.add(nft::rule_obj(nft::CHAIN_FWD, nft::ct_status_dnat_accept()));
-        batch.add(nft::rule_obj(
-            nft::CHAIN_FWD,
-            nft::seedling_forward_stmts(&self.node_prefix),
-        ));
-        batch.add(nft::rule_obj(
-            nft::CHAIN_FWD,
-            nft::drop_unsolicited_inbound_stmts(&self.node_prefix),
-        ));
-
-        let ruleset = batch.to_nftables();
-        helper::apply_ruleset_async(&ruleset)
+        // spec: INFRA#pod-traffic-to-the-host
+        // The set is rewritten whole with the table, so addresses that cannot
+        // be read fail the apply rather than leave the set short of them.
+        let mut written = self.host_v4_nat64.lock().await;
+        let held = host_addresses::read(&self.handle)
             .await
-            .map_err(|e| DataPlaneError::Nftables {
-                source: Box::new(e),
-                backtrace: std::backtrace::Backtrace::capture(),
-            })
+            .context(HostAddressesSnafu)?;
+        apply_batch(translation_batch(rules, &held.elements())).await?;
+        *written = Some(held);
+        Ok(())
+    }
+
+    async fn ensure_isolation_impl(&self) -> Result<(), DataPlaneError> {
+        apply_batch(isolation::isolation_batch(&self.node_prefix)).await
+    }
+
+    async fn write_sessions_impl(&self, sessions: &SessionTable) -> Result<(), DataPlaneError> {
+        let _serial = self.host_v4_nat64.lock().await;
+        apply_batch(sessions::sessions_batch(sessions)).await
     }
 
     async fn apply_routes_impl(&self, routes: &[ServiceRoute]) -> Result<(), DataPlaneError> {
@@ -131,10 +115,14 @@ impl NftablesDataPlane {
     }
 
     async fn clear_all_impl(&self) -> Result<(), DataPlaneError> {
+        let mut written = self.host_v4_nat64.lock().await;
         let mut batch = Batch::new();
-        batch.add_cmd(NfCmd::Delete(NfListObject::Table(nft::table())));
+        batch.add_cmd(NfCmd::Delete(NfListObject::Table(nft::table(nft::TABLE))));
         let ruleset = batch.to_nftables();
-        let _ = helper::apply_ruleset_async(&ruleset).await;
+        if helper::apply_ruleset_async(&ruleset).await.is_ok() {
+            *written = None;
+        }
+        drop(written);
         self.delete_managed_routes(&self.handle).await
     }
 }
@@ -151,9 +139,83 @@ impl DataPlane for NftablesDataPlane {
         Box::pin(async move { self.apply_routes_impl(routes).await.map_err(Into::into) })
     }
 
+    fn ensure_isolation<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move { self.ensure_isolation_impl().await.map_err(Into::into) })
+    }
+
+    fn host_addresses_failure(&self) -> Option<String> {
+        self.listener_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn write_sessions<'a>(
+        &'a self,
+        sessions: &'a SessionTable,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move { self.write_sessions_impl(sessions).await.map_err(Into::into) })
+    }
+
     fn clear_all<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move { self.clear_all_impl().await.map_err(Into::into) })
     }
+}
+
+/// The batch that replaces the translation table with `rules`, its
+/// `host_v4_nat64` set holding `host_v4_nat64`.
+fn translation_batch(rules: &DataPlaneRules, host_v4_nat64: &[Ipv6Net]) -> Batch<'static> {
+    let mut batch = Batch::new();
+    batch.add(NfListObject::Table(nft::table(nft::TABLE)));
+    batch.add_cmd(NfCmd::Flush(FlushObject::Table(nft::table(nft::TABLE))));
+    batch.add(nft::prerouting_chain());
+    batch.add(nft::output_chain());
+    batch.add(nft::postrouting_chain());
+    for cmd in nft::replace_host_v4_nat64(host_v4_nat64) {
+        batch.add_cmd(cmd);
+    }
+
+    for rule in &rules.ingress {
+        for stmts in nft::ingress_rule_stmts(rule) {
+            batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_PRE, stmts));
+        }
+        for stmts in nft::nat64_ingress_rule_stmts(rule) {
+            batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_PRE, stmts));
+        }
+        // spec: INFRA#host-originated-traffic
+        for stmts in nft::output_ingress_rule_stmts(rule) {
+            batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_OUT, stmts));
+        }
+    }
+
+    for rule in &rules.mounts {
+        for stmts in nft::mount_rule_stmts(rule) {
+            batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_PRE, stmts));
+        }
+    }
+
+    for rule in &rules.service_dnat {
+        for stmts in nft::service_dnat_prerouting_stmts(rule) {
+            batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_PRE, stmts));
+        }
+        for stmts in nft::service_dnat_output_stmts(rule) {
+            batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_OUT, stmts));
+        }
+    }
+
+    for stmts in nft::loopback_masquerade_stmts() {
+        batch.add(nft::rule_obj(nft::TABLE, nft::CHAIN_POST, stmts));
+    }
+    batch
+}
+
+async fn apply_batch(batch: Batch<'_>) -> Result<(), DataPlaneError> {
+    helper::apply_ruleset_async(&batch.to_nftables())
+        .await
+        .map_err(|e| DataPlaneError::Nftables {
+            source: Box::new(e),
+            backtrace: std::backtrace::Backtrace::capture(),
+        })
 }
 
 #[cfg(test)]

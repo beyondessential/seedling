@@ -19,12 +19,21 @@ use crate::{
         state::OiState,
         test_support::{Loopback, TestOi, loopback},
     },
-    system::types::ExecHandle,
+    system::{
+        SessionTable, System,
+        backends::Backends,
+        session_mounts::{
+            SessionMount,
+            tests::{backends, tools_mounts},
+        },
+        stub::{StubContainerRuntime, StubDataPlane, StubNetworkProxy, StubProcessManager},
+        types::ExecHandle,
+    },
 };
 
 /// Opens a session stream the way the daemon sees one, returning the server's
 /// streams for the session and the client's read side of the session stream.
-async fn open_streams(link: &Loopback) -> (SessionIo, quinn::RecvStream) {
+pub(in crate::oi::shells) async fn open_streams(link: &Loopback) -> (SessionIo, quinn::RecvStream) {
     let (mut client_send, client_recv) = link.client.open_bi().await.expect("open bi");
     client_send.write_all(b"\n").await.expect("first bytes");
     let (send, server_recv) = link.server.accept_bi().await.expect("accept bi");
@@ -64,6 +73,34 @@ impl AsyncWrite for BrokenStdin {
     }
 }
 
+/// A harness on stub backends, with the data plane and container runtime kept
+/// for inspection.
+pub(in crate::oi::shells) struct StubRig {
+    pub(in crate::oi::shells) oi: TestOi,
+    pub(in crate::oi::shells) plane: Arc<StubDataPlane>,
+    pub(in crate::oi::shells) container: Arc<StubContainerRuntime>,
+    pub(in crate::oi::shells) _dir: tempfile::TempDir,
+}
+
+pub(in crate::oi::shells) fn stub_rig() -> StubRig {
+    let dir = tempfile::tempdir().unwrap();
+    let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+    let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+    let plane = Arc::new(StubDataPlane::default());
+    let mut system = System::for_tests(
+        Backends::working(Arc::clone(&container) as _, process),
+        Arc::new(StubNetworkProxy),
+        dir.path(),
+    );
+    system.data_plane = Arc::clone(&plane) as _;
+    StubRig {
+        oi: TestOi::with_driver(Arc::new(system)),
+        plane,
+        container,
+        _dir: dir,
+    }
+}
+
 /// Session events bound to a stand-in actor.
 fn events(state: &crate::oi::state::OiState) -> EventSenderWithActor {
     EventSenderWithActor::new(state.event_tx.clone(), Arc::new(Actor::default()))
@@ -99,9 +136,15 @@ async fn started(state: &OiState, stdin: impl AsyncWrite + Send + Unpin + 'stati
     ));
 
     let net_name = "seedling-shell-test";
+    let net_prefix = "fd5e:ed11:9000:1::/64".parse().unwrap();
     state
         .container_runtime
-        .create_network(net_name, "fd5e:ed11:9000:1::/64".parse().unwrap(), None)
+        .create_network(
+            net_name,
+            &crate::system::pod_bridge_name(&net_prefix),
+            net_prefix,
+            None,
+        )
         .await
         .expect("create network");
 
@@ -252,5 +295,59 @@ fn stop_after_the_job_is_running_ends_the_session() {
         assert!(!process_exists(pid));
         let frame = client_recv.read_to_end(1024).await.expect("exit frame");
         assert_eq!(frame, b"{\"exit_code\":143}\n");
+    });
+}
+
+// spec: INFRA#mount-endpoint-addressing
+#[test]
+fn the_end_of_a_running_session_removes_its_mount_translations() {
+    let StubRig {
+        oi, plane, _dir, ..
+    } = stub_rig();
+    let state = Arc::clone(&oi.state);
+
+    oi.block_on(async {
+        let link = loopback().await;
+        let (io, _client_recv) = open_streams(&link).await;
+        let Started {
+            session_id,
+            stop,
+            live,
+            output,
+            ..
+        } = started(&state, tokio::io::sink()).await;
+        let net_name = live.net_name.clone();
+        state
+            .driver
+            .session_mounts
+            .follow(
+                &*state.driver.data_plane,
+                &state.db,
+                backends(&["fd5e:ed11:9000:4001::2"]),
+            )
+            .await;
+        state
+            .driver
+            .session_mounts
+            .register(
+                &*state.driver.data_plane,
+                &state.db,
+                &net_name,
+                SessionMount {
+                    app: "demo".parse().unwrap(),
+                    prefix: "fd5e:ed11:9000:1::/64".parse().unwrap(),
+                    mounts: tools_mounts(".mount(db.port(5432))"),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(plane.session_mounts().contains_key(&net_name));
+
+        // The job's output ending ends the session, as the client going does.
+        drop(output);
+        run_to_exit(&state, &events(&state), session_id, &stop, live, io).await;
+
+        assert_eq!(plane.session_writes().last(), Some(&SessionTable::new()));
+        assert!(plane.session_mounts().is_empty());
     });
 }

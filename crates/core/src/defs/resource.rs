@@ -19,21 +19,40 @@ pub struct ResourceId {
     pub name: ResourceName,
 }
 
+/// A resource type.
+///
+/// Each variant's discriminant is recorded in the database and built into the
+/// addresses derived for its instances, so a variant's value never changes
+/// and a new variant takes a value none has had.
 // spec: CONST#resourcetype
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
 pub enum ResourceKind {
-    Parameter,
-    Service,
-    Ingress,
-    Deployment,
-    Job,
-    Volume,
-    ExternalVolume,
-    ExternalService,
-    Action,
+    Parameter = 0,
+    Service = 1,
+    Ingress = 2,
+    Deployment = 3,
+    Job = 4,
+    Volume = 5,
+    ExternalVolume = 6,
+    ExternalService = 7,
+    Action = 8,
 }
 
 impl ResourceKind {
+    /// Every resource type.
+    const ALL: [Self; 9] = [
+        Self::Parameter,
+        Self::Service,
+        Self::Ingress,
+        Self::Deployment,
+        Self::Job,
+        Self::Volume,
+        Self::ExternalVolume,
+        Self::ExternalService,
+        Self::Action,
+    ];
+
     /// The name a message uses for this resource type on the wire, and the
     /// journal and unit descriptions use alongside it.
     // spec: WIRE#resource-type-names
@@ -54,19 +73,18 @@ impl ResourceKind {
     /// The resource type a wire name stands for.
     // spec: WIRE#resource-type-names
     pub fn from_type_name(name: &str) -> Option<Self> {
-        [
-            Self::Parameter,
-            Self::Service,
-            Self::Ingress,
-            Self::Deployment,
-            Self::Job,
-            Self::Volume,
-            Self::ExternalVolume,
-            Self::ExternalService,
-            Self::Action,
-        ]
-        .into_iter()
-        .find(|kind| kind.type_name() == name)
+        Self::ALL.into_iter().find(|kind| kind.type_name() == name)
+    }
+
+    /// The resource type `discriminant` stands for, as `self as u8` gives it.
+    ///
+    /// Records outside the process hold the discriminant, so a value no
+    /// variant has is a record this build cannot read rather than one to
+    /// guess at.
+    pub fn from_discriminant(discriminant: u8) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| *kind as u8 == discriminant)
     }
 
     pub fn rhai_constant() -> Map {

@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
     path::PathBuf,
     time::{Duration, SystemTime},
 };
@@ -92,6 +92,8 @@ pub struct ContainerFilter<'a> {
     /// Match containers that have this label key, regardless of value.
     pub label_key: Option<&'a str>,
     pub name_prefix: Option<&'a str>,
+    /// Match containers connected to the network with exactly this name.
+    pub network: Option<&'a str>,
 }
 
 /// Returned by `ContainerRuntime::list_networks`; carries the bridge
@@ -367,15 +369,15 @@ pub struct IngressRule {
     pub proto: ForwardProto,
     /// Caddy's IPv6 address:port on the proxy network.
     pub caddy_v6: SocketAddr,
-    /// Caddy's IPv4 address:port, if the proxy network is dual-stack.
-    pub caddy_v4: Option<SocketAddr>,
+    /// Caddy's IPv4 address:port on the proxy network.
+    pub caddy_v4: SocketAddrV4,
 }
 
 /// DNAT6 rule translating a mount endpoint to a backing pod's address and
 /// pod-side port. Scoped to traffic from a specific pod's /64 destined for
 /// that pod's mount endpoint address (::1000).
 // spec: INFRA#mount-endpoint-addressing
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountRule {
     /// The mounting pod's /64 prefix.
     pub pod_prefix: Ipv6Net,

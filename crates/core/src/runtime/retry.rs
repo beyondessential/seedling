@@ -148,6 +148,47 @@ impl<K: Eq + Hash> RetryGates<K> {
     }
 }
 
+/// A delay that doubles after each failure up to a cap, and stays at the cap
+/// for as long as failures go on, for a retry that has one thing to retry
+/// and no reason to forget a streak but success.
+///
+/// Unlike [`RetryGate`], a long gap between failures does not bring the delay
+/// back down: only [`Backoff::reset`] does.
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff {
+    first: Duration,
+    max: Duration,
+    delay: Duration,
+}
+
+impl Backoff {
+    pub const fn new(first: Duration, max: Duration) -> Self {
+        Self {
+            first,
+            max,
+            delay: first,
+        }
+    }
+
+    /// The delay to wait before retrying after a failure, which doubles the
+    /// delay for the next one, up to the cap.
+    pub fn failed(&mut self) -> Duration {
+        let delay = self.delay;
+        self.delay = (delay * 2).min(self.max);
+        delay
+    }
+
+    /// The delay the next failure will wait.
+    pub fn delay(&self) -> Duration {
+        self.delay
+    }
+
+    /// Start again from the first delay, after a success.
+    pub fn reset(&mut self) {
+        self.delay = self.first;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +322,14 @@ mod tests {
             gates.should_attempt(&"healthy", now),
             "one key's failures must not pace another's"
         );
+    }
+
+    #[test]
+    fn a_backoff_doubles_to_its_cap_holds_there_and_resets() {
+        let mut backoff = Backoff::new(Duration::from_secs(5), Duration::from_secs(300));
+        let waits: Vec<_> = (0..8).map(|_| backoff.failed().as_secs()).collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
+        backoff.reset();
+        assert_eq!(backoff.failed(), Duration::from_secs(5));
     }
 }

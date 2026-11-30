@@ -206,6 +206,9 @@ pub(super) fn classify_site_service_endpoints(
 pub(super) struct NftablesBuild {
     pub rules: DataPlaneRules,
     pub degraded_services_by_app: HashMap<AppName, std::collections::BTreeSet<String>>,
+    /// The backends `rules` route to, from which shell sessions' mount
+    /// translations are built once `rules` are applied.
+    pub backends: rules::BackendView,
     /// `Partial` when an app's rules could not be built, or the site
     /// ingresses, or the site services and external service mappings, could
     /// not be read. Their rules are absent from `rules`, which is applied
@@ -221,14 +224,14 @@ pub(super) fn compute_nftables_rules(
     apps: &[AppSnapshot],
     running_pods_by_app: &HashMap<AppName, Vec<RunningPod>>,
     caddy_ip: std::net::Ipv6Addr,
-    caddy_v4_addr: Option<Ipv4Addr>,
+    caddy_v4_addr: Ipv4Addr,
     node_prefix: &Ipv6Net,
     registry: &dyn InstanceRegistry,
     ext_snapshot: Option<&ExternalServiceSnapshot>,
     resolve_ctx: &ResolveCtx<'_>,
     proxy_build: &ProxyBuildResult,
 ) -> NftablesBuild {
-    let backends_by_app = rules::collect_backends_by_app(running_pods_by_app);
+    let backends = rules::BackendView::collect(running_pods_by_app, ext_snapshot, resolve_ctx);
 
     let mut all_ingress = Vec::new();
     let mut all_mounts = Vec::new();
@@ -243,22 +246,9 @@ pub(super) fn compute_nftables_rules(
             .get(&app.name)
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
-        all_mounts.extend(rules::build_mount_rules(
-            running,
-            &app.name,
-            ext_snapshot,
-            &backends_by_app,
-            resolve_ctx,
-        ));
-        match rules::build_service_dnat_rules(
-            node_prefix,
-            registry,
-            running,
-            &app.name,
-            ext_snapshot,
-            &backends_by_app,
-            resolve_ctx,
-        ) {
+        all_mounts.extend(rules::build_mount_rules(running, &app.name, &backends));
+        match rules::build_service_dnat_rules(node_prefix, registry, running, &app.name, &backends)
+        {
             Ok(dnat) => {
                 all_service_dnat.extend(dnat.rules);
                 if !dnat.degraded_services.is_empty() {
@@ -289,6 +279,7 @@ pub(super) fn compute_nftables_rules(
             service_dnat: all_service_dnat,
         },
         degraded_services_by_app: degraded_by_app,
+        backends,
         // spec: SITE#unreadable-site-ingresses
         // spec: SITE#unreadable-site-services
         // The ingress rules are the proxy build's, which is partial when an

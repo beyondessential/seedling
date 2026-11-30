@@ -11,7 +11,10 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -24,7 +27,7 @@ use super::{
     BoxError, BoxFuture, ContainerFilter, ContainerHealth, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStatus, ContainerSummary, DataPlane, DataPlaneRules, ExecHandle,
     ExecOutput, ImageSummary, NetworkProxy, NetworkSummary, ProcessManager, ProxyConfig,
-    ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
+    ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
 };
@@ -78,8 +81,12 @@ pub struct StubContainerRuntime {
     /// Whether removing a volume fails, as a container runtime refusing it
     /// does.
     refuse_volume_removal: std::sync::atomic::AtomicBool,
+    /// Whether listing networks fails, as an unreadable listing does.
+    refuse_network_listing: std::sync::atomic::AtomicBool,
     /// Images whose pulls do not succeed, and how each goes instead.
     pull_faults: Mutex<HashMap<String, PullFault>>,
+    /// How many shell session containers were asked for.
+    exec_attempts: AtomicUsize,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -129,8 +136,15 @@ impl StubContainerRuntime {
             }),
             volumes_root,
             refuse_volume_removal: std::sync::atomic::AtomicBool::new(false),
+            refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
+            exec_attempts: AtomicUsize::new(0),
         }
+    }
+
+    /// How many shell session containers were asked for, though none starts.
+    pub fn exec_attempts(&self) -> usize {
+        self.exec_attempts.load(Ordering::SeqCst)
     }
 
     /// Make every later volume removal fail, or succeed again.
@@ -138,6 +152,25 @@ impl StubContainerRuntime {
     pub(crate) fn refuse_volume_removal(&self, refuse: bool) {
         self.refuse_volume_removal
             .store(refuse, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Make every later network listing fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn refuse_network_listing(&self, refuse: bool) {
+        self.refuse_network_listing
+            .store(refuse, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Add a network whose bridge is named `bridge_name`, as one left behind
+    /// by a previous daemon would be found.
+    #[cfg(test)]
+    pub(crate) fn seed_network(&self, name: &str, bridge_name: &str) {
+        self.state.lock().networks.insert(
+            name.to_owned(),
+            StubNetwork {
+                bridge_name: bridge_name.to_owned(),
+            },
+        );
     }
 
     /// Make every later pull of `image` go as `fault` says.
@@ -150,6 +183,12 @@ impl StubContainerRuntime {
     /// previous daemon would be found.
     #[cfg(test)]
     pub(crate) fn seed_container(&self, name: &str, labels: &[(&str, &str)]) {
+        self.seed_container_on(name, "", labels);
+    }
+
+    /// [`Self::seed_container`], connected to `network`.
+    #[cfg(test)]
+    pub(crate) fn seed_container_on(&self, name: &str, network: &str, labels: &[(&str, &str)]) {
         let mut s = self.state.lock();
         let image_id = Self::ensure_image_for(&mut s, "seeded:latest");
         let pid = Self::next_pid(&mut s);
@@ -163,7 +202,7 @@ impl StubContainerRuntime {
                     entrypoint: vec![],
                     env: vec![],
                     mounts: vec![],
-                    network: String::new(),
+                    network: network.to_owned(),
                     labels: labels
                         .iter()
                         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -285,6 +324,11 @@ impl ContainerRuntime for StubContainerRuntime {
                 {
                     continue;
                 }
+                if let Some(network) = filter.network
+                    && c.spec.network != network
+                {
+                    continue;
+                }
                 let labels: HashMap<String, String> = c
                     .spec
                     .labels
@@ -400,26 +444,29 @@ impl ContainerRuntime for StubContainerRuntime {
     fn create_network<'a>(
         &'a self,
         name: &'a str,
+        bridge_name: &'a str,
         _prefix: ipnet::Ipv6Net,
         _ipv4: Option<Ipv4Net>,
     ) -> BoxFuture<'a, Result<String, BoxError>> {
         async move {
-            let mut s = self.state.lock();
-            let bridge_name = format!("br-{name}");
-            s.networks.insert(
+            self.state.lock().networks.insert(
                 name.to_owned(),
                 StubNetwork {
-                    bridge_name: bridge_name.clone(),
+                    bridge_name: bridge_name.to_owned(),
                 },
             );
-            Ok(bridge_name)
+            Ok(bridge_name.to_owned())
         }
         .boxed()
     }
 
     fn remove_network<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
-            self.state.lock().networks.remove(name);
+            let mut s = self.state.lock();
+            if s.containers.values().any(|c| c.spec.network == name) {
+                return Err(format!("network {name} is in use").into());
+            }
+            s.networks.remove(name);
             Ok(())
         }
         .boxed()
@@ -430,6 +477,12 @@ impl ContainerRuntime for StubContainerRuntime {
         prefix: &'a str,
     ) -> BoxFuture<'a, Result<Vec<NetworkSummary>, BoxError>> {
         async move {
+            if self
+                .refuse_network_listing
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err("the network listing is refused".into());
+            }
             let s = self.state.lock();
             Ok(s.networks
                 .iter()
@@ -496,6 +549,7 @@ impl ContainerRuntime for StubContainerRuntime {
     }
 
     fn exec<'a>(&'a self, _spec: ContainerSpec) -> BoxFuture<'a, Result<ExecHandle, BoxError>> {
+        self.exec_attempts.fetch_add(1, Ordering::SeqCst);
         async move {
             // The shell-session OI handlers reach this when an operator opens
             // a shell. UI tests that exercise the shell page need an actual
@@ -858,11 +912,67 @@ impl NetworkProxy for StubNetworkProxy {
     }
 }
 
+type SessionWriteHook = Box<dyn Fn(&SessionTable) + Send + Sync>;
+
 /// Stub `DataPlane`: no-ops everything. nftables / routing-table effects
 /// aren't observable through any OI surface so there's nothing for tests
 /// to assert against; the runtime still gets the trait so reconciliation
-/// proceeds.
-pub struct StubDataPlane;
+/// proceeds. It counts installs of the isolation rules, which a test can make
+/// fail, and reports whatever failure to follow the host's addresses a test
+/// sets. It holds shell sessions' mount translations as the host does, records
+/// each write of them, and can be made to fail those writes.
+#[derive(Default)]
+pub struct StubDataPlane {
+    isolation_installs: AtomicUsize,
+    refuse_isolation: AtomicBool,
+    host_addresses_failure: Mutex<Option<String>>,
+    session_mounts: Mutex<SessionTable>,
+    session_writes: Mutex<Vec<SessionTable>>,
+    refuse_sessions: AtomicBool,
+    on_session_write: Mutex<Option<SessionWriteHook>>,
+}
+
+impl StubDataPlane {
+    /// How many times the isolation rules were installed, failed or not.
+    pub fn isolation_installs(&self) -> usize {
+        self.isolation_installs.load(Ordering::SeqCst)
+    }
+
+    /// Make installing the isolation rules fail, or succeed again.
+    pub fn refuse_isolation(&self, refuse: bool) {
+        self.refuse_isolation.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Report following the host's addresses as failing for `failure`, or as
+    /// working again for `None`.
+    pub fn fail_host_addresses(&self, failure: Option<&str>) {
+        *self.host_addresses_failure.lock() = failure.map(str::to_owned);
+    }
+
+    /// The mount translations each shell session holds: those of the last
+    /// write that succeeded.
+    pub fn session_mounts(&self) -> SessionTable {
+        self.session_mounts.lock().clone()
+    }
+
+    /// Every write of shell sessions' mount translations so far, failed or
+    /// not.
+    pub fn session_writes(&self) -> Vec<SessionTable> {
+        self.session_writes.lock().clone()
+    }
+
+    /// Make every later write of shell sessions' mount translations fail, or
+    /// succeed again.
+    pub fn refuse_sessions(&self, refuse: bool) {
+        self.refuse_sessions.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Call `hook` with each later write of shell sessions' mount
+    /// translations, as it is made.
+    pub fn on_session_write(&self, hook: impl Fn(&SessionTable) + Send + Sync + 'static) {
+        *self.on_session_write.lock() = Some(Box::new(hook));
+    }
+}
 
 impl DataPlane for StubDataPlane {
     fn apply_rules<'a>(
@@ -877,6 +987,40 @@ impl DataPlane for StubDataPlane {
         _routes: &'a [ServiceRoute],
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         async { Ok(()) }.boxed()
+    }
+
+    fn ensure_isolation<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.isolation_installs.fetch_add(1, Ordering::SeqCst);
+        let refused = self.refuse_isolation.load(Ordering::SeqCst);
+        async move {
+            if refused {
+                Err("the isolation rules were refused".into())
+            } else {
+                Ok(())
+            }
+        }
+        .boxed()
+    }
+
+    fn host_addresses_failure(&self) -> Option<String> {
+        self.host_addresses_failure.lock().clone()
+    }
+
+    fn write_sessions<'a>(
+        &'a self,
+        sessions: &'a SessionTable,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        if let Some(hook) = &*self.on_session_write.lock() {
+            hook(sessions);
+        }
+        self.session_writes.lock().push(sessions.clone());
+        let result = if self.refuse_sessions.load(Ordering::SeqCst) {
+            Err("the session mount translations were refused".into())
+        } else {
+            *self.session_mounts.lock() = sessions.clone();
+            Ok(())
+        };
+        async move { result }.boxed()
     }
 
     fn clear_all<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {

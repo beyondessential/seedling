@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    net::{Ipv4Addr, Ipv6Addr},
+    net::Ipv6Addr,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -76,6 +76,18 @@ const SLICE_BACKOFF_CAP: Duration = Duration::from_secs(300);
 /// quiet: a slice apply that fails once and succeeds on the next tick is not
 /// worth a fault.
 const SLICE_FAULT_THRESHOLD: u32 = 5;
+
+/// The subject of the `packet_filter_failed` fault for the isolation rules,
+/// beside the one for the rules held as absolute state, which has none.
+const ISOLATION_FAULT_SUBJECT: &str = "isolation";
+
+/// The subject of the `packet_filter_failed` fault for following the host's
+/// IPv4 addresses into the rules held as absolute state between applies.
+const HOST_ADDRESSES_FAULT_SUBJECT: &str = "host_addresses";
+
+/// The subject of the `packet_filter_failed` fault for shell sessions' mount
+/// translations.
+const SESSIONS_FAULT_SUBJECT: &str = "sessions";
 
 /// Enumerate hostnames from the site-ingress snapshot that need TLS this
 /// tick. A hostname is only emitted when its parent ingress is non-stale,
@@ -425,7 +437,6 @@ pub struct Reconciler {
     observer: Observer,
     actuator: Actuator,
     caddy_admin_client: Arc<AsyncRwLock<reqwest::Client>>,
-    caddy_v4_addr: Option<Ipv4Addr>,
     /// Whether the `caddy_failed` fault on file is for a rejected proxy
     /// upgrade, which clears only when an upgrade succeeds.
     // spec: FLT#host-faults
@@ -816,7 +827,6 @@ impl Reconciler {
             observer,
             actuator,
             caddy_admin_client,
-            caddy_v4_addr: None,
             caddy_upgrade_rejected: false,
             data_dir,
             db,
@@ -1440,7 +1450,71 @@ impl Reconciler {
         more
     }
 
+    /// Replace each network whose bridge is not named as the runtime names it
+    /// now, when that could not be done at startup.
+    // spec: INFRA#pod-networks
+    async fn check_pod_bridges(&self) {
+        let node_prefix = self.node_prefix;
+        let recorded = match self
+            .db
+            .call(move |db| crate::runtime::pod_networks::recorded_prefixes(db, &node_prefix))
+        {
+            Ok(recorded) => recorded,
+            Err(e) => {
+                warn!(error = %e, "could not read the pod network records; checking bridge names later");
+                return;
+            }
+        };
+        let checked = crate::system::startup_cleanup::replace_misnamed_networks(
+            &*self.driver.container,
+            Some(&recorded),
+        )
+        .await;
+        self.driver.set_pod_bridges_checked(checked);
+    }
+
     async fn iterate(&mut self) -> bool {
+        // spec: INFRA#pod-network-sources
+        // spec: INFRA#forwarding-policy
+        // spec: INFRA#pod-traffic-to-the-host
+        // No workload starts until the isolation rules are installed. The
+        // install is retried here after a growing delay, and once installed
+        // the rules are applied again each iteration, so rules removed by
+        // something else on the host come back and a failure to restore them
+        // is filed. The fault is settled whether or not the backends are
+        // reachable.
+        let isolation = self.driver.reassert_isolation().await;
+        // spec: FLT#host-faults
+        match &isolation {
+            Err(e) => self.file_system_fault_for(
+                "packet_filter_failed",
+                ISOLATION_FAULT_SUBJECT,
+                &format!(
+                    "{e}; no workloads or shell sessions will start until the rules are installed"
+                ),
+            ),
+            Ok(()) => self.clear_system_fault_for("packet_filter_failed", ISOLATION_FAULT_SUBJECT),
+        }
+        // spec: INFRA#pod-traffic-to-the-host
+        // spec: FLT#host-faults
+        // The data plane follows the host's addresses on its own, so the fault
+        // is settled each iteration from what it last reported.
+        match self.driver.data_plane.host_addresses_failure() {
+            Some(e) => self.file_system_fault_for(
+                "packet_filter_failed",
+                HOST_ADDRESSES_FAULT_SUBJECT,
+                &format!(
+                    "{e}; pod traffic to an ingress port on an IPv4 address the host gains is \
+                     dropped rather than redirected to the proxy until the addresses are \
+                     followed again"
+                ),
+            ),
+            None => {
+                self.clear_system_fault_for("packet_filter_failed", HOST_ADDRESSES_FAULT_SUBJECT)
+            }
+        }
+        self.settle_session_mounts_fault();
+
         // spec: INFRA#unavailable-backends — when the daemon came up without a
         // working container runtime / process manager, every actuation would
         // just error against the unavailable backends. File the overarching
@@ -1461,9 +1535,21 @@ impl Reconciler {
         // Both backends are reachable, so the fault no longer holds.
         self.clear_system_fault("container_runtime_unavailable");
 
-        self.retry_host_probes().await;
-
+        // Stray shells are removed even while the isolation rules are missing,
+        // as those rules are what would keep them apart. A prefix this frees is
+        // given out again only after the isolation install has cleared every
+        // earlier session's translations.
         self.reconcile_stray_shells().await;
+
+        if isolation.is_err() {
+            return true;
+        }
+
+        if !self.driver.pod_bridges_checked() {
+            self.check_pod_bridges().await;
+        }
+
+        self.retry_host_probes().await;
 
         let (apps, dropped_apps) = self.snapshot_all_apps();
         self.note_teardown_identities_read(&apps);
@@ -1643,7 +1729,6 @@ impl Reconciler {
                         CaddyFaultAction::Hold => {}
                     }
                     *self.caddy_admin_client.write().await = client;
-                    self.caddy_v4_addr = ensured.addrs.v4;
                     Some(ensured.addrs)
                 }
                 Err(e) => {
@@ -1750,6 +1835,7 @@ impl Reconciler {
         // --- Compute nftables + proxy (sync, gated on caddy) ---
         let nft_and_proxy = caddy_addrs.map(|addrs| {
             let caddy_ip = addrs.v6;
+            let caddy_v4 = addrs.v4;
 
             let proxy_build = phases::compute_proxy_config(
                 &apps,
@@ -1768,7 +1854,7 @@ impl Reconciler {
                 &apps,
                 &running_pods_by_app,
                 caddy_ip,
-                self.caddy_v4_addr,
+                caddy_v4,
                 &self.node_prefix,
                 &*self.registry,
                 ext_snapshot.as_ref(),
@@ -1785,6 +1871,7 @@ impl Reconciler {
                 let phases::NftablesBuild {
                     rules: dp_rules,
                     degraded_services_by_app,
+                    backends: rule_backends,
                     coverage: rules_coverage,
                 } = nft_build;
                 let rules_coverage = rules_coverage.and(app_coverage);
@@ -1920,6 +2007,16 @@ impl Reconciler {
                     self.reconcile_dtls_refusals(served).await;
                 }
 
+                // spec: INFRA#mount-endpoint-addressing
+                // Shell sessions' mount translations follow the backends of
+                // the rules applied, and stay on the last applied ones while
+                // an apply is withheld or fails, as pods' do.
+                if matches!(rules_res, Some(Ok(()))) {
+                    self.driver
+                        .session_mounts
+                        .follow(&*self.driver.data_plane, &self.db, Arc::new(rule_backends))
+                        .await;
+                }
                 self.settle_plane_fault("routes_failed", "apply_routes", routes_res);
                 self.settle_plane_fault("packet_filter_failed", "apply_rules", rules_res);
                 match proxy_res {
@@ -2090,6 +2187,25 @@ impl Reconciler {
     // Idle teardown
     // -----------------------------------------------------------------------
 
+    /// Settle the fault for shell sessions' mount translations from what was
+    /// last reported of them.
+    // spec: INFRA#mount-endpoint-addressing
+    // spec: FLT#host-faults
+    fn settle_session_mounts_fault(&self) {
+        match self.driver.session_mounts.failure() {
+            Some(e) => self.file_system_fault_for(
+                "packet_filter_failed",
+                SESSIONS_FAULT_SUBJECT,
+                &format!(
+                    "{e}; shell sessions' mount translations may be out of date, and the pod \
+                     network prefixes of ended sessions stay allocated, until they are written \
+                     again"
+                ),
+            ),
+            None => self.clear_system_fault_for("packet_filter_failed", SESSIONS_FAULT_SUBJECT),
+        }
+    }
+
     /// Stop and remove any shell containers (labelled `seedling.session=shell`)
     /// that have no corresponding active entry in the shell registry.
     /// This cleans up containers and their pod networks that were left behind
@@ -2129,15 +2245,15 @@ impl Reconciler {
                     .container
                     .remove_container(&display_name, true)
                     .await;
-                let net_name = format!("seedling-{display_name}");
-                let _ = self.driver.container.remove_network(&net_name).await;
-                let released = net_name.clone();
-                if let Err(e) = self
-                    .db
-                    .call(move |db| crate::runtime::pod_networks::release(db, &released))
-                {
-                    tracing::warn!(%net_name, "cannot free a pod network prefix: {e}");
-                }
+                self.driver
+                    .session_mounts
+                    .remove_session_network(
+                        &*self.driver.container,
+                        &*self.driver.data_plane,
+                        &self.db,
+                        &format!("seedling-{display_name}"),
+                    )
+                    .await;
             }
         }
     }
@@ -2153,7 +2269,6 @@ impl Reconciler {
         caddy::teardown_caddy(&*self.driver.container, &*self.driver.process).await;
         // spec: DNS#resolver-lifecycle
         resolver::teardown_resolver(&*self.driver.container, &*self.driver.process).await;
-        self.caddy_v4_addr = None;
         self.resolver_addr = None;
         // spec: FLT#host-faults
         // A stopped proxy and resolver are neither failing to come up nor
@@ -3858,6 +3973,370 @@ mod tests {
         let _ = &mut reconciler;
     }
 
+    // spec: INFRA#pod-network-sources
+    // spec: INFRA#forwarding-policy
+    // spec: INFRA#pod-traffic-to-the-host
+    // spec: FLT#host-faults
+    #[test]
+    fn no_workload_is_started_until_the_isolation_rules_are_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let backends = crate::system::backends::Backends::working(container, process);
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        plane.refuse_isolation(true);
+        let mut system = crate::system::System::for_tests(
+            backends,
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let system = Arc::new(system);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "demo",
+                "script": r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#,
+            }),
+        )
+        .unwrap();
+        *oi.state.registry.read().get("demo").unwrap().phase.lock() = AppPhase::Installed;
+        let mut reconciler = test_reconciler(&oi);
+        let isolation_fault = |oi: &crate::oi::test_support::TestOi| {
+            active_kinds(oi, "_system")
+                .contains(&("packet_filter_failed".to_owned(), "isolation".to_owned()))
+        };
+        let units = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(oi.state.driver.process.list_units("seedling-"))
+                .unwrap()
+        };
+
+        assert!(oi.block_on(reconciler.tick()));
+        assert!(isolation_fault(&oi), "{:?}", active_kinds(&oi, "_system"));
+        assert!(units(&oi).is_empty(), "started {:?}", units(&oi));
+        assert!(
+            oi.block_on(oi.state.driver.ensure_isolation()).is_err(),
+            "a shell session would not start"
+        );
+
+        plane.refuse_isolation(false);
+        oi.block_on(system.isolation.retry_now());
+        oi.block_on(reconciler.tick());
+        assert!(!isolation_fault(&oi), "cleared once installed");
+        // The resolver comes up ahead of any workload, so its start shows the
+        // iteration has gone past the gate.
+        assert!(
+            units(&oi)
+                .iter()
+                .any(|u| u.name.starts_with("seedling-resolver-")),
+            "actuation goes on once the rules are installed: {:?}",
+            units(&oi)
+        );
+
+        let installs = plane.isolation_installs();
+        oi.block_on(reconciler.tick());
+        assert!(
+            plane.isolation_installs() > installs,
+            "installed rules are applied again each iteration"
+        );
+
+        plane.refuse_isolation(true);
+        oi.block_on(reconciler.tick());
+        assert!(isolation_fault(&oi), "filed when restoring the rules fails");
+        assert!(
+            oi.block_on(oi.state.driver.ensure_isolation()).is_err(),
+            "a shell session would not start while the rules cannot be restored"
+        );
+    }
+
+    // spec: INFRA#pod-networks
+    #[test]
+    fn a_misnamed_network_is_replaced_once_the_startup_check_could_not_run() {
+        use crate::system::ContainerRuntime as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        container.seed_network("seedling-old-web", "podman3");
+        let backends =
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process);
+        let system = Arc::new(crate::system::System::for_tests(
+            backends,
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        ));
+        system.set_pod_bridges_checked(false);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        let node_prefix = oi.state.node_prefix;
+        oi.state.db.call(move |db| {
+            crate::runtime::pod_networks::allocated_prefix(
+                db,
+                &node_prefix,
+                "seedling-old-web",
+                ResourceKind::Deployment,
+            )
+            .unwrap()
+        });
+        let mut reconciler = test_reconciler(&oi);
+
+        oi.block_on(reconciler.tick());
+
+        let networks = oi.block_on(container.list_networks("seedling-")).unwrap();
+        assert!(
+            networks.iter().all(|n| n.name != "seedling-old-web"),
+            "the misnamed network is replaced: {networks:?}"
+        );
+        assert!(system.pod_bridges_checked());
+    }
+
+    // spec: INFRA#pod-traffic-to-the-host
+    // spec: FLT#host-faults
+    #[test]
+    fn a_failure_to_follow_the_host_addresses_is_filed_while_it_lasts() {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let backends = crate::system::backends::Backends::working(container, process);
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        plane.fail_host_addresses(Some("the subscription closed"));
+        let mut system = crate::system::System::for_tests(
+            backends,
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::new(system));
+        let mut reconciler = test_reconciler(&oi);
+        let filed = |oi: &crate::oi::test_support::TestOi| {
+            active_kinds(oi, "_system").contains(&(
+                "packet_filter_failed".to_owned(),
+                HOST_ADDRESSES_FAULT_SUBJECT.to_owned(),
+            ))
+        };
+
+        oi.block_on(reconciler.tick());
+        assert!(filed(&oi), "{:?}", active_kinds(&oi, "_system"));
+        assert!(
+            !active_kinds(&oi, "_system")
+                .contains(&("packet_filter_failed".to_owned(), String::new())),
+            "the rule apply's own fault is not filed for it"
+        );
+
+        plane.fail_host_addresses(None);
+        oi.block_on(reconciler.tick());
+        assert!(!filed(&oi), "cleared once the addresses are followed again");
+    }
+
+    // spec: INFRA#mount-endpoint-addressing
+    // spec: FLT#host-faults
+    #[test]
+    fn a_failure_to_write_shell_session_mounts_is_filed_while_it_lasts() {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let backends = crate::system::backends::Backends::working(container, process);
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        let mut system = crate::system::System::for_tests(
+            backends,
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let system = Arc::new(system);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        let mut reconciler = test_reconciler(&oi);
+        let filed = |oi: &crate::oi::test_support::TestOi| {
+            active_kinds(oi, "_system").contains(&(
+                "packet_filter_failed".to_owned(),
+                SESSIONS_FAULT_SUBJECT.to_owned(),
+            ))
+        };
+
+        let net = "seedling-demo-tools-1";
+        oi.block_on(system.session_mounts.register(
+            &*plane,
+            &oi.state.db,
+            net,
+            crate::system::session_mounts::SessionMount {
+                app: AppName::new_unchecked("demo"),
+                prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
+                mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db.port(5432))"),
+            },
+        ))
+        .unwrap();
+        plane.refuse_sessions(true);
+        oi.block_on(system.session_mounts.remove_session_network(
+            &*system.container,
+            &*plane,
+            &oi.state.db,
+            net,
+        ));
+        oi.block_on(reconciler.tick());
+        assert!(filed(&oi), "{:?}", active_kinds(&oi, "_system"));
+        assert!(
+            !active_kinds(&oi, "_system")
+                .contains(&("packet_filter_failed".to_owned(), String::new())),
+            "the rule apply's own fault is not filed for it"
+        );
+
+        plane.refuse_sessions(false);
+        oi.block_on(system.session_mounts.follow(
+            &*plane,
+            &oi.state.db,
+            Arc::new(rules::BackendView::default()),
+        ));
+        oi.block_on(reconciler.tick());
+        assert!(!filed(&oi), "cleared once the translations are replaced");
+    }
+
+    // spec: INFRA#mount-endpoint-addressing
+    #[test]
+    fn reaping_a_stray_shell_removes_its_mount_translations() {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        let mut system = crate::system::System::for_tests(
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let system = Arc::new(system);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        let reconciler = test_reconciler(&oi);
+        let net_name = "seedling-demo-tools-1";
+        container.seed_container(
+            "demo-tools-1",
+            &[(crate::system::types::SESSION_LABEL, "shell")],
+        );
+        oi.block_on(async {
+            system
+                .session_mounts
+                .follow(
+                    &*system.data_plane,
+                    &oi.state.db,
+                    crate::system::session_mounts::tests::backends(&["fd5e:ed11:9000:4001::2"]),
+                )
+                .await;
+            system
+                .session_mounts
+                .register(
+                    &*system.data_plane,
+                    &oi.state.db,
+                    net_name,
+                    crate::system::session_mounts::SessionMount {
+                        app: "demo".parse().unwrap(),
+                        prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
+                        mounts: crate::system::session_mounts::tests::tools_mounts(
+                            ".mount(db.port(5432))",
+                        ),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(plane.session_mounts().contains_key(net_name));
+
+            reconciler.reconcile_stray_shells().await;
+        });
+
+        assert_eq!(
+            plane.session_writes().last(),
+            Some(&crate::system::SessionTable::new())
+        );
+        assert!(plane.session_mounts().is_empty());
+    }
+
+    // spec: INFRA#pod-traffic-to-the-host
+    #[test]
+    fn a_stray_shell_is_removed_while_the_isolation_rules_are_missing() {
+        use crate::system::ContainerRuntime as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        plane.refuse_isolation(true);
+        let mut system = crate::system::System::for_tests(
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let system = Arc::new(system);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        let mut reconciler = test_reconciler(&oi);
+        container.seed_container(
+            "demo-tools-1",
+            &[(crate::system::types::SESSION_LABEL, "shell")],
+        );
+
+        oi.block_on(reconciler.tick());
+
+        let left = oi
+            .block_on(container.list(crate::system::types::ContainerFilter::default()))
+            .unwrap();
+        assert!(left.iter().all(|c| c.name != "demo-tools-1"), "{left:?}");
+    }
+
+    // spec: FLT#filing-and-clearing
+    #[test]
+    fn the_isolation_and_rule_apply_faults_are_filed_and_cleared_apart() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let reconciler = test_reconciler(&oi);
+        let filed = |subject: &str| {
+            active_kinds(&oi, "_system")
+                .contains(&("packet_filter_failed".to_owned(), subject.to_owned()))
+        };
+
+        reconciler.file_system_fault_for(
+            "packet_filter_failed",
+            ISOLATION_FAULT_SUBJECT,
+            "refused",
+        );
+        reconciler.settle_plane_fault(
+            "packet_filter_failed",
+            "apply_rules",
+            Some(Err("the ruleset was refused".into())),
+        );
+        assert!(filed(ISOLATION_FAULT_SUBJECT) && filed(""));
+
+        reconciler.settle_plane_fault("packet_filter_failed", "apply_rules", Some(Ok(())));
+        assert!(
+            filed(ISOLATION_FAULT_SUBJECT),
+            "an apply clears only its own fault"
+        );
+        assert!(!filed(""));
+
+        reconciler.clear_system_fault_for("packet_filter_failed", ISOLATION_FAULT_SUBJECT);
+        assert!(!filed(ISOLATION_FAULT_SUBJECT));
+    }
+
     // spec: DNS#resolver-lifecycle
     #[test]
     fn no_workload_is_started_while_the_resolver_is_not_up() {
@@ -4667,6 +5146,7 @@ mod tests {
         containers.seed_container(&instance.display_name, &[]);
         oi.block_on(oi.state.driver.container.create_network(
             &network,
+            "sdp-0001",
             "fd00:0:0:1::/64".parse().unwrap(),
             None,
         ))
@@ -5949,6 +6429,23 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
+        fn ensure_isolation<'a>(
+            &'a self,
+        ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn host_addresses_failure(&self) -> Option<String> {
+            None
+        }
+
+        fn write_sessions<'a>(
+            &'a self,
+            _sessions: &'a crate::system::SessionTable,
+        ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn clear_all<'a>(
             &'a self,
         ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
@@ -6102,7 +6599,7 @@ mod tests {
                 &apps,
                 &HashMap::new(),
                 std::net::Ipv6Addr::LOCALHOST,
-                None,
+                std::net::Ipv4Addr::LOCALHOST,
                 &node_prefix,
                 &registry,
                 Some(&external),
@@ -6392,7 +6889,7 @@ mod tests {
                 &apps,
                 &HashMap::new(),
                 std::net::Ipv6Addr::LOCALHOST,
-                None,
+                std::net::Ipv4Addr::LOCALHOST,
                 &node_prefix,
                 &registry,
                 external,

@@ -15,14 +15,16 @@ use crate::{
         registry::RegistryError,
     },
     system::{
-        System,
+        System, pod_bridge_name,
         priority::{UnitStanding, WorkloadStanding},
+        startup_cleanup,
         types::{ActiveState, TransientRestart, TransientUnitSpec},
     },
 };
 
 use super::{
-    ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, ProcessSnafu, RegistrySnafu,
+    ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, MisnamedPodNetworkSnafu,
+    ProcessSnafu, RegistrySnafu,
 };
 
 fn pod_network_name(instance: &ResourceInstance) -> String {
@@ -263,7 +265,13 @@ async fn ensure_anonymous_volume(
     seeded
 }
 
-/// Returns the bridge name if a new network was created, `None` if it already existed.
+/// Make sure the pod network `net_name` exists on the bridge the runtime names
+/// for `net_prefix`, and return the bridge name if the network was created,
+/// `None` if it already existed on that bridge.
+///
+/// An existing network on any other bridge is one the isolation rules may not
+/// match, so it is removed with the containers on it and created again; if it
+/// cannot be removed, the start fails rather than putting a pod on it.
 ///
 /// The check-then-create TOCTOU gap is benign because the reconciler is the sole actor managing
 /// networks on this node. If concurrent reconciliation is ever introduced, call create
@@ -273,22 +281,43 @@ async fn ensure_network(
     net_name: &str,
     net_prefix: Ipv6Net,
 ) -> Result<Option<String>, ActuateError> {
-    if !driver
+    let chosen = pod_bridge_name(&net_prefix);
+    let existing = driver
         .container
-        .network_exists(net_name)
+        .list_networks(net_name)
         .await
         .context(ContainerSnafu)?
-    {
-        Ok(Some(
-            driver
-                .container
-                .create_network(net_name, net_prefix, None)
-                .await
-                .context(ContainerSnafu)?,
-        ))
-    } else {
-        Ok(None)
+        .into_iter()
+        .find(|n| n.name == net_name);
+    if let Some(net) = existing {
+        if net.bridge_name == chosen {
+            return Ok(None);
+        }
+        // spec: INFRA#pod-network-sources
+        // spec: INFRA#forwarding-policy
+        // spec: INFRA#pod-traffic-to-the-host
+        tracing::warn!(
+            network = %net_name,
+            bridge = %net.bridge_name,
+            %chosen,
+            "pod network's bridge is not named as the runtime names it; replacing the network"
+        );
+        if !startup_cleanup::remove_network_with_containers(&*driver.container, net_name).await {
+            return MisnamedPodNetworkSnafu {
+                network: net_name,
+                bridge: net.bridge_name,
+                chosen,
+            }
+            .fail();
+        }
     }
+    Ok(Some(
+        driver
+            .container
+            .create_network(net_name, &chosen, net_prefix, None)
+            .await
+            .context(ContainerSnafu)?,
+    ))
 }
 
 impl Actuator {
@@ -645,6 +674,67 @@ mod tests {
         assert!(
             !system.container.volume_exists(&vol.name).await.unwrap(),
             "the next start must create and seed afresh"
+        );
+    }
+
+    async fn bridge_of(system: &System, name: &str) -> Option<String> {
+        system
+            .container
+            .list_networks(name)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == name)
+            .map(|n| n.bridge_name)
+    }
+
+    // spec: INFRA#forwarding-policy
+    #[tokio::test]
+    async fn an_existing_pod_network_on_another_bridge_is_replaced() {
+        let (_data, system) = system();
+        let prefix: Ipv6Net = "fd5e:ed00:0:0401::/64".parse().unwrap();
+        system
+            .container
+            .create_network("seedling-web", "podman3", prefix, None)
+            .await
+            .unwrap();
+
+        let created = ensure_network(&system, "seedling-web", prefix)
+            .await
+            .unwrap();
+
+        assert_eq!(created.as_deref(), Some("sdp-0401"));
+        assert_eq!(
+            bridge_of(&system, "seedling-web").await.as_deref(),
+            Some("sdp-0401")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_existing_pod_network_on_its_bridge_is_reused() {
+        let (_data, system) = system();
+        let prefix: Ipv6Net = "fd5e:ed00:0:0401::/64".parse().unwrap();
+        system
+            .container
+            .create_network("seedling-web", "sdp-0401", prefix, None)
+            .await
+            .unwrap();
+        system
+            .container
+            .create_network("seedling-web-2", "podman3", prefix, None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            ensure_network(&system, "seedling-web", prefix)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            bridge_of(&system, "seedling-web-2").await.as_deref(),
+            Some("podman3"),
+            "a network whose name only starts the same is not the one ensured"
         );
     }
 }
