@@ -25,6 +25,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | subvolume | A part of a BTRFS filesystem that can be snapshotted on its own, [subvolumes](https://btrfs.readthedocs.io/en/latest/Subvolumes.html). |
 | nftables | The Linux kernel's packet-filtering framework, [nftables](https://wiki.nftables.org/). |
 | TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
+| storage hierarchy | The TPM hierarchy under which keys for protecting data are created, controlled by the TPM's owner, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 
 ## Host facilities
