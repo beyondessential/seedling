@@ -314,6 +314,7 @@ The web interface handles these methods itself.
 | `/logs/stream` | Subscription, below |
 | `/shells/start`, `/volumes/shell` | [Shell relay](#shell-relay) |
 | `/github/folder` | [GitHub folders](#github-folders) |
+| `/archive/unpack` | [Definition archives](#definition-archives) |
 | `/forwards/start` | Refusal, below |
 | `/canopy/offer`, `/canopy/withdraw` | Refusal, below |
 
@@ -362,6 +363,24 @@ It MUST refuse the request with `bundle_invalid`, whose `message` names the offe
 
 > [!NOTE]
 > Returning the files rather than registering them lets a client preview and then register the same commit, and the daemon receives a pushed bundle with a reported origin, as from the CLI.
+
+## Definition archives
+
+`/archive/unpack` reads a definition archive, for a client to send its files as a [definition](../interface/definitions.md#definition-sources).
+
+| parameter | type | required | meaning |
+| --- | --- | --- | --- |
+| `archive` | string | yes | the archive's bytes, base64-encoded |
+
+The web interface MUST read the archive as the server reads the layer of a [fetched definition](../interface/definitions.md#fetching): a gzip-compressed tar archive whose root is the bundle root, holding only regular files and directories.
+
+The result is an object with the member `bundle`, the archive's files as a definition source's `bundle` member holds them.
+
+The web interface MUST refuse an `archive` that is missing or is not base64 with `requirements_invalid`.
+It MUST refuse the request with `bundle_invalid`, whose `message` gives the cause, when the archive is not a gzip-compressed tar archive, holds an entry other than a regular file or directory, or holds files that break the [bundle rules](../interface/definitions.md#bundle-rules).
+
+> [!NOTE]
+> Reading the archive with the reader the server uses for fetched definitions means a client refuses exactly the archives the server would, without an archive reader of its own.
 
 ## Event relay
 

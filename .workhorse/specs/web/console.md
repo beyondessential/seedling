@@ -90,7 +90,7 @@ Wherever the console takes a definition, in registering an app, updating an app'
 | form | what the operator gives | taken as |
 | --- | --- | --- |
 | editor | the bundle's files, written in the [bundle editor](#bundle-editor) | `bundle` |
-| archive | a file in the form [definition packing](../interface/client.md#definition-packing) writes | `bundle`, holding the archive's files |
+| archive | a file in the form [definition packing](../interface/client.md#definition-packing) writes | the `bundle` the web interface's [definition archives](serving.md#definition-archives) method returns for it |
 | GitHub folder | a URL of the form `https://github.com/<owner>/<repo>/tree/<ref>/<folder>` | the `bundle` and `origin` the web interface's [GitHub folders](serving.md#github-folders) method returns for it |
 | reference | an OCI reference | `reference` |
 
@@ -99,7 +99,7 @@ An update of an app's or a template's definition MUST open on the form its curre
 For a GitHub folder, the console MUST apply the same files it previewed, without downloading the folder again in between.
 Before it applies a definition from a GitHub folder, the console MUST show the operator the URL and the commit the folder resolved to.
 Before it applies a definition from a reference, it MUST show the operator the reference.
-The console MUST NOT send a definition from an archive that is not a gzip-compressed tar archive, or that holds an entry other than a regular file or a directory, and MUST show the operator why.
+The console MUST NOT send a definition from an archive the web interface refuses, and MUST show the operator why.
 
 ## Bundle editor
 
