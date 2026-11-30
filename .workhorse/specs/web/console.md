@@ -23,7 +23,7 @@ It SHOULD offer each Operator Interface operation the CLI offers, other than tho
 It MUST offer log streaming for both app workloads and the host's infrastructure components.
 
 The console MUST let the operator list apps with their statuses, and see an app's status with its resources, faults, parameters, gates and actions.
-It MUST let the operator register an app, update its definition, edit its script, and deregister it.
+It MUST let the operator register an app, update its definition, edit its definition's files, and deregister it.
 It MUST let the operator create a [template](../interface/templates.md) and update its definition.
 It MUST let the operator set and unset several of an app's parameters as one [change](../interface/params.md#parameter-changes), scale its deployments, set its priority, rotate its [seed](../interface/app-control.md#seed-rotation), view its generation history, and plan a change.
 It MUST let the operator install an app, invoke its lifecycle actions, and run its gates.
@@ -89,7 +89,7 @@ Wherever the console takes a definition, in registering an app, updating an app'
 
 | form | what the operator gives | taken as |
 | --- | --- | --- |
-| script | the text of a script, typed in the editor | `script` |
+| editor | the bundle's files, written in the [bundle editor](#bundle-editor) | `bundle` |
 | archive | a file in the form [definition packing](../interface/client.md#definition-packing) writes | `bundle`, holding the archive's files |
 | GitHub folder | a URL of the form `https://github.com/<owner>/<repo>/tree/<ref>/<folder>` | the `bundle` and `origin` the web interface's [GitHub folders](serving.md#github-folders) method returns for it |
 | reference | an OCI reference | `reference` |
@@ -99,6 +99,22 @@ Before it applies a definition from a GitHub folder, the console MUST show the o
 Before it applies a definition from a reference, it MUST show the operator the reference.
 The console MUST NOT send a definition from an archive that is not a gzip-compressed tar archive, or that holds an entry other than a regular file or a directory, and MUST show the operator why.
 
+## Bundle editor
+
+The bundle editor MUST list a bundle's files by their [bundle paths](../language/bundle.md#bundle-paths), and let the operator open any file and edit its contents.
+It MUST let the operator add a file, empty or with the contents of a file from the operator's computer, rename a file, and delete a file.
+It MUST NOT let the operator give a file a bundle path that is invalid, that another file already has, or that lies beneath another file or has another file beneath it.
+A file that is not valid UTF-8 MUST be listed, MUST NOT be editable, and MUST be sent unchanged unless the operator renames or deletes it.
+
+For a new app or template, the editor MUST start with a bundle holding an empty `app.seed.rhai` and nothing else.
+For an app or template that already has a definition, the editor MUST start with that definition's files.
+The console MUST NOT apply an edit to an existing definition until it has read the definition's files, and MUST show the reason when it cannot read them.
+
+The console MUST send the editor's files as `bundle`, without `origin`, so the definition is recorded as pushed.
+
+> [!NOTE]
+> A bundle holding only `app.seed.rhai` has the same content hash as the same text sent as a script, so a one-file definition reads the same whichever way it was supplied.
+
 ## App definitions
 
 The app detail view MUST show the source of the app's current definition, from its [definition provenance](../interface/definitions.md#provenance-reporting).
@@ -107,17 +123,13 @@ For a pushed definition, it MUST show the content hash and the actor who pushed 
 Where the definition's [metadata table](../language/bundle.md#metadata-table) holds any keys, the view MUST show each top-level key with its value, showing an array or a table as JSON.
 
 The console MUST let the operator update an app's definition in any of the [definition forms](#definition-forms).
-The update MUST open on the form the app's current definition came from: reference for a fetched definition, GitHub folder with the reported origin's URL filled in for a pushed definition whose reported origin is a GitHub folder URL, and script otherwise.
+The update MUST open on the form the app's current definition came from: reference for a fetched definition, GitHub folder with the reported origin's URL filled in for a pushed definition whose reported origin is a GitHub folder URL, and editor otherwise.
 For an app whose definition was fetched, it MUST offer the [tags](../interface/definitions.md#repository-tags) of the recorded reference's repository to pick from, and the operator MAY instead enter a complete reference.
 The operator MAY change parameters alongside the new definition.
 Before the update is applied, the console MUST show the [planned change](../interface/params.md#change-planning), including any validator rejections, and MUST NOT apply a change that is rejected.
 The console MUST issue the update as a single [`/apps/update`](../interface/apps.md#update) request.
 While the app has an active `definition_source_moved` fault, the console MUST show beside the provenance that the recorded tag has moved, and offer that tag to update to.
 
-The console MUST let the operator edit a definition whose bundle has exactly one script file.
-An edit MUST carry every other file in the bundle over unchanged, and is recorded as pushed.
-A definition whose script spans several files MUST be shown read-only.
-The console MUST NOT apply an edit until it has read the definition's files, and MUST show the reason when it cannot read them.
 
 ## App status
 
