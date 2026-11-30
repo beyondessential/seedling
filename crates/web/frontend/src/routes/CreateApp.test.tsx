@@ -194,6 +194,38 @@ describe("CreateApp", () => {
   });
 
   // spec: UI#definition-forms
+  it("keeps the archive chosen last when an earlier one is read after it", async () => {
+    let releaseFirst: (v: unknown) => void = () => {};
+    const first = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+    const later = { bundle: { "app.seed.rhai": btoa("// later") } };
+    const { request } = renderWithSession(<CreateApp />, {
+      safetyMode: "write",
+      fixtures: {
+        "/archive/unpack": (params: unknown) =>
+          (params as { archive: string }).archive === btoa("first")
+            ? first.then(() => ({ bundle: { "old.rhai": btoa("// first") } }))
+            : later,
+        "/templates/preview": preview,
+      },
+    });
+    fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    const input = screen.getByLabelText("Definition archive");
+    fireEvent.change(input, { target: { files: [new File(["first"], "first.tar.gz")] } });
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/archive/unpack", { archive: btoa("first") }),
+    );
+    fireEvent.change(input, { target: { files: [new File(["second"], "second.tar.gz")] } });
+    expect(await screen.findByText("app.seed.rhai")).toBeTruthy();
+    releaseFirst(undefined);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("old.rhai")).toBeNull();
+    expect(screen.getByText("app.seed.rhai")).toBeTruthy();
+  });
+
+  // spec: UI#definition-forms
   it("refuses an archive too large to send without reading it", async () => {
     const { request } = renderWithSession(<CreateApp />, { safetyMode: "write" });
     fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });

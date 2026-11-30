@@ -49,6 +49,9 @@ function ArchiveInput({
   const { execute, loading, error, clearError } = useOiAction();
   const [chosen, setChosen] = useState<string | null>(null);
   const [tooLarge, setTooLarge] = useState(false);
+  // The archive last chosen: a reply for an earlier choice arriving after it
+  // is dropped, so the files reviewed are always the chosen archive's.
+  const latest = useRef<File | null>(null);
 
   // spec: UI#definition-forms
   // The web interface reads the archive as the daemon reads a fetched
@@ -57,6 +60,7 @@ function ArchiveInput({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    latest.current = file;
     onChange(null);
     setChosen(file.name);
     clearError();
@@ -68,6 +72,7 @@ function ArchiveInput({
     const result = (await execute("/archive/unpack", { archive: toBase64(bytes) })) as {
       bundle: Record<string, string>;
     } | null;
+    if (latest.current !== file) return;
     if (result) onChange({ name: file.name, files: filesFromWire(result.bundle) });
   };
 
@@ -187,14 +192,16 @@ export function DefinitionFormInput({
   editorHeight,
 }: {
   draft: DefinitionDraft;
-  onChange: (draft: DefinitionDraft) => void;
+  /** Called with an update to the draft as it stands when it is applied,
+   *  so an archive that is read after another edit does not undo it. */
+  onChange: (update: (draft: DefinitionDraft) => DefinitionDraft) => void;
   /** The repository the current definition was fetched from, whose tags
    *  are offered. */
   repository?: string | null;
   currentTag?: string | null;
   editorHeight?: string;
 }) {
-  const set = (over: Partial<DefinitionDraft>) => onChange({ ...draft, ...over });
+  const set = (over: Partial<DefinitionDraft>) => onChange((current) => ({ ...current, ...over }));
   const badUrl = draft.githubUrl.trim() !== "" && !isGithubFolderUrl(draft.githubUrl);
 
   return (

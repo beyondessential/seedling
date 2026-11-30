@@ -229,7 +229,7 @@ export default function UpdateDefinition() {
         <>
           <DefinitionFormInput
             draft={draft}
-            onChange={setDraft}
+            onChange={(update) => setDraft((current) => current && update(current))}
             repository={repository}
             currentTag={recorded?.tag ?? null}
             editorHeight="60vh"
