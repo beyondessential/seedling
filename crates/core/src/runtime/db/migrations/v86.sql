@@ -25,3 +25,11 @@ CREATE TABLE canopy_registration (
 -- the missing-offer timing went with the relay.
 DROP TABLE canopy_settings;
 ALTER TABLE canopy_apps DROP COLUMN since;
+
+-- The missing-offer fault went with the relay, and nothing files or clears it
+-- any more, so any still active would stay on the fault list for good. Retire
+-- them; the rows stay as history.
+UPDATE faults
+SET cleared_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+WHERE cleared_at IS NULL
+  AND kind = 'canopy_offer_absent';
