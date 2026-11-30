@@ -27,7 +27,7 @@ sudo apt-get install seedling
 ```
 
 The package depends on `podman` (5.x — podman 4 is too old and 6 is not yet
-supported), `nftables`, `libsystemd0`, and `bestool` (the BES deployment CLI,
+supported), `nftables`, `libsystemd0`, the tpm2-tss libraries, and `bestool` (the BES deployment CLI,
 which drives Tamanu through the daemon on a Seedling host — see
 [Host tooling](#host-tooling-bestool)), and recommends
 `btrfs-progs` (for named-volume snapshots) and `jool-dkms` + `jool-tools` (for
@@ -51,6 +51,34 @@ it separately if you want that.
 On first install the daemon starts immediately with sensible defaults
 (`--data-dir /var/lib/seedling`). Workloads keep running while the daemon is
 restarted, so upgrades (`apt-get upgrade`) are non-disruptive.
+
+### Secret key
+
+Secret values, app seeds and certificate keys are encrypted under a secret key
+kept in the data directory. Where the host has a TPM 2.0, the daemon seals the
+key to it, in `/var/lib/seedling/seedling.db.key.sealed`: on a host that has
+never held the key unsealed, a copy of the disk is useless on any other
+machine. Without a TPM, or when started with
+`--without-tpm`, the key is kept unsealed in `/var/lib/seedling/seedling.db.key`.
+The daemon converts between the two at start to match, and `seedling-ctl
+status` and the web interface's Host page show which form the key is in.
+
+The seal is not tied to boot state, so firmware, bootloader and kernel updates
+never lock the key out. It guards against a copied disk, not a stolen machine.
+Sealing a key that was kept unsealed only deletes the plain key file, whose
+bytes can survive on the disk or in an earlier snapshot of the data directory;
+to be sure a disk holds no usable copy, seal the key on a fresh host, before it
+holds any secrets.
+
+- **Moving a disk to new hardware:** start the daemon once with `--without-tpm`
+  on the old machine, so the key is unsealed, then move the disk. Without that
+  step the key cannot be opened on the new machine.
+- **Losing the TPM** (a failed motherboard, or the TPM cleared in firmware)
+  loses the key and every value protected under it. The daemon refuses to start,
+  naming the sealed key file and the reason; recover the host from backups.
+- **A broken TPM** stops the daemon from starting, with an error naming
+  `--without-tpm`; starting with it keeps the key unsealed, provided the key is
+  not already sealed.
 
 ### Garbage collection
 

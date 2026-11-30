@@ -21,6 +21,7 @@ The server MUST answer it without consulting the container engine or any app's s
 | `hostname` | string | the host's name |
 | `uptime_secs` | integer | the number of whole seconds since the daemon started |
 | `spki_fingerprint` | string | the [fingerprint](transport.md#fingerprint) of the server's key |
+| `secret_key` | string | the form the host's [secret key](../runtime/secrets.md#secret-key) is kept in: `"opted_out"` where the daemon was started with the opt-out from sealing, otherwise `"sealed"`, or `"unsealed"` where the host has no hardware key store |
 | `apps_total` | integer or null | the number of registered apps |
 | `apps_by_status` | object or null | for each [app status](apps.md#app-status) at least one app holds, the number of apps holding it, keyed by status |
 | `active_operations` | integer or null | the number of lifecycle operations in progress; a queued operation is not in progress |

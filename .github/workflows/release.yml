@@ -68,7 +68,7 @@ jobs:
 
       - if: runner.os == 'Linux'
         name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y libsystemd-dev zstd
+        run: sudo apt-get update && sudo apt-get install -y libsystemd-dev libtss2-dev zstd
 
       # https://github.com/actions/cache/issues/752 — use GNU tar for caching.
       - if: runner.os == 'Windows'
@@ -243,7 +243,7 @@ jobs:
           Section: admin
           Priority: optional
           Architecture: $arch
-          Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, podman (>= 5.0), podman (<< 6), nftables, iproute2, kmod, bestool
+          Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, kmod, bestool
           Recommends: btrfs-progs, jool-dkms, jool-tools
           Suggests: tailscale
           Maintainer: BES Developers <support@bes.au>

@@ -74,6 +74,7 @@ pub(crate) fn get_status(state: &OiState) -> HandlerResult {
         "hostname": hostname,
         "uptime_secs": uptime,
         "spki_fingerprint": state.spki_fingerprint.get().cloned().unwrap_or_default(),
+        "secret_key": state.secret_key.as_str(),
         "apps_total": apps_total,
         "apps_by_status": apps_by_status,
         // spec: STS#server-status — the literal 0 here reported no operation in
@@ -115,6 +116,14 @@ mod tests {
             json!(0),
             "a member that can be read is still reported"
         );
+    }
+
+    // spec: STS#server-status
+    #[test]
+    fn the_secret_key_form_is_reported() {
+        let oi = TestOi::new();
+        let status = oi.call("/server/status", json!({})).unwrap();
+        assert_eq!(status["secret_key"], json!("sealed"));
     }
 
     // spec: STS#infrastructure-status

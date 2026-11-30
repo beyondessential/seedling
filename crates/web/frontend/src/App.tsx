@@ -11,6 +11,7 @@ import CreateApp from "./routes/CreateApp";
 import EditTemplate from "./routes/EditTemplate";
 import Faults from "./routes/Faults";
 import Images from "./routes/Images";
+import Host from "./routes/Host";
 import InfraLogs from "./routes/InfraLogs";
 import Ingresses from "./routes/Ingresses";
 import Keys from "./routes/Keys";
@@ -42,6 +43,7 @@ export const routes: RouteObject[] = [
       { path: "templates/:name/edit", element: <EditTemplate /> },
       { path: "faults", element: <Faults /> },
       { path: "restarts", element: <Restarts /> },
+      { path: "host", element: <Host /> },
       { path: "volumes", element: <Volumes /> },
       { path: "services", element: <Services /> },
       { path: "ingresses", element: <Ingresses /> },

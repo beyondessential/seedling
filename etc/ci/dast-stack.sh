@@ -45,7 +45,7 @@ HTTP_PORT="$(free_port)"
 WT_PORT="$(free_port)"
 
 SEEDLING_LOG="${SEEDLING_LOG:-seedling=info,warn}" \
-    nohup "$DAEMON" --stub-backends --without-btrfs \
+    nohup "$DAEMON" --stub-backends --without-btrfs --without-tpm \
     --data-dir "$DATA" --listen "127.0.0.1:$OI_PORT" \
     --audit-log "$DATA/audit.log" > "$WORK/daemon.log" 2>&1 &
 DAEMON_PID=$!

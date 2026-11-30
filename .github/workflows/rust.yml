@@ -30,7 +30,7 @@ jobs:
           shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y libsystemd-dev
+        run: sudo apt-get update && sudo apt-get install -y libsystemd-dev libtss2-dev
       - name: Create frontend/dist placeholder
         run: mkdir -p crates/web/frontend/dist
       - name: cargo fmt
@@ -58,7 +58,7 @@ jobs:
           shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y libsystemd-dev
+        run: sudo apt-get update && sudo apt-get install -y libsystemd-dev libtss2-dev
       - name: Create frontend/dist placeholder
         run: mkdir -p crates/web/frontend/dist
       # --all-targets --locked compiles every target (so it also covers a plain

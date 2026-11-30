@@ -259,6 +259,7 @@ export async function startStack(opts: StartOptions = {}): Promise<StackHandle> 
     [
       "--stub-backends",
       "--without-btrfs",
+      "--without-tpm",
       "--data-dir",
       dataDir,
       "--listen",

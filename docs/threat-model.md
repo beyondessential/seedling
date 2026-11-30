@@ -21,7 +21,7 @@ Seedling sits between three principals on a single Linux host:
    could compromise. Seedling trusts the host completely; if it is
    compromised, seedling's protections do not apply.
 2. **The seedling daemon (`seedling`).** Runs as root. Owns the OI listener,
-   the database, the secret-key file, and is the only process that issues
+   the database, the secret key, and is the only process that issues
    `podman` commands. Trusted by operators to execute their declared
    intent and nothing more.
 3. **Operators.** Humans (or service accounts) that authenticate to the OI.
@@ -171,7 +171,7 @@ do not eliminate the kernel attack surface. Patch the host.
 
 Seedling trusts the host. A rootkit, a malicious systemd unit installed
 out-of-band, or a compromised package manager can subvert seedling at
-will, including by reading the secret-key file.
+will, including by reading the secret key or having the TPM unseal it.
 
 ### N4. Supply-chain compromise of container images
 
@@ -186,10 +186,19 @@ the upstream base image is out of scope.
 ### N5. Physical access
 
 Disk encryption and hardware security are the operator's responsibility.
-Seedling's secret-key file lives in the data directory with the database
-and is encrypted only by the host filesystem's permissions
-([SEC#secret-key](../.workhorse/specs/runtime/secrets.md#secret-key)). Anyone with raw read access to the
-disk can read every secret parameter ever stored.
+Where the host has a TPM 2.0, Seedling seals its secret key to it
+([SEC#sealing](../.workhorse/specs/runtime/secrets.md#sealing)), so on a host that has never
+held the key unsealed, a copy of the disk, or of the data directory, opens
+nothing on another machine. Sealing a key that was kept unsealed only deletes
+the plain key file: its bytes can survive in unallocated space or in an
+earlier filesystem snapshot, so a disk taken from such a host may still
+yield the key. The seal is not bound
+to boot state: anyone holding the machine itself can boot it into another
+system and have the TPM unseal the key, so a stolen host yields every secret
+parameter ever stored. Without a TPM, or with `--without-tpm`, the key file
+is protected only by the host filesystem's permissions
+([SEC#secret-key](../.workhorse/specs/runtime/secrets.md#secret-key)), and anyone with raw read
+access to the disk can read every secret parameter ever stored.
 
 ### N6. Side channels
 
@@ -350,7 +359,8 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
 
 ### Secret parameter handling
 
-- **Encryption at rest** under a runtime-managed key file with the same
+- **Encryption at rest** under a runtime-managed secret key, sealed to the
+  host's TPM where it has one, and otherwise in a key file with the same
   permissions as the database
   ([SEC#secret-key](../.workhorse/specs/runtime/secrets.md#secret-key), [SEC#storage](../.workhorse/specs/runtime/secrets.md#storage)).
 - **Redaction wherever the runtime reports a value.** A secret parameter's
@@ -400,7 +410,7 @@ TLS handshake.
 
 - **Encryption at rest** for ACME account keys, DNS-provider
   credentials, manual private keys, and CSR-flow private keys, all
-  under the same secret-key file used for secret parameters
+  under the same secret key used for secret parameters
   ([TLS#acme-accounts-and-settings](../.workhorse/specs/runtime/tls/certificates.md#acme-accounts-and-settings),
   [TLS#dns-providers](../.workhorse/specs/runtime/tls/certificates.md#dns-providers), [TLS#certificate-selection](../.workhorse/specs/runtime/tls/certificates.md#certificate-selection),
   [TLS#certificate-signing-requests](../.workhorse/specs/runtime/tls/certificates.md#certificate-signing-requests)).

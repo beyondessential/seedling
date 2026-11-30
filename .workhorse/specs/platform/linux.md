@@ -24,6 +24,9 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | BTRFS | A copy-on-write Linux filesystem, [BTRFS](https://btrfs.readthedocs.io/). |
 | subvolume | A part of a BTRFS filesystem that can be snapshotted on its own, [subvolumes](https://btrfs.readthedocs.io/en/latest/Subvolumes.html). |
 | nftables | The Linux kernel's packet-filtering framework, [nftables](https://wiki.nftables.org/). |
+| TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
+| storage hierarchy | The TPM hierarchy under which keys for protecting data are created, controlled by the TPM's owner, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
+| PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 
 ## Host facilities
 
@@ -37,6 +40,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | snapshotting volume store | a BTRFS filesystem, as [volume storage](#volume-storage) settles |
 | packet-filtering rules | rules in nftables, as the [packet filter](#packet-filter) settles |
 | machine identifier | the contents of `/etc/machine-id`, with surrounding whitespace removed |
+| hardware key store | a TPM, as [secret key sealing](#secret-key-sealing) settles |
 
 The host MUST run systemd as its service manager, with the unified cgroup v2 hierarchy.
 Unless the resolver is given its upstreams, the host MUST run systemd-resolved with its extra stub listener on `127.0.0.54`, which is the resolver's [default upstream](../runtime/resolver.md#upstreams).
@@ -140,6 +144,12 @@ The managed site volume a [promotion](../runtime/site-resources.md#snapshot-prom
 
 > [!NOTE]
 > Snapshots of subvolumes share unchanged data with their source, so a snapshot or promotion takes no time or space in proportion to the volume's size.
+
+## Secret key sealing
+
+The host has a [hardware key store](../runtime/secrets.md#hardware-key-store) when the kernel exposes a TPM.
+The platform's [opt-out from sealing](../runtime/secrets.md#secret-key) MUST be the daemon's `--without-tpm` flag.
+The runtime MUST seal the secret key under the TPM's storage hierarchy, with no PCR in the seal's policy.
 
 ## Packet filter
 
