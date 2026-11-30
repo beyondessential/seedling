@@ -358,9 +358,7 @@ async fn main() {
                 write!(stderr, "Continue connecting? (yes/no) ").ok();
                 stderr.flush().ok();
 
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line).ok();
-                if line.trim() != "yes" {
+                if read_terminal_line().trim() != "yes" {
                     eprintln!("Aborted.");
                     std::process::exit(1);
                 }
@@ -534,6 +532,25 @@ fn leaf_args(cmd: &clap::Command) -> String {
     }
 
     parts.join(" ")
+}
+
+/// Reads one line from the controlling terminal, so input piped to the command
+/// (a ticket or export) is not taken as the answer. Falls back to standard
+/// input where there is no terminal to open.
+fn read_terminal_line() -> String {
+    use std::io::BufRead;
+
+    #[cfg(unix)]
+    const TERMINAL: &str = "/dev/tty";
+    #[cfg(windows)]
+    const TERMINAL: &str = "CONIN$";
+
+    let mut line = String::new();
+    match std::fs::File::open(TERMINAL) {
+        Ok(tty) => std::io::BufReader::new(tty).read_line(&mut line).ok(),
+        Err(_) => std::io::stdin().read_line(&mut line).ok(),
+    };
+    line
 }
 
 #[cfg(test)]
