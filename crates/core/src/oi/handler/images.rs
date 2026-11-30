@@ -8,10 +8,15 @@ use seedling_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::{
+    RequestCtx,
+    definition::{self, DefinitionInput, Resolved},
+};
 use crate::{
     oi::state::OiState,
     runtime::{
         DbInstanceRegistry, InstanceRegistry, breakers,
+        definition::version,
         gates::run::LastSuccesses,
         images,
         probe::{ProbeBounds, ProbeRequest, probe_app},
@@ -369,12 +374,15 @@ pub(crate) fn clear_pins(state: &OiState, params: PinsClearParams) -> HandlerRes
 #[derive(Deserialize)]
 pub(crate) struct DiscoverParams {
     pub app: String,
-    /// Optional BSL script source text to probe in place of the app's
-    /// stored script, alongside the app's other bundle files. The
-    /// edit-script preview supplies this to surface dynamic images a
-    /// proposed script would introduce.
+    /// A proposed definition to probe in place of the app's current one,
+    /// at most one of the three, as `/apps/plan` takes it.
+    // spec: IMGM#image-discovery
     #[serde(default)]
     pub proposed_script: Option<String>,
+    #[serde(default)]
+    pub proposed_bundle: Option<serde_json::Map<String, Value>>,
+    #[serde(default)]
+    pub proposed_reference: Option<String>,
     /// Per-handler supplied param values: handler kind (`"action"` or `"shell"`), then handler
     /// name, then param name to string.
     // spec: IMGM#image-discovery
@@ -385,7 +393,11 @@ pub(crate) struct DiscoverParams {
 }
 
 // spec: IMGM#image-discovery
-pub(crate) fn discover_images(state: &OiState, params: DiscoverParams) -> HandlerResult {
+pub(crate) fn discover_images(
+    state: &OiState,
+    params: DiscoverParams,
+    ctx: &RequestCtx,
+) -> HandlerResult {
     let name = AppName::new(&params.app)
         .map_err(|e| OiError::new(ErrorCode::RequirementsInvalid, format!("invalid app: {e}")))?;
 
@@ -401,14 +413,26 @@ pub(crate) fn discover_images(state: &OiState, params: DiscoverParams) -> Handle
         }
     };
 
-    // When `proposed_script` is supplied, freshly evaluate it against the
-    // stored params so the probe sees the AppDef the update *would*
-    // produce. Otherwise probe the registered app as-is.
-    let bundle = match &params.proposed_script {
-        Some(text) => std::sync::Arc::new(registered_bundle.with_script(text)?),
-        None => registered_bundle,
+    // A proposed definition is refused on the same terms an update with it
+    // would be, then evaluated against the stored params, so the probe sees
+    // the AppDef the update would produce. Otherwise the registered app is
+    // probed as it is.
+    // spec: IMGM#image-discovery
+    let proposed = DefinitionInput {
+        script: params.proposed_script,
+        bundle: params.proposed_bundle,
+        reference: params.proposed_reference,
+        origin: None,
     };
-    let app = if params.proposed_script.is_some() {
+    let proposing = !proposed.is_empty();
+    let bundle = if proposing {
+        let Resolved { bundle, .. } = definition::resolve(state, proposed, ctx)?;
+        bundle.check_installable(&version::running())?;
+        bundle
+    } else {
+        registered_bundle
+    };
+    let app = if proposing {
         let name_owned = name.clone();
         let cipher = std::sync::Arc::clone(&state.cipher);
         let stored_params = state
@@ -425,7 +449,7 @@ pub(crate) fn discover_images(state: &OiState, params: DiscoverParams) -> Handle
         // spec: IMGM#image-discovery
         if let Some(e) = err {
             return Err(super::apps::evaluation_error(
-                "proposed script failed to evaluate: ",
+                "proposed definition failed to evaluate: ",
                 &e,
             ));
         }

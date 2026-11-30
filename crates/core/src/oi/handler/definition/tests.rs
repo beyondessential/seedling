@@ -963,3 +963,79 @@ fn app_updated_carries_the_provenance_and_the_param_change() {
         json!([{ "name": "version", "new_value": "v3" }])
     );
 }
+
+const GATED: &str = r#"
+    app.gate("migrate").key(1).run(|rt, last| {
+        rt.warm_images(app.job().image("ghcr.io/example/first:1")).ready();
+    });
+"#;
+
+// spec: IMGM#image-discovery
+#[test]
+fn discovery_probes_a_proposed_bundle_or_reference() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "script": MINIMAL_SCRIPT }),
+    )
+    .unwrap();
+    publish(&oi, "gated", &[("app.seed.rhai", GATED.as_bytes())]);
+    for proposed in [
+        json!({ "proposed_bundle": wire(&[("app.seed.rhai", GATED.as_bytes())]) }),
+        json!({ "proposed_reference": format!("{REPO}:gated") }),
+    ] {
+        let mut params = json!({ "app": "web" });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(proposed.as_object().unwrap().clone());
+        let result = oi.call("/apps/images/discover", params).unwrap();
+        assert_eq!(
+            result["all_images"],
+            json!(["ghcr.io/example/first:1"]),
+            "{proposed}"
+        );
+    }
+}
+
+// spec: IMGM#image-discovery
+#[test]
+fn discovery_takes_at_most_one_proposed_definition() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "script": MINIMAL_SCRIPT }),
+    )
+    .unwrap();
+    let code = err_code(oi.call(
+        "/apps/images/discover",
+        json!({
+            "app": "web",
+            "proposed_script": GATED,
+            "proposed_reference": format!("{REPO}:gated"),
+        }),
+    ));
+    assert_eq!(code, "requirements_invalid");
+}
+
+// spec: IMGM#image-discovery
+#[test]
+fn a_proposed_script_for_discovery_is_a_whole_definition() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "bundle": wire(&[
+            ("seedling.toml", b"script = [\"a.rhai\", \"b.rhai\"]\n"),
+            ("a.rhai", b"let x = 1;\n"),
+            ("b.rhai", b"let y = 2;\n"),
+        ]) }),
+    )
+    .unwrap();
+    let result = oi
+        .call(
+            "/apps/images/discover",
+            json!({ "app": "web", "proposed_script": GATED }),
+        )
+        .unwrap();
+    assert_eq!(result["all_images"], json!(["ghcr.io/example/first:1"]));
+}

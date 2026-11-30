@@ -318,7 +318,7 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         // spec: IMGM#image-pins
         "/images/pins/clear" => images::clear_pins(state, params.parse()?),
         // spec: IMGM#image-discovery
-        "/apps/images/discover" => images::discover_images(state, params.parse()?),
+        "/apps/images/discover" => images::discover_images(state, params.parse()?, ctx),
         "/volumes/held/list" => volumes::list_held(state),
         "/volumes/held/delete" => volumes::delete_held(state, params.parse()?, ctx),
         "/volumes/held/restore" => volumes::restore_held(state, params.parse()?, ctx),
