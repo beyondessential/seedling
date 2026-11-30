@@ -17,6 +17,7 @@ import Keys from "./routes/Keys";
 import Login from "./routes/Login";
 import Logs from "./routes/Logs";
 import Registries from "./routes/Registries";
+import NewTemplate from "./routes/NewTemplate";
 import Restarts from "./routes/Restarts";
 import Services from "./routes/Services";
 import Shell from "./routes/Shell";
@@ -36,6 +37,7 @@ export const routes: RouteObject[] = [
       { path: "apps/:name", element: <AppDetail /> },
       { path: "apps/:name/definition", element: <UpdateDefinition /> },
       { path: "templates", element: <Templates /> },
+      { path: "templates/new", element: <NewTemplate /> },
       { path: "templates/:name", element: <TemplateDetail /> },
       { path: "templates/:name/edit", element: <EditTemplate /> },
       { path: "faults", element: <Faults /> },

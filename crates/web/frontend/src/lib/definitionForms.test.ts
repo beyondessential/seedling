@@ -62,11 +62,15 @@ describe("draftForUpdate", () => {
 });
 
 describe("givesDefinition", () => {
-  it("counts the editor's files only once they differ from where it started", () => {
-    const initial = newBundle();
-    expect(givesDefinition(draftOf("editor", initial), initial)).toBe(false);
-    expect(givesDefinition(draftOf("editor", files), initial)).toBe(true);
-    expect(givesDefinition({ ...draftOf("github", initial), githubUrl: "https://x" }, initial)).toBe(
+  it("counts nothing until the draft changes, and the editor's files only once they differ", () => {
+    const opened = draftOf("editor", newBundle());
+    expect(givesDefinition(opened, opened)).toBe(false);
+    expect(givesDefinition({ ...opened }, opened)).toBe(false);
+    expect(givesDefinition({ ...opened, files }, opened)).toBe(true);
+    const reference = { ...draftOf("reference", files), reference: "1.2" };
+    expect(givesDefinition(reference, reference)).toBe(false);
+    expect(givesDefinition({ ...reference }, reference)).toBe(true);
+    expect(givesDefinition({ ...opened, form: "github", githubUrl: "https://x" }, opened)).toBe(
       false,
     );
   });

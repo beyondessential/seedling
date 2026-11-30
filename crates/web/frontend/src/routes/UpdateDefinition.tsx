@@ -26,7 +26,7 @@ import { PlanDiff } from "../components/PlanDiff";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import { useResolveDefinition } from "../hooks/useResolveDefinition";
-import { type BundleFile, filesFromWire } from "../lib/bundle";
+import { filesFromWire } from "../lib/bundle";
 import {
   type DefinitionDraft,
   type ResolvedDefinition,
@@ -118,7 +118,7 @@ export default function UpdateDefinition() {
   const { execute: discoverExec } = useOiAction();
   const { execute: saveExec, loading: saving, error: saveError } = useOiAction();
 
-  const [initial, setInitial] = useState<BundleFile[] | null>(null);
+  const [opened, setOpened] = useState<DefinitionDraft | null>(null);
   const [draft, setDraft] = useState<DefinitionDraft | null>(null);
   const [drafts, setDrafts] = useState<ParamDraft[]>([]);
   const [review, setReview] = useState<{
@@ -130,17 +130,13 @@ export default function UpdateDefinition() {
   const preselect = search.get("reference");
   useEffect(() => {
     if (!current || draft) return;
-    const files = filesFromWire(current.bundle);
-    setInitial(files);
-    const opened = draftForUpdate(current.provenance, files);
+    const own = draftForUpdate(current.provenance, filesFromWire(current.bundle));
+    setOpened(own);
+    // A tag passed in, such as one that has moved, is the change to review.
     setDraft(
       preselect
-        ? {
-            ...opened,
-            form: "reference",
-            reference: splitReference(preselect).tag ?? preselect,
-          }
-        : opened,
+        ? { ...own, form: "reference", reference: splitReference(preselect).tag ?? preselect }
+        : own,
     );
   }, [current, draft, preselect]);
 
@@ -148,7 +144,7 @@ export default function UpdateDefinition() {
     current?.provenance.kind === "fetched" ? splitReference(current.provenance.reference) : null;
   const repository = recorded?.repository ?? null;
   const { changes, duplicate } = paramChangesOf(drafts);
-  const gives = draft !== null && initial !== null && givesDefinition(draft, initial);
+  const gives = draft !== null && opened !== null && givesDefinition(draft, opened);
   const busy = resolving || planning || saving;
   const canReview = gives && duplicate === null && !busy;
 

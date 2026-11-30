@@ -1,25 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { useLocation } from "react-router-dom";
+import { describe, expect, it } from "vitest";
 import { renderWithSession } from "../test/harness";
 import type { TemplateSummary } from "../lib/types";
-
-// Templates embeds ScriptEditor, which wraps CodeMirror; swap the editor for
-// a plain textarea so the create flow can be driven with fireEvent.
-vi.mock("@uiw/react-codemirror", () => ({
-  default: ({
-    value,
-    onChange,
-  }: {
-    value?: string;
-    onChange?: (v: string) => void;
-  }) => (
-    <textarea
-      aria-label="Script body"
-      value={value}
-      onChange={(e) => onChange?.(e.target.value)}
-    />
-  ),
-}));
 
 import Templates from "./Templates";
 
@@ -56,25 +39,19 @@ describe("Templates", () => {
     expect(await screen.findByText(/db exploded/)).toBeTruthy();
   });
 
-  it("creates a template via /templates/create in write mode", async () => {
-    const { request } = renderWithSession(<Templates />, {
-      fixtures: { "/templates/list": templates },
-      safetyMode: "write",
-    });
-    fireEvent.click(await screen.findByRole("button", { name: "Upload template" }));
-    fireEvent.change(screen.getByLabelText("Template name"), {
-      target: { value: "mysql" },
-    });
-    fireEvent.change(screen.getByLabelText("Script body"), {
-      target: { value: "app.container(\"db\");" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
-    await waitFor(() =>
-      expect(request.mock.calls).toContainEqual([
-        "/templates/create",
-        { name: "mysql", body: "app.container(\"db\");", description: null },
-      ]),
+  it("opens the new template page in write mode", async () => {
+    function LocationProbe() {
+      return <span data-testid="pathname">{useLocation().pathname}</span>;
+    }
+    renderWithSession(
+      <>
+        <Templates />
+        <LocationProbe />
+      </>,
+      { fixtures: { "/templates/list": templates }, safetyMode: "write" },
     );
+    fireEvent.click(await screen.findByRole("button", { name: "New template" }));
+    expect(screen.getByTestId("pathname").textContent).toBe("/templates/new");
   });
 
   it("removes a template via /templates/remove after confirmation", async () => {
@@ -93,13 +70,13 @@ describe("Templates", () => {
     );
   });
 
-  it("keeps upload and remove buttons disabled in read mode", async () => {
+  it("keeps the new and remove buttons disabled in read mode", async () => {
     renderWithSession(<Templates />, {
       fixtures: { "/templates/list": templates },
     });
     const row = (await screen.findByText("postgres")).closest("tr")!;
     expect(within(row).getByRole("button")).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Upload template" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: "New template" })).toHaveProperty(
       "disabled",
       true,
     );

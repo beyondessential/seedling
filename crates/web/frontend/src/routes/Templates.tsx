@@ -10,14 +10,12 @@ import {
   DialogContent,
   DialogTitle,
   Paper,
-  Stack,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Typography,
 } from "@mui/material";
 import { useCallback, useState } from "react";
@@ -27,22 +25,11 @@ import {
   SolidActionButton,
 } from "../components/ActionButton";
 import { OiErrorAlert } from "../components/OiErrorAlert";
-import { ScriptEditor } from "../components/ScriptEditor";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import type { SeedlingEvent, TemplateSummary } from "../lib/types";
 
-const NAME_RE = /^[a-zA-Z][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$/;
-
-function nameError(name: string): string | null {
-  if (name.length === 0) return null;
-  if (name.length < 3) return "Name must be at least 3 characters.";
-  if (name.length > 63) return "Name must be at most 63 characters.";
-  if (!NAME_RE.test(name))
-    return "Name must start with a letter, end with a letter or digit, and contain only letters, digits, or hyphens.";
-  return null;
-}
 
 const TEMPLATE_EVENTS: Set<string> = new Set([
   "TemplateCreated",
@@ -59,14 +46,8 @@ export default function Templates() {
     error,
     refetch,
   } = useOiQuery<TemplateSummary[]>("/templates/list", {});
-  const { execute, loading: acting, error: actionError } = useOiAction();
   const { execute: removeExec, error: removeError } = useOiAction();
 
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [body, setBody] = useState("");
-  const [nameTouched, setNameTouched] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   const matchTemplateEvents = useCallback(
@@ -74,30 +55,6 @@ export default function Templates() {
     [],
   );
   useEventRefresh(refetch, matchTemplateEvents);
-
-  const validationError = nameError(name);
-  const canSubmit =
-    name.length > 0 && validationError === null && body.length > 0 && !acting;
-
-  const resetForm = () => {
-    setName("");
-    setDescription("");
-    setBody("");
-    setNameTouched(false);
-  };
-
-  const handleCreate = async () => {
-    if (!canSubmit) return;
-    const result = await execute("/templates/create", {
-      name,
-      body,
-      description: description.trim() === "" ? null : description.trim(),
-    });
-    if (result === null) return;
-    setDialogOpen(false);
-    resetForm();
-    refetch();
-  };
 
   const handleRemove = async (target: string) => {
     if ((await removeExec("/templates/remove", { name: target })) === null) return;
@@ -132,9 +89,9 @@ export default function Templates() {
           safety="write"
           size="small"
           startIcon={<AddIcon />}
-          onClick={() => setDialogOpen(true)}
+          onClick={() => navigate("/templates/new")}
         >
-          Upload template
+          New template
         </SolidActionButton>
         <IconActionButton
           safety="read"
@@ -209,64 +166,6 @@ export default function Templates() {
           </Table>
         </TableContainer>
       )}
-      <Dialog
-        open={dialogOpen}
-        onClose={() => {
-          if (!acting) {
-            setDialogOpen(false);
-            resetForm();
-          }
-        }}
-        maxWidth="lg"
-        fullWidth
-      >
-        <DialogTitle>Upload template</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
-            {actionError && <OiErrorAlert error={actionError} />}
-            <TextField
-              label="Template name"
-              size="small"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onBlur={() => setNameTouched(true)}
-              error={nameTouched && validationError !== null}
-              helperText={nameTouched ? (validationError ?? " ") : " "}
-              sx={{ maxWidth: 400 }}
-              autoFocus
-              slotProps={{
-                htmlInput: { style: { fontFamily: "monospace" } }
-              }}
-            />
-            <TextField
-              label="Description (optional)"
-              size="small"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              sx={{ maxWidth: 600 }}
-            />
-            <ScriptEditor value={body} onChange={setBody} minHeight="50vh" />
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button
-            onClick={() => {
-              setDialogOpen(false);
-              resetForm();
-            }}
-            disabled={acting}
-          >
-            Cancel
-          </Button>
-          <SolidActionButton
-            safety="write"
-            onClick={handleCreate}
-            disabled={!canSubmit}
-          >
-            {acting ? "Uploading…" : "Upload"}
-          </SolidActionButton>
-        </DialogActions>
-      </Dialog>
       <Dialog
         open={confirmRemove !== null}
         onClose={() => setConfirmRemove(null)}

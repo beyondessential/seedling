@@ -85,12 +85,14 @@ export function draftForUpdate(
   return draftOf("editor", files);
 }
 
-/** Whether the draft gives a definition to send: for the editor, files that
- *  differ from those it started with. */
-export function givesDefinition(draft: DefinitionDraft, initial: BundleFile[]): boolean {
+/** Whether the draft gives a definition to send, against the draft the page
+ *  opened with: nothing until the operator changes it, and for the editor,
+ *  only files that differ from those it opened with. */
+export function givesDefinition(draft: DefinitionDraft, opened: DefinitionDraft): boolean {
+  if (draft === opened) return false;
   switch (draft.form) {
     case "editor":
-      return !sameFiles(draft.files, initial);
+      return !sameFiles(draft.files, opened.files);
     case "archive":
       return draft.archive !== null;
     case "github":

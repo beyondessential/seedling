@@ -27,20 +27,10 @@ import {
   givesDefinition,
   newBundle,
 } from "../lib/definitionForms";
+import { nameError } from "../lib/names";
 import type { TemplatePreview } from "../lib/types";
 
-const NAME_RE = /^[a-zA-Z][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$/;
-
-function nameError(name: string): string | null {
-  if (name.length === 0) return null;
-  if (name.length < 3) return "Name must be at least 3 characters.";
-  if (name.length > 63) return "Name must be at most 63 characters.";
-  if (!NAME_RE.test(name))
-    return "Name must start with a letter, end with a letter or digit, and contain only letters, digits, or hyphens.";
-  return null;
-}
-
-const INITIAL = newBundle();
+const OPENED = draftOf("editor", newBundle());
 
 // spec: UI#definition-forms
 export default function CreateApp() {
@@ -49,7 +39,7 @@ export default function CreateApp() {
   const { execute: previewExec, loading: previewing, error: previewError } = useOiAction();
   const { execute: createExec, loading: creating, error: createError } = useOiAction();
   const [name, setName] = useState("");
-  const [draft, setDraft] = useState<DefinitionDraft>(() => draftOf("editor", INITIAL));
+  const [draft, setDraft] = useState<DefinitionDraft>(OPENED);
   const [nameTouched, setNameTouched] = useState(false);
   const [review, setReview] = useState<{
     definition: ResolvedDefinition;
@@ -59,7 +49,7 @@ export default function CreateApp() {
   const validationError = nameError(name);
   const busy = resolving || previewing || creating;
   const canReview =
-    name.length > 0 && validationError === null && givesDefinition(draft, INITIAL) && !busy;
+    name.length > 0 && validationError === null && givesDefinition(draft, OPENED) && !busy;
 
   const handleReview = async () => {
     if (!canReview) return;

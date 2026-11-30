@@ -65,7 +65,7 @@ function mount(
   });
 }
 
-const review = () => screen.getByRole("button", { name: "Review & apply" });
+const review = () => screen.getByRole("button", { name: /Review & apply|No changes/ });
 
 describe("UpdateDefinition", () => {
   // spec: UI#definition-forms
@@ -105,9 +105,10 @@ describe("UpdateDefinition", () => {
 
   // spec: UI#app-definitions
   it("starts from a moved tag passed to it", async () => {
-    mount(pushed, {}, `/apps/central/definition?reference=${encodeURIComponent("ghcr.io/org/central-def:v2.11.3")}`);
-    const input = (await screen.findByLabelText("Reference")) as HTMLInputElement;
+    mount(fetched, {}, `/apps/central/definition?reference=${encodeURIComponent("ghcr.io/org/central-def:v2.11.3")}`);
+    const input = (await screen.findByLabelText("Tag or reference")) as HTMLInputElement;
     expect(input.value).toBe("v2.11.3");
+    expect(review().hasAttribute("disabled")).toBe(false);
   });
 
   // spec: UI#app-definitions
@@ -129,7 +130,9 @@ describe("UpdateDefinition", () => {
     mount(fetched, {
       "/apps/plan": { ...plan, rejections: [{ name: "hostname", reason: "needs a fully qualified name" }] },
     });
-    await screen.findByLabelText("Tag or reference");
+    fireEvent.change(await screen.findByLabelText("Tag or reference"), {
+      target: { value: "v2.12.0" },
+    });
     fireEvent.click(review());
     expect(await screen.findByText(/needs a fully qualified name/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
@@ -138,12 +141,14 @@ describe("UpdateDefinition", () => {
   // spec: UI#definition-forms
   it("opens a definition pushed from GitHub on its folder, and applies the files it previewed", async () => {
     const files = { "app.seed.rhai": btoa("// from github") };
-    const origin = { url: fromGithub.kind === "pushed" ? fromGithub.reported_origin!.url : "", revision: "9b8c7d6" };
+    const origin = { url: "https://github.com/org/repo/tree/release/deploy", revision: "9b8c7d6" };
     const { request } = mount(fromGithub, {
       "/github/folder": { bundle: files, origin },
     });
     const url = (await screen.findByLabelText("GitHub folder URL")) as HTMLInputElement;
-    expect(url.value).toBe(origin.url);
+    expect(url.value).toBe("https://github.com/org/repo/tree/main/deploy");
+    expect(review().hasAttribute("disabled")).toBe(true);
+    fireEvent.change(url, { target: { value: origin.url } });
     fireEvent.click(review());
     expect(await screen.findByText("9b8c7d6")).toBeTruthy();
     expect(screen.getByText(origin.url)).toBeTruthy();

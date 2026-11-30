@@ -782,6 +782,12 @@ export interface Template {
   created_at: string;
 }
 
+export interface TemplateBundleResponse {
+  provenance: DefinitionProvenance;
+  /** Bundle path to base64-encoded contents. */
+  bundle: Record<string, string>;
+}
+
 export interface TemplatePreviewResource {
   name: string;
   type: string;
