@@ -11,7 +11,7 @@ Templates gain a whole-bundle read and a CLI export.
 - **The GitHub API base URL is a parameter**, defaulting to `https://api.github.com`, so tests run against a local mock server.
 - **The download error type splits fetch from content**: unreachable, refused, no such ref and over the 50 MB limit are one variant (`fetch_failed`); the source errors from reading and assembling the archive are another (`bundle_invalid`). A malformed URL never reaches the download (`requirements_invalid`), and that includes a folder with a `..` segment.
 - **The 50 MB limit is enforced while streaming**: chunks are accumulated and the download is abandoned as soon as the running total passes 50,000,000 bytes, so the limit also bounds memory.
-- **Archives are read in the browser by a strict tar reader of our own**, not `nanotar` as first planned: `nanotar` rewrites entry paths before returning them (strips a leading `/`, resolves `..`) and ignores the ustar prefix, so an archive the daemon would refuse would arrive as a different, valid bundle. The reader gunzips through `DecompressionStream` with a size cap, handles GNU long names and PAX paths (the pack format emits the former for long paths), and holds each path to the bundle path rules.
+- **Archives are read by the web interface, not the browser**, through `/archive/unpack`, with `Bundle::from_tar_gz`: the reader the daemon uses for a fetched definition's layer. The console sends the file base64-encoded and previews the bundle it gets back, so it refuses exactly what the daemon would and carries no tar code. A browser library was ruled out first: `nanotar` rewrites entry paths (drops a leading `/`, resolves `..`) and ignores the ustar prefix, and any JavaScript reader is a second implementation of the rules.
 - **Bundle path rules are ported to TypeScript** from `normalise_path` in `crates/bundle/src/lib.rs`, with unit tests mirroring the Rust ones, so the editor refuses what the daemon would.
 - **One update page per kind replaces the current split.** `EditScript.tsx` (script edit) and `UpdateDefinitionDialog.tsx` (registry update) merge into `/apps/:name/definition`; `EditTemplate.tsx` becomes its template counterpart. The app header's button, formerly "Edit script", is now "Update definition"; the definition section's "Update from registry" button goes, since both led to the same page. The moved-tag alert links to the update page with the recorded reference preselected.
 - **A definition counts as given only once the operator changes the draft the page opened with**, and for the editor only when its files differ. An update opened on a reference or GitHub folder therefore shows "No changes" until touched, and a template description edit never re-fetches its definition.
@@ -59,7 +59,8 @@ Templates gain a whole-bundle read and a CLI export.
 ## Console: shared pieces
 
 - [x] `src/lib/bundle.ts`: the bundle file model (text, or bytes for non-UTF-8), wire conversion, and the path rules (normalise, bundle root, duplicate once normalised, beneath a file, has a file beneath it), with tests
-- [x] `src/lib/archive.ts`: a strict gunzip and tar reader refusing a non-gzip input, any entry other than a regular file or directory, and any path it would have to rewrite, with tests over an archive the CLI's pack wrote (long path and binary file included) and hand-built ones
+- [x] `/archive/unpack` in a new `crates/web/src/archive.rs`, dispatched in `crates/web/src/wt.rs` beside `/github/folder` (`// spec: WEB#definition-archives`), with tests: a packed bundle with a long path and a binary file round-trips; a missing or non-base64 archive is `requirements_invalid`; a non-gzip file, a link and a path out of the bundle are `bundle_invalid`
+- [x] The archive form sends the file to `/archive/unpack` and shows the web interface's reason when it refuses one
 - [x] `src/lib/definitionForms.ts`: the draft per form, the form an update opens on, when a draft gives a definition, and its request fields for create, update and the `proposed_` prefix; tests
 - [x] `src/hooks/useResolveDefinition.ts`: turns a draft into the definition to review, downloading a GitHub folder through `/github/folder`
 - [x] `src/components/BundleEditor.tsx`: file list by bundle path, edit with the existing `ScriptEditor` (given a label and an actions slot), new file, upload file, rename, delete; non-UTF-8 files listed, not editable, sent unchanged (`// spec: UI#bundle-editor`)
@@ -75,7 +76,7 @@ Templates gain a whole-bundle read and a CLI export.
 - [x] `NewTemplate.tsx` at `/templates/new`, replacing the upload dialog in `Templates.tsx`
 - [x] `EditTemplate.tsx`: loads `/templates/bundle`, opens on the definition's own form, keeps the description field, reviews a definition change before saving
 - [x] Route table in `App.tsx`; route tests rewritten for the new pages, `DefinitionSection.test.tsx` reduced to the section's own display and moved-tag link
-- [x] Playwright (`e2e/tests/definitions.spec.ts`): register from the editor with two files and see the update open in the editor; register from an archive
+- [x] Playwright (`e2e/tests/definitions.spec.ts`): register from the editor with two files and see the update open in the editor; register from an archive `definitions pack` wrote, read by the real web interface
 
 ## Docs
 

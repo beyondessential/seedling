@@ -7,7 +7,7 @@ Scenarios showing the console takes a definition as an editor bundle, an archive
 - [x] Register an app from the editor with two files; it opens on the app's page (verifies spec: UI#bundle-editor)
 - [x] Open that app's update page: it opens on the editor, lists both files, and offers nothing to apply until a file changes (verifies spec: UI#definition-forms)
 - [x] Register an app from an archive `seedling-ctl definitions pack` wrote, including a long path and a non-UTF-8 file (verifies spec: UI#definition-forms)
-- [x] Choose a file that is not a gzip tar as the archive: the reason is shown and nothing is previewed (verifies spec: UI#definition-forms)
+- [x] Choose a file the web interface refuses as an archive: its reason is shown and nothing is previewed (verifies spec: UI#definition-forms)
 - [x] Register an app from a GitHub folder: the review shows the URL and commit, and creating sends the previewed files and origin without downloading again (verifies spec: UI#definition-forms)
 - [x] Register an app from a reference: the review shows the reference before creating (verifies spec: UI#definition-forms)
 - [x] Update a fetched app: it opens on its reference with the current tag, and applies a new tag and several parameter changes in one update (verifies spec: UI#app-definitions)
@@ -34,6 +34,8 @@ Scenarios showing the console takes a definition as an editor bundle, an archive
 - [x] `/github/folder` returns the folder's bundle and an origin with the resolved commit (verifies spec: WEB#github-folders)
 - [x] A URL not naming a GitHub folder is refused with `requirements_invalid` before GitHub is asked (verifies spec: WEB#github-folders)
 - [x] An unknown ref is `fetch_failed`; an empty folder or a link in it is `bundle_invalid` (verifies spec: WEB#github-folders)
+- [x] `/archive/unpack` returns a packed bundle's files, long paths and non-UTF-8 files included (verifies spec: WEB#definition-archives)
+- [x] A missing or non-base64 archive is `requirements_invalid`; a non-gzip file, a link, or a path out of the bundle is `bundle_invalid` (verifies spec: WEB#definition-archives)
 - [x] The token file is trimmed; an unreadable or empty one is refused at startup (verifies spec: WEB#configuration)
 - [ ] Start `seedling-web` with an unreadable token file and see it exit with the reason
 
