@@ -105,7 +105,7 @@ The console MUST NOT send a definition from an archive that is not a gzip-compre
 
 The bundle editor MUST list a bundle's files by their [bundle paths](../language/bundle.md#bundle-paths), and let the operator open any file and edit its contents.
 It MUST let the operator add a file, empty or with the contents of a file from the operator's computer, rename a file, and delete a file.
-It MUST NOT let the operator give a file a bundle path that is invalid, that another file already has, or that lies beneath another file or has another file beneath it.
+It MUST NOT let the operator give a file a bundle path that is invalid or names the bundle root, or that, once normalised, another file already has, lies beneath another file, or has another file beneath it.
 A file that is not valid UTF-8 MUST be listed, MUST NOT be editable, and MUST be sent unchanged unless the operator renames or deletes it.
 
 For a new app or template, the editor MUST start with a bundle holding an empty `app.seed.rhai` and nothing else.
