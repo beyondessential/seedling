@@ -18,10 +18,10 @@ Scenarios that show the host enrols, holds and moves its Canopy registration, ma
 ## Enrolment
 
 - [x] A valid ticket and passphrase enrol the host; the status shows the server and device identifiers, and `CanopyEnrolled` is emitted with `via` "enrol" (verifies spec: CNPM#enrolling)
-- [ ] A wrong passphrase, a non-base64 or non-ticket string, a wrong `v`, a missing or empty member, a non-UUID `server_id` and a non-https `api_url` are each refused with `requirements_invalid` and no request to Canopy (verifies spec: CNPY#enrolment)
-- [ ] Leading and trailing whitespace around a ticket is ignored (verifies spec: CNPY#enrolment)
+- [x] A wrong passphrase, a non-base64 or non-ticket string, a wrong `v`, a missing or empty member, a non-UUID `server_id` and a non-https `api_url` are each refused with `requirements_invalid` and no request to Canopy (verifies spec: CNPY#enrolment)
+- [x] Leading and trailing whitespace around a ticket is ignored (verifies spec: CNPY#enrolment)
 - [x] Canopy refusing the claim gives `canopy_refused` carrying its problem-details title and detail, and leaves any held registration unchanged (verifies spec: CNPM#enrolling)
-- [ ] `channel_binding_required` true is treated as a refusal (verifies spec: CNPY#enrolment-exchange)
+- [x] `channel_binding_required` true is treated as a refusal (verifies spec: CNPY#enrolment-exchange)
 - [x] An unreachable Canopy, or an exchange running past 60 seconds, gives `canopy_unreachable` and leaves any held registration unchanged (verifies spec: CNPY#enrolment)
 - [x] Enrolling over an enrolled host replaces the registration and the old one's requests are cancelled (verifies spec: CNPY#registration-changes)
 
