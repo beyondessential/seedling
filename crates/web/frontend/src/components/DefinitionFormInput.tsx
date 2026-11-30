@@ -1,5 +1,6 @@
 import UploadFileIcon from "@mui/icons-material/UploadFile";
 import {
+  Alert,
   Autocomplete,
   Box,
   Button,
@@ -31,6 +32,12 @@ const FORMS: { form: DefinitionForm; label: string }[] = [
 
 const mono = { fontFamily: "monospace" };
 
+/** The most bytes a request line to the web interface may hold. */
+const REQUEST_LIMIT = 4 * 1024 * 1024;
+/** The largest archive whose base64 fits a request line, with room left for
+ *  the rest of the request. */
+const ARCHIVE_LIMIT = Math.floor((REQUEST_LIMIT - 64 * 1024) / 4) * 3;
+
 function ArchiveInput({
   archive,
   onChange,
@@ -39,8 +46,9 @@ function ArchiveInput({
   onChange: (archive: DefinitionDraft["archive"]) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const { execute, loading, error } = useOiAction();
+  const { execute, loading, error, clearError } = useOiAction();
   const [chosen, setChosen] = useState<string | null>(null);
+  const [tooLarge, setTooLarge] = useState(false);
 
   // spec: UI#definition-forms
   // The web interface reads the archive as the daemon reads a fetched
@@ -51,6 +59,11 @@ function ArchiveInput({
     if (!file) return;
     onChange(null);
     setChosen(file.name);
+    clearError();
+    // An archive too large for the request line is refused before it is
+    // read, rather than read, encoded and sent only to be turned away.
+    setTooLarge(file.size > ARCHIVE_LIMIT);
+    if (file.size > ARCHIVE_LIMIT) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     const result = (await execute("/archive/unpack", { archive: toBase64(bytes) })) as {
       bundle: Record<string, string>;
@@ -84,6 +97,11 @@ function ArchiveInput({
         )}
         {loading && <CircularProgress size={16} />}
       </Box>
+      {tooLarge && (
+        <Alert severity="error">
+          {chosen} is larger than any definition archive can be.
+        </Alert>
+      )}
       {error && <OiErrorAlert error={error} />}
       {archive && (
         <Box component="ul" sx={{ m: 0, pl: 3, ...mono, fontSize: 13 }}>

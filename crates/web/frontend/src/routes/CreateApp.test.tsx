@@ -194,6 +194,18 @@ describe("CreateApp", () => {
   });
 
   // spec: UI#definition-forms
+  it("refuses an archive too large to send without reading it", async () => {
+    const { request } = renderWithSession(<CreateApp />, { safetyMode: "write" });
+    fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    const huge = new File(["x"], "huge.tar.gz");
+    Object.defineProperty(huge, "size", { value: 200 * 1024 * 1024 });
+    fireEvent.change(screen.getByLabelText("Definition archive"), { target: { files: [huge] } });
+    expect(await screen.findByText(/larger than any definition archive/)).toBeTruthy();
+    expect(request.mock.calls.filter((c) => c[0] === "/archive/unpack")).toHaveLength(0);
+  });
+
+  // spec: UI#definition-forms
   it("says why an archive is refused and sends nothing", async () => {
     const { request } = renderWithSession(<CreateApp />, {
       safetyMode: "write",
