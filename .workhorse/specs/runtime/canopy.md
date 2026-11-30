@@ -6,6 +6,19 @@ id: CNPY
 
 Applies to how the [runtime](../overview.md#runtime) enrols its [host](../overview.md#host) in Canopy, the registration it holds while enrolled, and the connection over which it makes every Canopy request.
 
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| machine | the record Canopy keeps for one box, which an operator creates before the box enrols, per Canopy's [machines, applications, and identities](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/servers/overview.md#machines-come-from-operators) (FLT) |
+| device | a credential Canopy records against a machine and authenticates requests by, through mTLS or a tailnet identity, per Canopy's [device trust model](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/private-server/device-trust.md) (DTR) |
+| age | the file encryption format of [age v1](https://age-encryption.org/v1), here always with its scrypt passphrase recipient |
+| base64 | the encoding of [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) §4 |
+| PKCS #8 private key | the private key encoding of [RFC 5958](https://www.rfc-editor.org/rfc/rfc5958), in the PEM form of [RFC 7468](https://www.rfc-editor.org/rfc/rfc7468) |
+| SubjectPublicKeyInfo | the public key encoding of [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §4.1.2.7, in DER |
+| ECDSA P-256 | ECDSA over the P-256 curve with SHA-256, per [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) |
+| problem details | the HTTP error body of [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) |
+
 ## Terminology
 
 ### Canopy
@@ -14,11 +27,18 @@ The external fleet service a host reports its status to and obtains certificates
 
 ### Server record
 
-The record in Canopy that stands for one machine, created by an operator in Canopy before the machine enrols.
+The [machine](#borrowed-terms) in Canopy a host enrols as, identified by its server identifier.
 
 ### Enrolment ticket
 
-The encrypted ticket Canopy issues for a [server record](#server-record), which an operator receives together with a passphrase that decrypts it.
+The ticket Canopy issues for a [server record](#server-record): a JSON object, encrypted with age under a passphrase Canopy gives the operator beside it, and encoded in base64.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `v` | string | `enroll-1` |
+| `api_url` | string | the address of Canopy's API |
+| `server_id` | string | the server identifier, a UUID |
+| `token` | string | the single-use token that authorises the claim |
 
 ### Registration
 
@@ -47,13 +67,41 @@ An operator enrols the host by giving the runtime an enrolment ticket and its pa
 
 The runtime MUST refuse an enrolment, without contacting Canopy, when the passphrase does not decrypt the ticket, when the ticket is not one it can read, or when the API address the ticket names is not an `https` URL.
 
-The runtime MUST generate a fresh device key for each enrolment.
-It MUST claim the ticket's server record through Canopy's enrolment exchange, proving that it holds the device key.
+The runtime MUST generate a fresh device key, an ECDSA P-256 key pair, for each enrolment.
+It MUST claim the ticket's server record through the [enrolment exchange](#enrolment-exchange), proving that it holds the device key.
 When Canopy accepts the claim, the runtime MUST store the resulting registration, replacing any it held.
 When Canopy refuses the claim, or cannot be reached, the runtime MUST keep the registration it held, if any, unchanged.
 
 > [!NOTE]
 > Canopy replaces the server record's device with the one that enrolled, so the host that held the record before stops being accepted by Canopy.
+
+### Enrolment exchange
+
+The exchange is two `POST` requests with JSON bodies, made over a [connection](#connection) to the ticket's API address that presents a certificate for the new device key.
+Where the runtime reaches Canopy over its tailnet instead, it presents no certificate, sends the requests to the same paths prefixed with `/public` at Canopy's tailnet address, and adds `spki`, the device key's SubjectPublicKeyInfo in base64, to each body.
+
+The first is a `POST` to `/servers/register/begin`.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `server_id` | string | the ticket's `server_id` |
+| `token` | string | the ticket's `token` |
+
+Canopy answers with `nonce`, a base64 string, and `channel_binding_required`, a boolean.
+The runtime MUST treat an answer with `channel_binding_required` true as a refusal.
+
+The runtime MUST then sign, with the device key, the bytes of the decoded nonce, followed by the 16 bytes of the server identifier, followed by the device key's SubjectPublicKeyInfo.
+
+The second is a `POST` to `/servers/register/complete`.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `server_id` | string | the ticket's `server_id` |
+| `nonce` | string | the `nonce` exactly as Canopy gave it |
+| `signature` | string | the ECDSA signature in DER, in base64 |
+
+Canopy accepts the claim by answering with `server_id` and `device_id`, the identifiers of the registration.
+An answer with an error status is a refusal, whose reason is the title and detail of its problem details where it carries them.
 
 ## Unenrolment
 
@@ -91,10 +139,13 @@ Otherwise the runtime MUST store it as the registration, replacing any it held, 
 
 ## Connection
 
-While the host is enrolled, the runtime MUST make every Canopy request itself, authenticated with the registration's device key, to the registration's API address.
-The runtime MAY reach Canopy through Canopy's tailnet instead, when the host is on it.
+Other than the enrolment exchange, the runtime MUST make every Canopy request itself, under the registration it holds, to the registration's API address.
+It MUST authenticate each request as the registration's [device](#borrowed-terms), by presenting a certificate for the device key that it issues itself and replaces before it expires.
+The runtime MAY instead reach Canopy over Canopy's tailnet, where the host is a node on it, authenticating by its tailnet identity, and MUST then fall back to the API address when Canopy refuses that identity.
 
-While the host is not enrolled, the runtime MUST NOT contact Canopy, and every Canopy request it would make MUST fail at once.
+The runtime MUST NOT send a Canopy request, the enrolment exchange included, over a connection whose server certificate does not validate for the host it connects to.
+
+Other than the enrolment exchange, the runtime MUST NOT contact Canopy while the host is not enrolled, and every Canopy request it would make MUST fail at once.
 
 A request already sent when the registration changes or is discarded MUST be left to finish under the registration it was sent with.
 
