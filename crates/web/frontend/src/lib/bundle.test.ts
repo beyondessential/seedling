@@ -65,6 +65,22 @@ describe("wire form", () => {
     expect(toBase64(bytes)).toBe(btoa(binary));
   });
 
+  it("compares files by path and contents, in any order", () => {
+    const a = [
+      { path: "a.rhai", text: "1" },
+      { path: "b.bin", bytes: new Uint8Array([0xff, 1]) },
+    ];
+    const reordered = [
+      { path: "b.bin", bytes: new Uint8Array([0xff, 1]) },
+      { path: "a.rhai", text: "1" },
+    ];
+    expect(sameFiles(a, reordered)).toBe(true);
+    expect(sameFiles(a, [a[0], { path: "b.bin", bytes: new Uint8Array([0xff, 2]) }])).toBe(false);
+    expect(sameFiles(a, [{ path: "a.rhai", text: "2" }, a[1]])).toBe(false);
+    expect(sameFiles(a, [a[0], { path: "c.bin", bytes: new Uint8Array([0xff, 1]) }])).toBe(false);
+    expect(sameFiles(a, [a[0]])).toBe(false);
+  });
+
   it("encodes text as UTF-8", () => {
     const files = [{ path: "a.rhai", text: "// é" }];
     expect(filesFromWire(filesToWire(files))).toEqual(files);

@@ -94,6 +94,16 @@ export function filesToWire(files: BundleFile[]): Record<string, string> {
 /** Whether two sets of files hold the same paths with the same contents. */
 export function sameFiles(a: BundleFile[], b: BundleFile[]): boolean {
   if (a.length !== b.length) return false;
-  const wire = filesToWire(b);
-  return Object.entries(filesToWire(a)).every(([path, data]) => wire[path] === data);
+  const byPath = new Map(b.map((f) => [f.path, f]));
+  return a.every((f) => {
+    const other = byPath.get(f.path);
+    return other !== undefined && sameContents(f, other);
+  });
+}
+
+/** Whether two files hold the same contents. Text is valid UTF-8 and bytes
+ *  are not, so a text file never matches a binary one. */
+function sameContents(a: BundleFile, b: BundleFile): boolean {
+  if (isText(a) || isText(b)) return isText(a) && isText(b) && a.text === b.text;
+  return a.bytes.length === b.bytes.length && a.bytes.every((byte, i) => byte === b.bytes[i]);
 }
