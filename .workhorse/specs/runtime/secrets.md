@@ -28,19 +28,44 @@ A value returned by a derivation helper, from either seed.
 
 A secret parameter's value, a derived value, or a helper result the runtime withholds as a derived value, as [redaction](#redaction) specifies.
 
+### Hardware key store
+
+A facility of the [host](../overview.md#host) that seals data so that only that facility can unseal it, without disclosing the key it seals under.
+
 ### Sensitive value
 
 A non-empty value that is the stored or default value of a secret parameter, a value the [generation history](#generation-history) records for a parameter that is secret now or records protected, the value of an action or shell param whose [`secret`](../language/action.md#param-schemas) is `true`, whether supplied or defaulted, or a derived value, including a helper result the runtime withholds as one.
 
 ## Secret key
 
-The runtime MUST keep a secret key for protecting secret values at rest, in the file `seedling.db.key` in its [data directory](actuation.md#data-directory), beside the database.
+The runtime MUST keep a secret key for protecting secret values at rest, in a key file in its [data directory](actuation.md#data-directory), beside the database.
 The key file MUST carry the same [file permissions](infrastructure.md#file-permissions) as the database.
+The runtime MUST keep the key [sealed](#sealing) in the file `seedling.db.key.sealed` where the host has a hardware key store, and unsealed in the file `seedling.db.key` otherwise or where the daemon was started with the platform's opt-out from sealing.
 If no key file exists when the runtime starts and the database holds no value protected under the secret key, the runtime MUST create one holding a freshly generated key.
 If no key file exists while the database holds a value protected under the secret key, the runtime MUST NOT start, and MUST report an error naming the missing key file.
 
 > [!NOTE]
 > A fresh key cannot decrypt the values already stored, so creating one would leave every protected value unreadable without saying so.
+
+### Sealing
+
+A sealed key MUST be usable only through the hardware key store that sealed it.
+The seal MUST NOT depend on the host's boot state, such as its firmware, bootloader or kernel.
+The runtime MUST unseal the key without input from an operator.
+
+When it starts, the runtime MUST determine whether the host has a hardware key store.
+If this cannot be determined, the runtime MUST exit with an error.
+If the host has one, the daemon was started without the opt-out from sealing, and the runtime cannot seal a key with it, the runtime MUST exit with an error that names the opt-out.
+If the runtime cannot unseal the sealed key, it MUST NOT start, and MUST report an error naming the sealed key file and why the hardware key store refused it.
+
+> [!NOTE]
+> A sealed key file copied off the host, alone or with the whole disk, opens nothing elsewhere.
+> The seal guards against a copied disk, not a stolen host: the hardware key store unseals for whatever runs on the machine that holds it.
+> Binding the seal to boot state would let firmware, bootloader and kernel updates lock the key out, and would only add protection on hosts with a workable secure boot setup, which not every target has.
+
+> [!NOTE]
+> Losing the hardware key store, by a hardware failure or by resetting it, loses the secret key and every value protected under it.
+> A host is recovered from its configuration backups, which carry secret values under the backup repository's own encryption rather than under the host's key.
 
 ## Storage
 
