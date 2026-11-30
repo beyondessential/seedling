@@ -70,7 +70,8 @@ A missing `[auth]` table MUST take the same defaults as an empty one.
 
 Its `[github]` table MAY hold `token_file`, the path to a file holding a GitHub token.
 The web interface MUST authenticate each request it makes to GitHub with that token, and MUST make them unauthenticated when `token_file` is unset.
-A token file that cannot be read MUST stop the web interface from starting.
+The token is the file's contents with leading and trailing whitespace removed.
+A token file that cannot be read, or whose token is empty, MUST stop the web interface from starting.
 
 > [!NOTE]
 > A token reaches private repositories, and GitHub allows an authenticated client far more requests than an unauthenticated one.
