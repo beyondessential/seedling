@@ -480,8 +480,15 @@ sudo systemctl edit seedling-web.service
 ### GitHub access for the console
 
 To let the console read private repositories, and to avoid GitHub's lower rate
-limit for unauthenticated requests, give the web interface a token in a file
-readable by the `seedling-web` service, and name it in `/etc/seedling/web.toml`:
+limit for unauthenticated requests, give the web interface a token in a file,
+and name it in `/etc/seedling/web.toml`. The token reaches whatever
+repositories it was granted, so keep the file owned by root with mode `0600`,
+the user `seedling-web` runs as:
+
+```bash
+sudo install -m 0600 -o root -g root /dev/null /etc/seedling/github-token
+sudoedit /etc/seedling/github-token
+```
 
 ```toml
 [github]
