@@ -116,6 +116,7 @@ For a GitHub URL, the CLI MUST resolve the branch, tag or commit to a commit, do
 Where the URL's path could split into a ref and a folder in several ways, the CLI MUST try the shortest ref first.
 The CLI MAY authenticate to GitHub with the token in the `GITHUB_TOKEN` environment variable.
 The CLI MUST stop downloading, report an error and send no request, once it has received more than 50,000,000 bytes (50 MB) of the repository archive, counted as downloaded, before decompression.
+The CLI MUST report an error and send no request when the repository archive holds more than 100,000 entries that are neither regular files nor directories, or decompresses to more than 4 GiB.
 The CLI MUST report an error and send no request when the folder holds no files, or when an entry the CLI reads from the downloaded archive is not a regular file or directory, or lies outside the repository.
 
 The CLI MUST report an error and send no request when a path to a file names a file called `seedling.toml`, or one whose name is not valid UTF-8.
@@ -125,7 +126,7 @@ The CLI MUST report an error and send no request when a path to a file names a f
 
 > [!NOTE]
 > The archive holds the whole repository at the commit, not only the folder, so its limit is far above the bundle's own.
-> The limit bounds the memory a download can take while leaving room for a large repository.
+> The limits bound the memory and time a download can take while leaving room for a large repository.
 
 > [!NOTE]
 > Sending a file under its own name means its script errors name the file its author wrote, and an [export](#definition-export) gives that file back.

@@ -24,6 +24,7 @@ const IGNORE_FILE: &str = ".seedignore";
 /// The most links and other non-file entries a downloaded archive may hold,
 /// each of which is held in memory however little a definition reads.
 /// Far above what a source repository holds.
+// spec: CLI#definition-sources
 #[cfg(not(test))]
 const ARCHIVE_LINK_LIMIT: usize = 100_000;
 #[cfg(test)]
@@ -32,6 +33,7 @@ pub(super) const ARCHIVE_LINK_LIMIT: usize = 8;
 /// The most bytes a downloaded archive may decompress to, bounding the time
 /// spent walking a small archive that expands enormously. Far above the
 /// ratio a source repository compresses by.
+// spec: CLI#definition-sources
 #[cfg(not(test))]
 const ARCHIVE_DECOMPRESSED_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 #[cfg(test)]

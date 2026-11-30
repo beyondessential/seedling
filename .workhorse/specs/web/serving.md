@@ -358,7 +358,8 @@ The result is an object with these members.
 
 The web interface MUST refuse a `url` not in that form with `requirements_invalid`, before making any request to GitHub.
 It MUST refuse the request with `fetch_failed`, whose `message` gives the cause, when GitHub cannot be reached or refuses a request, or when the URL names no branch, tag or commit.
-It MUST stop downloading, and refuse the request with `fetch_failed`, once the repository archive exceeds the limit [the CLI applies](../interface/client.md#definition-sources) to it.
+It MUST stop downloading, and refuse the request with `fetch_failed`, once the repository archive exceeds the size limit [the CLI applies](../interface/client.md#definition-sources) to it.
+It MUST refuse the request with `bundle_invalid` when the archive holds more entries that are neither regular files nor directories, or decompresses further, than the CLI allows.
 It MUST refuse the request with `bundle_invalid`, whose `message` names the offending path, when the folder holds no files, when an entry it reads is not a regular file or directory or lies outside the repository, when an include source is out of bounds, or when the assembled files exceed the size or file-count limits of the [bundle rules](../interface/definitions.md#bundle-rules).
 
 > [!NOTE]
