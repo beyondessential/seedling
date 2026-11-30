@@ -23,7 +23,8 @@ It SHOULD offer each Operator Interface operation the CLI offers, other than tho
 It MUST offer log streaming for both app workloads and the host's infrastructure components.
 
 The console MUST let the operator list apps with their statuses, and see an app's status with its resources, faults, parameters, gates and actions.
-It MUST let the operator register an app with a script, update an app's script or fetch its definition from a registry, and deregister an app.
+It MUST let the operator register an app, update its definition, edit its script, and deregister it.
+It MUST let the operator create a [template](../interface/templates.md) and update its definition.
 It MUST let the operator set and unset several of an app's parameters as one [change](../interface/params.md#parameter-changes), scale its deployments, set its priority, rotate its [seed](../interface/app-control.md#seed-rotation), view its generation history, and plan a change.
 It MUST let the operator install an app, invoke its lifecycle actions, and run its gates.
 
@@ -82,6 +83,20 @@ The console MUST subscribe to the [event feed](serving.md#event-relay) for as lo
 A view the console keeps current from the feed MUST update without polling and without a reload.
 On receiving an `EventsDropped` event, the console MUST read afresh every view it keeps current from the feed.
 
+## Definition forms
+
+Wherever the console takes a definition, in registering an app, updating an app's definition, creating a template or updating a template's definition, it MUST let the operator give it in any of these forms.
+
+| form | what the operator gives | taken as |
+| --- | --- | --- |
+| script | the text of a script, typed in the editor | `script` |
+| archive | a file in the form [definition packing](../interface/client.md#definition-packing) writes | `bundle`, holding the archive's files |
+| GitHub folder | a URL of the form `https://github.com/<owner>/<repo>/tree/<ref>/<folder>` | `bundle`, holding the named folder at the named branch, tag or commit, with `origin` naming the URL and the commit |
+| reference | an OCI reference | `reference` |
+
+A GitHub folder MUST be read and assembled as the CLI reads one given as a [definition source](../interface/client.md#definition-sources).
+The console MUST NOT send a definition from an archive that is not a gzip-compressed tar archive, or that holds an entry other than a regular file or a directory, and MUST show the operator why.
+
 ## App definitions
 
 The app detail view MUST show the source of the app's current definition, from its [definition provenance](../interface/definitions.md#provenance-reporting).
@@ -89,7 +104,7 @@ For a fetched definition, it MUST show the reference and digest.
 For a pushed definition, it MUST show the content hash and the actor who pushed it, with any origin the client reported, marked as reported by the client.
 Where the definition's [metadata table](../language/bundle.md#metadata-table) holds any keys, the view MUST show each top-level key with its value, showing an array or a table as JSON.
 
-The console MUST let the operator update an app's definition from a registry.
+The console MUST let the operator update an app's definition in any of the [definition forms](#definition-forms).
 For an app whose definition was fetched, it MUST offer the [tags](../interface/definitions.md#repository-tags) of the recorded reference's repository to pick from, and the operator MAY instead enter a complete reference.
 The operator MAY change parameters alongside the new definition.
 Before the update is applied, the console MUST show the [planned change](../interface/params.md#change-planning), including any validator rejections, and MUST NOT apply a change that is rejected.
