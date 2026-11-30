@@ -60,10 +60,10 @@ Scenarios that show the host enrols, holds and moves its Canopy registration, ma
 ## CLI
 
 - [x] `canopy enrol` and `canopy import` read the ticket or export from standard input when no argument is given (verifies spec: CLI#canopy)
-- [ ] `-P` with a file trims the passphrase; `--insecure-passphrase` is taken as given; giving both is refused; giving neither with no terminal fails saying how to give it (verifies spec: CLI#canopy)
+- [x] `-P` with a file trims the passphrase; `--insecure-passphrase` is taken as given; giving both is refused; giving neither with no terminal fails saying how to give it (verifies spec: CLI#canopy)
 - [x] Over an enrolled host, `canopy enrol` and `canopy import` without `--yes` send nothing and name the server that would be replaced (verifies spec: CLI#canopy)
-- [ ] `canopy unenrol` without `--yes` sends nothing and says what unenrolling does (verifies spec: CLI#canopy)
-- [ ] `canopy export` writes only the export to standard output and the passphrase to standard error (verifies spec: CLI#canopy)
+- [x] `canopy unenrol` without `--yes` sends nothing and says what unenrolling does (verifies spec: CLI#canopy)
+- [x] `canopy export` writes only the export to standard output and the passphrase to standard error (verifies spec: CLI#canopy)
 
 ## Web interface
 
