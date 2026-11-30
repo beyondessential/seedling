@@ -57,7 +57,6 @@ function mount(
       "/registries/tags": { tags: ["v2.11.3", "v2.12.0"] },
       "/apps/plan": plan,
       "/apps/update": { generation: 4 },
-      "/apps/images/discover": { per_handler: [], all_images: [] },
       "/images/list": { images: [] },
       "/images/pins/list": { pins: [] },
       ...fixtures,
@@ -85,12 +84,8 @@ describe("UpdateDefinition", () => {
     expect(request).toHaveBeenCalledWith("/apps/plan", {
       app: "central",
       proposed_reference: "ghcr.io/org/central-def:v2.12.0",
+      discover_images: true,
       proposed_params: { version: "2.12.0", legacy: null },
-    });
-    expect(request).toHaveBeenCalledWith("/apps/images/discover", {
-      app: "central",
-      proposed_reference: "ghcr.io/org/central-def:v2.12.0",
-      lenient: true,
     });
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() =>
@@ -121,6 +116,7 @@ describe("UpdateDefinition", () => {
       expect(request).toHaveBeenCalledWith("/apps/plan", {
         app: "central",
         proposed_reference: "ghcr.io/org/central-def:v2.12.0",
+        discover_images: true,
         proposed_params: { version: "2.12.0" },
       }),
     );
@@ -135,6 +131,29 @@ describe("UpdateDefinition", () => {
         params: { version: "2.12.0" },
       }),
     );
+  });
+
+  // spec: UI#images
+  it("warns of the plan's images that are neither present nor pinned, from the plan alone", async () => {
+    const { request } = mount(fetched, {
+      "/apps/plan": {
+        ...plan,
+        images: {
+          per_handler: [],
+          all_images: ["ghcr.io/x/present:1", "ghcr.io/x/pinned:1", "ghcr.io/x/missing:1"],
+        },
+      },
+      "/images/list": { images: [{ tags: ["ghcr.io/x/present:1"], digests: [] }] },
+      "/images/pins/list": { pins: [{ reference: "ghcr.io/x/pinned:1" }] },
+    });
+    fireEvent.change(await screen.findByLabelText("Tag or reference"), {
+      target: { value: "v2.12.0" },
+    });
+    fireEvent.click(review());
+    expect(await screen.findByText(/ghcr.io\/x\/missing:1/)).toBeTruthy();
+    expect(screen.queryByText(/ghcr.io\/x\/present:1/)).toBeNull();
+    expect(screen.queryByText(/ghcr.io\/x\/pinned:1/)).toBeNull();
+    expect(request.mock.calls.some((c) => c[0] === "/apps/images/discover")).toBe(false);
   });
 
   // spec: UI#app-definitions
@@ -186,7 +205,11 @@ describe("UpdateDefinition", () => {
     fireEvent.click(review());
     expect(await screen.findByText("9b8c7d6")).toBeTruthy();
     expect(screen.getByText(origin.url)).toBeTruthy();
-    expect(request).toHaveBeenCalledWith("/apps/plan", { app: "central", proposed_bundle: files });
+    expect(request).toHaveBeenCalledWith("/apps/plan", {
+      app: "central",
+      proposed_bundle: files,
+      discover_images: true,
+    });
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() =>
       expect(request).toHaveBeenCalledWith("/apps/update", { app: "central", bundle: files, origin }),
@@ -206,6 +229,7 @@ describe("UpdateDefinition", () => {
       expect(request).toHaveBeenCalledWith("/apps/plan", {
         app: "central",
         proposed_bundle: { "app.seed.rhai": btoa("// v2") },
+        discover_images: true,
       }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "Apply" }));

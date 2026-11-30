@@ -76,14 +76,13 @@ type Execute = (method: string, params: unknown) => Promise<unknown | null>;
 async function unwarmedImages(
   execute: Execute,
   app: string,
-  proposed: Record<string, unknown>,
+  discovered: DiscoverResponse,
 ): Promise<string[]> {
-  const [discovered, images, pins] = (await Promise.all([
-    execute("/apps/images/discover", { app, ...proposed, lenient: true }),
+  const [images, pins] = (await Promise.all([
     execute("/images/list", {}),
     execute("/images/pins/list", { app }),
-  ])) as [DiscoverResponse | null, { images: ImageSummary[] } | null, { pins: ImagePin[] } | null];
-  if (!discovered || !images || !pins) return [];
+  ])) as [{ images: ImageSummary[] } | null, { pins: ImagePin[] } | null];
+  if (!images || !pins) return [];
   const present = new Set<string>();
   for (const img of images.images) {
     for (const t of img.tags) present.add(t);
@@ -111,7 +110,7 @@ export default function UpdateDefinition() {
 
   const { resolve, resolving, error: resolveError } = useResolveDefinition();
   const { execute: planExec, loading: planning, error: planError } = useOiAction();
-  const { execute: discoverExec } = useOiAction();
+  const { execute: imagesExec } = useOiAction();
   const { execute: saveExec, loading: saving, error: saveError } = useOiAction();
 
   const [opened, setOpened] = useState<DefinitionDraft | null>(null);
@@ -156,14 +155,18 @@ export default function UpdateDefinition() {
     const definition = await resolve(draft, repository);
     if (!definition) return;
     const proposed = definitionFields(definition, "proposed_");
+    // spec: PRM#change-planning
+    // The plan reports the definition's images itself, so a reference is
+    // fetched from the registry once for the review rather than twice.
     const plan = (await planExec("/apps/plan", {
       app: name,
       ...proposed,
+      discover_images: true,
       ...(planned ? { proposed_params: planned } : {}),
     })) as PlanResponse | null;
     if (!plan) return;
     const unwarmed =
-      (plan.errors?.length ?? 0) === 0 ? await unwarmedImages(discoverExec, name, proposed) : [];
+      plan.images ? await unwarmedImages(imagesExec, name, plan.images) : [];
     setReview({ definition, plan, unwarmed, changes: planned });
   };
 

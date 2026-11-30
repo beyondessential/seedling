@@ -1053,3 +1053,62 @@ fn a_proposed_script_for_discovery_is_a_whole_definition() {
         .unwrap();
     assert_eq!(result["all_images"], json!(["ghcr.io/example/first:1"]));
 }
+
+// spec: PRM#change-planning
+#[test]
+fn a_plan_reports_its_definitions_images_from_one_fetch() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "script": MINIMAL_SCRIPT }),
+    )
+    .unwrap();
+    publish(&oi, "gated", &[("app.seed.rhai", GATED.as_bytes())]);
+    let before = oi.registry.requests.load(Ordering::SeqCst);
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({
+                "app": "web",
+                "proposed_reference": format!("{REPO}:gated"),
+                "discover_images": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        plan["images"]["all_images"],
+        json!(["ghcr.io/example/first:1"]),
+        "{plan}"
+    );
+    let after_plan = oi.registry.requests.load(Ordering::SeqCst);
+    // The same plan without images makes as many registry requests: the
+    // images come from the definition the plan already fetched.
+    oi.call(
+        "/apps/plan",
+        json!({ "app": "web", "proposed_reference": format!("{REPO}:gated") }),
+    )
+    .unwrap();
+    let after_second = oi.registry.requests.load(Ordering::SeqCst);
+    assert_eq!(after_plan - before, after_second - after_plan);
+}
+
+// spec: PRM#change-planning
+#[test]
+fn a_plan_reports_images_only_when_asked() {
+    let oi = TestOi::new();
+    oi.call("/apps/create", json!({ "app": "web", "script": GATED }))
+        .unwrap();
+    let plan = oi.call("/apps/plan", json!({ "app": "web" })).unwrap();
+    assert!(plan.get("images").is_none(), "{plan}");
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({ "app": "web", "discover_images": true }),
+        )
+        .unwrap();
+    assert_eq!(
+        plan["images"]["all_images"],
+        json!(["ghcr.io/example/first:1"]),
+        "{plan}"
+    );
+}

@@ -194,6 +194,9 @@ pub(super) enum AppsCommand {
         /// Proposed parameter to unset (repeatable)
         #[arg(long = "unset", value_name = "NAME")]
         proposed_unset: Vec<String>,
+        /// Also report the images the evaluated definition's handlers might pull
+        #[arg(long)]
+        images: bool,
     },
 }
 
@@ -711,8 +714,13 @@ pub(super) async fn dispatch(client: &OiClient, cmd: AppsCommand) {
             proposed_reference,
             proposed_params,
             proposed_unset,
+            images,
         } => {
             let mut params = serde_json::json!({ "app": app });
+            // spec: PRM#change-planning
+            if images {
+                params["discover_images"] = serde_json::json!(true);
+            }
             let proposed = resolve_or_exit(&DefinitionArgs {
                 source: proposed_script_file,
                 reference: proposed_reference,

@@ -458,9 +458,33 @@ pub(crate) fn discover_images(
         stored_app.clone()
     };
 
+    probe_images(
+        state,
+        &name,
+        &bundle,
+        &app,
+        &stored_app,
+        params.action_params,
+        params.lenient,
+    )
+}
+
+/// Probe every handler `app` declares, as evaluated from `bundle`, and
+/// report the images each might pull, in the form image discovery returns.
+/// `stored_app` is the app as stored, which a gate's body is probed against.
+// spec: IMGM#image-discovery
+pub(crate) fn probe_images(
+    state: &OiState,
+    name: &AppName,
+    bundle: &std::sync::Arc<seedling_bundle::Bundle>,
+    app: &crate::defs::app::App,
+    stored_app: &crate::defs::app::App,
+    action_params: HashMap<String, HashMap<String, serde_json::Map<String, serde_json::Value>>>,
+    lenient: bool,
+) -> HandlerResult {
     let script = bundle.script()?;
     let (engine, _scope, _stub_app) =
-        crate::setup_language(&state.script_limits, std::sync::Arc::clone(&bundle))
+        crate::setup_language(&state.script_limits, std::sync::Arc::clone(bundle))
             .map_err(OiError::script_error)?;
     let ast = match crate::defs::compile(&engine, script.text()) {
         Ok(a) => a,
@@ -476,29 +500,29 @@ pub(crate) fn discover_images(
         std::sync::Arc::new(DbInstanceRegistry::new(state.db.clone()));
 
     let request = ProbeRequest {
-        action_params: params.action_params,
-        lenient: params.lenient,
+        action_params,
+        lenient,
     };
     // A gate's body is probed with `last` as a run of it would give it, which
     // is the app as stored, not as a proposed script would make it.
     let last = LastSuccesses::new(
         &state.db,
-        &name,
-        &stored_app,
+        name,
+        stored_app,
         &state.script_limits,
         &state.cipher,
     );
     let response = probe_app(
         &engine,
         &ast,
-        &app,
+        app,
         registry,
         &request,
         &|gate| last.of(gate),
         &ProbeBounds {
             limits: &state.script_limits,
             tripped: breakers::consulting_once(
-                &name,
+                name,
                 state.db.clone(),
                 std::sync::Arc::clone(&state.cipher),
             ),

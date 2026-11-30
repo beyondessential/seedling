@@ -760,6 +760,10 @@ export interface PlanResponse {
   errors?: string[];
   /** Parameters whose validators reject the proposed values. */
   rejections?: PlanRejection[];
+  /** Present when the plan was asked to discover images: what the evaluated
+   *  definition's handlers might pull, or null where they could not be
+   *  probed. */
+  images?: DiscoverResponse | null;
 }
 
 export interface AppBundleResponse {
