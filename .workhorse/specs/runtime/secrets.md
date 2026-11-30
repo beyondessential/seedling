@@ -58,7 +58,7 @@ The runtime MUST unseal the key without input from an operator.
 When it starts without the opt-out from sealing, the runtime MUST determine whether the host has a hardware key store.
 If this cannot be determined, the runtime MUST exit with an error that names the opt-out.
 If the host has one and the runtime cannot seal a key with it, the runtime MUST exit with an error that names the opt-out.
-If the runtime cannot unseal the sealed key, it MUST NOT start, and MUST report an error naming the sealed key file and why the hardware key store refused it.
+If the runtime cannot unseal the sealed key, it MUST NOT start, and MUST report an error naming the sealed key file and why it could not be unsealed.
 
 > [!NOTE]
 > A sealed key file copied off the host, alone or with the whole disk, opens nothing elsewhere.
