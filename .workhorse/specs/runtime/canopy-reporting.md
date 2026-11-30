@@ -56,10 +56,10 @@ The machine checks are a fixed set describing Seedling itself, so that Canopy's 
 | `health/proxy` | the ingress proxy is running | | the ingress proxy is not running | |
 | `health/resolver` | the resolver is running | | the resolver is not running | |
 
-Every active fault is counted in `health/faults` except [`canopy_unreachable`](canopy.md#unreachable-fault).
+Every active fault is counted in `health/faults` except [`canopy_unreachable`](canopy.md#unreachable-fault) and [`canopy_report_failed`](#report-failure-fault).
 
 > [!NOTE]
-> Canopy receives a report only once it can be reached again, which is also when `canopy_unreachable` clears, so counting it would fail the check for one report after every outage.
+> Both faults are still active when the report that ends them is put together, so counting them would fail the check for one report after every outage or failed report, describing a problem that has already passed.
 
 App statuses, and their names in a report, are those of [app status](../interface/apps.md#status-derivation).
 An app that is `not_installed`, `installing`, `uninstalling` or `operating` MUST NOT affect the result of `health/apps`.
@@ -80,7 +80,7 @@ A `broken` check MUST carry a `reason` detail member saying why.
 | `appsTotal` | integer or null | the number of registered apps |
 | `appsByStatus` | object or null | the number of apps in each status, keyed by status name |
 | `activeOperations` | integer or null | the number of [lifecycle operations](../overview.md#lifecycle-operation) in progress |
-| `activeFaults` | integer or null | the number of active [faults](../overview.md#fault) |
+| `activeFaults` | integer or null | the number of active [faults](../overview.md#fault) counted in `health/faults` |
 
 The runtime MUST report a member it cannot determine as `null`, and MUST NOT report it as 0.
 
