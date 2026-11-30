@@ -20,7 +20,7 @@ Remove backup apps, backup strategies, Seedling's own backup scheduling and the 
 
 ## Enrol Seedling with Canopy
 
-An operator enrols the host with the enrolment ticket and passphrase Canopy issues, through ctl, the OI or the web interface, and can unenrol it, or export its registration under a generated passphrase and import it on another host. Seedling keeps the registration in bestool's machine-bound encrypted file, under its own directory, using `bestool-canopy`. Every Canopy call moves onto Seedling's own connection through `bestool-canopy`'s transport, including the application reporting and certificate requests that used the relay. The relay, offers and the Canopy access setting are removed.
+An operator enrols the host with the enrolment ticket and passphrase Canopy issues, through ctl, the OI or the web interface, and can unenrol it, or export its registration under a generated passphrase and import it on another host. Seedling keeps the registration in its database, the device key protected under its secret key like its other secrets; enrolment and the export format come from `bestool-canopy`. Every Canopy call moves onto Seedling's own connection through `bestool-canopy`'s transport, including the application reporting and certificate requests that used the relay. The relay, offers and the Canopy access setting are removed.
 
 Replaces the missing-offer fault. While the host is not enrolled, each app relying on Canopy holds a fault saying so. When nothing has reached Canopy for 15 minutes, the host holds one `canopy_unreachable` fault naming when Canopy was last reached; it touches no app's status and is left out of the `health/faults` machine check. Every remaining Canopy card depends on this one.
 
