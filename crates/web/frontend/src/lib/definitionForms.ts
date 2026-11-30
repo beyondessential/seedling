@@ -40,7 +40,8 @@ export function draftOf(form: DefinitionForm, files: BundleFile[]): DefinitionDr
 
 /** Whether `url` has the form of a GitHub URL naming a folder, as the web
  *  interface reads it: `https://github.com/<owner>/<repo>/tree/<rest>`, with
- *  no empty, `.` or `..` segment in the rest. */
+ *  an owner and repository of the characters GitHub allows, and no empty,
+ *  `.` or `..` segment in the rest. */
 // spec: WEB#github-folders
 export function isGithubFolderUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -51,9 +52,11 @@ export function isGithubFolderUrl(url: string): boolean {
       : null;
   if (path === null) return false;
   const [owner, repo, tree, ...rest] = path.replace(/\/+$/, "").split("/");
+  const isName = (name: string | undefined) =>
+    !!name && name !== "." && name !== ".." && /^[A-Za-z0-9._-]+$/.test(name);
   return (
-    !!owner &&
-    !!repo &&
+    isName(owner) &&
+    isName(repo) &&
     tree === "tree" &&
     rest.length > 0 &&
     rest.every((segment) => segment !== "" && segment !== "." && segment !== "..")

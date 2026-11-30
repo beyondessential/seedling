@@ -130,9 +130,31 @@ fn a_url_with_an_empty_or_dot_segment_is_not_a_folder_url() {
         "https://github.com/o/r/tree/main/../x",
         "https://github.com/o/r/tree/main/./x",
         "https://github.com/o/r/tree/main//x",
+        "https://github.com/../x/tree/main/y",
+        "https://github.com/o/../tree/main/y",
+        "https://github.com/o?x=1/r/tree/main/y",
+        "https://github.com/o/r#x/tree/main/y",
     ] {
         assert!(GithubUrl::parse(raw).is_none(), "{raw}");
     }
+}
+
+// spec: WEB#github-folders
+#[tokio::test]
+async fn a_ref_holding_a_query_character_stays_in_the_path() {
+    let (mock, api) = serve(Mock::default()).await;
+    github(&api)
+        .download(&url("https://github.com/o/r/tree/a?b/x"), None)
+        .await
+        .unwrap_err();
+    let asked: Vec<_> = mock
+        .lock()
+        .unwrap()
+        .asked
+        .iter()
+        .map(|(r, _)| r.clone())
+        .collect();
+    assert_eq!(asked, ["a?b", "a?b/x"]);
 }
 
 // spec: CLI#definition-sources

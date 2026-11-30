@@ -42,6 +42,8 @@ impl GithubUrl {
     ///
     /// A segment that is empty, `.` or `..` is refused here: no ref holds
     /// one, and in the folder it would name a path the URL does not spell.
+    /// The owner and repository take only the characters GitHub allows in
+    /// them, so neither can rewrite the API path they are placed in.
     pub fn parse(raw: &str) -> Option<Self> {
         let path = raw
             .strip_prefix("https://github.com/")
@@ -53,7 +55,7 @@ impl GithubUrl {
             return None;
         }
         let rest: Vec<String> = parts.map(str::to_owned).collect();
-        if rest.is_empty() || owner.is_empty() || repo.is_empty() {
+        if rest.is_empty() || !is_name(&owner) || !is_name(&repo) {
             return None;
         }
         if rest.iter().any(|s| matches!(s.as_str(), "" | "." | "..")) {
@@ -76,6 +78,16 @@ impl GithubUrl {
         (1..=self.rest.len().min(MAX_REF_SEGMENTS))
             .map(|n| (self.rest[..n].join("/"), self.rest[n..].join("/")))
     }
+}
+
+/// Whether `s` is a GitHub owner or repository name: letters, digits, `-`,
+/// `_` and `.`, and not `.` or `..`.
+fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Why a GitHub folder could not be read.
@@ -171,8 +183,20 @@ impl Github {
         self
     }
 
-    fn get(&self, url: &str) -> reqwest::RequestBuilder {
-        let req = self.client.get(url);
+    /// The API URL with `segments` appended to its path, each
+    /// percent-encoded as a single segment.
+    fn endpoint(&self, segments: &[&str]) -> Result<reqwest::Url, GithubError> {
+        let mut url = reqwest::Url::parse(&self.api)
+            .map_err(|e| GithubError::Fetch(format!("the GitHub API address is invalid: {e}")))?;
+        url.path_segments_mut()
+            .map_err(|()| GithubError::Fetch("the GitHub API address takes no path".to_owned()))?
+            .pop_if_empty()
+            .extend(segments);
+        Ok(url)
+    }
+
+    fn get(&self, url: &reqwest::Url) -> reqwest::RequestBuilder {
+        let req = self.client.get(url.clone());
         match &self.token {
             Some(token) => req.bearer_auth(token),
             None => req,
@@ -192,10 +216,11 @@ impl Github {
     ) -> Result<Downloaded, GithubError> {
         let mut resolved = None;
         for (git_ref, folder) in url.splits() {
-            let api = format!(
-                "{}/repos/{}/{}/commits/{}",
-                self.api, url.owner, url.repo, git_ref
-            );
+            // Each segment of the ref is percent-encoded, so a `?` or `#` in
+            // it stays part of the path.
+            let mut path = vec!["repos", &url.owner, &url.repo, "commits"];
+            path.extend(git_ref.split('/'));
+            let api = self.endpoint(&path)?;
             let resp = self
                 .get(&api)
                 .header("Accept", "application/vnd.github.sha")
@@ -225,10 +250,7 @@ impl Github {
             ))
         })?;
 
-        let tarball = format!(
-            "{}/repos/{}/{}/tarball/{sha}",
-            self.api, url.owner, url.repo
-        );
+        let tarball = self.endpoint(&["repos", &url.owner, &url.repo, "tarball", &sha])?;
         let bytes = self.download_archive(&tarball).await?;
 
         let assembled = read_archive_definition(&bytes, &folder, running)?;
@@ -244,7 +266,7 @@ impl Github {
     /// Download `tarball`, stopping once more than the archive limit has
     /// arrived.
     // spec: CLI#definition-sources
-    async fn download_archive(&self, tarball: &str) -> Result<Vec<u8>, GithubError> {
+    async fn download_archive(&self, tarball: &reqwest::Url) -> Result<Vec<u8>, GithubError> {
         let limit = self.limit;
         let over = || {
             GithubError::Fetch(format!(
