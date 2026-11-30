@@ -3,7 +3,7 @@
 //! The runtime makes every Canopy request itself, under the registration these
 //! commands give it.
 
-use std::io::{IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 
 use algae_cli::passphrases::{ExposeSecret, PassphraseArgs};
 use clap::Subcommand;
@@ -81,7 +81,7 @@ pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
         } => {
             refuse_replacing_unconfirmed(client, yes, "Enrolling").await;
             let ticket = or_exit(given_or_stdin(ticket, "ticket").await);
-            let passphrase = or_exit(passphrase_from(&passphrase).await);
+            let passphrase = or_exit(passphrase_from(&passphrase, ask_on_terminal).await);
             let params = EnrolParams { ticket, passphrase };
             print_result(
                 client
@@ -97,7 +97,7 @@ pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
         } => {
             refuse_replacing_unconfirmed(client, yes, "Importing").await;
             let export = or_exit(given_or_stdin(export, "export").await);
-            let passphrase = or_exit(passphrase_from(&passphrase).await);
+            let passphrase = or_exit(passphrase_from(&passphrase, ask_on_terminal).await);
             let params = ImportParams { export, passphrase };
             print_result(
                 client
@@ -120,14 +120,27 @@ pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
                     serde_json::from_value::<ExportResult>(value)
                         .map_err(|e| format!("unreadable export from the server: {e}"))
                 });
-            let ExportResult { export, passphrase } = or_exit(result);
-            println!("{export}");
-            eprintln!(
-                "Passphrase: {passphrase}\n\
-                 Carry the export and this passphrase to the other host by separate channels."
+            or_exit(
+                write_export(&or_exit(result), &mut io::stdout(), &mut io::stderr())
+                    .map_err(|e| format!("writing the export: {e}")),
             );
         }
     }
+}
+
+/// The export alone on `out`, and the passphrase with its advice on `err`.
+fn write_export(
+    result: &ExportResult,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<()> {
+    writeln!(out, "{}", result.export)?;
+    writeln!(
+        err,
+        "Passphrase: {}\n\
+         Carry the export and this passphrase to the other host by separate channels.",
+        result.passphrase
+    )
 }
 
 /// Unless confirmed, ask the server whether the host is enrolled, and exit
@@ -212,14 +225,17 @@ fn nonempty(text: &str, what: &str) -> Result<String, String> {
     }
 }
 
-/// The passphrase from whichever option gave it, or else asked for on the
-/// controlling terminal.
+/// The passphrase from whichever option gave it, or else asked for with
+/// `prompt`, which is [`ask_on_terminal`] outside tests.
 ///
 /// Clap refuses the two options together. The prompt is not left to
 /// `PassphraseArgs`: it looks for a terminal on standard input, which holds
 /// the ticket when none is given as an argument, and may show a graphical
 /// dialog instead.
-async fn passphrase_from(args: &PassphraseArgs) -> Result<String, String> {
+async fn passphrase_from(
+    args: &PassphraseArgs,
+    prompt: impl FnOnce() -> io::Result<String> + Send + 'static,
+) -> Result<String, String> {
     if args.passphrase_path.is_some() || args.insecure_passphrase.is_some() {
         return args
             .require_phrase()
@@ -233,7 +249,7 @@ async fn passphrase_from(args: &PassphraseArgs) -> Result<String, String> {
             });
     }
     tokio::task::spawn_blocking(|| {
-        rpassword::prompt_password("Passphrase: ").map_err(|e| {
+        prompt().map_err(|e| {
             format!(
                 "cannot ask for the passphrase on a terminal ({e}). \
                  Give it with --passphrase-path <file> or --insecure-passphrase <passphrase>."
@@ -242,6 +258,11 @@ async fn passphrase_from(args: &PassphraseArgs) -> Result<String, String> {
     })
     .await
     .map_err(|e| format!("asking for the passphrase: {e}"))?
+}
+
+/// Asks on the controlling terminal, failing when there is none.
+fn ask_on_terminal() -> io::Result<String> {
+    rpassword::prompt_password("Passphrase: ")
 }
 
 fn or_exit<T>(result: Result<T, String>) -> T {
@@ -366,6 +387,68 @@ mod tests {
                 "{sub}"
             );
         }
+    }
+
+    fn passphrase_args(args: &[&str]) -> PassphraseArgs {
+        let cli = TestCli::try_parse_from(["t", "enrol", "x"].iter().chain(args)).unwrap();
+        let CanopyCommand::Enrol { passphrase, .. } = cli.cmd else {
+            panic!("not enrol");
+        };
+        passphrase
+    }
+
+    fn never_asked() -> io::Result<String> {
+        panic!("asked on the terminal although an option gave the passphrase")
+    }
+
+    // spec: CLI#canopy
+    #[tokio::test]
+    async fn a_passphrase_file_is_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pass");
+        std::fs::write(&path, "  correct horse \n").unwrap();
+        let args = passphrase_args(&["-P", path.to_str().unwrap()]);
+        assert_eq!(
+            passphrase_from(&args, never_asked).await.as_deref(),
+            Ok("correct horse")
+        );
+    }
+
+    // spec: CLI#canopy
+    #[tokio::test]
+    async fn an_insecure_passphrase_is_taken_as_given() {
+        let args = passphrase_args(&["--insecure-passphrase", " spaced "]);
+        assert_eq!(
+            passphrase_from(&args, never_asked).await.as_deref(),
+            Ok(" spaced ")
+        );
+    }
+
+    // spec: CLI#canopy
+    #[tokio::test]
+    async fn no_passphrase_and_no_terminal_says_how_to_give_one() {
+        let no_terminal = || Err(io::Error::new(io::ErrorKind::NotFound, "no tty"));
+        let err = passphrase_from(&passphrase_args(&[]), no_terminal)
+            .await
+            .unwrap_err();
+        assert!(err.contains("--passphrase-path"), "{err}");
+        assert!(err.contains("--insecure-passphrase"), "{err}");
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn an_export_goes_to_standard_output_and_its_passphrase_to_standard_error() {
+        let result = ExportResult {
+            export: "ZXhwb3J0".to_owned(),
+            passphrase: "seven words of passphrase".to_owned(),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        write_export(&result, &mut out, &mut err).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "ZXhwb3J0\n");
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("seven words of passphrase"), "{err}");
+        assert!(err.contains("separate channels"), "{err}");
+        assert!(!err.contains("ZXhwb3J0"), "{err}");
     }
 
     #[test]
