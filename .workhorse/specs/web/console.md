@@ -96,7 +96,7 @@ Wherever the console takes a definition, in registering an app, updating an app'
 
 An update of an app's or a template's definition MUST open on the form its current definition came from: reference for a fetched definition, GitHub folder with the reported origin's URL filled in for a pushed definition whose reported origin is a GitHub folder URL, and editor otherwise.
 
-The console MUST download a GitHub folder once for each definition it takes, and send the same files to preview the definition and to apply it.
+For a GitHub folder, the console MUST apply the same files it previewed, without downloading the folder again in between.
 Before it applies a definition from a GitHub folder, the console MUST show the operator the URL and the commit the folder resolved to.
 Before it applies a definition from a reference, it MUST show the operator the reference.
 The console MUST NOT send a definition from an archive that is not a gzip-compressed tar archive, or that holds an entry other than a regular file or a directory, and MUST show the operator why.
