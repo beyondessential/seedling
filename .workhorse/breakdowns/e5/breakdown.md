@@ -24,6 +24,10 @@ An operator enrols the host with the enrolment ticket and passphrase Canopy issu
 
 Replaces the missing-offer fault. While the host is not enrolled, each app relying on Canopy holds a fault saying so. When nothing has reached Canopy for 15 minutes, the host holds one `canopy_unreachable` fault naming when Canopy was last reached; it touches no app's status and is left out of the `health/faults` machine check. Every remaining Canopy card depends on this one.
 
+## Seal the secret key to the TPM
+
+Where the host has a TPM, Seedling seals its secret key to it by default, so the key file beside the database is useless off that machine; the secret values, the Canopy device key and certificate keys it protects become bound to the host with it. A host without a TPM keeps the key file as it is, and an operator can turn sealing off. A host whose sealed key cannot be unsealed refuses to start and says why, as a missing key file does today. Losing the TPM loses the host's secrets, which the recovery path already covers: configuration backups carry secret values under the repository's encryption, never under the host's key. To settle: whether the seal is bound to boot-state PCRs or to the TPM alone, since PCR binding locks the key out on a firmware or bootloader update. Independent of the Canopy work.
+
 ## Report the host to Canopy
 
 Seedling's report carries the host facts bestool's daemon reported, the host's name and uptime. Its machine checks gain the daemon's host-level checks: disk space, inodes, memory, load, btrfs, time sync, distrusted trust roots and Tailscale.
