@@ -44,5 +44,7 @@ export function useOiAction() {
     [session],
   );
 
-  return { execute, loading, error, clearError: () => setError(null) };
+  const clearError = useCallback(() => setError(null), []);
+
+  return { execute, loading, error, clearError };
 }
