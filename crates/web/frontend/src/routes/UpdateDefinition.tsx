@@ -144,7 +144,7 @@ export default function UpdateDefinition() {
     current?.provenance.kind === "fetched" ? splitReference(current.provenance.reference) : null;
   const repository = recorded?.repository ?? null;
   const { changes, duplicate } = paramChangesOf(drafts);
-  const gives = draft !== null && opened !== null && givesDefinition(draft, opened);
+  const gives = draft !== null && opened !== null && givesDefinition(draft, opened, repository);
   const busy = resolving || planning || saving;
   const canReview = gives && duplicate === null && !busy;
 

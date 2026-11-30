@@ -17,6 +17,7 @@ import {
   type DefinitionDraft,
   type DefinitionForm,
   isGithubFolderUrl,
+  referenceFor,
 } from "../lib/definitionForms";
 import { BundleEditor } from "./BundleEditor";
 import { OiErrorAlert } from "./OiErrorAlert";
@@ -108,6 +109,8 @@ function ReferenceInput({
 }) {
   const { execute, loading, error } = useOiAction();
   const [tags, setTags] = useState<string[]>([]);
+  // A bare tag needs a recorded repository to complete it.
+  const incomplete = value.trim() !== "" && referenceFor(value, repository) === null;
 
   useEffect(() => {
     if (!repository) return;
@@ -142,6 +145,7 @@ function ReferenceInput({
             {...params}
             label={repository ? "Tag or reference" : "Reference"}
             size="small"
+            error={incomplete}
             helperText={repository ?? "A complete reference, with registry and tag"}
             slotProps={{
               ...params.slotProps,

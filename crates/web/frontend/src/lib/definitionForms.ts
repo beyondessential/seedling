@@ -101,9 +101,15 @@ export function draftForUpdate(
 }
 
 /** Whether the draft gives a definition to send, against the draft the page
- *  opened with: nothing until the operator changes it, and for the editor,
- *  only files that differ from those it opened with. */
-export function givesDefinition(draft: DefinitionDraft, opened: DefinitionDraft): boolean {
+ *  opened with: nothing until the operator changes it, for the editor only
+ *  files that differ from those it opened with, and for a reference only one
+ *  complete with `repository`, the one the current definition was fetched
+ *  from. */
+export function givesDefinition(
+  draft: DefinitionDraft,
+  opened: DefinitionDraft,
+  repository: string | null = null,
+): boolean {
   if (draft === opened) return false;
   switch (draft.form) {
     case "editor":
@@ -113,7 +119,8 @@ export function givesDefinition(draft: DefinitionDraft, opened: DefinitionDraft)
     case "github":
       return isGithubFolderUrl(draft.githubUrl);
     case "reference":
-      return draft.reference.trim() !== "";
+      // A bare tag needs a recorded repository to complete it.
+      return referenceFor(draft.reference, repository) !== null;
   }
 }
 

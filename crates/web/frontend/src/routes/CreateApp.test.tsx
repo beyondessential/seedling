@@ -141,6 +141,19 @@ describe("CreateApp", () => {
   });
 
   // spec: UI#definition-forms
+  it("will not review a bare tag, which has no repository to complete it", () => {
+    renderWithSession(<CreateApp />, { safetyMode: "write" });
+    fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reference" }));
+    const input = screen.getByLabelText("Reference");
+    fireEvent.change(input, { target: { value: "1.0" } });
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("button", { name: "Review & create" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  // spec: UI#definition-forms
   it("creates an app from a reference, showing it before applying", async () => {
     const { request } = renderWithSession(<CreateApp />, {
       safetyMode: "write",

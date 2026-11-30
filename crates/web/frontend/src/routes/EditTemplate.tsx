@@ -82,7 +82,7 @@ export default function EditTemplate() {
   const recorded =
     current?.provenance.kind === "fetched" ? splitReference(current.provenance.reference) : null;
   const repository = recorded?.repository ?? null;
-  const gives = draft !== null && opened !== null && givesDefinition(draft, opened);
+  const gives = draft !== null && opened !== null && givesDefinition(draft, opened, repository);
   const originalDescription = data?.description ?? null;
   const newDescription = description === null || description.trim() === "" ? null : description;
   const describes = data != null && description !== null && newDescription !== originalDescription;

@@ -87,8 +87,11 @@ describe("givesDefinition", () => {
     expect(givesDefinition({ ...opened }, opened)).toBe(false);
     expect(givesDefinition({ ...opened, files }, opened)).toBe(true);
     const reference = { ...draftOf("reference", files), reference: "1.2" };
-    expect(givesDefinition(reference, reference)).toBe(false);
-    expect(givesDefinition({ ...reference }, reference)).toBe(true);
+    expect(givesDefinition(reference, reference, "ghcr.io/o/d")).toBe(false);
+    expect(givesDefinition({ ...reference }, reference, "ghcr.io/o/d")).toBe(true);
+    // A bare tag with no repository to complete it gives nothing to review.
+    expect(givesDefinition({ ...reference }, reference)).toBe(false);
+    expect(givesDefinition({ ...reference, reference: "ghcr.io/o/d:1.2" }, reference)).toBe(true);
     expect(givesDefinition({ ...opened, form: "github", githubUrl: "https://x" }, opened)).toBe(
       false,
     );
