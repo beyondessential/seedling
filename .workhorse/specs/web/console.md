@@ -95,6 +95,8 @@ Wherever the console takes a definition, in registering an app, updating an app'
 | reference | an OCI reference | `reference` |
 
 The console MUST download a GitHub folder once for each definition it takes, and send the same files to preview the definition and to apply it.
+Before it applies a definition from a GitHub folder, the console MUST show the operator the URL and the commit the folder resolved to.
+Before it applies a definition from a reference, it MUST show the operator the reference.
 The console MUST NOT send a definition from an archive that is not a gzip-compressed tar archive, or that holds an entry other than a regular file or a directory, and MUST show the operator why.
 
 ## App definitions
