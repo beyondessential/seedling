@@ -308,7 +308,9 @@ async fn replace_condemned<R: CertificateRelay>(
             // what carries it to a later tick.
             Some(ask) if budget.spent() => {
                 if let Err(e) = engine.revoke(&ask, c.cert_id, c.reason.clone()) {
-                    tracing::error!(hostname = %c.hostname, error = %e, "canopy certificates: stopping a revoked certificate failed");
+                    if !matches!(e, canopy::Error::Discarded) {
+                        tracing::error!(hostname = %c.hostname, error = %e, "canopy certificates: stopping a revoked certificate failed");
+                    }
                 } else {
                     tracing::debug!(
                         hostname = %c.hostname,
@@ -329,10 +331,14 @@ async fn replace_condemned<R: CertificateRelay>(
             // being served, and nothing more can be said about what replaces it.
             None => {
                 let id = c.cert_id;
-                if let Err(e) = state
-                    .db
-                    .call(move |db| store::revoke_canopy_certificate(db, id))
-                {
+                let registration = engine.registration();
+                if let Err(e) = state.db.call(move |db| {
+                    // spec: TCAN#registration-changes
+                    if registration.is_some_and(|r| r.is_cancelled()) {
+                        return Ok(false);
+                    }
+                    store::revoke_canopy_certificate(db, id)
+                }) {
                     tracing::error!(hostname = %c.hostname, error = %e, "canopy certificates: stopping a revoked certificate failed");
                 }
             }
@@ -508,6 +514,9 @@ fn record_engine_failure(
     failed: &canopy::Failed,
 ) {
     let canopy::Failed { ask, error } = failed;
+    if matches!(error, canopy::Error::Discarded) {
+        return;
+    }
     let reason = format!("the request to Canopy could not be made: {error}");
     tracing::error!(hostname = %ask.hostname, "{reason}");
     let hostname = ask.hostname.clone();
@@ -1562,6 +1571,60 @@ mod tests {
             row.last_error.unwrap().contains("could not be made"),
             "with the failure itself recorded"
         );
+    }
+
+    /// Under a registration discarded since the report that named the
+    /// revocation.
+    struct Discarded(CancellationToken);
+    impl CertificateRelay for &Discarded {
+        async fn request(
+            &self,
+            _name: &str,
+            _csr_der_b64: &str,
+            _app_type: Option<&str>,
+        ) -> Result<bestool_canopy::schema::CertificateResponse, canopy::RelayFailure> {
+            unreachable!("nothing is asked under a discarded registration")
+        }
+
+        fn registration(&self) -> Option<CancellationToken> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// A revocation learnt from a report under a registration that has since
+    /// been discarded is one of that registration's answers, and changes
+    /// nothing: the discard already cleared the orders it would write.
+    // spec: TCAN#registration-changes
+    #[test]
+    fn a_revocation_under_a_discarded_registration_changes_nothing() {
+        let oi = TestOi::new();
+        register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
+        let now = jiff::Timestamp::now().as_second();
+        let cert_id = canopy_cert(
+            &oi,
+            "shop.example.com",
+            now - 10 * 86_400,
+            now + 80 * 86_400,
+        );
+
+        let managed = managed_in(&oi);
+        let names = revoking(&oi, cert_id, "shop.example.com");
+        let relay = Discarded(CancellationToken::new());
+        relay.0.cancel();
+        oi.block_on(async {
+            let snap = snapshot(&oi.state, &managed).expect("the state can be read");
+            let engine = Engine::new(oi.state.db.clone(), Arc::clone(&oi.state.cipher), &relay);
+            replace_condemned(&oi.state, &engine, &snap, &names, &mut Budget::new()).await;
+        });
+
+        let (row, state) = oi.state.db.call(move |db| {
+            (
+                store::get_chain_row(db, "shop.example.com").unwrap(),
+                store::get_certificate(db, cert_id).unwrap().unwrap().state,
+            )
+        });
+        assert_ne!(state, TlsCertState::Revoked);
+        assert!(row.is_none(), "no order is opened for the replacement");
     }
 
     // spec: TCAN#requests

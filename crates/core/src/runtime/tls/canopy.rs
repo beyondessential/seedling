@@ -50,6 +50,11 @@ pub enum Error {
 
     #[snafu(display("key error: {source}"))]
     Key { source: keypair::Error },
+
+    /// The registration the work was for was discarded before it was written,
+    /// and the discard took what it would have written with it.
+    #[snafu(display("the Canopy registration was discarded"))]
+    Discarded,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -406,11 +411,20 @@ impl<R: CertificateRelay> Engine<R> {
     pub fn revoke(&self, ask: &Ask, cert_id: i64, reason: String) -> Result<Replacement> {
         let for_apply = ask.clone();
         let now = jiff::Timestamp::now().as_second();
+        let registration = self.relay.registration();
         self.db
             .call(move |db| {
+                // spec: TCAN#registration-changes
+                // The revocation was learnt under the relay's registration, and
+                // a discarded registration's answers change nothing.
+                if registration.is_some_and(|r| r.is_cancelled()) {
+                    return Ok(None);
+                }
                 db.atomically(|db| apply_revocation(db, &for_apply, cert_id, &reason, now))
+                    .map(Some)
             })
-            .context(StorageSnafu)
+            .context(StorageSnafu)?
+            .ok_or(Error::Discarded)
     }
 
     /// Open the order for the key that replaced a condemned one.
