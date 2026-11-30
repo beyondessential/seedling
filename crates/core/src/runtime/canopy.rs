@@ -166,32 +166,39 @@ pub(crate) async fn report(state: &Arc<OiState>) -> Result<(), String> {
 /// Bring the faults that describe the host's standing with Canopy into line.
 /// While the registration cannot be read, neither is touched.
 fn sync_enrolment_faults(state: &Arc<OiState>) {
+    let log = |kind: &str, e: rusqlite::Error| {
+        tracing::error!("cannot bring the {kind} faults into line: {e}");
+    };
     match state.canopy.standing() {
         link::Standing::Unreadable(_) => {}
-        link::Standing::NotEnrolled => state.db.call(|db| {
-            if let Err(e) = not_enrolled::sync(db, false) {
-                tracing::error!(
-                    "cannot bring the {} faults into line: {e}",
-                    not_enrolled::FAULT_KIND
-                );
+        link::Standing::NotEnrolled => state.db.call(move |db| {
+            // An enrolment may have committed since the standing was read, and
+            // what is stored is what holds on this thread, where it commits.
+            match registration::is_stored(db) {
+                Ok(false) => {
+                    if let Err(e) = not_enrolled::sync(db, false) {
+                        log(not_enrolled::FAULT_KIND, e);
+                    }
+                }
+                Ok(true) => {}
+                Err(e) => log(not_enrolled::FAULT_KIND, e),
             }
         }),
-        link::Standing::Enrolled(_) => {
-            let quiet = state.canopy.quiet();
+        link::Standing::Enrolled(active) => {
+            let quiet = state.canopy.quiet_of(&active);
+            let token = active.token().clone();
             state.db.call(move |db| {
-                if let Err(e) = not_enrolled::sync(db, true) {
-                    tracing::error!(
-                        "cannot bring the {} faults into line: {e}",
-                        not_enrolled::FAULT_KIND
-                    );
+                // The registration is cancelled before a change discarding it
+                // commits on this thread, which brings these faults into line
+                // itself.
+                if token.is_cancelled() {
+                    return;
                 }
-                if let Some(quiet) = quiet
-                    && let Err(e) = unreachable::sync(db, &quiet, Timestamp::now())
-                {
-                    tracing::error!(
-                        "cannot bring the {} fault into line: {e}",
-                        unreachable::FAULT_KIND
-                    );
+                if let Err(e) = not_enrolled::sync(db, true) {
+                    log(not_enrolled::FAULT_KIND, e);
+                }
+                if let Err(e) = unreachable::sync(db, &quiet, Timestamp::now()) {
+                    log(unreachable::FAULT_KIND, e);
                 }
             });
         }

@@ -440,11 +440,17 @@ impl CanopyLink {
         let Standing::Enrolled(active) = self.standing() else {
             return None;
         };
-        Some(Quiet {
+        Some(self.quiet_of(&active))
+    }
+
+    /// What the time without contact under `active` is measured from.
+    // spec: CNPY#unreachable-fault
+    pub fn quiet_of(&self, active: &Active) -> Quiet {
+        Quiet {
             last_contact: active.last_contact(),
             since_start: self.started.elapsed(),
             since_registration: active.registered.map(|r| r.elapsed()),
-        })
+        }
     }
 
     // spec: CNPY#unreachable-fault

@@ -99,6 +99,15 @@ pub fn load(db: &Db, cipher: &Cipher) -> Loaded {
     }
 }
 
+/// Whether a registration is stored, readable or not.
+pub fn is_stored(db: &Db) -> rusqlite::Result<bool> {
+    db.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM canopy_registration)",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// The row as stored, before its timestamps are parsed and its key opened.
 struct Row {
     registration_id: String,
