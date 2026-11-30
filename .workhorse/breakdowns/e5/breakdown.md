@@ -30,7 +30,7 @@ An operator restores an app's backup type from a chosen snapshot through ctl, th
 
 The operator sets the host's public addresses and turns registration on. Seedling then registers every ingress hostname Canopy allows the app to publish with those addresses, and withdraws names that are no longer declared. Includes a helper that detects the public IP and suggests it for the operator to confirm, across ctl, the OI and the web interface. Noting this has nothing to do with TLS, which is separate.
 
-## Package Seedling as a deb
+## Package Seedling as a deb · D8
 
 Build Seedling into a deb published to our apt repository, the way bestool's release workflow builds and publishes its own: the daemon, ctl and web binaries, their systemd units, and the directories they need. The package keeps Seedling and bestool's daemon off the same host. bestool ships its daemon in the same package as its CLI, so a package-level conflict would also keep the CLI off, which the bestool CLI card wants on Seedling hosts. The conflict therefore sits in the units instead: for example, Seedling's unit declaring a systemd conflict with `bestool-alertd.service`, or a start condition that fails while that unit is enabled. Independent of the Canopy work.
 
