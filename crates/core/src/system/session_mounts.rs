@@ -87,10 +87,13 @@ impl State {
 
     /// Record that a write replaced every session's translations: nothing an
     /// earlier failed write left behind remains, so the prefixes held back for
-    /// withdrawn sessions are freed.
+    /// withdrawn sessions are freed. A withdrawn session's network that a live
+    /// session uses again keeps its prefix, which the live session now holds.
     fn replaced(&mut self, db: &DbHandle) {
         for net_name in std::mem::take(&mut self.withdrawn) {
-            release_prefix(db, &net_name);
+            if !self.live.contains_key(&net_name) {
+                release_prefix(db, &net_name);
+            }
         }
     }
 
@@ -142,10 +145,10 @@ impl SessionMounts {
         let mut sessions = state.held();
         sessions.insert(net_name.to_owned(), rules.clone());
         data_plane.write_sessions(&sessions).await?;
-        state.replaced(db);
         state
             .live
             .insert(net_name.to_owned(), Live { mount, held: rules });
+        state.replaced(db);
         self.settle(&state);
         Ok(())
     }
@@ -523,6 +526,52 @@ pub(crate) mod tests {
         assert_eq!(plane.session_writes().last(), Some(&SessionTable::new()));
         assert!(!prefix_held(&db), "freed once nothing matches it");
         assert_eq!(mounts.failure(), None);
+    }
+
+    // spec: INFRA#mount-endpoint-addressing
+    // spec: INFRA#pod-networks
+    #[tokio::test]
+    async fn a_withdrawn_sessions_network_used_again_keeps_its_prefix() {
+        let plane = StubDataPlane::default();
+        let db = DbHandle::open_in_memory().unwrap();
+        let mounts = SessionMounts::default();
+        mounts
+            .follow(&plane, &db, backends(&["fd5e:ed11:9000:4001::2"]))
+            .await;
+        mounts
+            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .await
+            .unwrap();
+        allocated(&db);
+
+        plane.refuse_sessions(true);
+        mounts
+            .remove_session_network(
+                &crate::system::unavailable::UnavailableContainerRuntime,
+                &plane,
+                &db,
+                NET,
+            )
+            .await;
+        assert!(prefix_held(&db));
+
+        plane.refuse_sessions(false);
+        mounts
+            .register(&plane, &db, NET, session(".mount(db.port(5432))"))
+            .await
+            .unwrap();
+        assert!(prefix_held(&db), "the new session on the network holds it");
+        assert_eq!(mounts.failure(), None);
+
+        mounts
+            .remove_session_network(
+                &crate::system::unavailable::UnavailableContainerRuntime,
+                &plane,
+                &db,
+                NET,
+            )
+            .await;
+        assert!(!prefix_held(&db), "freed once that session ends");
     }
 
     // spec: INFRA#mount-endpoint-addressing
