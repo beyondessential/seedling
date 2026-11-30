@@ -103,10 +103,19 @@ enum TpmKeyStore {
 impl TpmKeyStore {
     fn context(&self) -> Result<Context, KeyStoreError> {
         let tcti = match self {
-            Self::Device(path) => TctiNameConf::Device(
-                DeviceConfig::from_str(&path.to_string_lossy())
-                    .map_err(|e| failed("naming the TPM device", e))?,
-            ),
+            Self::Device(path) => {
+                // The TPM stack reports a device it cannot open with no
+                // reason, so open it first for one an operator can act on.
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .map_err(|e| failed(&format!("opening {}", path.display()), e))?;
+                TctiNameConf::Device(
+                    DeviceConfig::from_str(&path.to_string_lossy())
+                        .map_err(|e| failed("naming the TPM device", e))?,
+                )
+            }
             Self::Tcti(tcti) => tcti.clone(),
         };
         Context::new(tcti).map_err(|e| failed("opening the TPM", e))
