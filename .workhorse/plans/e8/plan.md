@@ -76,8 +76,8 @@
 
 ### ctl (CLI#canopy)
 
-- [ ] Rewrite `crates/ctl/src/canopy.rs`: `status`; `enrol [<ticket>]` and `import [<export>]`, reading stdin when the argument is absent, with flattened `PassphraseArgs` and `--yes` required over an enrolled host; `unenrol --yes`; `export`, writing the export to stdout and the passphrase to stderr
-- [ ] Refuse both passphrase sources at once; prompt on the controlling terminal otherwise, failing when there is none
+- [x] Rewrite `crates/ctl/src/canopy.rs`: `status`; `enrol [<ticket>]` and `import [<export>]`, reading stdin when the argument is absent, with flattened `PassphraseArgs` and `--yes` required over an enrolled host; `unenrol --yes`; `export`, writing the export to stdout and the passphrase to stderr
+- [x] Refuse both passphrase sources at once; prompt on the controlling terminal otherwise, failing when there is none
 
 ### Web (UI#canopy, web/serving)
 
