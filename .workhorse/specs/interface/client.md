@@ -306,13 +306,18 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 `registries tags <repository>` MUST list a repository's tags as [repository tags](definitions.md#repository-tags) does.
 
-## Canopy access
+## Canopy
 
-`canopy status` MUST show the [Canopy access status](canopy-relay.md#status).
-`canopy enable` and `canopy disable` MUST turn Canopy access on and off through the [Canopy settings](canopy-relay.md#settings).
+`canopy status` MUST show the [Canopy status](canopy.md#status).
 
-The CLI MUST NOT offer commands that register or withdraw a Canopy offer, or that relay a request to Canopy.
+`canopy enrol [<ticket>]` MUST [enrol](canopy.md#enrolling) the host with the ticket given, or with the ticket read from standard input when none is.
+`canopy import [<export>]` MUST [import](canopy.md#importing) the export given, or the export read from standard input when none is.
+Both MUST take the passphrase from the file `--passphrase-file <path>` names, or otherwise ask for it on the terminal without echoing it, and MUST NOT accept it as an argument.
 
 > [!NOTE]
-> An offer is made by the client that carries the requests, over its own connection, and an operator has no such connection to present.
-> A command relaying an arbitrary request would give every authorised operator the full authority of the offering client's Canopy identity.
+> A ticket and an export are encrypted, so either is safe on a command line, where a passphrase would be kept in shell history.
+
+`canopy unenrol` MUST send an [unenrolment](canopy.md#unenrolling) request only when given `--yes`.
+Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
+
+`canopy export` MUST [export](canopy.md#exporting) the registration, and MUST show the passphrase and the export apart, saying to carry them to the other host by separate channels.

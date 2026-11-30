@@ -16,43 +16,17 @@ One turn of the runtime's reporting schedule, which recurs whether or not a repo
 
 An app relies on Canopy while its current definition declares a [Canopy application type](../language/app.md#canopy-type).
 
-## Canopy access
-
-The runtime MUST store durably whether Canopy access is enabled.
-The runtime MUST treat Canopy access as enabled on a host where it has never been set.
-The runtime MUST record when access last went from disabled to enabled.
-
-> [!NOTE]
-> On a host with no client offering Canopy, nothing is registered and nothing is sent, so enabling access by default costs nothing.
-
-The operator surface for the setting, and the offers through which requests reach Canopy, are specified in [RLY](../interface/canopy-relay.md).
-
 ## Report schedule
 
 The runtime MUST run a report tick every 60 seconds for as long as it runs.
-On each tick, while Canopy access is enabled and at least one [offer](../interface/canopy-relay.md#offers) is live, the runtime MUST send one report.
-While access is disabled or no offer is live, the runtime MUST NOT attempt a report, and MUST NOT open a connection of its own to reach Canopy.
+On each tick, while the host is [enrolled](canopy.md#enrolled), the runtime MUST send one report.
+While the host is not enrolled, the runtime MUST NOT attempt a report.
 
-The runtime MUST NOT file a fault because no offer is live, except against apps relying on Canopy, as [missing offers](#missing-offers) specifies.
-
-> [!NOTE]
-> Running a host with no client offering Canopy is a deployment choice.
-
-Every request to Canopy MUST travel through the [relay](../interface/canopy-relay.md#relay-streams).
-Paths below are relative to the Canopy base URL the offering client resolves.
-
-## Server identity
-
-Reports are addressed to the Canopy server identifier the offering client's identity is enrolled as.
-The runtime MUST resolve it with a `GET` to `/servers/self`, taking the `server_id` member of the answer.
-The runtime MUST cache the identifier durably, together with the [fingerprint](../overview.md#fingerprint) of the key the offering client it was resolved through authenticated with.
-The runtime MUST use the cached identifier only while the selected [offer](../interface/canopy-relay.md#offer-selection)'s offering client authenticated with that key.
-When the selected offer's offering client authenticated with a different key, the runtime MUST discard the cached identifier, so that the next report resolves it again.
-If sending a report fails for any reason, the runtime MUST discard the cached identifier, so that the next report resolves it again.
+Reports travel over the runtime's [Canopy connection](canopy.md#connection), and the paths below are relative to the registration's API address.
 
 ## Report payload
 
-A report is a `POST` to `/status/<server_id>` with a JSON body:
+A report is a `POST` to `/status/<server_id>`, where `server_id` is the [registration](canopy.md#registration)'s server identifier, with a JSON body:
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -78,9 +52,14 @@ The machine checks are a fixed set describing Seedling itself, so that Canopy's 
 | check | `passed` | `warning` | `failed` | detail members |
 | --- | --- | --- | --- | --- |
 | `health/apps` | no app is `degraded` or `faulted` | an app is `degraded`, none `faulted` | an app is `faulted` | `degraded` and `faulted`, arrays of app names; `total`, the number of apps |
-| `health/faults` | no fault is active | | a fault is active | `count`, the number of active faults; `kinds`, their distinct kinds |
+| `health/faults` | no counted fault is active | | a counted fault is active | `count`, the number of active counted faults; `kinds`, their distinct kinds |
 | `health/proxy` | the ingress proxy is running | | the ingress proxy is not running | |
 | `health/resolver` | the resolver is running | | the resolver is not running | |
+
+Every active fault is counted in `health/faults` except [`canopy_unreachable`](canopy.md#unreachable).
+
+> [!NOTE]
+> Canopy receives a report only once it can be reached again, which is also when `canopy_unreachable` clears, so counting it would fail the check for one report after every outage.
 
 App statuses, and their names in a report, are those of [app status](../interface/apps.md#status-derivation).
 An app that is `not_installed`, `installing`, `uninstalling` or `operating` MUST NOT affect the result of `health/apps`.
@@ -158,19 +137,8 @@ That list is addressed to the agent that owns backups on a host, and the runtime
 
 ## Report failure fault
 
-If a report fails while Canopy access is enabled and an offer is live, the runtime MUST file a [`canopy_report_failed`](faults.md#reporting-faults) fault, and MUST log the failure.
-
-## Missing offers
-
-While Canopy access is enabled and no offer has been live for 15 minutes, the runtime MUST hold a [`canopy_offer_absent`](faults.md#app-faults) fault against each app relying on Canopy.
-The runtime MUST log each such fault when it files it.
-
-The 15 minutes MUST run from the latest of the last moment an offer was live, the moment the runtime started, the moment Canopy access was last enabled, and the moment the app came to rely on Canopy.
-The runtime MUST record durably the last moment an offer was live, and MUST keep that record accurate to within one report tick when the runtime stops without warning.
-
-A restart MUST NOT clear the fault.
+If a report fails for any reason other than a failure to make [contact](canopy.md#contact) with Canopy, the runtime MUST file a [`canopy_report_failed`](faults.md#reporting-faults) fault, and MUST log the failure.
 
 > [!NOTE]
-> A short absence, such as the offering client restarting, files nothing.
-> The fault marks a host that has gone long enough without an offer to fall behind on the Canopy requests its apps depend on.
-> Disabling access is an operator's visible decision, and files nothing.
+> Canopy answering a report with an error points to a defect on one side or the other, so it is filed at once.
+> A host that cannot reach Canopy is covered by [`canopy_unreachable`](canopy.md#unreachable), which waits out short outages.

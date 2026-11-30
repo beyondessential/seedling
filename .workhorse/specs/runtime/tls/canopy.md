@@ -17,10 +17,10 @@ Applies to the Canopy [strategy](certificates.md#strategy), by which the [runtim
 ## Applicability and availability
 
 Canopy applies to a hostname when the hostname is not an [internal name](certificates.md#internal-name) and at least one app declaring it has a [Canopy application type](../../language/app.md#canopy-type).
-Canopy is available for a hostname it applies to while an [offer](../../interface/canopy-relay.md#offers) is live.
+Canopy is available for a hostname it applies to while the host is [enrolled](../canopy.md#enrolled).
 
 Seedling holds the key and submits a CSR; Canopy proves control of the name, issues, and renews.
-Every request to Canopy MUST travel through the [relay](../../interface/canopy-relay.md#relay-streams), and the runtime MUST NOT open a connection to Canopy of its own.
+Requests travel over the runtime's [Canopy connection](../canopy.md#connection).
 
 The runtime MUST NOT withhold a request on the strength of the entitlements Canopy reports for the server.
 
@@ -110,7 +110,7 @@ An answer with an error status, by its status and the problem details `type` mem
 | 400 | `bad-request` | CSR rejected |
 | any other | any other, or none | unavailable |
 
-A relay failure, and the absence of a live offer, MUST be classified as unavailable.
+A failure to make [contact](../canopy.md#contact) with Canopy, and the host not being enrolled, MUST be classified as unavailable.
 
 The runtime MUST act on each classification:
 
@@ -199,7 +199,7 @@ A hostname under the policy MUST NOT pass to HTTP-01 or the internal CA.
 > The policy suits a hostname whose traffic does not yet reach the host, for which a challenge could not succeed.
 
 A hostname under the policy follows [cycles](chains.md#cycles) and [hostnames with no certificate](chains.md#hostnames-with-no-certificate): a usable certificate is left alone until its renewal point, and a failing or refused request is retried without limit, with the fault of [faults](#faults) held while it fails.
-Canopy MUST NOT be skipped for such a hostname for want of a live offer.
+Canopy MUST NOT be skipped for such a hostname because the host is not enrolled.
 
 When Canopy cannot be asked about a hostname under the policy, because no app declaring it has a Canopy type or because it is an internal name, the `canopy_certificate_failed` fault MUST say which.
 It clears when a declaring app gains a type, when the policy is changed or cleared, or when no ingress declares the hostname.
