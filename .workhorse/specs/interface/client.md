@@ -188,7 +188,8 @@ Without it, the CLI MUST send no request, and MUST report that every value deriv
 ## Definition export
 
 `apps export <app> <folder> [--generation <n>]` MUST write the app's [definition bundle](../overview.md#definition-bundle) at generation `n`, or at the current generation, into `folder`, reproducing the bundle's files exactly.
-If `folder` exists and is not empty, the CLI MUST report an error and write nothing.
+`templates export <name> <folder>` MUST write the template's definition bundle into `folder` likewise.
+For either command, if `folder` exists and is not empty, the CLI MUST report an error and write nothing.
 If a path in the bundle is absolute, or has an empty or `..` segment, the CLI MUST report an error and write nothing.
 
 ## Definition packing
