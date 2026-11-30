@@ -130,6 +130,7 @@ fn a_url_with_an_empty_or_dot_segment_is_not_a_folder_url() {
         "https://github.com/o/r/tree/main/../x",
         "https://github.com/o/r/tree/main/./x",
         "https://github.com/o/r/tree/main//x",
+        "http://github.com/o/r/tree/main/x",
         "https://github.com/../x/tree/main/y",
         "https://github.com/o/../tree/main/y",
         "https://github.com/o?x=1/r/tree/main/y",

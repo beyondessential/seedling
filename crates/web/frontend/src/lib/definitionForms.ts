@@ -47,9 +47,7 @@ export function isGithubFolderUrl(url: string): boolean {
   const trimmed = url.trim();
   const path = trimmed.startsWith("https://github.com/")
     ? trimmed.slice("https://github.com/".length)
-    : trimmed.startsWith("http://github.com/")
-      ? trimmed.slice("http://github.com/".length)
-      : null;
+    : null;
   if (path === null) return false;
   const [owner, repo, tree, ...rest] = path.replace(/\/+$/, "").split("/");
   const isName = (name: string | undefined) =>

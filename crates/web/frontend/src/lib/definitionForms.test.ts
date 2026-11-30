@@ -43,6 +43,7 @@ describe("isGithubFolderUrl", () => {
       "https://github.com/o/r/tree/main/../x",
       "https://github.com/o/r/tree/main/./x",
       "https://github.com/o/r/tree/main//x",
+      "http://github.com/o/r/tree/main/x",
       "https://github.com/../x/tree/main/y",
       "https://github.com/o?x=1/r/tree/main/y",
     ]) {

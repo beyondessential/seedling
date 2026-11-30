@@ -45,9 +45,7 @@ impl GithubUrl {
     /// The owner and repository take only the characters GitHub allows in
     /// them, so neither can rewrite the API path they are placed in.
     pub fn parse(raw: &str) -> Option<Self> {
-        let path = raw
-            .strip_prefix("https://github.com/")
-            .or_else(|| raw.strip_prefix("http://github.com/"))?;
+        let path = raw.strip_prefix("https://github.com/")?;
         let mut parts = path.trim_end_matches('/').split('/');
         let owner = parts.next()?.to_owned();
         let repo = parts.next()?.to_owned();
