@@ -55,7 +55,7 @@ events:
 watch-web:
     watchexec -IrW target/debug --ignore-nothing -f seedling-web \
         -E SSLKEYLOGFILE=/tmp/seedling-web.keylog \
-        'target/debug/seedling-web --dev-no-auth'
+        'target/debug/seedling-web --dev-no-auth --daemon-trust-any'
 
 # Run the Vite dev server
 frontend:
