@@ -91,7 +91,8 @@ No Canopy request under the new registration is in flight when it is stored, so 
 
 An operator enrols the host by giving the runtime an enrolment ticket and its passphrase.
 
-The runtime MUST refuse an enrolment, without contacting Canopy, when the passphrase does not decrypt the ticket, when the ticket is not one it can read, or when the API address the ticket names is not an `https` URL.
+The runtime MUST ignore leading and trailing whitespace in a ticket.
+It MUST refuse an enrolment, without contacting Canopy, when the passphrase does not decrypt the ticket, when the ticket is not one it can read, when its `v` is not `enroll-1`, when any member is missing or empty, when `server_id` is not a UUID, or when `api_url` is not an `https` URL.
 
 The runtime MUST generate a fresh device key, an ECDSA P-256 key pair, for each enrolment.
 It MUST claim the ticket's server record through the [enrolment exchange](#enrolment-exchange), proving that it holds the device key.
@@ -142,7 +143,7 @@ The runtime MUST NOT contact Canopy to unenrol.
 ## Export
 
 An operator MAY export the host's registration, to [import](#import) it on another host.
-The runtime MUST encrypt the registration under a passphrase it generates for that export alone, with at least 128 bits of randomness, and MUST give the operator both.
+The runtime MUST encrypt the registration under a passphrase it generates for that export alone, drawing at least 128 bits from a cryptographically secure random number generator, and MUST give the operator both.
 Exporting MUST leave the host enrolled.
 
 The export is the registration as a JSON object, encrypted with the [age](https://age-encryption.org/v1) scrypt recipient under the passphrase, and encoded in base64.
@@ -162,7 +163,8 @@ The export is the registration as a JSON object, encrypted with the [age](https:
 ## Import
 
 An operator MAY import a registration exported from another host, giving the export and its passphrase.
-The runtime MUST refuse an import that the passphrase does not decrypt, that is not in the [export](#export) format, that lacks any member, or whose API address is not an `https` URL.
+The runtime MUST ignore leading and trailing whitespace in an export.
+It MUST refuse an import that the passphrase does not decrypt, that is not in the [export](#export) format, whose `v` is not `registration-1`, that lacks any member or has one empty, whose `device_key` is not an ECDSA P-256 private key, or whose `api_url` is not an `https` URL.
 Otherwise the runtime MUST deregister any registration it holds and register the imported one, without contacting Canopy.
 
 ## Connection
