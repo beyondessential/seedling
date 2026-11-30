@@ -81,6 +81,8 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 ## Follow-on work
 
+Each has an entry in the card's breakdown.
+
 - Tamanu-specific health (the daemon's sync, FHIR, reporting and Postgres tuning checks) for Tamanu running on Seedling, settled on a Tamanu integration card.
 - bestool's CLI acting on a Seedling host through Seedling's operator interface, or Seedling exposing some of the daemon's API to it.
 

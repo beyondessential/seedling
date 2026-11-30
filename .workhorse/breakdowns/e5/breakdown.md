@@ -30,6 +30,14 @@ An operator restores an app's backup type from a chosen snapshot through ctl, th
 
 The operator sets the host's public addresses and turns registration on. Seedling then registers every ingress hostname Canopy allows the app to publish with those addresses, and withdraws names that are no longer declared. Includes a helper that detects the public IP and suggests it for the operator to confirm, across ctl, the OI and the web interface. Noting this has nothing to do with TLS, which is separate.
 
+## Tamanu health on Seedling
+
+Decides which of bestool's Tamanu-specific health checks (sync sessions and errors, FHIR jobs and materialisation, reporting schema and roles, Postgres tuning and checksums, migrations, Tamanu service and HTTP checks, version drift) still matter for Tamanu running on Seedling, and where they run: inside the Tamanu app and surfaced through its Seedling health, or run by Seedling against an app of the Tamanu type. Seedling knows which apps are Tamanu from their declared Canopy type, so nothing is discovered on the host. Kept out of the Canopy integration itself.
+
+## Reach a Seedling host from bestool's CLI
+
+bestool's CLI commands that ask its daemon (Canopy names, certificates and similar) have nothing to ask on a Seedling host, where the daemon does not run. Either Seedling exposes some or all of the daemon's API, or bestool's CLI learns to talk to Seedling's operator interface and run its commands through it. Spans bestool and Seedling, and follows the enrolment work.
+
 ## Serve identity tokens to app containers
 
 Seedling serves a token endpoint at a fixed IPv6 address with a hostname injected into every container, in the manner of a cloud metadata service. It identifies the calling app by the pod the request comes from and mints a fresh Canopy identity token through the relay as that app's application, for any audience; Canopy's grants are the only gate.
