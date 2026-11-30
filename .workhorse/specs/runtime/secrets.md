@@ -41,8 +41,8 @@ A non-empty value that is the stored or default value of a secret parameter, a v
 The runtime MUST keep a secret key for protecting secret values at rest, in a key file in its [data directory](actuation.md#data-directory), beside the database.
 The key file MUST carry the same [file permissions](infrastructure.md#file-permissions) as the database.
 The runtime MUST keep the key [sealed](#sealing) in the file `seedling.db.key.sealed` where the host has a hardware key store, and unsealed in the file `seedling.db.key` otherwise or where the daemon was started with the platform's opt-out from sealing.
-If no key file exists when the runtime starts and the database holds no value protected under the secret key, the runtime MUST create one holding a freshly generated key.
-If no key file exists while the database holds a value protected under the secret key, the runtime MUST NOT start, and MUST report an error naming the missing key file.
+If neither key file exists when the runtime starts and the database holds no value protected under the secret key, the runtime MUST create one holding a freshly generated key.
+If neither key file exists while the database holds a value protected under the secret key, the runtime MUST NOT start, and MUST report an error naming the missing key files.
 
 > [!NOTE]
 > A fresh key cannot decrypt the values already stored, so creating one would leave every protected value unreadable without saying so.
@@ -66,6 +66,18 @@ If the runtime cannot unseal the sealed key, it MUST NOT start, and MUST report 
 > [!NOTE]
 > Losing the hardware key store, by a hardware failure or by resetting it, loses the secret key and every value protected under it.
 > A host is recovered from its configuration backups, which carry secret values under the backup repository's own encryption rather than under the host's key.
+
+### Changing form
+
+When the runtime starts and finds the key in the other form from the one [the rules above](#secret-key) call for, it MUST change it to that form: sealing a key read from `seedling.db.key`, or unsealing a key read from `seedling.db.key.sealed`.
+The runtime MUST write the key durably in its new form before removing the file holding the old one.
+
+If both key files exist when the runtime starts, the runtime MUST read both, and if they hold the same key, MUST remove the file holding the form not called for.
+If they hold different keys, or either cannot be read, the runtime MUST NOT start, and MUST report an error naming both files.
+
+> [!NOTE]
+> Both files exist only after a change of form was interrupted, and then both hold the same key.
+> To move a sealed host's disk to new hardware on purpose, an operator starts the daemon once with the opt-out from sealing on the old hardware, which leaves the key unsealed.
 
 ## Storage
 
