@@ -55,9 +55,9 @@ A sealed key MUST be usable only through the hardware key store that sealed it.
 The seal MUST NOT depend on the host's boot state, such as its firmware, bootloader or kernel.
 The runtime MUST unseal the key without input from an operator.
 
-When it starts, the runtime MUST determine whether the host has a hardware key store.
-If this cannot be determined, the runtime MUST exit with an error.
-If the host has one, the daemon was started without the opt-out from sealing, and the runtime cannot seal a key with it, the runtime MUST exit with an error that names the opt-out.
+When it starts without the opt-out from sealing, the runtime MUST determine whether the host has a hardware key store.
+If this cannot be determined, the runtime MUST exit with an error that names the opt-out.
+If the host has one and the runtime cannot seal a key with it, the runtime MUST exit with an error that names the opt-out.
 If the runtime cannot unseal the sealed key, it MUST NOT start, and MUST report an error naming the sealed key file and why the hardware key store refused it.
 
 > [!NOTE]
