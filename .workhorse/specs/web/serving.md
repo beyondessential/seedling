@@ -352,10 +352,15 @@ The result is an object with these members.
 
 The web interface MUST refuse a `url` not in that form with `requirements_invalid`, before making any request to GitHub.
 It MUST refuse the request with `fetch_failed`, whose `message` gives the cause, when GitHub cannot be reached or refuses a request, or when the URL names no branch, tag or commit.
+It MUST stop downloading, and refuse the request with `fetch_failed`, once the repository archive it is downloading exceeds 37,748,736 bytes (36 MiB).
 It MUST refuse the request with `bundle_invalid`, whose `message` names the offending path, when the folder holds no files, when an entry it reads is not a regular file or directory or lies outside the repository, when an include source is out of bounds, or when the assembled files exceed the size or file-count limits of the [bundle rules](../interface/definitions.md#bundle-rules).
 
 > [!NOTE]
 > Returning the files rather than registering them lets a client preview and then register the same commit, and the daemon receives a pushed bundle with a reported origin, as from the CLI.
+
+> [!NOTE]
+> The archive holds the whole repository at the commit, not only the folder, so its limit is far above the bundle's own.
+> The limit bounds the memory a download can take while leaving room for a large repository.
 
 ## Event relay
 
