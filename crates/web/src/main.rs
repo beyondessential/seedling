@@ -381,6 +381,7 @@ async fn main() {
         .token()
         .and_then(|token| {
             Github::new(concat!("seedling-web/", env!("CARGO_PKG_VERSION")), token)
+                .map(github::Downloads::new)
                 .map_err(config::ConfigError)
         })
         .unwrap_or_else(|e| {

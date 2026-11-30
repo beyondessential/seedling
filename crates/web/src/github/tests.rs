@@ -12,7 +12,7 @@ use super::*;
 
 /// A stand-in for GitHub's API, serving `tarball` for the ref `main` at
 /// commit `abc`, and counting the requests it is sent.
-async fn serve(tarball: Vec<u8>) -> (Arc<AtomicUsize>, Github) {
+async fn serve(tarball: Vec<u8>) -> (Arc<AtomicUsize>, Downloads) {
     let hits = Arc::new(AtomicUsize::new(0));
     let commits = |State((hits, _)): State<(Arc<AtomicUsize>, Arc<Vec<u8>>)>,
                    axum::extract::Path((_, _, git_ref)): axum::extract::Path<(
@@ -41,7 +41,7 @@ async fn serve(tarball: Vec<u8>) -> (Arc<AtomicUsize>, Github) {
     let github = Github::new("seedling-web-test", None)
         .unwrap()
         .with_api(format!("http://{addr}"));
-    (hits, github)
+    (hits, Downloads::new(github))
 }
 
 fn tarball(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
@@ -126,4 +126,22 @@ async fn an_empty_folder_or_a_link_in_it_is_an_invalid_bundle() {
     .await;
     let response = folder(&github, &line("https://github.com/o/r/tree/main/x")).await;
     assert_eq!(response["error"]["code"], "bundle_invalid", "{response}");
+}
+
+#[tokio::test]
+async fn a_download_waits_while_every_permit_is_held() {
+    let (hits, downloads) = serve(tarball(|b| file(b, "o-r-abc/x/app.seed.rhai", b"app;"))).await;
+    let downloads = Downloads::with_permits(downloads.github, 1);
+    let held = downloads.permits.acquire().await.unwrap();
+    let request = line("https://github.com/o/r/tree/main/x");
+    let waiting = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        folder(&downloads, &request),
+    )
+    .await;
+    assert!(waiting.is_err(), "the download ran without a permit");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    drop(held);
+    let response = folder(&downloads, &request).await;
+    assert!(response["result"]["bundle"].is_object(), "{response}");
 }
