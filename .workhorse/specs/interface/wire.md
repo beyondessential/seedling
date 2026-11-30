@@ -123,7 +123,7 @@ Wherever a message names a [resource type](../language/overview.md#resource-type
 | `server_busy` | the server's [stream limit](#stream-limit) was reached, or every [forward key](port-forwards.md#forward-key) of the connection is held |
 | `internal` | a failure inside the server, such as a storage error, kept the request from completing; a read that fails is answered with `internal`, never as `not_found` or an empty result |
 | `not_enrolled` | the request needs the host [enrolled](../runtime/canopy.md#enrolled) in Canopy, and it is not |
-| `canopy_refused` | Canopy refused the request the server made of it on the client's behalf; `message` carries Canopy's reason |
+| `canopy_refused` | Canopy refused the request the server made of it on the client's behalf, or answered it in a way the server cannot read; `message` says which and why |
 | `canopy_unreachable` | the server could not make [contact](../runtime/canopy.md#contact) with Canopy for the request |
 
 Where a request fails because an evaluation failed at the evaluation time limit, or because its breaker is tripped, the server MUST reject it with `evaluation_runaway` in place of `script_error` or `validation_failed`.
