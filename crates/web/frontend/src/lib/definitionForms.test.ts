@@ -4,6 +4,7 @@ import {
   draftForUpdate,
   draftOf,
   givesDefinition,
+  isGithubFolderUrl,
   newBundle,
   referenceFor,
   splitReference,
@@ -27,6 +28,24 @@ describe("reference helpers", () => {
     expect(referenceFor("quay.io/x/y:1", "ghcr.io/o/d")).toBe("quay.io/x/y:1");
     expect(referenceFor("v2", null)).toBeNull();
     expect(referenceFor("  ", "ghcr.io/o/d")).toBeNull();
+  });
+});
+
+describe("isGithubFolderUrl", () => {
+  // spec: WEB#github-folders
+  it("takes the URLs the web interface takes", () => {
+    expect(isGithubFolderUrl("https://github.com/o/r/tree/main")).toBe(true);
+    expect(isGithubFolderUrl("https://github.com/o/r/tree/release/2/apps/web/")).toBe(true);
+    for (const url of [
+      "https://github.com/o/r",
+      "https://github.com/o/r/blob/main/x",
+      "https://gitlab.com/o/r/tree/main/x",
+      "https://github.com/o/r/tree/main/../x",
+      "https://github.com/o/r/tree/main/./x",
+      "https://github.com/o/r/tree/main//x",
+    ]) {
+      expect(isGithubFolderUrl(url), url).toBe(false);
+    }
   });
 });
 

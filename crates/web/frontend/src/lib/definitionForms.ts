@@ -38,11 +38,26 @@ export function draftOf(form: DefinitionForm, files: BundleFile[]): DefinitionDr
   return { form, files, archive: null, githubUrl: "", reference: "" };
 }
 
-const GITHUB_FOLDER_URL = /^https?:\/\/github\.com\/[^/]+\/[^/]+\/tree\/[^/]+/;
-
-/** Whether `url` has the form of a GitHub URL naming a folder. */
+/** Whether `url` has the form of a GitHub URL naming a folder, as the web
+ *  interface reads it: `https://github.com/<owner>/<repo>/tree/<rest>`, with
+ *  no empty, `.` or `..` segment in the rest. */
+// spec: WEB#github-folders
 export function isGithubFolderUrl(url: string): boolean {
-  return GITHUB_FOLDER_URL.test(url.trim());
+  const trimmed = url.trim();
+  const path = trimmed.startsWith("https://github.com/")
+    ? trimmed.slice("https://github.com/".length)
+    : trimmed.startsWith("http://github.com/")
+      ? trimmed.slice("http://github.com/".length)
+      : null;
+  if (path === null) return false;
+  const [owner, repo, tree, ...rest] = path.replace(/\/+$/, "").split("/");
+  return (
+    !!owner &&
+    !!repo &&
+    tree === "tree" &&
+    rest.length > 0 &&
+    rest.every((segment) => segment !== "" && segment !== "." && segment !== "..")
+  );
 }
 
 /** Split a reference into its repository and its tag, if it names one. */
