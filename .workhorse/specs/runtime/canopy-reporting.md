@@ -128,6 +128,10 @@ The check's detail members are `status`, the app's status name, and `faults`, th
 Each fault is an object with members `kind` and `description`, and `resource` where the fault records a resource type or name.
 `resource` is `<type>/<name>` where the fault records both, and otherwise whichever one it records.
 
+## Report outcome
+
+The runtime MUST record durably the outcome of the latest report: when it was attempted, whether it succeeded, and the failure when it did not.
+
 ## Report response
 
 The response to a report lists the certificates Canopy holds for the server, which the runtime MUST use as [Canopy revocation](tls/canopy.md#revocation) specifies.

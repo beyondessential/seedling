@@ -58,8 +58,26 @@ The runtime MUST store the registration durably in its database.
 It MUST protect the device key at rest with authenticated encryption under the [secret key](secrets.md#secret-key).
 
 The runtime MUST change the registration only by [enrolment](#enrolment), [import](#import) or [unenrolment](#unenrolment).
-It MUST carry these out one at a time, in the order they are asked for.
-It MUST record when the host was last enrolled or imported a registration.
+It MUST carry these out one at a time, in the order they are asked for, and MUST decide whether to refuse each when it carries it out, not when it is asked for.
+
+## Registration changes
+
+Every change to the registration is a [deregistration](#deregistration), a [registration](#new-registration), or a deregistration followed by a registration.
+Unenrolment is a deregistration.
+Enrolment and import, once they succeed, are a deregistration of any registration the runtime holds followed by a registration of the new one.
+
+The runtime MUST commit a change, together with everything it changes in the runtime's durable state, in one transaction, so that a restart finds either the state before the change or the state after it.
+
+### Deregistration
+
+A deregistration discards the registration, device key included, and takes effect at once.
+The runtime MUST cancel every Canopy request in flight under the registration it discards, and MUST NOT act on any answer to one.
+It MUST discard the time of the last [contact](#contact) and the outcome of the latest [status report](canopy-reporting.md#report-outcome) made under that registration.
+
+### New registration
+
+A registration stores the new registration and records when it was made.
+No Canopy request under the new registration is in flight when it is stored, so a registration waits on nothing.
 
 ## Enrolment
 
@@ -69,11 +87,13 @@ The runtime MUST refuse an enrolment, without contacting Canopy, when the passph
 
 The runtime MUST generate a fresh device key, an ECDSA P-256 key pair, for each enrolment.
 It MUST claim the ticket's server record through the [enrolment exchange](#enrolment-exchange), proving that it holds the device key.
-When Canopy accepts the claim, the runtime MUST store the resulting registration, replacing any it held.
-When Canopy refuses the claim, or cannot be reached, the runtime MUST keep the registration it held, if any, unchanged.
+When Canopy accepts the claim, the runtime MUST deregister any registration it holds and register the new one, made of the ticket's API address, the identifiers Canopy answered with, and the device key.
+When Canopy refuses the claim, or cannot be reached, the runtime MUST keep the registration it holds, if any, unchanged.
+The runtime MUST give up an exchange that has not completed within 60 seconds of its first request, and treat it as Canopy not being reached.
 
 > [!NOTE]
 > Canopy replaces the server record's device with the one that enrolled, so the host that held the record before stops being accepted by Canopy.
+> A runtime that stops after Canopy accepts the claim but before it registers leaves the server record bound to a key nobody holds; the operator issues a fresh ticket in Canopy and enrols again.
 
 ### Enrolment exchange
 
@@ -105,8 +125,8 @@ An answer with an error status is a refusal, whose reason is the title and detai
 
 ## Unenrolment
 
-An operator unenrols the host.
-The runtime MUST discard the registration, device key included, and MUST NOT contact Canopy to do so.
+An operator unenrols the host, which [deregisters](#deregistration) it.
+The runtime MUST NOT contact Canopy to unenrol.
 
 > [!NOTE]
 > Canopy keeps the server record and its device after the host unenrols, until an operator archives it in Canopy or enrols another host as it.
@@ -135,7 +155,7 @@ The export is the registration as a JSON object, encrypted with the [age](https:
 
 An operator MAY import a registration exported from another host, giving the export and its passphrase.
 The runtime MUST refuse an import that the passphrase does not decrypt, that is not in the [export](#export) format, that lacks any member, or whose API address is not an `https` URL.
-Otherwise the runtime MUST store it as the registration, replacing any it held, without contacting Canopy.
+Otherwise the runtime MUST deregister any registration it holds and register the imported one, without contacting Canopy.
 
 ## Connection
 
@@ -147,11 +167,6 @@ The runtime MUST NOT send a Canopy request, the enrolment exchange included, ove
 
 Other than the enrolment exchange, the runtime MUST NOT contact Canopy while the host is not enrolled, and every Canopy request it would make MUST fail at once.
 
-A request already sent when the registration changes or is discarded MUST be left to finish under the registration it was sent with.
-
-> [!NOTE]
-> A request in flight has already reached Canopy, so cancelling it would abandon its response without undoing its effect.
-
 ## Not enrolled
 
 While the host is not enrolled, the runtime MUST hold a [`canopy_not_enrolled`](faults.md#app-faults) fault against each app [relying on Canopy](canopy-reporting.md#relying-on-canopy), and MUST log each such fault when it files it.
@@ -161,7 +176,7 @@ While the host is not enrolled, the runtime MUST hold a [`canopy_not_enrolled`](
 The runtime MUST record durably when it last made [contact](#contact) with Canopy, and MUST keep that record accurate to within one [report tick](canopy-reporting.md#report-tick) when it stops without warning.
 
 While the host is enrolled and Canopy has not been contacted for 15 minutes, the runtime MUST hold a [`canopy_unreachable`](faults.md#reporting-faults) fault, and MUST log it when it files it.
-The 15 minutes MUST run from the latest of the last contact, the moment the runtime started, and the moment the host was last enrolled or imported a registration.
+The 15 minutes MUST run from the latest of the last contact, the moment the runtime started, and the moment of the last [registration](#new-registration).
 The fault MUST say when Canopy was last contacted, or that it has not been since the host was enrolled, and that the host's network is the place to look.
 A restart MUST NOT clear the fault.
 
