@@ -1534,6 +1534,12 @@ impl Reconciler {
         // Both backends are reachable, so the fault no longer holds.
         self.clear_system_fault("container_runtime_unavailable");
 
+        // Stray shells are removed even while the isolation rules are missing,
+        // as those rules are what would keep them apart. A prefix this frees is
+        // given out again only after the isolation install has cleared every
+        // earlier session's translations.
+        self.reconcile_stray_shells().await;
+
         if isolation.is_err() {
             return true;
         }
@@ -1543,8 +1549,6 @@ impl Reconciler {
         }
 
         self.retry_host_probes().await;
-
-        self.reconcile_stray_shells().await;
 
         let (apps, dropped_apps) = self.snapshot_all_apps();
         self.note_teardown_identities_read(&apps);
@@ -4261,6 +4265,42 @@ mod tests {
             Some(&crate::system::SessionTable::new())
         );
         assert!(plane.session_mounts().is_empty());
+    }
+
+    // spec: INFRA#pod-traffic-to-the-host
+    #[test]
+    fn a_stray_shell_is_removed_while_the_isolation_rules_are_missing() {
+        use crate::system::ContainerRuntime as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        plane.refuse_isolation(true);
+        let mut system = crate::system::System::for_tests(
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let system = Arc::new(system);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        let mut reconciler = test_reconciler(&oi);
+        container.seed_container(
+            "demo-tools-1",
+            &[(crate::system::types::SESSION_LABEL, "shell")],
+        );
+
+        oi.block_on(reconciler.tick());
+
+        let left = oi
+            .block_on(container.list(crate::system::types::ContainerFilter::default()))
+            .unwrap();
+        assert!(left.iter().all(|c| c.name != "demo-tools-1"), "{left:?}");
     }
 
     // spec: FLT#filing-and-clearing
