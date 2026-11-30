@@ -172,7 +172,7 @@ translation is handled by nftables DNAT rules in the translation
 table's prerouting chain, for traffic arriving from the proxy network:
 
     iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <service_ip> tcp dport 80 \
-      dnat ip6 to [<pod_ip>]:3000
+      ct mark set ct mark | 0x04000000 dnat ip6 to [<pod_ip>]:3000
 
 The output chain carries the same rules without the `iifname` guard,
 for traffic originating on the host. Traffic addressed to a service
@@ -182,6 +182,7 @@ For multiple backends, nftables `numgen inc mod N` provides round-robin
 load balancing:
 
     iifname "sdl-proxy" meta nfproto ipv6 ip6 daddr <svc_ip> tcp dport 80 \
+      ct mark set ct mark | 0x04000000 \
       dnat ip6 to numgen inc mod 2 map { 0: <pod1>, 1: <pod2> } : 3000
 
 Service DNAT rules are rebuilt from scratch on every reconciliation tick
@@ -200,8 +201,8 @@ any routing decision and rewrite it to the backing pod, gated on the
 consuming pod's /64 so each mount binding targets only its own
 consumer:
 
-    ip6 saddr <pod_prefix>::/64 ip6 daddr fd5e:XXYY:ZZWW:fffe::1 \
-      tcp dport 80 dnat ip6 to [<backend_ip>]:<backend_port>
+    ip6 saddr <pod_prefix>::/64 ip6 daddr fd5e:XXYY:ZZWW:fffe::1 tcp dport 80 \
+      ct mark set ct mark | 0x04000000 dnat ip6 to [<backend_ip>]:<backend_port>
 
 Mount rules resolve backends at rule-building time using the same
 backend collection as service DNAT rules. This avoids a double-DNAT
@@ -209,9 +210,9 @@ problem: nftables only processes the prerouting chain once per packet,
 so chaining mount DNAT → service DNAT would not work.
 
 A mount is the only way one pod's traffic reaches another pod: the
-forwarding policy accepts the translated connection because its
-destination was rewritten, and drops anything else between pod
-networks. The mount rules of running pods live in the translation
+forwarding policy accepts the translated connection because seedling
+translated it (see [Translated connections](#translated-connections)),
+and drops anything else between pod networks. The mount rules of running pods live in the translation
 table; those of shell sessions live in the sessions table (see [Shell
 session mounts](#shell-session-mounts)).
 
@@ -335,12 +336,12 @@ leaves no UDP forwarded to the proxy.
 For IPv6:
 
     meta nfproto ipv6 fib daddr type local tcp dport <port>
-    dnat ip6 to [<caddy_ipv6>]:<port>
+    ct mark set ct mark | 0x04000000 dnat ip6 to [<caddy_ipv6>]:<port>
 
 For IPv4:
 
     meta nfproto ipv4 fib daddr type local tcp dport <port>
-    dnat ip to <caddy_ipv4>:<port>
+    ct mark set ct mark | 0x04000000 dnat ip to <caddy_ipv4>:<port>
 
 Caddy always has an IPv4 address, taken from the proxy network's own
 `10.89.255.0/24`, whatever the host's uplink, IPv6-only hosts included.
@@ -352,7 +353,7 @@ For a pod reaching an ingress port by one of the host's IPv4 addresses
 through NAT64 (`64:ff9b::<a.b.c.d>`), the prerouting chain also carries:
 
     iifname "sdp-*" ip6 daddr @host_v4_nat64 tcp dport <port>
-    dnat ip6 to [<caddy_ipv6>]:<port>
+    ct mark set ct mark | 0x04000000 dnat ip6 to [<caddy_ipv6>]:<port>
 
 The rewrite happens before Jool sees the packet, so it reaches Caddy
 over IPv6 and never NAT64. See [The `host_v4_nat64`
@@ -843,15 +844,18 @@ translations above all, relies on it.
 #### Forwarding policy
 
     ct state { established, related } accept
-    ct status dnat accept
+    ct mark & 0x04000000 == 0x04000000 accept
     iifname "sdl-proxy" accept
     ip6 saddr <node/48> ip6 daddr <resolver_addr> tcp dport 53 accept
     ip6 saddr <node/48> ip6 daddr <resolver_addr> udp dport 53 accept
     ip6 daddr <node/48> drop
 
-`ct status dnat` is a blanket accept because every DNAT seedling
-performs is a grant: ingress redirection, mount translation, and
-service translation for traffic from the proxy or the host. Caddy may
+The second rule accepts every connection seedling translated, because
+each of its translations is a grant: ingress redirection, mount
+translation, and service translation for traffic from the proxy or the
+host. It matches the translation mark (see [Translated
+connections](#translated-connections)), not `ct status dnat`, which a
+DNAT or redirect by any other software on the host also sets. Caddy may
 reach anything, as its upstreams are service addresses, translated to
 pods. Pods reach CoreDNS at `<node/48>:fd00::53` on port 53 and nothing
 else on the resolver network.
@@ -866,7 +870,7 @@ having already met the pod sources chain.
 #### Pod traffic to the host
 
     iifname "sdp-*" ct state { established, related } accept
-    iifname "sdp-*" ct status dnat accept
+    iifname "sdp-*" ct mark & 0x04000000 == 0x04000000 accept
     iifname "sdp-*" icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
     iifname "sdp-*" drop
     meta nfproto ipv4 meta mark & 0x03000000 == 0x01000000 drop
@@ -884,6 +888,32 @@ service, nor ping the host.
 
 The last rule catches a pod's NAT64 traffic translated to one of the
 host's IPv4 addresses; see below.
+
+#### Translated connections
+
+Every rule in the translation and sessions tables that rewrites a
+destination first sets a bit on the connection's conntrack mark,
+leaving its other bits as they are:
+
+    ct mark set ct mark | 0x04000000 dnat ip6 to ...
+
+The isolation table admits a translated connection by that bit: the
+second forwarding rule, the second `to_host` rule and the mount rule of
+the NAT64 marks. A pod cannot set it, as its network namespace has its
+own conntrack table. `ct status dnat` would not do: it is set by any
+DNAT or redirect the packet meets, so another tool's rule on the host
+(a container engine publishing a port, a transparent proxy, a VPN client)
+that rewrote a pod's packet would be accepted as a grant. A nat chain
+sees only a connection's first packet, so the grant is held on the
+connection rather than on the packet, and the `nat64_marks` chain reads
+it on every packet of the connection, as Jool translates each one.
+
+The bit sits outside the packet mark bits of the NAT64 marks, so a host
+rule that restores the conntrack mark into the packet mark cannot set
+those. **Leave the bit `0x04000000` of the conntrack mark to seedling**:
+a host rule that sets it on a pod's connection admits that connection,
+and one that overwrites the whole conntrack mark drops seedling's
+translated connections.
 
 ### NAT64 marks
 
@@ -911,12 +941,12 @@ where the packet came from, but the mark does. The `nat64_marks` chain
 sets two bits, after DNAT and before Jool:
 
     iifname "sdp-*" ip6 daddr 64:ff9b::/96 meta mark set meta mark & 0xfdffffff | 0x01000000
-    iifname "sdp-*" ip6 daddr 64:ff9b::/96 ct status dnat meta mark set meta mark | 0x02000000
+    iifname "sdp-*" ip6 daddr 64:ff9b::/96 ct mark & 0x04000000 == 0x04000000 meta mark set meta mark | 0x02000000
 
 | Bit       | Value        | Set on                                                        |
 |-----------|--------------|---------------------------------------------------------------|
 | pod NAT64 | `0x01000000` | every packet from a pod bridge to `64:ff9b::/96`              |
-| mount     | `0x02000000` | those whose destination a mount translation rewrote           |
+| mount     | `0x02000000` | those of a connection seedling translated                     |
 
 The mask is `0x03000000`. The first rule clears both bits as it sets the
 pod bit (nft lists the mask it clears as `0xfdffffff`, as setting the pod

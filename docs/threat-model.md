@@ -318,7 +318,9 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
   prefix, traffic between pod networks is dropped unless a mount
   translation admitted it, and pod traffic to the host's own addresses,
   NAT64-translated traffic included, is dropped other than replies,
-  mounts and neighbour discovery
+  mounts and neighbour discovery. A destination rewritten by other
+  software on the host, such as a container engine publishing a port,
+  admits nothing
   ([INFRA#pod-network-sources](../.workhorse/specs/runtime/infrastructure.md#pod-network-sources),
   [INFRA#forwarding-policy](../.workhorse/specs/runtime/infrastructure.md#forwarding-policy),
   [INFRA#pod-traffic-to-the-host](../.workhorse/specs/runtime/infrastructure.md#pod-traffic-to-the-host)).

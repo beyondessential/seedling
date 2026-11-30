@@ -14,7 +14,7 @@ use nftables::{
         Chain, Element, FlushObject, NfCmd, NfListObject, Rule, Set, SetFlag, SetType,
         SetTypeValue, Table,
     },
-    stmt::{Match, NAT, NATFamily, Operator, Statement},
+    stmt::{Mangle, Match, NAT, NATFamily, Operator, Statement},
     types::{NfChainPolicy, NfChainType, NfFamily, NfHook},
 };
 
@@ -37,6 +37,15 @@ pub(super) const PRIO_SRCNAT: i32 = 100;
 /// Used to guard inet-table ingress rules so they only match IPv6 packets.
 pub(super) const NFPROTO_IPV6: u32 = 10;
 pub(super) const NFPROTO_IPV4: u32 = 2;
+
+/// Connection mark bit set on every connection the translation and sessions
+/// tables translate. The isolation table admits a translated connection by
+/// this bit rather than by its NAT status, which a destination NAT by any
+/// other software on the host sets as well.
+///
+/// It sits apart from the isolation table's packet mark bits, so a host rule
+/// that copies connection marks into packet marks cannot set those.
+pub(super) const CT_MARK_TRANSLATED: u32 = 0x0400_0000;
 
 pub(super) fn table(name: &'static str) -> Table<'static> {
     Table {
@@ -162,7 +171,7 @@ pub(super) fn match_pod_bridge(key: MetaKey) -> Statement<'static> {
     )
 }
 
-pub(super) fn dnat_ip6(addr: String, port: u16) -> Statement<'static> {
+fn dnat_ip6(addr: String, port: u16) -> Statement<'static> {
     Statement::DNAT(Some(NAT {
         addr: Some(Expression::String(Cow::Owned(addr))),
         family: Some(NATFamily::IP6),
@@ -171,7 +180,7 @@ pub(super) fn dnat_ip6(addr: String, port: u16) -> Statement<'static> {
     }))
 }
 
-pub(super) fn dnat_ip4(addr: String, port: u16) -> Statement<'static> {
+fn dnat_ip4(addr: String, port: u16) -> Statement<'static> {
     Statement::DNAT(Some(NAT {
         addr: Some(Expression::String(Cow::Owned(addr))),
         family: Some(NATFamily::IP),
@@ -185,12 +194,13 @@ pub(super) fn ingress_rule_stmts(rule: &IngressRule) -> Vec<Vec<Statement<'stati
     let mut rules = ingress_rule_stmts_v6(rule);
 
     let make_v4 = |proto: &'static str, dnat: Statement<'static>| {
-        vec![
+        let mut stmts = vec![
             match_nfproto(NFPROTO_IPV4),
             match_fib_daddr_local(),
             match_eq(payload_expr(proto, "dport"), Expression::Number(ext_port)),
-            dnat,
-        ]
+        ];
+        stmts.extend(translation(dnat));
+        stmts
     };
 
     // spec: INFRA#ingress-redirection
@@ -250,7 +260,7 @@ fn ingress_redirects(
             payload_expr(proto, "dport"),
             Expression::Number(ext_port),
         ));
-        stmts.push(dnat6.clone());
+        stmts.extend(translation(dnat6.clone()));
         stmts
     };
 
@@ -351,7 +361,7 @@ pub(super) fn mount_rule_stmts(rule: &MountRule) -> Vec<Vec<Statement<'static>>>
     let mount_port = rule.mount_port as u32;
 
     let make = |proto: &'static str| {
-        vec![
+        let mut stmts = vec![
             match_eq(
                 payload_expr("ip6", "saddr"),
                 prefix_expr(pod_addr.clone(), pod_len),
@@ -361,8 +371,9 @@ pub(super) fn mount_rule_stmts(rule: &MountRule) -> Vec<Vec<Statement<'static>>>
                 Expression::String(Cow::Owned(mount_addr.clone())),
             ),
             match_eq(payload_expr(proto, "dport"), Expression::Number(mount_port)),
-            dnat_lb(&rule.backends),
-        ]
+        ];
+        stmts.extend(translation(dnat_lb(&rule.backends)));
+        stmts
     };
 
     match rule.proto {
@@ -412,8 +423,8 @@ fn service_dnat_stmts(
                 Expression::String(Cow::Owned(svc_ip.clone())),
             ),
             match_eq(payload_expr(proto, "dport"), Expression::Number(svc_port)),
-            dnat_lb(&rule.backends),
         ]);
+        stmts.extend(translation(dnat_lb(&rule.backends)));
         stmts
     };
 
@@ -422,6 +433,43 @@ fn service_dnat_stmts(
         ForwardProto::Udp => vec![make("udp")],
         ForwardProto::Both => vec![make("tcp"), make("udp")],
     }
+}
+
+/// `ct mark set ct mark | CT_MARK_TRANSLATED` followed by `dnat`, the
+/// destination NAT statement. Every rule that rewrites a destination does so
+/// through this, so the connection it starts carries the mark the isolation
+/// table admits it by.
+// spec: INFRA#forwarding-policy
+// spec: INFRA#pod-traffic-to-the-host
+fn translation(dnat: Statement<'static>) -> [Statement<'static>; 2] {
+    let set_mark = Statement::Mangle(Mangle {
+        key: ct_mark(),
+        value: Expression::BinaryOperation(Box::new(BinaryOperation::OR(vec![
+            ct_mark(),
+            Expression::Number(CT_MARK_TRANSLATED),
+        ]))),
+    });
+    [set_mark, dnat]
+}
+
+/// `ct mark & CT_MARK_TRANSLATED == CT_MARK_TRANSLATED`: packets of a
+/// connection the runtime translated.
+pub(super) fn match_ct_translated() -> Statement<'static> {
+    match_eq(
+        Expression::BinaryOperation(Box::new(BinaryOperation::AND(
+            ct_mark(),
+            Expression::Number(CT_MARK_TRANSLATED),
+        ))),
+        Expression::Number(CT_MARK_TRANSLATED),
+    )
+}
+
+fn ct_mark() -> Expression<'static> {
+    Expression::Named(NamedExpression::CT(CT {
+        key: Cow::Borrowed("mark"),
+        family: None,
+        dir: None,
+    }))
 }
 
 /// DNAT to one or more backends. Single backend: plain DNAT. Multiple

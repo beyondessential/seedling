@@ -25,7 +25,7 @@ use seedling_core::{
 };
 
 use super::nft::{
-    NFPROTO_IPV4, NFPROTO_IPV6, base_chain, match_ct_status_dnat, match_eq, match_meta_eq,
+    NFPROTO_IPV4, NFPROTO_IPV6, base_chain, match_ct_translated, match_eq, match_meta_eq,
     match_nfproto, match_pod_bridge, meta, payload_expr, prefix_expr, rule_obj, table,
 };
 
@@ -160,7 +160,7 @@ pub(super) fn nat64_mark_rules() -> Vec<Vec<Statement<'static>>> {
     // keeps them from resting on that.
     pod.push(set_pod_mark());
     let mut mount = to_nat64();
-    mount.extend([match_ct_status_dnat(), or_mark(MARK_MOUNT)]);
+    mount.extend([match_ct_translated(), or_mark(MARK_MOUNT)]);
     vec![pod, mount]
 }
 
@@ -184,7 +184,7 @@ pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'stat
             Statement::Accept(None),
         ],
         // spec: INFRA#forwarding-policy
-        vec![match_ct_status_dnat(), Statement::Accept(None)],
+        vec![match_ct_translated(), Statement::Accept(None)],
         // spec: INFRA#forwarding-policy
         vec![
             match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
@@ -212,7 +212,7 @@ pub(super) fn to_host_rules() -> Vec<Vec<Statement<'static>>> {
         // spec: INFRA#pod-traffic-to-the-host
         vec![
             match_pod_bridge(MetaKey::Iifname),
-            match_ct_status_dnat(),
+            match_ct_translated(),
             Statement::Accept(None),
         ],
         // spec: INFRA#pod-traffic-to-the-host

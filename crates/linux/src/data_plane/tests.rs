@@ -12,8 +12,9 @@ use super::{
         nat64_mark_rules, pod_source_rules, to_host_rules,
     },
     nft::{
-        dnat_lb, ingress_rule_stmts, loopback_masquerade_stmts, nat64_ingress_rule_stmts,
-        output_ingress_rule_stmts, service_dnat_output_stmts, service_dnat_prerouting_stmts,
+        CT_MARK_TRANSLATED, dnat_lb, ingress_rule_stmts, loopback_masquerade_stmts,
+        nat64_ingress_rule_stmts, output_ingress_rule_stmts, service_dnat_output_stmts,
+        service_dnat_prerouting_stmts,
     },
     sessions::sessions_batch,
     translation_batch,
@@ -272,8 +273,12 @@ fn ct_established_related() -> serde_json::Value {
     json!({"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": ["established", "related"]}})
 }
 
-fn ct_status_dnat() -> serde_json::Value {
-    json!({"match": {"op": "==", "left": {"&": [{"ct": {"key": "status"}}, "dnat"]}, "right": "dnat"}})
+fn ct_translated() -> serde_json::Value {
+    json!({"match": {"op": "==", "left": {"&": [{"ct": {"key": "mark"}}, CT_MARK_TRANSLATED]}, "right": CT_MARK_TRANSLATED}})
+}
+
+fn set_ct_translated() -> serde_json::Value {
+    json!({"mangle": {"key": {"ct": {"key": "mark"}}, "value": {"|": [{"ct": {"key": "mark"}}, CT_MARK_TRANSLATED]}}})
 }
 
 fn mark_is(mask: u32, value: u32) -> serde_json::Value {
@@ -355,7 +360,7 @@ fn pod_traffic_to_the_nat64_prefix_is_marked_and_mounted_traffic_doubly() {
         "value": {"|": [{"&": [{"meta": {"key": "mark"}}, !MARK_MASK]}, MARK_POD_NAT64]},
     }}));
     let mut mount = to_nat64();
-    mount.extend([ct_status_dnat(), or_mark(MARK_MOUNT)]);
+    mount.extend([ct_translated(), or_mark(MARK_MOUNT)]);
 
     let rules = nat64_mark_rules();
     assert_eq!(rules.len(), 2);
@@ -372,6 +377,12 @@ fn the_marks_keep_clear_of_the_bits_host_tools_route_by() {
         0,
         "Tailscale's 0xff0000 and the low 16 bits"
     );
+    assert_eq!(
+        CT_MARK_TRANSLATED & (MARK_MASK | 0x00ff_ffff),
+        0,
+        "a connection mark restored into the packet mark cannot set the isolation bits"
+    );
+    assert_eq!(CT_MARK_TRANSLATED.count_ones(), 1);
 }
 
 // spec: INFRA#forwarding-policy
@@ -393,7 +404,7 @@ fn forwarding_to_the_host_prefix_is_dropped_but_for_the_exceptions() {
         rules,
         [
             json!([ct_established_related(), {"accept": null}]),
-            json!([ct_status_dnat(), {"accept": null}]),
+            json!([ct_translated(), {"accept": null}]),
             json!([
                 {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
                 {"accept": null},
@@ -416,7 +427,7 @@ fn a_pod_reaches_the_host_only_by_accepted_or_mounted_connections_and_neighbour_
         rules,
         [
             json!([iifname_pods(), ct_established_related(), {"accept": null}]),
-            json!([iifname_pods(), ct_status_dnat(), {"accept": null}]),
+            json!([iifname_pods(), ct_translated(), {"accept": null}]),
             json!([
                 iifname_pods(),
                 {"match": {
@@ -516,6 +527,7 @@ fn service_translation(proto: &str) -> Vec<serde_json::Value> {
         nfproto(10),
         json!({"match": {"op": "==", "left": {"payload": {"protocol": "ip6", "field": "daddr"}}, "right": "fd5e:1234:5678:fc00::7"}}),
         json!({"match": {"op": "==", "left": {"payload": {"protocol": proto, "field": "dport"}}, "right": 5432}}),
+        set_ct_translated(),
         json!({"dnat": {"addr": "fd5e:1234:5678:1::2", "family": "ip6", "port": 5433}}),
     ]
 }
@@ -568,8 +580,8 @@ fn ingress_traffic_of_either_family_is_redirected_to_the_proxys_address_of_that_
     assert_eq!(
         rules,
         [
-            json!([nfproto(10), local, dport, {"dnat": {"addr": "fd5e::1", "family": "ip6", "port": 8080}}]),
-            json!([nfproto(2), local, dport, {"dnat": {"addr": "10.89.255.2", "family": "ip", "port": 8080}}]),
+            json!([nfproto(10), local, dport, set_ct_translated(), {"dnat": {"addr": "fd5e::1", "family": "ip6", "port": 8080}}]),
+            json!([nfproto(2), local, dport, set_ct_translated(), {"dnat": {"addr": "10.89.255.2", "family": "ip", "port": 8080}}]),
         ]
     );
 }
@@ -666,6 +678,7 @@ fn pod_traffic_to_the_host_over_nat64_at_an_ingress_port_is_redirected_to_the_pr
             iifname_pods(),
             {"match": {"op": "==", "left": {"payload": {"protocol": "ip6", "field": "daddr"}}, "right": "@host_v4_nat64"}},
             {"match": {"op": "==", "left": {"payload": {"protocol": proto, "field": "dport"}}, "right": 443}},
+            set_ct_translated(),
             {"dnat": {"addr": "fd5e::1", "family": "ip6", "port": 8080}},
         ])
     };
@@ -911,6 +924,7 @@ fn the_sessions_table_is_replaced_whole_with_every_sessions_translations() {
             {"match": {"op": "==", "left": {"payload": {"protocol": "ip6", "field": "saddr"}}, "right": {"prefix": {"addr": prefix, "len": 64}}}},
             {"match": {"op": "==", "left": {"payload": {"protocol": "ip6", "field": "daddr"}}, "right": "fd5e:1234:5678:fffe::1"}},
             {"match": {"op": "==", "left": {"payload": {"protocol": proto, "field": "dport"}}, "right": port}},
+            set_ct_translated(),
             {"dnat": {"addr": "fd5e:1234:5678:1::2", "family": "ip6", "port": 5433}},
         ])
     };
@@ -936,4 +950,75 @@ fn writing_no_sessions_deletes_whatever_the_table_held() {
     assert_eq!(cmds[2], json!({"add": {"table": table}}));
     assert_eq!(cmds[3]["add"]["chain"]["name"], "prerouting");
     assert_eq!(cmds.len(), 4, "no translation survives");
+}
+
+/// The statement lists of every rule `batch` adds.
+fn batch_rules(batch: nftables::batch::Batch<'static>) -> Vec<Vec<serde_json::Value>> {
+    let batch = serde_json::to_value(batch.to_nftables()).unwrap();
+    batch["nftables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["add"]["rule"]["expr"].as_array().cloned())
+        .collect()
+}
+
+/// Asserts that every statement of `rules` performing a destination NAT is
+/// directly preceded by the statement marking its connection as translated,
+/// and returns how many there were.
+fn assert_every_translation_is_marked(rules: &[Vec<serde_json::Value>]) -> usize {
+    let mut dnats = 0;
+    for stmts in rules {
+        for (i, stmt) in stmts.iter().enumerate() {
+            if stmt.get("dnat").is_some() || stmt.get("redirect").is_some() {
+                dnats += 1;
+                assert!(
+                    i > 0 && stmts[i - 1] == set_ct_translated(),
+                    "translation without the connection mark: {stmts:?}"
+                );
+            }
+        }
+    }
+    dnats
+}
+
+// spec: INFRA#forwarding-policy
+// spec: INFRA#pod-traffic-to-the-host
+#[test]
+fn every_translation_the_runtime_makes_marks_its_connection() {
+    let mount = |backends: usize| MountRule {
+        pod_prefix: net("fd5e:1234:5678:1::/64"),
+        mount_addr: "fd5e:1234:5678:fffe::1".parse().unwrap(),
+        mount_port: 80,
+        backends: (1..=backends as u16)
+            .map(|i| (Ipv6Addr::new(0xfd5e, 0x1234, 0x5678, 2, 0, 0, 0, i), 8080))
+            .collect(),
+        proto: ForwardProto::Both,
+    };
+    let mut service = service_rule(ForwardProto::Both);
+    service
+        .backends
+        .push((Ipv6Addr::new(0xfd5e, 0x1234, 0x5678, 1, 0, 0, 0, 3), 5434));
+    let rules = seedling_core::system::types::DataPlaneRules {
+        ingress: vec![test_rule(443, ForwardProto::Both)],
+        mounts: vec![mount(1), mount(2)],
+        service_dnat: vec![service_rule(ForwardProto::Tcp), service],
+    };
+    let translations = batch_rules(translation_batch(&rules, &[]));
+    // Ingress: 2 IPv6, 2 IPv4, 2 NAT64, 2 output. Mounts: 4. Services: 3
+    // prerouting, 3 output.
+    assert_eq!(assert_every_translation_is_marked(&translations), 18);
+
+    let sessions = std::collections::BTreeMap::from([(
+        "seedling-a".to_owned(),
+        vec![session_mount(
+            "fd5e:1234:5678:5001::/64",
+            5432,
+            ForwardProto::Both,
+        )],
+    )]);
+    assert_eq!(
+        assert_every_translation_is_marked(&batch_rules(sessions_batch(&sessions))),
+        2
+    );
 }
