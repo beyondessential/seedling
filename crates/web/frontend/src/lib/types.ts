@@ -1122,3 +1122,38 @@ export interface TlsCsrGetResponse {
 export interface TlsRetryBlocksResponse {
   blocks: TlsRetryBlock[];
 }
+
+// ---------------------------------------------------------------------------
+// Canopy management
+// ---------------------------------------------------------------------------
+
+/** Outcome of the latest status report; `error` is present when `ok` is false. */
+export interface CanopyLastReport {
+  at: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface CanopyApplication {
+  app: string;
+  type: string;
+}
+
+/** `/canopy/status`. The registration fields are null while not enrolled;
+ *  timestamps are RFC 3339. */
+export interface CanopyStatus {
+  enrolled: boolean;
+  server_id: string | null;
+  device_id: string | null;
+  api_url: string | null;
+  enrolled_at: string | null;
+  last_contact: string | null;
+  last_report: CanopyLastReport | null;
+  applications: CanopyApplication[];
+}
+
+/** `/canopy/export`. */
+export interface CanopyExport {
+  export: string;
+  passphrase: string;
+}

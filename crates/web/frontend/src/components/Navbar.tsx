@@ -193,7 +193,7 @@ export function Navbar() {
             <CloudQueueIcon fontSize="small" />
           </IconButton>
         </Tooltip>
-        <Tooltip title="Canopy access and reporting">
+        <Tooltip title="Canopy enrolment and reporting">
           <IconButton
             size="small"
             component={Link}

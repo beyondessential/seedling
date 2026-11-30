@@ -1,72 +1,153 @@
+import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import {
-  Alert,
   Box,
+  Button,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  InputAdornment,
   Paper,
   Stack,
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableRow,
+  TextField,
   Typography,
 } from "@mui/material";
+import { useCallback, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   IconActionButton,
+  OutlinedActionButton,
   SolidActionButton,
 } from "../components/ActionButton";
 import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
+import type { CanopyExport, CanopyStatus, SeedlingEvent } from "../lib/types";
 
-interface Offer {
-  offer_id: string;
-  agent: string;
-  endpoint: string;
-  via: string | null;
-  offered_at: string;
+const CANOPY_EVENTS = new Set(["CanopyEnrolled", "CanopyUnenrolled"]);
+
+type FormKind = "enrol" | "import";
+
+const FORMS: Record<
+  FormKind,
+  { title: string; field: string; param: string; method: string; verb: string }
+> = {
+  enrol: {
+    title: "Enrol in Canopy",
+    field: "Enrolment ticket",
+    param: "ticket",
+    method: "/canopy/enrol",
+    verb: "Enrol",
+  },
+  import: {
+    title: "Import a registration",
+    field: "Export",
+    param: "export",
+    method: "/canopy/import",
+    verb: "Import",
+  },
+};
+
+const tableSx = { "& tr:last-child td": { borderBottom: 0 } };
+const keyCellSx = { width: 140 };
+const monoSx = { fontFamily: "monospace" };
+
+function formatTime(at: string | null): string {
+  return at ? new Date(at).toLocaleString() : "—";
 }
 
-interface LastReport {
-  at: string;
-  ok: boolean;
-  error?: string;
+function SectionHeading({ children }: { children: ReactNode }) {
+  return (
+    <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
+      {children}
+    </Typography>
+  );
 }
 
-interface CanopyStatus {
-  enabled: boolean;
-  offer: Offer | null;
-  offers: number;
-  server_id: string | null;
-  last_report: LastReport | null;
-  applications: ReportedApplication[];
-}
-
-interface ReportedApplication {
-  app: string;
-  type: string;
-}
-
-// spec: UI#canopy-access
+// spec: UI#canopy
 export default function Canopy() {
   const { data, loading, error, refetch } = useOiQuery<CanopyStatus>(
     "/canopy/status",
     {},
   );
-  const {
-    execute,
-    loading: mutating,
-    error: mutateError,
-  } = useOiAction();
+  const matchCanopy = useCallback(
+    (ev: SeedlingEvent) => CANOPY_EVENTS.has(ev.type),
+    [],
+  );
+  useEventRefresh(refetch, matchCanopy);
 
+  const form = useOiAction();
+  const unenrol = useOiAction();
+  const exporter = useOiAction();
 
-  const setEnabled = async (enabled: boolean) => {
-    if ((await execute("/canopy/settings/set", { enabled })) === null) return;
+  const [formKind, setFormKind] = useState<FormKind | null>(null);
+  const [blob, setBlob] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const [unenrolling, setUnenrolling] = useState(false);
+  // Held only in this component's state, so the passphrase is gone once the
+  // operator leaves the view.
+  const [exported, setExported] = useState<CanopyExport | null>(null);
+
+  const enrolled = data?.enrolled === true;
+  const replaceTier = enrolled ? "dangerous" : "write";
+
+  const openForm = (kind: FormKind) => {
+    setBlob("");
+    setPassphrase("");
+    form.clearError();
+    setFormKind(kind);
+  };
+
+  const closeForm = () => {
+    setFormKind(null);
+    setReplacing(null);
+    setBlob("");
+    setPassphrase("");
+  };
+
+  const submitForm = async () => {
+    if (formKind === null) return;
+    const spec = FORMS[formKind];
+    setReplacing(null);
+    const result = await form.execute(spec.method, {
+      [spec.param]: blob.trim(),
+      passphrase,
+    });
+    if (result === null) return;
+    closeForm();
     refetch();
   };
+
+  const requestSubmit = () => {
+    if (enrolled) {
+      setReplacing(data?.server_id ?? "—");
+      return;
+    }
+    void submitForm();
+  };
+
+  const submitUnenrol = async () => {
+    if ((await unenrol.execute("/canopy/unenrol", {})) === null) return;
+    setUnenrolling(false);
+    refetch();
+  };
+
+  const runExport = async () => {
+    const result = await exporter.execute("/canopy/export", {});
+    if (result === null) return;
+    setExported(result as CanopyExport);
+  };
+
+  const formSpec = formKind === null ? null : FORMS[formKind];
 
   return (
     <Box sx={{ p: 3, maxWidth: 900, mx: "auto" }}>
@@ -82,17 +163,26 @@ export default function Canopy() {
         >
           <RefreshIcon />
         </IconActionButton>
+        <OutlinedActionButton
+          safety={replaceTier}
+          size="small"
+          disabled={!data}
+          onClick={() => openForm("import")}
+        >
+          Import
+        </OutlinedActionButton>
+        <SolidActionButton
+          safety={replaceTier}
+          size="small"
+          disabled={!data}
+          onClick={() => openForm("enrol")}
+        >
+          Enrol
+        </SolidActionButton>
       </Box>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
-        Seedling has no Canopy identity of its own. A connected client — normally{" "}
-        <code>bestool</code> on this host — offers to carry Seedling&apos;s Canopy
-        requests and issues them under its own identity. Seedling reports its
-        health through that channel; nothing happens on a host where no client
-        offers one.
-      </Typography>
 
       {error && <OiErrorAlert error={error} />}
-      {mutateError && <OiErrorAlert error={mutateError} />}
+      {exporter.error && <OiErrorAlert error={exporter.error} />}
       {loading && !data && (
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
           <CircularProgress />
@@ -100,164 +190,302 @@ export default function Canopy() {
       )}
 
       {data && (
-        <Stack spacing={2}>
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-              <Box sx={{ flexGrow: 1 }}>
-                <Typography variant="subtitle1">Canopy access</Typography>
-                <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                  {data.enabled
-                    ? "Offers are accepted and health is reported."
-                    : "Offers are refused. Turning this off also revokes any live offer immediately."}
-                </Typography>
-              </Box>
+        <Stack spacing={4}>
+          <Box>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
+              <SectionHeading>Registration</SectionHeading>
               <Chip
                 size="small"
-                label={data.enabled ? "Enabled" : "Disabled"}
-                color={data.enabled ? "success" : "default"}
+                label={data.enrolled ? "enrolled" : "not enrolled"}
+                color={data.enrolled ? "success" : "default"}
               />
-              <SolidActionButton
-                safety={data.enabled ? "dangerous" : "write"}
-                size="small"
-                disabled={mutating}
-                onClick={() => setEnabled(!data.enabled)}
-              >
-                {data.enabled ? "Disable" : "Enable"}
-              </SolidActionButton>
             </Box>
-          </Paper>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              {data.enrolled ? (
+                <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2 }}>
+                  <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                    <Table size="small" sx={tableSx}>
+                      <TableBody>
+                        <TableRow>
+                          <TableCell sx={keyCellSx}>Server</TableCell>
+                          <TableCell sx={monoSx}>{data.server_id}</TableCell>
+                        </TableRow>
+                        <TableRow>
+                          <TableCell>Canopy API</TableCell>
+                          <TableCell sx={monoSx}>{data.api_url}</TableCell>
+                        </TableRow>
+                        <TableRow>
+                          <TableCell>Enrolled</TableCell>
+                          <TableCell>{formatTime(data.enrolled_at)}</TableCell>
+                        </TableRow>
+                        <TableRow>
+                          <TableCell>Last contact</TableCell>
+                          <TableCell>{formatTime(data.last_contact)}</TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                  </Box>
+                  <Stack spacing={1}>
+                    <OutlinedActionButton
+                      safety="dangerous"
+                      size="small"
+                      disabled={exporter.loading}
+                      onClick={runExport}
+                    >
+                      Export
+                    </OutlinedActionButton>
+                    <OutlinedActionButton
+                      safety="dangerous"
+                      size="small"
+                      onClick={() => {
+                        unenrol.clearError();
+                        setUnenrolling(true);
+                      }}
+                    >
+                      Unenrol
+                    </OutlinedActionButton>
+                  </Stack>
+                </Box>
+              ) : (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Canopy features are off until this host is enrolled.
+                </Typography>
+              )}
+            </Paper>
+          </Box>
 
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Typography variant="subtitle1" sx={{ mb: 1 }}>
-              Carrying client
-            </Typography>
-            {data.offer ? (
-              <TableContainer>
-                <Table size="small">
-                  <TableBody>
-                    <TableRow>
-                      <TableCell sx={{ width: 140 }}>Agent</TableCell>
-                      <TableCell sx={{ fontFamily: "monospace" }}>
-                        {data.offer.agent}
-                      </TableCell>
-                    </TableRow>
-                    <TableRow>
-                      <TableCell>Endpoint</TableCell>
-                      <TableCell sx={{ fontFamily: "monospace" }}>
-                        {data.offer.endpoint}
-                      </TableCell>
-                    </TableRow>
-                    {data.offer.via && (
-                      <TableRow>
-                        <TableCell>Via</TableCell>
-                        <TableCell>{data.offer.via}</TableCell>
-                      </TableRow>
-                    )}
-                    <TableRow>
-                      <TableCell>Offered</TableCell>
-                      <TableCell>{data.offer.offered_at}</TableCell>
-                    </TableRow>
-                    {data.offers > 1 && (
-                      <TableRow>
-                        <TableCell>Other offers</TableCell>
-                        <TableCell>
-                          {data.offers - 1} older offer
-                          {data.offers - 1 === 1 ? "" : "s"} would take over if
-                          this one ended
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            ) : (
-              <Alert severity="info">
-                No client is currently offering to reach Canopy. On a host
-                without <code>bestool</code> running this is expected, and
-                nothing is wrong.
-              </Alert>
-            )}
-          </Paper>
-
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Typography variant="subtitle1" sx={{ mb: 1 }}>
-              Reporting
-            </Typography>
-            <TableContainer>
-              <Table size="small">
+          <Box>
+            <Box sx={{ mb: 1 }}>
+              <SectionHeading>Reporting</SectionHeading>
+            </Box>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              <Table size="small" sx={tableSx}>
                 <TableBody>
                   <TableRow>
-                    <TableCell sx={{ width: 140 }}>Server</TableCell>
-                    <TableCell sx={{ fontFamily: "monospace" }}>
-                      {data.server_id ?? "not yet resolved"}
-                    </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Last report</TableCell>
+                    <TableCell sx={keyCellSx}>Last report</TableCell>
                     <TableCell>
                       {data.last_report ? (
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 1,
-                            flexWrap: "wrap",
-                          }}
-                        >
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
                           <Chip
                             size="small"
-                            label={data.last_report.ok ? "OK" : "Failed"}
+                            label={data.last_report.ok ? "ok" : "failed"}
                             color={data.last_report.ok ? "success" : "error"}
                           />
-                          <span>{data.last_report.at}</span>
+                          <span>{formatTime(data.last_report.at)}</span>
                         </Box>
                       ) : (
-                        "none since this daemon started"
+                        "—"
                       )}
                     </TableCell>
                   </TableRow>
                   {data.last_report?.error && (
                     <TableRow>
                       <TableCell>Error</TableCell>
-                      <TableCell sx={{ fontFamily: "monospace" }}>
-                        {data.last_report.error}
-                      </TableCell>
+                      <TableCell sx={monoSx}>{data.last_report.error}</TableCell>
                     </TableRow>
                   )}
                 </TableBody>
               </Table>
-            </TableContainer>
-          </Paper>
+            </Paper>
+          </Box>
 
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Typography variant="subtitle1" sx={{ mb: 1 }}>
-              Applications
-            </Typography>
-            {data.applications.length > 0 ? (
-              <TableContainer>
-                <Table size="small">
+          <Box>
+            <Box sx={{ mb: 1 }}>
+              <SectionHeading>Applications</SectionHeading>
+            </Box>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              {data.applications.length > 0 ? (
+                <Table size="small" sx={tableSx}>
                   <TableBody>
                     {data.applications.map((a) => (
                       <TableRow key={a.app}>
                         <TableCell sx={{ width: 240 }}>
                           <Link to={`/apps/${a.app}`}>{a.app}</Link>
                         </TableCell>
-                        <TableCell sx={{ fontFamily: "monospace" }}>
-                          {a.type}
-                        </TableCell>
+                        <TableCell sx={monoSx}>{a.type}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
-              </TableContainer>
-            ) : (
-              <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                No app declares a Canopy type.
-              </Typography>
-            )}
-          </Paper>
+              ) : (
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  No apps rely on Canopy.
+                </Typography>
+              )}
+            </Paper>
+          </Box>
         </Stack>
       )}
+
+      <Dialog
+        open={formSpec !== null}
+        onClose={form.loading ? undefined : closeForm}
+        fullWidth
+        maxWidth="sm"
+      >
+        {formSpec && (
+          <>
+            <DialogTitle>{formSpec.title}</DialogTitle>
+            <DialogContent>
+              <Stack spacing={2} sx={{ mt: 1 }}>
+                <TextField
+                  label={formSpec.field}
+                  fullWidth
+                  multiline
+                  minRows={4}
+                  value={blob}
+                  onChange={(e) => setBlob(e.target.value)}
+                  slotProps={{
+                    htmlInput: { style: { fontFamily: "monospace", fontSize: "0.75rem" } },
+                  }}
+                />
+                <TextField
+                  label="Passphrase"
+                  type="password"
+                  autoComplete="off"
+                  fullWidth
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                />
+                {form.error && <OiErrorAlert error={form.error} />}
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={closeForm} disabled={form.loading}>
+                Cancel
+              </Button>
+              <SolidActionButton
+                safety={replaceTier}
+                disabled={form.loading || blob.trim() === "" || passphrase === ""}
+                onClick={requestSubmit}
+              >
+                {formSpec.verb}
+              </SolidActionButton>
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={replacing !== null}
+        onClose={() => setReplacing(null)}
+        fullWidth
+        maxWidth="xs"
+      >
+        <DialogTitle>Replace this host&apos;s enrolment?</DialogTitle>
+        <DialogContent>
+          <Typography>
+            This replaces the registration for server{" "}
+            <Box component="span" sx={monoSx}>
+              {replacing}
+            </Box>
+            .
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setReplacing(null)}>Cancel</Button>
+          <SolidActionButton safety="dangerous" onClick={() => void submitForm()}>
+            {formSpec?.verb}
+          </SolidActionButton>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={unenrolling}
+        onClose={unenrol.loading ? undefined : () => setUnenrolling(false)}
+        fullWidth
+        maxWidth="xs"
+      >
+        <DialogTitle>Unenrol this host?</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2}>
+            <Typography>
+              Apps relying on Canopy will be faulted, and no certificate will be
+              obtained or renewed through Canopy until the host is enrolled again.
+            </Typography>
+            {unenrol.error && <OiErrorAlert error={unenrol.error} />}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setUnenrolling(false)} disabled={unenrol.loading}>
+            Cancel
+          </Button>
+          <SolidActionButton
+            safety="dangerous"
+            disabled={unenrol.loading}
+            onClick={submitUnenrol}
+          >
+            Unenrol
+          </SolidActionButton>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={exported !== null}
+        onClose={() => setExported(null)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>Registration export</DialogTitle>
+        <DialogContent>
+          {exported && (
+            <Stack spacing={2} sx={{ mt: 1 }}>
+              <CopyField label="Passphrase" value={exported.passphrase} />
+              <CopyField label="Export" value={exported.export} multiline />
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                Send these to the other host by separate channels.
+              </Typography>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setExported(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
+  );
+}
+
+function CopyField({
+  label,
+  value,
+  multiline,
+}: {
+  label: string;
+  value: string;
+  multiline?: boolean;
+}) {
+  const copy = () => {
+    // The value stays on screen to select by hand if the clipboard refuses.
+    navigator.clipboard.writeText(value).catch(() => undefined);
+  };
+  return (
+    <TextField
+      label={label}
+      value={value}
+      fullWidth
+      multiline={multiline}
+      minRows={multiline ? 4 : undefined}
+      slotProps={{
+        htmlInput: {
+          readOnly: true,
+          style: { fontFamily: "monospace", fontSize: multiline ? "0.75rem" : undefined },
+        },
+        input: {
+          endAdornment: (
+            <InputAdornment position="end" sx={multiline ? { alignSelf: "flex-start", mt: 1 } : undefined}>
+              <IconActionButton
+                safety="read"
+                tooltip="Copy"
+                aria-label={`Copy ${label.toLowerCase()}`}
+                onClick={copy}
+              >
+                <ContentCopyIcon fontSize="small" />
+              </IconActionButton>
+            </InputAdornment>
+          ),
+        },
+      }}
+    />
   );
 }
