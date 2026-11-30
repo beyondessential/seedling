@@ -19,18 +19,24 @@ pub struct ResourceId {
     pub name: ResourceName,
 }
 
+/// A resource type.
+///
+/// Each variant's discriminant is recorded in the database and built into the
+/// addresses derived for its instances, so a variant's value never changes
+/// and a new variant takes a value none has had.
 // spec: CONST#resourcetype
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
 pub enum ResourceKind {
-    Parameter,
-    Service,
-    Ingress,
-    Deployment,
-    Job,
-    Volume,
-    ExternalVolume,
-    ExternalService,
-    Action,
+    Parameter = 0,
+    Service = 1,
+    Ingress = 2,
+    Deployment = 3,
+    Job = 4,
+    Volume = 5,
+    ExternalVolume = 6,
+    ExternalService = 7,
+    Action = 8,
 }
 
 impl ResourceKind {
