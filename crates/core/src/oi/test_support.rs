@@ -173,6 +173,7 @@ impl TestOi {
             script_limits: engine.script_limits.clone(),
             dns_servers: Vec::new(),
             cipher: Arc::clone(&engine.cipher),
+            secret_key: crate::runtime::secrets::key_file::KeyForm::Sealed,
             tls_coordinator: Coordinator::new(db, cipher),
             caddy_data_path: tokio::sync::OnceCell::new(),
             tailscale_provider,

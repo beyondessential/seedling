@@ -10,4 +10,5 @@ pub mod journal;
 pub mod netinfo;
 pub mod podman;
 pub mod systemd;
+pub mod tpm;
 pub mod volume_storage;

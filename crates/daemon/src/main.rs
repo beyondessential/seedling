@@ -81,6 +81,10 @@ struct Args {
     #[arg(long)]
     without_btrfs: bool,
 
+    /// Keep the secret key unsealed even where the host has a TPM
+    #[arg(long)]
+    without_tpm: bool,
+
     /// Boot with in-memory fakes for the host-system backends (container
     /// runtime, systemd, nftables, Caddy). The OI, DB, scheduler, and event
     /// stream all run normally; only host-system effects are faked. Skips
@@ -275,17 +279,16 @@ async fn main() {
     let db = Db::open(&db_path)
         .unwrap_or_else(|e| fatal!("cannot open database {}: {e}", db_path.display()));
 
-    let cipher = {
-        let key_path = data_dir.join("seedling.db.key");
-        let c = seedling_core::runtime::secrets::Cipher::load_or_create(&key_path, &db)
-            .unwrap_or_else(|e| {
-                fatal!(
-                    "cannot load or create secret key {}: {e}",
-                    key_path.display()
-                )
-            });
-        std::sync::Arc::new(c)
-    };
+    // spec: SEC#sealing
+    let (cipher, secret_key) = seedling_core::runtime::secrets::Cipher::load_or_create(
+        &data_dir,
+        &seedling_linux::tpm::Tpm,
+        args.without_tpm,
+        &db,
+    )
+    .unwrap_or_else(|e| fatal!("cannot load or create the secret key: {e}"));
+    tracing::info!(form = secret_key.as_str(), "secret key loaded");
+    let cipher = std::sync::Arc::new(cipher);
 
     // spec: SEC#app-seeds — apps registered before seeds existed get theirs
     // here, once the key that protects them is loaded.
@@ -802,6 +805,7 @@ async fn main() {
         script_limits: engine.script_limits.clone(),
         dns_servers,
         cipher: Arc::clone(&engine.cipher),
+        secret_key,
         tls_coordinator: Arc::clone(&tls_coordinator),
         caddy_data_path: tokio::sync::OnceCell::new(),
         tailscale_provider: Some(Arc::clone(&tailscale_provider)),

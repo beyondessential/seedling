@@ -234,9 +234,9 @@ fn read_sealed(path: &Path, store: &mut Store<'_>) -> Result<aead::SecretKey, Er
         reason,
     };
     let key = match store.probe() {
-        KeyStoreProbe::Present(key_store) => {
-            key_store.unseal(&bytes).map_err(|e| failed(e.to_string()))?
-        }
+        KeyStoreProbe::Present(key_store) => key_store
+            .unseal(&bytes)
+            .map_err(|e| failed(e.to_string()))?,
         KeyStoreProbe::Absent => return Err(failed("the host has no hardware key store".into())),
         KeyStoreProbe::Undetermined(reason) => {
             return Err(failed(format!(
@@ -347,7 +347,12 @@ mod tests {
         }
 
         fn start(&self, found: Found, opted_out: bool) -> Result<(Cipher, KeyForm), Error> {
-            Cipher::load_or_create(self.dir.path(), &FakeProvider::new(found), opted_out, &self.db)
+            Cipher::load_or_create(
+                self.dir.path(),
+                &FakeProvider::new(found),
+                opted_out,
+                &self.db,
+            )
         }
 
         /// Start, and protect a value under the key, so a lost key shows.
@@ -370,7 +375,10 @@ mod tests {
         fn opens(&self, found: Found, opted_out: bool, ciphertext: &[u8]) -> KeyForm {
             let (cipher, form) = self.start(found, opted_out).expect("starts");
             assert_eq!(
-                cipher.decrypt(ciphertext).expect("the same key").expose_secret(),
+                cipher
+                    .decrypt(ciphertext)
+                    .expect("the same key")
+                    .expose_secret(),
                 "probe"
             );
             form
@@ -412,7 +420,10 @@ mod tests {
     fn a_sealed_key_opens_again_on_the_same_store() {
         let host = Host::new();
         let ciphertext = host.start_and_protect(Found::Store(1), false);
-        assert_eq!(host.opens(Found::Store(1), false, &ciphertext), KeyForm::Sealed);
+        assert_eq!(
+            host.opens(Found::Store(1), false, &ciphertext),
+            KeyForm::Sealed
+        );
     }
 
     // spec: SEC#changing-form
@@ -420,9 +431,15 @@ mod tests {
     fn a_plain_key_is_sealed_when_a_store_is_there() {
         let host = Host::new();
         let ciphertext = host.start_and_protect(Found::Absent, false);
-        assert_eq!(host.opens(Found::Store(1), false, &ciphertext), KeyForm::Sealed);
+        assert_eq!(
+            host.opens(Found::Store(1), false, &ciphertext),
+            KeyForm::Sealed
+        );
         assert!(!host.plain().exists(), "the plain key is removed");
-        assert_eq!(host.opens(Found::Store(1), false, &ciphertext), KeyForm::Sealed);
+        assert_eq!(
+            host.opens(Found::Store(1), false, &ciphertext),
+            KeyForm::Sealed
+        );
     }
 
     // spec: SEC#changing-form
@@ -430,10 +447,16 @@ mod tests {
     fn a_sealed_key_is_unsealed_under_the_opt_out() {
         let host = Host::new();
         let ciphertext = host.start_and_protect(Found::Store(1), false);
-        assert_eq!(host.opens(Found::Store(1), true, &ciphertext), KeyForm::OptedOut);
+        assert_eq!(
+            host.opens(Found::Store(1), true, &ciphertext),
+            KeyForm::OptedOut
+        );
         assert!(!host.sealed().exists(), "the sealed key is removed");
         // Now plain, it opens with no store at all, as on new hardware.
-        assert_eq!(host.opens(Found::Absent, true, &ciphertext), KeyForm::OptedOut);
+        assert_eq!(
+            host.opens(Found::Absent, true, &ciphertext),
+            KeyForm::OptedOut
+        );
     }
 
     // spec: SEC#sealing
@@ -441,7 +464,10 @@ mod tests {
     fn a_sealed_key_on_a_host_whose_store_is_gone_stops_startup_naming_the_file() {
         let host = Host::new();
         host.start_and_protect(Found::Store(1), false);
-        let err = host.start(Found::Absent, false).err().expect("must not start");
+        let err = host
+            .start(Found::Absent, false)
+            .err()
+            .expect("must not start");
         assert!(matches!(&err, Error::UnsealFailed { path, .. } if path == &host.sealed()));
         assert!(err.to_string().contains(SEALED_KEY_FILE), "{err}");
         assert!(err.to_string().contains("no hardware key store"), "{err}");
@@ -454,7 +480,10 @@ mod tests {
     fn a_key_sealed_by_another_store_stops_startup_with_the_reason() {
         let host = Host::new();
         host.start_and_protect(Found::Store(1), false);
-        let err = host.start(Found::Store(2), false).err().expect("must not start");
+        let err = host
+            .start(Found::Store(2), false)
+            .err()
+            .expect("must not start");
         assert!(matches!(&err, Error::UnsealFailed { .. }));
         assert!(err.to_string().contains("sealed by another store"), "{err}");
     }
@@ -508,7 +537,10 @@ mod tests {
             host.start(Found::LockedStore(1), false),
             Err(Error::SealFailed { .. })
         ));
-        assert_eq!(host.opens(Found::Absent, false, &ciphertext), KeyForm::Unsealed);
+        assert_eq!(
+            host.opens(Found::Absent, false, &ciphertext),
+            KeyForm::Unsealed
+        );
     }
 
     // spec: SEC#changing-form
@@ -525,7 +557,10 @@ mod tests {
         .unwrap();
         private_files::write_private_file_durably(&host.plain(), key.expose_secret()).unwrap();
 
-        assert_eq!(host.opens(Found::Store(1), false, &ciphertext), KeyForm::Sealed);
+        assert_eq!(
+            host.opens(Found::Store(1), false, &ciphertext),
+            KeyForm::Sealed
+        );
         assert!(!host.plain().exists());
         assert!(host.sealed().exists());
     }
@@ -537,11 +572,17 @@ mod tests {
         host.start_and_protect(Found::Store(1), false);
         private_files::write_private_file_durably(&host.plain(), &[7u8; 32]).unwrap();
 
-        let err = host.start(Found::Store(1), false).err().expect("must not start");
+        let err = host
+            .start(Found::Store(1), false)
+            .err()
+            .expect("must not start");
         assert!(matches!(err, Error::KeyFilesConflict { .. }));
         let message = err.to_string();
         assert!(message.contains(PLAIN_KEY_FILE) && message.contains(SEALED_KEY_FILE));
-        assert!(host.plain().exists() && host.sealed().exists(), "both are kept");
+        assert!(
+            host.plain().exists() && host.sealed().exists(),
+            "both are kept"
+        );
     }
 
     // spec: SEC#changing-form
@@ -553,9 +594,15 @@ mod tests {
 
         // Under the opt-out, the plain key is the one called for, but the
         // sealed one cannot be unsealed to check it holds the same key.
-        let err = host.start(Found::Absent, true).err().expect("must not start");
+        let err = host
+            .start(Found::Absent, true)
+            .err()
+            .expect("must not start");
         assert!(matches!(err, Error::KeyFilesConflict { .. }), "{err}");
-        assert!(host.plain().exists() && host.sealed().exists(), "both are kept");
+        assert!(
+            host.plain().exists() && host.sealed().exists(),
+            "both are kept"
+        );
     }
 
     // spec: SEC#changing-form
@@ -566,7 +613,10 @@ mod tests {
         let temporary = private_files::temporary_path(&host.sealed());
         private_files::write_private_file_durably(&temporary, b"half written").unwrap();
 
-        assert_eq!(host.opens(Found::Store(1), false, &ciphertext), KeyForm::Sealed);
+        assert_eq!(
+            host.opens(Found::Store(1), false, &ciphertext),
+            KeyForm::Sealed
+        );
         assert!(!temporary.exists());
     }
 
@@ -577,11 +627,17 @@ mod tests {
         host.start_and_protect(Found::Store(1), false);
         std::fs::remove_file(host.sealed()).unwrap();
 
-        let err = host.start(Found::Store(1), false).err().expect("must not start");
+        let err = host
+            .start(Found::Store(1), false)
+            .err()
+            .expect("must not start");
         assert!(matches!(err, Error::MissingKey { .. }));
         let message = err.to_string();
         assert!(message.contains(PLAIN_KEY_FILE) && message.contains(SEALED_KEY_FILE));
-        assert!(!host.sealed().exists() && !host.plain().exists(), "no fresh key");
+        assert!(
+            !host.sealed().exists() && !host.plain().exists(),
+            "no fresh key"
+        );
     }
 
     // spec: INFRA#file-permissions
@@ -595,7 +651,14 @@ mod tests {
         ] {
             let host = Host::new();
             host.start(found, false).expect("starts");
-            let mode = host.dir.path().join(path).metadata().unwrap().permissions().mode();
+            let mode = host
+                .dir
+                .path()
+                .join(path)
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600, "{path}");
         }
     }
@@ -608,7 +671,10 @@ mod tests {
         let target = host.dir.path().join("elsewhere");
         std::os::unix::fs::symlink(&target, host.plain()).unwrap();
         assert!(host.start(Found::Absent, false).is_err());
-        assert!(!target.exists(), "the key must not be written through the link");
+        assert!(
+            !target.exists(),
+            "the key must not be written through the link"
+        );
     }
 
     // spec: INFRA#file-permissions
@@ -625,7 +691,10 @@ mod tests {
             let path = host.dir.path().join(path);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
             assert!(
-                matches!(host.start(found, false), Err(Error::InsecurePermissions { .. })),
+                matches!(
+                    host.start(found, false),
+                    Err(Error::InsecurePermissions { .. })
+                ),
                 "{}",
                 path.display()
             );

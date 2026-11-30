@@ -28,7 +28,7 @@ attempt=1
 while :; do
     oi_port="$(free_port 127.0.0.1)"
     SEEDLING_LOG="${SEEDLING_LOG:-seedling=info,warn}" \
-        "$BIN/seedling" --stub-backends --without-btrfs \
+        "$BIN/seedling" --stub-backends --without-btrfs --without-tpm \
         --data-dir "$data" --listen "127.0.0.1:$oi_port" \
         --audit-log "$data/audit.log" > "$work/daemon.log" 2>&1 &
     daemon_pid=$!

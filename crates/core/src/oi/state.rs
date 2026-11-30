@@ -41,6 +41,8 @@ pub struct OiState {
     pub dns_servers: Vec<std::net::Ipv6Addr>,
     // spec: SEC#secret-key
     pub cipher: Arc<crate::runtime::secrets::Cipher>,
+    /// The form the secret key is kept in, settled when the daemon started.
+    pub secret_key: crate::runtime::secrets::key_file::KeyForm,
     /// TLS issuance coordinator. The OI uses it to run operator-driven
     /// `issue-acme-dns` calls and to enqueue retries with the persistent
     /// force-retry signal.
