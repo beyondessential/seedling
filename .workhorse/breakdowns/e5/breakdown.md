@@ -38,7 +38,7 @@ An app declares its backups in BSL: each names a Canopy backup type, the volumes
 
 ## Back up Seedling's own state
 
-Seedling backs up two types of its own, which no app declares. Its configuration: app definitions with their provenance, parameter values including secrets, operator settings, and certificates an operator supplied, backed up whenever it changes. Secret values travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Its logs and audit log, backed up frequently. Runtime state and the Canopy registration are not backed up. Builds on the app backups card's kopia path.
+Seedling backs up two types of its own, which no app declares. Its configuration: app definitions with their provenance, parameter values including secrets, each app's seed, operator settings, and certificates an operator supplied, backed up whenever it changes. Secret values and app seeds travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Its logs and audit log, backed up frequently. Runtime state and the Canopy registration are not backed up. Builds on the app backups card's kopia path.
 
 ## Restore apps from Canopy backups
 
@@ -46,7 +46,7 @@ An operator restores an app's backup type from a chosen snapshot through ctl, th
 
 ## Recover a host from its backups
 
-An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives. The operator picks the configuration snapshot from the time of the workload snapshots, so each app's definition and parameters match its data. Follows the state backup and restore cards.
+An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives, and registers each with its backed-up seed, so values derived from it match the restored data. The operator picks the configuration snapshot from the time of the workload snapshots, so each app's definition and parameters match its data. Follows the state backup and restore cards.
 
 ## Publish DNS names through Canopy
 
