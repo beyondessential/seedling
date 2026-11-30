@@ -213,9 +213,11 @@ export default function UpdateDefinition() {
             ? "Downloading…"
             : planning
               ? "Planning…"
-              : !draft && !fetchError
-                ? "Loading…"
-                : draft && !gives
+              : !draft
+                ? fetchError
+                  ? "Unavailable"
+                  : "Loading…"
+                : !gives
                   ? "No changes"
                   : "Review & apply"}
         </SolidActionButton>

@@ -224,6 +224,8 @@ describe("UpdateDefinition", () => {
     });
     expect(await screen.findByText(/db error/)).toBeTruthy();
     expect(screen.queryByLabelText("script-editor")).toBeNull();
-    expect(review().hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Unavailable" }).hasAttribute("disabled")).toBe(
+      true,
+    );
   });
 });
