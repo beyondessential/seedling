@@ -20,7 +20,7 @@ use std::{
     collections::BTreeSet,
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex as StdMutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::{StreamExt, TryStreamExt};
@@ -53,6 +53,10 @@ const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// The longest delay between subscriptions. Subscribing goes on at this
 /// spacing for as long as it keeps failing.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
+/// How long a subscription has to last before its failure counts as the first
+/// of a new run, so one that keeps closing as soon as it opens still backs off
+/// to [`MAX_RETRY_DELAY`].
+const HEALTHY_FOR: Duration = Duration::from_secs(300);
 
 /// The addresses the `host_v4_nat64` set was last written from, or `None`
 /// while no translation table is known to be installed, so there is no set to
@@ -281,7 +285,10 @@ fn report(failure: &ListenerFailure, value: Option<String>) {
 async fn follow(written: WrittenSet, failure: ListenerFailure) {
     let mut backoff = Backoff::new(FIRST_RETRY_DELAY, MAX_RETRY_DELAY);
     loop {
-        let e = follow_once(&written, &failure, &mut backoff).await;
+        let (e, subscribed) = follow_once(&written, &failure).await;
+        if subscribed.is_some_and(|at| at.elapsed() >= HEALTHY_FOR) {
+            backoff.reset();
+        }
         let delay = backoff.failed();
         tracing::error!(
             error = %e,
@@ -294,24 +301,24 @@ async fn follow(written: WrittenSet, failure: ListenerFailure) {
 }
 
 /// Subscribe, rewrite the set, and follow notifications until something
-/// fails. Resets `backoff` once subscribed.
+/// fails. Returns the failure and, when the subscription was made and the set
+/// rewritten, when that was.
 async fn follow_once(
     written: &WrittenSet,
     failure: &ListenerFailure,
-    backoff: &mut Backoff,
-) -> FollowError {
+) -> (FollowError, Option<Instant>) {
     let (connection, handle, mut messages) =
         match rtnetlink::new_multicast_connection(&[MulticastGroup::Ipv4Ifaddr]) {
             Ok(subscription) => subscription,
-            Err(source) => return FollowError::Subscribe { source },
+            Err(source) => return (FollowError::Subscribe { source }, None),
         };
     let _connection = AbortOnDrop(tokio::spawn(connection));
 
     if let Err(e) = resync(written, &handle).await {
-        return e;
+        return (e, None);
     }
     report(failure, None);
-    backoff.reset();
+    let subscribed = Instant::now();
     tracing::info!("following the host's IPv4 addresses");
 
     while let Some((msg, _)) = messages.next().await {
@@ -322,10 +329,10 @@ async fn follow_once(
             Err(source) => Err(FollowError::Read { source }),
         };
         if let Err(e) = followed {
-            return e;
+            return (e, Some(subscribed));
         }
     }
-    FollowError::Closed
+    (FollowError::Closed, Some(subscribed))
 }
 
 /// Rewrite the set from the addresses the host holds now, if there is a set.
