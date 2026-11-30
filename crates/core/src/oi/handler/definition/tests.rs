@@ -900,6 +900,15 @@ fn a_template_from_a_reference_passes_its_provenance_and_files_on() {
     assert_eq!(t["provenance"]["kind"], "fetched");
     assert_eq!(t["provenance"]["digest"], digest);
     assert_eq!(t["supported"], true);
+    // spec: TPL#inspection
+    let b = oi
+        .call("/templates/bundle", json!({ "name": "pages" }))
+        .unwrap();
+    assert_eq!(b["provenance"], t["provenance"]);
+    assert_eq!(
+        b["bundle"]["pages/500.html"],
+        json!(BASE64.encode(b"<h1>oops</h1>"))
+    );
     oi.call(
         "/templates/instantiate",
         json!({ "template": "pages", "app": "site" }),
@@ -931,6 +940,11 @@ fn an_unsupported_template_is_stored_but_not_instantiated() {
         .call("/templates/show", json!({ "name": "future" }))
         .unwrap();
     assert_eq!(shown["provenance"]["metadata"], json!({ "version": "9.0" }));
+    // spec: TPL#inspection
+    let bundle = oi
+        .call("/templates/bundle", json!({ "name": "future" }))
+        .unwrap();
+    assert_eq!(bundle["bundle"]["app.seed.rhai"], "");
     let code = err_code(oi.call(
         "/templates/instantiate",
         json!({ "template": "future", "app": "web" }),

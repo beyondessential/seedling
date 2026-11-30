@@ -40,6 +40,10 @@ fn template_create_list_show_roundtrip() {
         .call("/templates/show", json!({ "name": "ghost" }))
         .unwrap_err();
     assert_eq!(code, "not_found");
+    let (code, _) = oi
+        .call("/templates/bundle", json!({ "name": "ghost" }))
+        .unwrap_err();
+    assert_eq!(code, "not_found");
 }
 
 // spec: TPL#creation

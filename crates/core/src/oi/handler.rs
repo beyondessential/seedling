@@ -377,6 +377,8 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/templates/list" => templates::list_templates(state),
         // spec: TPL#inspection
         "/templates/show" => templates::show_template(state, params.parse()?),
+        // spec: TPL#inspection
+        "/templates/bundle" => templates::show_template_bundle(state, params.parse()?),
         // spec: TPL#update
         "/templates/update" => templates::update_template(state, params.parse()?, ctx),
         // spec: TPL#removal
