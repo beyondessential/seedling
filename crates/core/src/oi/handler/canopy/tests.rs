@@ -61,7 +61,7 @@ fn a_fresh_host_is_not_enrolled() {
     assert_eq!(
         oi.call("/canopy/status", json!({})).unwrap(),
         json!({
-            "enrolled": false,
+            "state": "not_enrolled",
             "server_id": null,
             "device_id": null,
             "api_url": null,
@@ -109,7 +109,7 @@ fn enrolling_answers_the_server_and_the_status_describes_the_registration() {
     );
 
     let status = oi.call("/canopy/status", json!({})).unwrap();
-    assert_eq!(status["enrolled"], true);
+    assert_eq!(status["state"], "enrolled");
     assert_eq!(status["server_id"], SERVER);
     assert_eq!(status["device_id"], format!("device-of-{SERVER}"));
     assert_eq!(status["api_url"], "https://canopy.invalid/");
@@ -148,8 +148,8 @@ fn each_failed_enrolment_has_its_own_code() {
         assert!(events.is_empty(), "a refusal emits nothing");
     }
     assert_eq!(
-        oi.call("/canopy/status", json!({})).unwrap()["enrolled"],
-        false
+        oi.call("/canopy/status", json!({})).unwrap()["state"],
+        "not_enrolled"
     );
 }
 
@@ -175,8 +175,8 @@ fn unenrolling_discards_the_registration_and_names_it() {
         [json!({ "type": "CanopyUnenrolled", "server_id": SERVER })]
     );
     assert_eq!(
-        oi.call("/canopy/status", json!({})).unwrap()["enrolled"],
-        false
+        oi.call("/canopy/status", json!({})).unwrap()["state"],
+        "not_enrolled"
     );
 }
 
@@ -208,8 +208,8 @@ fn an_export_imports_on_another_host() {
     assert!(exported["export"].is_string());
     assert!(exported["passphrase"].is_string());
     assert_eq!(
-        from.call("/canopy/status", json!({})).unwrap()["enrolled"],
-        true,
+        from.call("/canopy/status", json!({})).unwrap()["state"],
+        "enrolled",
         "exporting leaves the host enrolled"
     );
 
@@ -260,7 +260,8 @@ fn enrolling_over_an_enrolled_host_replaces_its_registration() {
 
 // spec: CNPM#refusals
 #[test]
-fn an_unreadable_registration_answers_export_and_status_with_internal_and_can_be_unenrolled() {
+fn an_unreadable_registration_is_its_own_state_answers_export_with_internal_and_can_be_unenrolled()
+{
     let oi = oi_enrolling([Ok(registration(SERVER))]);
     enrol(&oi).unwrap();
     oi.state.db.call(|db| {
@@ -273,14 +274,15 @@ fn an_unreadable_registration_answers_export_and_status_with_internal_and_can_be
     });
     oi.block_on(oi.state.canopy.reload_for_tests());
 
-    for method in ["/canopy/status", "/canopy/export"] {
-        let (code, _) = oi.call(method, json!({})).unwrap_err();
-        assert_eq!(code, "internal", "{method}");
-    }
+    let status = oi.call("/canopy/status", json!({})).unwrap();
+    assert_eq!(status["state"], "unreadable");
+    assert_eq!(status["server_id"], Value::Null);
+    let (code, _) = oi.call("/canopy/export", json!({})).unwrap_err();
+    assert_eq!(code, "internal");
     oi.call("/canopy/unenrol", json!({})).unwrap();
     assert_eq!(
-        oi.call("/canopy/status", json!({})).unwrap()["enrolled"],
-        false
+        oi.call("/canopy/status", json!({})).unwrap()["state"],
+        "not_enrolled"
     );
 }
 

@@ -77,11 +77,11 @@ impl std::fmt::Debug for ImportParams {
 // spec: CNPM#status
 /// Result of `/canopy/status`.
 ///
-/// Every member describing the registration is `None` when the host is not
+/// Every member describing the registration is `None` unless the host is
 /// enrolled. The device key is never part of it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusResult {
-    pub enrolled: bool,
+    pub state: RegistrationState,
     pub server_id: Option<String>,
     pub device_id: Option<String>,
     pub api_url: Option<String>,
@@ -94,6 +94,18 @@ pub struct StatusResult {
     pub last_report: Option<ReportOutcome>,
     /// The apps relying on Canopy, ordered by app name.
     pub applications: Vec<Application>,
+}
+
+// spec: CNPM#status
+/// Whether the host is enrolled in Canopy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationState {
+    Enrolled,
+    NotEnrolled,
+    /// The runtime holds a registration it cannot read, so the host is neither
+    /// enrolled nor not.
+    Unreadable,
 }
 
 // spec: CNPM#status
@@ -126,7 +138,7 @@ mod tests {
     #[test]
     fn a_status_with_nothing_enrolled_carries_every_member_as_null() {
         let status = StatusResult {
-            enrolled: false,
+            state: RegistrationState::NotEnrolled,
             server_id: None,
             device_id: None,
             api_url: None,
@@ -138,7 +150,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
             json!({
-                "enrolled": false,
+                "state": "not_enrolled",
                 "server_id": null,
                 "device_id": null,
                 "api_url": null,

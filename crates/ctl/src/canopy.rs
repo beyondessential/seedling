@@ -8,7 +8,7 @@ use std::io::{IsTerminal, Read};
 use algae_cli::passphrases::{ExposeSecret, PassphraseArgs};
 use clap::Subcommand;
 use seedling_protocol::{
-    canopy::{EnrolParams, ExportResult, ImportParams, StatusResult},
+    canopy::{EnrolParams, ExportResult, ImportParams, RegistrationState, StatusResult},
     client::OiClient,
 };
 use serde_json::json;
@@ -160,10 +160,17 @@ async fn refuse_replacing_unconfirmed(client: &OiClient, yes: bool, doing: &str)
 /// What a new registration would replace, or `None` when the host is not
 /// enrolled and nothing would be.
 fn replacement_notice(status: &StatusResult, doing: &str) -> Option<String> {
-    if !status.enrolled {
-        return None;
-    }
-    let current = match &status.server_id {
+    let current = match (status.state, &status.server_id) {
+        (RegistrationState::NotEnrolled, _) => return None,
+        (RegistrationState::Unreadable, _) => {
+            return Some(format!(
+                "The host holds a Canopy registration that cannot be read. {doing} replaces it. \
+                 Run again with --yes to replace it."
+            ));
+        }
+        (RegistrationState::Enrolled, server_id) => server_id,
+    };
+    let current = match current {
         Some(id) => format!("server {id}"),
         None => "a server the status does not name".to_owned(),
     };
@@ -256,9 +263,9 @@ mod tests {
         cmd: CanopyCommand,
     }
 
-    fn status(enrolled: bool, server_id: Option<&str>) -> StatusResult {
+    fn status(state: RegistrationState, server_id: Option<&str>) -> StatusResult {
         StatusResult {
-            enrolled,
+            state,
             server_id: server_id.map(str::to_owned),
             device_id: None,
             api_url: None,
@@ -272,17 +279,34 @@ mod tests {
     // spec: CLI#canopy
     #[test]
     fn enrolling_over_a_registration_names_the_server_it_replaces() {
-        let notice = replacement_notice(&status(true, Some("srv-1")), "Enrolling")
-            .expect("an enrolled host is refused");
+        let notice = replacement_notice(
+            &status(RegistrationState::Enrolled, Some("srv-1")),
+            "Enrolling",
+        )
+        .expect("an enrolled host is refused");
         assert!(notice.contains("srv-1"), "{notice}");
         assert!(notice.contains("--yes"), "{notice}");
-        assert_eq!(replacement_notice(&status(false, None), "Enrolling"), None);
+        assert_eq!(
+            replacement_notice(&status(RegistrationState::NotEnrolled, None), "Enrolling"),
+            None
+        );
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn a_registration_that_cannot_be_read_is_refused_without_yes() {
+        let notice = replacement_notice(&status(RegistrationState::Unreadable, None), "Importing")
+            .expect("an unreadable registration is refused");
+        assert!(notice.contains("cannot be read"), "{notice}");
+        assert!(notice.contains("--yes"), "{notice}");
     }
 
     // spec: CLI#canopy
     #[test]
     fn an_enrolled_host_without_a_server_id_is_still_refused() {
-        assert!(replacement_notice(&status(true, None), "Importing").is_some());
+        assert!(
+            replacement_notice(&status(RegistrationState::Enrolled, None), "Importing").is_some()
+        );
     }
 
     // spec: CLI#canopy

@@ -9,7 +9,10 @@ use std::sync::Arc;
 
 use secrecy::SecretString;
 use seedling_protocol::{
-    canopy::{Application, EnrolParams, EnrolledResult, ExportResult, ImportParams, StatusResult},
+    canopy::{
+        Application, EnrolParams, EnrolledResult, ExportResult, ImportParams, RegistrationState,
+        StatusResult,
+    },
     error::{ErrorCode, OiError},
     events::CanopyEnrolledVia,
 };
@@ -109,9 +112,12 @@ pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {
         })
         .collect();
     let status = match standing {
-        Standing::Unreadable(cause) => return Err(OiError::internal(cause.to_string())),
-        Standing::NotEnrolled => StatusResult {
-            enrolled: false,
+        Standing::NotEnrolled | Standing::Unreadable(_) => StatusResult {
+            state: if matches!(standing, Standing::Unreadable(_)) {
+                RegistrationState::Unreadable
+            } else {
+                RegistrationState::NotEnrolled
+            },
             server_id: None,
             device_id: None,
             api_url: None,
@@ -123,7 +129,7 @@ pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {
         Standing::Enrolled(active) => {
             let registration = active.registration();
             StatusResult {
-                enrolled: true,
+                state: RegistrationState::Enrolled,
                 server_id: Some(registration.server_id.clone()),
                 device_id: Some(registration.device_id.clone()),
                 api_url: Some(registration.api_url.clone()),
