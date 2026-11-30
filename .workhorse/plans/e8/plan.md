@@ -14,9 +14,9 @@
 
 ### Dependency
 
-- [ ] Point `bestool-canopy` in `crates/core/Cargo.toml` at the bestool git repository, pinned to the merge commit of bestool PR #1028 (`2708fba9`), until the release is published
+- [x] Point `bestool-canopy` in `crates/core/Cargo.toml` at the bestool git repository, pinned to the merge commit of bestool PR #1028 (`2708fba9`), until the release is published
 - [ ] Swap the git dependency back to the published `bestool-canopy` version, with the full x.y.z version, before merge
-- [ ] `cargo add algae-cli` to `crates/ctl` for `PassphraseArgs`, at the version `bestool-canopy` uses
+- [x] `cargo add algae-cli` to `crates/ctl` for `PassphraseArgs`, at the version `bestool-canopy` uses
 
 ### Registration store (CNPY#registration-storage, CNPY#registration-changes)
 
@@ -82,14 +82,14 @@
 ### Web (UI#canopy, web/serving)
 
 - [x] Remove the `/canopy/offer` and `/canopy/withdraw` refusals from `crates/web/src/proxy.rs` and its test
-- [ ] Rewrite `routes/Canopy.tsx` to the E8 mockup: enrolment state, latest report and relying apps. Enrol and import in write mode, or dangerous mode with a confirmation naming the replaced server; unenrol and export in dangerous mode; the export passphrase shown only while the view is open
-- [ ] Update `lib/types.ts` with the status shape, and the Navbar tooltip
-- [ ] Update `Canopy.test.tsx` for each state and mode gate
+- [x] Rewrite `routes/Canopy.tsx` to the E8 mockup: enrolment state, latest report and relying apps. Enrol and import in write mode, or dangerous mode with a confirmation naming the replaced server; unenrol and export in dangerous mode; the export passphrase shown only while the view is open
+- [x] Update `lib/types.ts` with the status shape, and the Navbar tooltip
+- [x] Update `Canopy.test.tsx` for each state and mode gate
 
 ### Docs and citations
 
 - [x] Rewrite the Canopy section of `docs/deploying.md` around enrolment, unenrolment, export and import, and the new faults
 - [x] Update `docs/bsl-scripting.md`'s Canopy note and `docs/networking.md` where they mention offers or the relay
 - [x] Delete `docs/plans/canopy-relay.md`
-- [ ] Rewrite or remove every `// spec:` citing RLY, CNR#canopy-access, CNR#server-identity, CNR#missing-offers, WIRE#canopy-relay-streams and CLI#canopy-access, until `etc/ci/check-spec-citations.sh` passes
-- [ ] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`, and the frontend tests
+- [x] Rewrite or remove every `// spec:` citing RLY, CNR#canopy-access, CNR#server-identity, CNR#missing-offers, WIRE#canopy-relay-streams and CLI#canopy-access, until `etc/ci/check-spec-citations.sh` passes
+- [x] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`, and the frontend tests
