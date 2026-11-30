@@ -15,7 +15,7 @@
 ### Dependency
 
 - [x] Point `bestool-canopy` in `crates/core/Cargo.toml` at the bestool git repository, pinned to the merge commit of bestool PR #1028 (`2708fba9`), until the release is published
-- [ ] Swap the git dependency back to the published `bestool-canopy` version, with the full x.y.z version, before merge
+- [x] Swap the git dependency back to the published `bestool-canopy` version, with the full x.y.z version, before merge
 - [x] `cargo add algae-cli` to `crates/ctl` for `PassphraseArgs`, at the version `bestool-canopy` uses
 
 ### Registration store (CNPY#registration-storage, CNPY#registration-changes)
