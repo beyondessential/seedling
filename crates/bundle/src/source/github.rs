@@ -265,7 +265,9 @@ impl Github {
         if resp.content_length().is_some_and(|n| n > limit) {
             return Err(over());
         }
-        let mut bytes = Vec::new();
+        // Reserved up front where GitHub gives the length, which the check
+        // above has already held to the limit.
+        let mut bytes = Vec::with_capacity(resp.content_length().unwrap_or(0) as usize);
         while let Some(chunk) = resp
             .chunk()
             .await
