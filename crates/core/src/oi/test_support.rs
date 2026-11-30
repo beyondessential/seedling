@@ -68,12 +68,12 @@ pub(crate) struct TestOi {
 
 impl TestOi {
     pub fn new() -> Self {
-        Self::build(None, None, None, ScriptLimits::default())
+        Self::build(None, None, None, ScriptLimits::default(), None)
     }
 
     /// A harness whose evaluations run under `script_limits`.
     pub fn with_script_limits(script_limits: ScriptLimits) -> Self {
-        Self::build(None, None, None, script_limits)
+        Self::build(None, None, None, script_limits, None)
     }
 
     /// A harness whose daemon runs the Tailscale discovery provider, which has
@@ -84,12 +84,12 @@ impl TestOi {
             crate::runtime::tailscale::TailscaleConfig::default(),
             new_event_channel(),
         );
-        Self::build(None, None, Some(provider), ScriptLimits::default())
+        Self::build(None, None, Some(provider), ScriptLimits::default(), None)
     }
 
     /// A harness running over `driver` rather than the stub system.
     pub fn with_driver(driver: Arc<System>) -> Self {
-        Self::build(Some(driver), None, None, ScriptLimits::default())
+        Self::build(Some(driver), None, None, ScriptLimits::default(), None)
     }
 
     /// A harness whose container runtime fails every call, as when podman
@@ -102,6 +102,22 @@ impl TestOi {
             )),
             None,
             ScriptLimits::default(),
+            None,
+        )
+    }
+
+    /// A harness whose Canopy link reaches Canopy through `connector` and
+    /// enrols through `enroller`.
+    pub fn with_canopy(
+        connector: Arc<dyn crate::runtime::canopy::link::Connector>,
+        enroller: Arc<dyn crate::runtime::canopy::enrolment::Enroller>,
+    ) -> Self {
+        Self::build(
+            None,
+            None,
+            None,
+            ScriptLimits::default(),
+            Some((connector, enroller)),
         )
     }
 
@@ -110,7 +126,13 @@ impl TestOi {
     pub fn with_container_runtime(
         container_runtime: Arc<dyn crate::system::ContainerRuntime>,
     ) -> Self {
-        Self::build(None, Some(container_runtime), None, ScriptLimits::default())
+        Self::build(
+            None,
+            Some(container_runtime),
+            None,
+            ScriptLimits::default(),
+            None,
+        )
     }
 
     fn build(
@@ -118,6 +140,10 @@ impl TestOi {
         container_runtime: Option<Arc<dyn crate::system::ContainerRuntime>>,
         tailscale_provider: Option<Arc<crate::runtime::tailscale::TailscaleProvider>>,
         script_limits: ScriptLimits,
+        canopy: Option<(
+            Arc<dyn crate::runtime::canopy::link::Connector>,
+            Arc<dyn crate::runtime::canopy::enrolment::Enroller>,
+        )>,
     ) -> Self {
         let data_dir = tempfile::tempdir().expect("create temp data dir");
         let driver = driver.unwrap_or_else(|| {
@@ -165,7 +191,20 @@ impl TestOi {
             trusted_keys: crate::oi::auth::new_trusted_keys(),
             shells: crate::oi::shells::ShellRegistry::new(),
             forwards: crate::oi::forwards::ForwardRegistry::new(),
-            canopy: Arc::new(crate::oi::canopy::CanopyState::new()),
+            canopy: Arc::new(match canopy {
+                Some((connector, enroller)) => crate::runtime::canopy::link::CanopyLink::load_with(
+                    db.clone(),
+                    Arc::clone(&cipher),
+                    Instant::now(),
+                    connector,
+                    enroller,
+                ),
+                None => crate::runtime::canopy::link::CanopyLink::load(
+                    db.clone(),
+                    Arc::clone(&cipher),
+                    Instant::now(),
+                ),
+            }),
             container_runtime: Arc::clone(&engine.container_runtime),
             driver: Arc::clone(&engine.driver),
             node_prefix: "fd5e:ed11:9000::/48".parse().expect("valid /48"),

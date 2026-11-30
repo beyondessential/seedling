@@ -323,6 +323,10 @@ impl OiClient {
 
         let mut transport = TransportConfig::default();
         transport.datagram_receive_buffer_size(Some(65536));
+        // spec: WIRE#stream-dispatch
+        // The server opens no bidirectional stream, so the client grants it
+        // none rather than accepting one only to reset it.
+        transport.max_concurrent_bidi_streams(0u32.into());
         let mut client_cfg = ClientConfig::new(Arc::new(quic_config));
         client_cfg.transport_config(Arc::new(transport));
 
@@ -357,21 +361,6 @@ impl OiClient {
     pub async fn open_bi(&self) -> Result<(quinn::SendStream, quinn::RecvStream), ClientError> {
         self.conn
             .open_bi()
-            .await
-            .map_err(|e| ClientError::Transport(Box::new(e)))
-    }
-
-    // spec: WIRE#stream-dispatch
-    /// Accept an incoming server-initiated bidirectional stream.
-    ///
-    /// The server opens these to push work to a client that has offered to do
-    /// it — today, a Canopy relay request. Every such stream opens with a
-    /// newline-terminated JSON object naming its kind, so a client that accepts
-    /// them must dispatch on that object and reset streams whose kind it does
-    /// not recognise.
-    pub async fn accept_bi(&self) -> Result<(quinn::SendStream, quinn::RecvStream), ClientError> {
-        self.conn
-            .accept_bi()
             .await
             .map_err(|e| ClientError::Transport(Box::new(e)))
     }
@@ -600,6 +589,10 @@ impl OiClient {
 
         let mut transport = TransportConfig::default();
         transport.datagram_receive_buffer_size(Some(65536));
+        // spec: WIRE#stream-dispatch
+        // The server opens no bidirectional stream, so the client grants it
+        // none rather than accepting one only to reset it.
+        transport.max_concurrent_bidi_streams(0u32.into());
         let mut client_cfg = ClientConfig::new(Arc::new(quic_config));
         client_cfg.transport_config(Arc::new(transport));
 

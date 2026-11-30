@@ -34,7 +34,7 @@
 /// One way of obtaining a hostname's certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strategy {
-    /// A certificate requested from Canopy over the relay.
+    /// A certificate requested from Canopy.
     // spec: TCAN#applicability-and-availability
     Canopy,
     /// A public certificate the proxy obtains over HTTP-01.
@@ -136,9 +136,9 @@ pub struct Inputs<'a> {
     pub now: i64,
     pub serving: Option<Serving>,
     pub row: Option<&'a Row>,
-    /// Whether a Canopy offer is live, which decides whether a hostname with
+    /// Whether the host is enrolled in Canopy, which decides whether a hostname with
     /// nothing to replace skips Canopy.
-    pub offer_live: bool,
+    pub canopy_enrolled: bool,
     /// An operator retry is queued: a cycle starts now whatever the certificate
     /// says.
     pub force: bool,
@@ -178,7 +178,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
         now,
         serving,
         row,
-        offer_live,
+        canopy_enrolled,
         force,
     } = *inputs;
     assert!(!chain.is_empty(), "a chain has at least one strategy");
@@ -233,7 +233,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
                 Some(r) => r.step.min(last),
                 None => chain
                     .iter()
-                    .position(|s| available(*s, chain.len(), offer_live))
+                    .position(|s| available(*s, chain.len(), canopy_enrolled))
                     .unwrap_or(last),
             };
             Cycle::Running(Running {
@@ -304,10 +304,10 @@ pub fn proxy_from(chain: &[Strategy], serving: Option<Serving>, cycle: &Cycle) -
 
 /// Whether a strategy can be asked right now, for a hostname with nothing to
 /// replace. Only Canopy can be unavailable, and not when it is the whole
-/// chain: a Canopy-only hostname is never moved on for want of an offer.
-fn available(strategy: Strategy, chain_len: usize, offer_live: bool) -> bool {
+/// chain: a Canopy-only hostname is never moved on because the host is not enrolled.
+fn available(strategy: Strategy, chain_len: usize, canopy_enrolled: bool) -> bool {
     match strategy {
-        Strategy::Canopy => offer_live || chain_len == 1,
+        Strategy::Canopy => canopy_enrolled || chain_len == 1,
         Strategy::Http01 | Strategy::InternalCa => true,
     }
 }
@@ -402,7 +402,7 @@ mod tests {
             now,
             serving,
             row,
-            offer_live: true,
+            canopy_enrolled: true,
             force: false,
         }
     }
@@ -589,9 +589,9 @@ mod tests {
 
     // spec: CHAIN#hostnames-with-no-certificate
     #[test]
-    fn nothing_to_replace_skips_canopy_at_once_without_a_live_offer() {
+    fn nothing_to_replace_skips_canopy_at_once_while_not_enrolled() {
         let mut i = inputs(&TWO, 5, None, None);
-        i.offer_live = false;
+        i.canopy_enrolled = false;
         let r = running_of(resolve(&i));
         assert_eq!(r.responsible, Strategy::Http01);
     }
@@ -616,7 +616,7 @@ mod tests {
 
     // spec: CHAIN#hostnames-with-no-certificate
     #[test]
-    fn an_open_order_keeps_a_hostname_with_its_strategy_when_the_offer_goes() {
+    fn an_open_order_keeps_a_hostname_with_its_strategy_when_the_host_unenrols() {
         let row = Row {
             identity: Identity::NONE,
             step: 0,
@@ -625,7 +625,7 @@ mod tests {
             retry_not_before: None,
         };
         let mut i = inputs(&TWO, 100, None, Some(&row));
-        i.offer_live = false;
+        i.canopy_enrolled = false;
         let r = running_of(resolve(&i));
         assert_eq!(r.responsible, Strategy::Canopy);
         assert!(r.open_order);
@@ -633,10 +633,10 @@ mod tests {
 
     // spec: TCAN#canopy-only-policy
     #[test]
-    fn a_canopy_only_chain_is_never_skipped_for_want_of_an_offer() {
+    fn a_canopy_only_chain_is_never_skipped_while_not_enrolled() {
         let chain = [Strategy::Canopy];
         let mut i = inputs(&chain, 5, None, None);
-        i.offer_live = false;
+        i.canopy_enrolled = false;
         let r = running_of(resolve(&i));
         assert_eq!(r.responsible, Strategy::Canopy);
     }

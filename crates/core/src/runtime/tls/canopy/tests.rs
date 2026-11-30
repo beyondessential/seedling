@@ -170,7 +170,7 @@ fn trouble_that_may_pass_is_not_a_refusal() {
             status: 409,
             body: "not json".to_owned(),
         },
-        RelayFailure::Unreachable("no offer is live".to_owned()),
+        RelayFailure::Unreachable("the host is not enrolled in Canopy".to_owned()),
     ] {
         assert!(
             matches!(classify_failure(&failure), Answer::Unavailable { .. }),

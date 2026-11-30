@@ -304,6 +304,19 @@ fn count_active_faults_counts_all_apps() {
     assert_eq!(count_active_faults(&db).expect("count"), 1);
 }
 
+#[test]
+fn count_active_faults_leaves_out_the_kinds_excepted() {
+    let db = Db::open_in_memory().expect("open");
+    init_test_events();
+    file_fault(&db, &app("app-a"), None, None, None, "err", "a").expect("a");
+    file_fault(&db, &app("app-b"), None, None, None, "other", "b").expect("b");
+    file_fault(&db, &app("app-c"), None, None, None, "third", "c").expect("c");
+    assert_eq!(
+        count_active_faults_except(&db, &["other", "third"]).expect("count"),
+        1
+    );
+}
+
 // spec: FLT#fault-records
 // spec: FLTS#listing-faults
 #[test]

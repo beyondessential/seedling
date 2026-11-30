@@ -20,11 +20,12 @@ use std::{
 };
 
 use bestool_canopy::schema::Entitlements;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     oi::state::OiState,
     runtime::{
-        canopy::store as canopy_store,
+        canopy::{link::Session, store as canopy_store},
         faults::{self, FaultKey, FaultMeta, FaultScope},
         tls::{
             AttemptTrigger,
@@ -49,13 +50,13 @@ const MOST_ASKED_PER_TICK: usize = 8;
 
 /// The longest a tick spends before it stops starting new requests.
 ///
-/// The count alone does not bound the time: the relay answers within a minute
-/// at worst, so eight of them could hold the reporting loop for eight. The
-/// loop's other work — the app statuses, the missing-offer fault, the
+/// The count alone does not bound the time: a request may take its whole
+/// timeout, so eight of them could hold the reporting loop for that eight times
+/// over. The loop's other work — the app statuses, the enrolment faults, the
 /// certificate faults — waits behind it, so no request is started once this has
-/// passed. One already in flight is let finish, since stopping it between the
-/// relay's answer and the recording of it could lose the order it opened, so a
-/// tick holds the loop for at most this and one relay timeout.
+/// passed. One already in flight is let finish, since stopping it between
+/// Canopy's answer and the recording of it could lose the order it opened, so a
+/// tick holds the loop for at most this and one request's timeout.
 const LONGEST_ASKING: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// What one tick may still spend on requests to Canopy.
@@ -99,7 +100,7 @@ pub struct Tick {
 /// Run one tick's worth of certificate work.
 ///
 /// `None` when there was nothing to do, or when the state could not be read.
-pub async fn run(state: &Arc<OiState>, names: &Entitlements) -> Option<Tick> {
+pub async fn run(state: &Arc<OiState>, session: &Session, names: &Entitlements) -> Option<Tick> {
     // Before anything is read: on an install Canopy plays no part in, the rest
     // of this walks the proxy's cache and loads every certificate row for a
     // tick that can only decide to do nothing. The fault sync asks the same
@@ -115,7 +116,7 @@ pub async fn run(state: &Arc<OiState>, names: &Entitlements) -> Option<Tick> {
     let engine = Engine::new(
         state.db.clone(),
         Arc::clone(&state.cipher),
-        CanopyRelay::new(Arc::clone(&state.canopy)),
+        CanopyRelay::new(Ok(session.clone())),
     );
 
     // One reading for both phases, and the hostnames the first wrote for are
@@ -148,7 +149,7 @@ pub async fn run(state: &Arc<OiState>, names: &Entitlements) -> Option<Tick> {
 /// Reuses the tick's own reading where it wrote nothing. Where it wrote, what
 /// it wrote is what the faults describe, so the rows are read again — but only
 /// the rows: a tick writes to the database alone, and the facts around them
-/// (whether an offer is live, which apps declare what, what the proxy holds in
+/// (whether the host is enrolled, which apps declare what, what the proxy holds in
 /// its cache) are not changed by it, so the reading of those is kept rather
 /// than walking the proxy's cache a second time in the same minute.
 pub fn sync_faults_after(state: &Arc<OiState>, tick: Option<Tick>) {
@@ -300,7 +301,7 @@ async fn replace_condemned<R: CertificateRelay>(
             "Canopy certificate no longer to be served; replacing its key"
         );
         match ask {
-            // Stopping the certificate being served reaches no relay, so it is
+            // Stopping the certificate being served reaches no Canopy, so it is
             // not what the budget bounds, and a revoked certificate must not go
             // on being served because a tick was full. Only the request for the
             // replacement waits, and the open order the revocation records is
@@ -321,7 +322,7 @@ async fn replace_condemned<R: CertificateRelay>(
                     .revoke_and_reorder(ask, c.cert_id, c.reason.clone())
                     .await
                 {
-                    record_engine_failure(state, &e);
+                    record_engine_failure(state, engine.registration(), &e);
                 }
             }
             // The hostname has left its chain: the certificate must still stop
@@ -405,7 +406,7 @@ async fn ask_canopy<R: CertificateRelay>(
         if budget.spent() {
             // The rest are asked on the next tick, which starts from here: the
             // decision is made again from what is recorded, so nothing is lost
-            // by stopping, and a relay that answers slowly cannot make one tick
+            // by stopping, and a Canopy that answers slowly cannot make one tick
             // run for the sum of every hostname's wait while the revocations and
             // the faults wait behind it.
             tracing::debug!(
@@ -483,7 +484,7 @@ async fn ask_canopy<R: CertificateRelay>(
         state.canopy.set_asked_through(hostname);
         match engine.ask(ask).await {
             Ok(outcome) => tracing::debug!(%hostname, ?outcome, "asked Canopy"),
-            Err(e) => record_engine_failure(state, &e),
+            Err(e) => record_engine_failure(state, engine.registration(), &e),
         }
     }
 }
@@ -501,7 +502,11 @@ async fn ask_canopy<R: CertificateRelay>(
 /// asked from: a revocation writes where the hostname now stands before the
 /// replacement is asked for, and recording the earlier position would undo it.
 // spec: TCAN#faults
-fn record_engine_failure(state: &Arc<OiState>, failed: &canopy::Failed) {
+fn record_engine_failure(
+    state: &Arc<OiState>,
+    registration: Option<CancellationToken>,
+    failed: &canopy::Failed,
+) {
     let canopy::Failed { ask, error } = failed;
     let reason = format!("the request to Canopy could not be made: {error}");
     tracing::error!(hostname = %ask.hostname, "{reason}");
@@ -509,6 +514,12 @@ fn record_engine_failure(state: &Arc<OiState>, failed: &canopy::Failed) {
     let (identity, step, since) = (ask.replacing, ask.step, ask.since);
     let now = jiff::Timestamp::now().as_second();
     if let Err(e) = state.db.call(move |db| {
+        // spec: TCAN#registration-changes
+        // Nothing is recorded once the registration the request was to go out
+        // under is discarded, which discarded what was recorded under it.
+        if registration.is_some_and(|r| r.is_cancelled()) {
+            return Ok(());
+        }
         let open_order_since = store::get_chain_row(db, &hostname)?
             .filter(|row| row.row.identity == identity)
             .and_then(|row| row.row.open_order_since);
@@ -627,8 +638,8 @@ fn trouble(hostname: &str, c: &ChainDecision) -> Option<String> {
     }
     // The whole chain has been through and Canopy was not what produced the
     // replacement.
-    // A hostname with nothing to replace that skipped Canopy for want of an
-    // offer has not been through Canopy at all, and is not in trouble.
+    // A hostname with nothing to replace that skipped Canopy because the host
+    // is not enrolled has not been through Canopy at all, and is not in trouble.
     if !running.identity.is_none()
         && c.strategies.len() > 1
         && running.step + 1 == c.strategies.len()
@@ -1127,7 +1138,8 @@ mod tests {
         oi.block_on(asking(&oi, &recorder, &managed));
         assert!(recorder.0.lock().is_empty());
 
-        // And a typed one with no offer goes to the proxy without waiting.
+        // And a typed one on a host that is not enrolled goes to the proxy
+        // without waiting.
         let oi = TestOi::new();
         register(&oi, "shop", &script_for("tamanu", "shop.example.com", 443));
         let managed = managed_in(&oi);
@@ -1219,7 +1231,7 @@ mod tests {
     // spec: TCAN#canopy-only-policy
     // spec: TCAN#faults
     #[test]
-    fn the_faults_follow_the_hostname_not_the_relay() {
+    fn the_faults_follow_the_hostname_not_the_report() {
         let oi = TestOi::new();
         shop(&oi, UNTYPED);
         oi.call(
@@ -1230,7 +1242,7 @@ mod tests {
         oi.block_on(async { sync_all_faults(&oi.state) });
         assert_eq!(active_faults(&oi).len(), 1);
 
-        // No offer is live, so the report reaches no one; clearing the policy
+        // The host is not enrolled, so no report is made; clearing the policy
         // must still clear the fault.
         oi.call(
             "/tls/policies/clear",
@@ -1763,7 +1775,16 @@ mod tests {
     // spec: TCAN#faults
     #[test]
     fn an_install_canopy_plays_no_part_in_does_not_run_the_chain_machinery() {
-        let oi = TestOi::new();
+        let oi = TestOi::with_canopy(
+            crate::runtime::canopy::link::testing::FakeCanopy::answering(|_| {
+                Err("no Canopy in this test".into())
+            }),
+            crate::runtime::canopy::link::testing::FakeEnroller::answering([]),
+        );
+        oi.block_on(oi.state.canopy.import_registration_for_tests(
+            crate::runtime::canopy::link::testing::registration("server"),
+        ));
+        let session = oi.state.canopy.session().unwrap();
         shop(&oi, UNTYPED);
         assert!(
             !canopy_is_in_play(&oi.state),
@@ -1771,7 +1792,7 @@ mod tests {
         );
         let nothing_held = revoking_all(&oi, &[]);
         assert!(
-            oi.block_on(async { run(&oi.state, &nothing_held).await })
+            oi.block_on(async { run(&oi.state, &session, &nothing_held).await })
                 .is_none(),
             "so the tick does not read the world to decide nothing"
         );
@@ -1784,7 +1805,7 @@ mod tests {
         .unwrap();
         assert!(canopy_is_in_play(&oi.state));
         assert!(
-            oi.block_on(async { run(&oi.state, &nothing_held).await })
+            oi.block_on(async { run(&oi.state, &session, &nothing_held).await })
                 .is_some(),
             "and it does once Canopy has something to do with the install"
         );

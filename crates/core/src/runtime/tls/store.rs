@@ -1624,6 +1624,45 @@ pub fn clear_chain_row(db: &Db, hostname: &str) -> rusqlite::Result<bool> {
     })
 }
 
+/// The error a Canopy order's attempt closes with when the registration it was
+/// opened under is discarded.
+// spec: TCAN#attempt-log-entries
+pub const REGISTRATION_DISCARDED: &str =
+    "the Canopy registration the order was opened under was discarded";
+
+/// Discard what was recorded from Canopy under a registration that is going:
+/// every open order, closing its attempt as a failure, and every refusal,
+/// failed order and rejected signing request, with the waits they set.
+///
+/// Each hostname keeps its position in its chain, its key and its
+/// certificates. Run inside the transaction that discards the registration.
+// spec: TCAN#registration-changes
+// spec: TCAN#attempt-log-entries
+pub fn discard_canopy_orders(db: &Db) -> rusqlite::Result<()> {
+    for row in list_chain_rows(db)? {
+        if row.row.open_order_since.is_some()
+            && let Some(id) = latest_pending_attempt(db, &row.hostname)?
+        {
+            finalize_attempt(
+                db,
+                id,
+                AttemptOutcome::Failure,
+                None,
+                Some(REGISTRATION_DISCARDED),
+            )?;
+        }
+    }
+    db.conn.execute(
+        "UPDATE tls_chain_state
+         SET open_order_since = NULL, retry_not_before = NULL, last_error = NULL,
+             csr_rejected = 0, updated_at = ?1
+         WHERE open_order_since IS NOT NULL OR retry_not_before IS NOT NULL
+            OR last_error IS NOT NULL OR csr_rejected != 0",
+        [now_secs()],
+    )?;
+    Ok(())
+}
+
 /// Consume an operator retry for a hostname on a chain and start its cycle in
 /// the same transaction, so a restart between the two cannot lose the retry.
 ///

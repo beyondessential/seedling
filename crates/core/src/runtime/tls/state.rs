@@ -176,8 +176,8 @@ pub struct ChainEnv {
     /// what it did not know. Set by [`crate::runtime::tls::env::collect`], which
     /// is the one thing that gathers them.
     pub known: bool,
-    /// Whether a Canopy offer is live.
-    pub offer_live: bool,
+    /// Whether the host is enrolled in Canopy.
+    pub canopy_enrolled: bool,
     /// The Canopy application types of the apps declaring each hostname.
     /// A hostname absent from the map, or mapped to an empty set, is declared
     /// by no app with a Canopy type.
@@ -198,7 +198,7 @@ impl ChainEnv {
     pub fn none() -> Self {
         Self {
             known: false,
-            offer_live: false,
+            canopy_enrolled: false,
             canopy_types: BTreeMap::new(),
             proxy: BTreeMap::new(),
         }
@@ -231,8 +231,8 @@ pub struct Snapshot {
     pub force_retries: Vec<TlsCertForceRetry>,
     pub chain_rows: Vec<TlsChainRow>,
     pub settings: TlsSettings,
-    /// What the database cannot say about a hostname's chain: whether an offer
-    /// is live, which apps declare it, what the proxy holds for it. Supplied by
+    /// What the database cannot say about a hostname's chain: whether the host
+    /// is enrolled in Canopy, which apps declare it, what the proxy holds for it. Supplied by
     /// the caller when the snapshot is loaded; see [`Snapshot::load`].
     pub env: ChainEnv,
     pub now: i64,
@@ -271,8 +271,8 @@ impl Snapshot {
     /// Load a fresh snapshot of TLS state from the DB.
     ///
     /// `env` is required rather than filled in later, because its default is
-    /// not a neutral value: it says no app has a Canopy type and no offer is
-    /// live, which is a different chain for every hostname. A caller that holds
+    /// not a neutral value: it says no app has a Canopy type and the host is
+    /// not enrolled, which is a different chain for every hostname. A caller that holds
     /// no such facts says so with [`ChainEnv::none`], and the chain decisions of
     /// that snapshot are not to be acted on.
     pub fn load(db: &Db, env: ChainEnv) -> rusqlite::Result<Self> {
@@ -1019,7 +1019,7 @@ struct ChainContext {
     now: i64,
     internal_name: bool,
     canopy: CanopyStanding,
-    offer_live: bool,
+    canopy_enrolled: bool,
     serving: Option<(chain::Serving, ServingSource)>,
     row: Option<chain::Row>,
     last_error: Option<String>,
@@ -1105,7 +1105,7 @@ impl ChainContext {
             now,
             internal_name,
             canopy,
-            offer_live: snap.env.offer_live,
+            canopy_enrolled: snap.env.canopy_enrolled,
             serving,
             row: chain_row.map(|r| r.row.clone()),
             last_error: chain_row.and_then(|r| r.last_error.clone()),
@@ -1146,7 +1146,7 @@ fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
             now: ctx.now,
             serving: ctx.serving.map(|(s, _)| s),
             row: ctx.row.as_ref(),
-            offer_live: ctx.offer_live,
+            canopy_enrolled: ctx.canopy_enrolled,
             force: ctx.force,
         }),
     };
@@ -1570,10 +1570,10 @@ mod tests {
         assert_eq!(st.active_cert.map(|c| c.id), Some(7));
     }
 
-    fn canopy_env(hostname: &str, types: &[&str], offer_live: bool) -> ChainEnv {
+    fn canopy_env(hostname: &str, types: &[&str], canopy_enrolled: bool) -> ChainEnv {
         ChainEnv {
             known: true,
-            offer_live,
+            canopy_enrolled,
             canopy_types: BTreeMap::from([(
                 hostname.to_owned(),
                 types.iter().map(|t| (*t).to_owned()).collect(),
@@ -1613,7 +1613,7 @@ mod tests {
 
     // spec: CHAIN#hostnames-with-no-certificate
     #[test]
-    fn a_new_hostname_without_a_live_offer_goes_straight_to_the_proxy() {
+    fn a_new_hostname_on_a_host_not_enrolled_goes_straight_to_the_proxy() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
         s.env = canopy_env("host.example.com", &["tamanu"], false);
         let st = compute_state(&s, "host.example.com");
@@ -1642,7 +1642,7 @@ mod tests {
         assert_eq!(c.serving, Some(ServingSource::Proxy));
         assert!(
             matches!(c.cycle, chain::Cycle::Idle { next_cycle_at } if next_cycle_at == 200),
-            "an offer connecting does not start a cycle for a working certificate"
+            "enrolling does not start a cycle for a working certificate"
         );
         assert_eq!(c.act, ChainAct::Wait);
     }

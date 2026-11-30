@@ -214,8 +214,11 @@ pub(crate) fn sync_fault_state(
         // A definition that failed to evaluate says nothing of its type, and
         // dropping the type would take the app out of Canopy as if it had none.
         if script_error.is_none()
-            && let Err(e) =
-                crate::runtime::canopy::absent::sync_app_type(db, &app_name, canopy_type.as_deref())
+            && let Err(e) = crate::runtime::canopy::store::sync_app_type(
+                db,
+                app_name.as_str(),
+                canopy_type.as_deref(),
+            )
         {
             tracing::error!(app = %app_name, "cannot record the app's Canopy type: {e}");
         }

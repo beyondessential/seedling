@@ -1307,14 +1307,14 @@ fn an_app_with_no_canopy_type_follows_the_proxy_alone() {
 // spec: TLSM#hostname-view
 // spec: CHAIN#hostnames-with-no-certificate
 #[test]
-fn a_typed_app_with_no_live_offer_goes_straight_to_the_proxy() {
+fn a_typed_app_on_a_host_not_enrolled_goes_straight_to_the_proxy() {
     let oi = TestOi::new();
     tls_app(&oi, TLS_APP);
     let host = shop_hostname(&oi);
     assert_eq!(host["policy"]["strategy"], "default");
     assert_eq!(
         host["chain"]["responsible"], "acme_http01",
-        "with no offer to ask, a hostname with no certificate does not wait for Canopy"
+        "with no enrolment to ask under, a hostname with no certificate does not wait for Canopy"
     );
 }
 
@@ -1376,7 +1376,7 @@ fn a_hostname_waiting_out_a_refusal_says_when_it_is_asked_again() {
 // spec: TLSM#hostname-view
 // spec: TCAN#canopy-only-policy
 #[test]
-fn a_canopy_only_hostname_is_waiting_on_canopy_even_with_no_offer() {
+fn a_canopy_only_hostname_is_waiting_on_canopy_even_while_not_enrolled() {
     let oi = TestOi::new();
     tls_app(&oi, TLS_APP);
     oi.call(
@@ -1458,8 +1458,8 @@ fn a_retry_for_a_hostname_canopy_is_not_part_of_does_not_linger() {
 fn a_retry_for_a_hostname_canopy_can_be_asked_about_waits_for_the_report_tick() {
     let oi = TestOi::new();
     tls_app(&oi, TLS_APP);
-    // A Canopy-only hostname is Canopy's to ask about whether or not an offer
-    // is live, so the report tick is what consumes the retry.
+    // A Canopy-only hostname is Canopy's to ask about whether or not the host
+    // is enrolled, so the report tick is what consumes the retry.
     oi.call(
         "/tls/policies/set-canopy",
         json!({ "hostname": "shop.example.com" }),
@@ -1478,8 +1478,8 @@ fn a_retry_for_a_hostname_canopy_can_be_asked_about_waits_for_the_report_tick() 
 #[test]
 fn a_retry_is_not_left_queued_for_a_tick_that_would_skip_the_hostname() {
     let oi = TestOi::new();
-    // A typed app, but no offer live: the chain skips Canopy for a hostname
-    // with no certificate, so no report tick would ever take the retry.
+    // A typed app, but the host is not enrolled: the chain skips Canopy for a
+    // hostname with no certificate, so no report tick would ever take the retry.
     tls_app(&oi, TLS_APP);
     oi.call(
         "/tls/certificates/retry",
@@ -1651,7 +1651,7 @@ fn the_hostname_view_shows_what_the_proxy_holds() {
     // view shows; nothing re-reads it.
     let env = crate::runtime::tls::state::ChainEnv {
         known: true,
-        offer_live: false,
+        canopy_enrolled: false,
         canopy_types: Default::default(),
         proxy: std::collections::BTreeMap::from([(
             "shop.example.com".to_owned(),
@@ -1804,7 +1804,7 @@ fn the_certificate_status_is_the_first_meaning_that_holds() {
     let load = |oi: &TestOi, proxy: Option<ProxyHolding>| {
         let env = ChainEnv {
             known: true,
-            offer_live: false,
+            canopy_enrolled: false,
             canopy_types: Default::default(),
             proxy: proxy
                 .map(|p| std::collections::BTreeMap::from([("shop.example.com".to_owned(), p)]))

@@ -52,6 +52,16 @@ lto = true
 codegen-units = 1
 strip = "symbols"
 
+# age calibrates a passphrase's scrypt work factor to how fast scrypt runs, and
+# refuses to open anything costing much more. Unoptimised, scrypt runs slowly
+# enough that a dev build refuses Canopy registrations exported by an optimised
+# bestool or Seedling.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
 # Useful when debugging deadlocks, frame-pointers requires nightly
 #[profile.dev]
 #frame-pointers = "force-on"

@@ -88,13 +88,13 @@ pub fn proxy_holdings(
 
 /// Build the [`ChainEnv`] for `managed` ingresses.
 ///
-/// `offer_live` is whether Canopy access is enabled and a client is offering to
-/// carry requests. `proxy` is what [`proxy_holdings`] read, which the caller does
+/// `canopy_enrolled` is whether the host is enrolled in Canopy, so that requests
+/// can be made to it. `proxy` is what [`proxy_holdings`] read, which the caller does
 /// before entering the database thread.
 pub fn collect(
     db: &Db,
     managed: &[ManagedIngress],
-    offer_live: bool,
+    canopy_enrolled: bool,
     proxy: BTreeMap<String, ProxyHolding>,
 ) -> rusqlite::Result<ChainEnv> {
     let types_by_app: BTreeMap<String, String> = canopy_store::list_apps(db)?
@@ -112,7 +112,7 @@ pub fn collect(
 
     Ok(ChainEnv {
         known: true,
-        offer_live,
+        canopy_enrolled,
         canopy_types,
         proxy,
     })

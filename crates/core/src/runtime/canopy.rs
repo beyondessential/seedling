@@ -4,34 +4,33 @@
 //! host, so its checks and the issues Canopy derives from them are scoped to it
 //! alone and neither source can close the other's issues.
 //!
-//! Nothing here dials out. Reporting happens only while a connected client is
-//! offering to carry the requests, which is why a host without one has no
-//! reporting task doing anything and nothing retrying. The one fault it can
-//! have is on an app that relies on Canopy, which has no way to be reported
-//! without one: see [`absent`].
+//! Reports go out over the runtime's own [link](link) to Canopy, under the
+//! registration it holds, and only while it holds one.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use bestool_canopy::CanopyClient;
 use jiff::Timestamp;
-use seedling_protocol::names::AppName;
+use seedling_protocol::{canopy::ReportOutcome, names::AppName};
 use serde_json::{Value, json};
 
 use crate::{
-    oi::{canopy::OiCanopyTransport, state::OiState},
+    oi::state::OiState,
     runtime::{
         apps::{AppStatus, status},
-        faults,
+        faults::{self, FaultKey, FaultMeta},
     },
     system::types::ContainerStatus,
 };
 
-pub mod absent;
 mod applications;
 pub mod certificates;
+pub mod enrolment;
+pub mod link;
+pub mod not_enrolled;
+pub mod registration;
 pub mod store;
-
-pub use store::{CanopySettings, get_settings, set_enabled};
+pub mod unreachable;
 
 // spec: CNR#report-schedule
 /// How often a report is sent.
@@ -43,32 +42,37 @@ pub const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// The source name Seedling reports under.
 const SOURCE: &str = "seedling";
 
-/// Fault kind filed when a report fails while a provider is available.
-const FAULT_KIND: &str = "canopy_report_failed";
+/// Fault kind filed when a report fails other than for want of contact.
+// spec: FLT#reporting-faults
+pub const REPORT_FAILED_FAULT: &str = "canopy_report_failed";
 
-/// The app a instance-wide fault is attributed to, as used elsewhere for
+/// The app a host-wide fault is attributed to, as used elsewhere for
 /// conditions that belong to the daemon rather than to a workload.
-fn seedling_app() -> AppName {
+pub(crate) fn seedling_app() -> AppName {
     AppName::new_unchecked("seedling")
 }
 
-/// The outcome of a report attempt, as surfaced through `/canopy/status`.
-#[derive(Debug, Clone)]
-pub struct LastReport {
-    pub at: Timestamp,
-    pub ok: bool,
-    pub error: Option<String>,
-}
+/// The faults that do not count towards `health/faults` and `activeFaults`.
+///
+/// Both are still active when the report that ends them is put together.
+// spec: CNR#machine-checks
+const UNCOUNTED_FAULTS: [&str; 2] = [unreachable::FAULT_KIND, REPORT_FAILED_FAULT];
 
 /// What one turn of the reporting loop did.
 #[derive(Debug)]
 enum Outcome {
-    /// Canopy access is off, or nothing is offering to carry the request. Not a
-    /// failure: there is nothing to report through and nothing wrong.
+    /// The host is not enrolled, or its registration cannot be read. Not a
+    /// failure: there is nothing to report under.
     Skipped,
     /// Reported, with what Canopy said this server holds.
-    Reported(Box<bestool_canopy::schema::Entitlements>),
-    Failed(String),
+    Reported(link::Session, Box<bestool_canopy::schema::Entitlements>),
+    Failed {
+        session: link::Session,
+        error: String,
+        /// Whether the failure was Canopy not being contacted at all, which
+        /// the unreachable fault covers rather than the report fault.
+        uncontacted: bool,
+    },
 }
 
 // spec: CNR#report-schedule
@@ -86,90 +90,180 @@ pub fn spawn(state: Arc<OiState>) -> tokio::task::JoinHandle<()> {
 
 // spec: CNR#report-schedule
 // spec: CNR#report-failure-fault
-/// Attempt one report, filing or clearing the fault to match.
+/// One report tick: the report, the certificate work it enables, and the
+/// enrolment faults brought into line.
 ///
 /// Reporting is driven by the schedule alone — there is no interface for forcing
 /// one — so the error is returned only for the benefit of tests; the loop above
 /// leaves it to the fault surface and the log.
-async fn report(state: &Arc<OiState>) -> Result<(), String> {
-    // Before the skip check: the fault is for the host that cannot report.
-    absent::tick(state);
+pub(crate) async fn report(state: &Arc<OiState>) -> Result<(), String> {
+    let link = &state.canopy;
+    link.reload_if_unreadable().await;
+    link.renew_if_due().await;
+
     let outcome = report_once(state).await;
     // Whatever the outcome: these faults describe hostnames, and a hostname's
-    // condition does not wait for the relay. One that was filed has to clear when
-    // its policy goes or its app gains a type, whether or not an offer is live.
+    // condition does not wait for Canopy. One that was filed has to clear when
+    // its policy goes or its app gains a type, whether or not a report got
+    // through.
     match &outcome {
         // The answer carries what Canopy holds for this server, which is what
         // certificate requests are made against.
-        Outcome::Reported(names) => {
-            let tick = certificates::run(state, names).await;
+        Outcome::Reported(session, names) => {
+            let tick = certificates::run(state, session, names).await;
             certificates::sync_faults_after(state, tick);
         }
-        Outcome::Skipped | Outcome::Failed(_) => certificates::sync_all_faults(state),
+        Outcome::Skipped | Outcome::Failed { .. } => certificates::sync_all_faults(state),
     }
-    match outcome {
-        Outcome::Skipped => {
-            // Nothing is expected of an instance with no provider, so a fault
-            // left over from when there was one would misdescribe it.
-            clear_fault(state);
+
+    let result = match outcome {
+        Outcome::Skipped => Ok(()),
+        Outcome::Reported(session, _) => {
+            link.record_report(
+                &session,
+                ReportOutcome {
+                    at: Timestamp::now(),
+                    ok: true,
+                    error: None,
+                },
+            );
+            clear_report_fault(state, &session);
             Ok(())
         }
-        Outcome::Reported(_) => {
-            record(state, true, None);
-            clear_fault(state);
-            Ok(())
+        Outcome::Failed {
+            session,
+            error,
+            uncontacted,
+        } => {
+            link.record_report(
+                &session,
+                ReportOutcome {
+                    at: Timestamp::now(),
+                    ok: false,
+                    error: Some(error.clone()),
+                },
+            );
+            tracing::error!("canopy report failed: {error}");
+            if !uncontacted {
+                file_report_fault(state, &session, &error);
+            }
+            Err(error)
         }
-        Outcome::Failed(err) => {
-            record(state, false, Some(err.clone()));
-            // Logging and filing together: an error worth a log line here is
-            // one an operator should be able to see in the fault surface.
-            tracing::error!("canopy report failed: {err}");
-            let message = err.clone();
+    };
+
+    sync_enrolment_faults(state);
+    // spec: CNPY#unreachable-fault
+    // At the end of the tick, so every contact the tick made is durable by
+    // the next.
+    link.flush_contact();
+    result
+}
+
+// spec: CNPY#not-enrolled-fault
+// spec: CNPY#unreachable-fault
+// spec: CNPY#unreadable-registration
+/// Bring the faults that describe the host's standing with Canopy into line.
+/// While the registration cannot be read, neither is touched.
+fn sync_enrolment_faults(state: &Arc<OiState>) {
+    match state.canopy.standing() {
+        link::Standing::Unreadable(_) => {}
+        link::Standing::NotEnrolled => state.db.call(|db| {
+            if let Err(e) = not_enrolled::sync(db, false) {
+                tracing::error!(
+                    "cannot bring the {} faults into line: {e}",
+                    not_enrolled::FAULT_KIND
+                );
+            }
+        }),
+        link::Standing::Enrolled(_) => {
+            let quiet = state.canopy.quiet();
             state.db.call(move |db| {
-                // Replace rather than accumulate: successive failures of the
-                // same condition are one fault, with the latest detail.
-                let _ = faults::clear_faults_by_kind(db, &seedling_app(), FAULT_KIND);
-                let _ =
-                    faults::file_fault(db, &seedling_app(), None, None, None, FAULT_KIND, &message);
+                if let Err(e) = not_enrolled::sync(db, true) {
+                    tracing::error!(
+                        "cannot bring the {} faults into line: {e}",
+                        not_enrolled::FAULT_KIND
+                    );
+                }
+                if let Some(quiet) = quiet
+                    && let Err(e) = unreachable::sync(db, &quiet, Timestamp::now())
+                {
+                    tracing::error!(
+                        "cannot bring the {} fault into line: {e}",
+                        unreachable::FAULT_KIND
+                    );
+                }
             });
-            Err(err)
         }
     }
 }
 
+// spec: CNR#report-failure-fault
+/// File the report fault with the latest failure, unless the registration the
+/// report was made under has since been discarded, which clears it.
+fn file_report_fault(state: &Arc<OiState>, session: &link::Session, error: &str) {
+    let token = session.active().token().clone();
+    let message = error.to_owned();
+    state.db.call(move |db| {
+        if token.is_cancelled() {
+            return;
+        }
+        let key = FaultKey::app_wide(&seedling_app(), REPORT_FAILED_FAULT);
+        // Successive failures of the same condition are one fault, carrying
+        // the latest failure.
+        let filed = faults::file_once(db, &key, &FaultMeta::default(), &message)
+            .and_then(|_| faults::update_description(db, &key, &message));
+        if let Err(e) = filed {
+            tracing::error!("cannot file {REPORT_FAILED_FAULT}: {e}");
+        }
+    });
+}
+
+// spec: CNR#report-failure-fault
+fn clear_report_fault(state: &Arc<OiState>, session: &link::Session) {
+    let token = session.active().token().clone();
+    state.db.call(move |db| {
+        if token.is_cancelled() {
+            return;
+        }
+        let key = FaultKey::app_wide(&seedling_app(), REPORT_FAILED_FAULT);
+        if let Err(e) = faults::clear_fault_by_key(db, &key) {
+            tracing::error!("cannot clear {REPORT_FAILED_FAULT}: {e}");
+        }
+    });
+}
+
+// spec: CNR#report-schedule
+// spec: CNR#report-payload
 async fn report_once(state: &Arc<OiState>) -> Outcome {
-    if !state.canopy.is_enabled() {
-        return Outcome::Skipped;
-    }
-    let Some(offer) = state.canopy.current() else {
+    let Ok(session) = state.canopy.session() else {
         return Outcome::Skipped;
     };
-
-    let client = CanopyClient::new(OiCanopyTransport::new(Arc::clone(&state.canopy)));
-
-    let server_id = match server_id(state, &client, offer.key_fingerprint.as_deref()).await {
-        Ok(id) => id,
-        Err(e) => return Outcome::Failed(e),
-    };
-
     let payload = match build_payload(state).await {
         Ok(payload) => payload,
-        Err(e) => return Outcome::Failed(e),
+        Err(error) => {
+            return Outcome::Failed {
+                session,
+                error,
+                uncontacted: false,
+            };
+        }
     };
-    let sent = send_status(&client, &server_id, &payload).await;
+    let client = CanopyClient::new(session.clone());
+    let sent = send_status(&client, session.server_id(), &payload).await;
     match sent {
         // spec: CNR#report-response — the response carries return-path
         // instructions, including backups to run now. That list is addressed to
         // whichever source owns backups on a host, which is never this one, so it
         // arrives empty and is discarded rather than being read as "nothing to
         // do" and acted on.
-        Ok(response) => Outcome::Reported(Box::new(response.names)),
+        Ok(response) => Outcome::Reported(session, Box::new(response.names)),
         Err(e) => {
-            // spec: CNR#server-identity
-            // Whatever the failure, the cached identifier is the likeliest thing
-            // to be wrong, so drop it and let the next report resolve it again.
-            discard_cached_server_id(state);
-            Outcome::Failed(format!("{e}"))
+            let uncontacted = matches!(e, bestool_canopy::Error::Transport(_));
+            Outcome::Failed {
+                session,
+                error: e.to_string(),
+                uncontacted,
+            }
         }
     }
 }
@@ -197,58 +291,6 @@ async fn send_status<T: bestool_canopy::CanopyTransport>(
             Some(payload),
         )
         .await
-}
-
-fn discard_cached_server_id(state: &Arc<OiState>) {
-    if let Err(e) = state.db.call(store::discard_server_id) {
-        tracing::warn!("cannot discard the cached Canopy server identifier: {e}");
-    }
-}
-
-// spec: CNR#server-identity
-/// The server identifier Canopy knows this instance by, from cache or resolved.
-///
-/// `offer_key` is the fingerprint of the key the selected offer's client
-/// authenticated with. The cache serves only that key; an identifier cached
-/// for another one is discarded, and one that cannot be tied to the offer's key
-/// is not used.
-async fn server_id(
-    state: &Arc<OiState>,
-    client: &CanopyClient<OiCanopyTransport>,
-    offer_key: Option<&str>,
-) -> Result<String, String> {
-    match state.db.call(store::get_settings) {
-        Ok(settings) => {
-            if let Some(id) = settings.server_id_for(offer_key) {
-                return Ok(id.to_owned());
-            }
-            if settings.server_id.is_some() {
-                discard_cached_server_id(state);
-            }
-        }
-        Err(e) => tracing::warn!("cannot read the cached Canopy server identifier: {e}"),
-    }
-
-    let resolved = client
-        .servers_self()
-        .await
-        .map_err(|e| format!("cannot resolve which server this instance is: {e}"))?;
-    let id = resolved.server_id.to_string();
-    match offer_key {
-        Some(key) => {
-            let (to_store, key) = (id.clone(), key.to_owned());
-            if let Err(e) = state
-                .db
-                .call(move |db| store::cache_server_id(db, &to_store, &key))
-            {
-                tracing::warn!("cannot cache the Canopy server identifier: {e}");
-            }
-        }
-        None => tracing::debug!(
-            "the offering client's key is unknown, so the Canopy server identifier is not cached"
-        ),
-    }
-    Ok(id)
 }
 
 /// A check result as Canopy grades it.
@@ -426,7 +468,11 @@ fn faults_check(state: &Arc<OiState>) -> Value {
     // A fault table that cannot be read says nothing about whether a fault
     // is active, so the check is broken rather than passed.
     let active = match state.db.call(|db| faults::list_active_faults(db, None)) {
-        Ok(active) => active,
+        // spec: CNR#machine-checks
+        Ok(mut active) => {
+            active.retain(|f| !UNCOUNTED_FAULTS.contains(&f.kind.as_str()));
+            active
+        }
         Err(e) => {
             tracing::error!("cannot read the active faults for the Canopy report: {e}");
             return check(
@@ -489,47 +535,22 @@ async fn component_check(state: &Arc<OiState>, name: &str, containers: &[&str]) 
 /// so this is zero or one; it is reported as a count because that is the shape
 /// the rest of the status surface uses.
 // spec: CNR#machine-detail
-/// The number of active faults, or `None` where it cannot be read, which the
-/// report carries as null rather than 0.
+/// The number of active faults counted in `health/faults`, or `None` where it
+/// cannot be read, which the report carries as null rather than 0.
 fn active_fault_count(state: &Arc<OiState>) -> Option<i64> {
-    state.db.call(|db| match faults::count_active_faults(db) {
-        Ok(count) => Some(count),
-        Err(e) => {
-            tracing::error!("cannot count the active faults for the Canopy report: {e}");
-            None
-        }
-    })
+    state.db.call(
+        |db| match faults::count_active_faults_except(db, &UNCOUNTED_FAULTS) {
+            Ok(count) => Some(count),
+            Err(e) => {
+                tracing::error!("cannot count the active faults for the Canopy report: {e}");
+                None
+            }
+        },
+    )
 }
 
 fn active_operations(state: &Arc<OiState>) -> usize {
     usize::from(state.scheduler.lock().active().is_some())
-}
-
-fn record(state: &Arc<OiState>, ok: bool, error: Option<String>) {
-    state.canopy.set_last_report(LastReport {
-        at: Timestamp::now(),
-        ok,
-        error,
-    });
-}
-
-fn clear_fault(state: &Arc<OiState>) {
-    state.db.call(|db| {
-        let _ = faults::clear_faults_by_kind(db, &seedling_app(), FAULT_KIND);
-    });
-}
-
-// spec: CNR#report-failure-fault
-/// Clear the report fault if reporting is no longer expected of this instance.
-///
-/// Called wherever the last offer can end — a withdrawal, a lost connection, or
-/// Canopy access being turned off — so the fault goes as soon as the expectation
-/// does rather than lingering until the next scheduled tick would notice. The
-/// condition is the same one [`report_once`] skips on, so the two cannot drift.
-pub(crate) fn clear_fault_if_not_expected(state: &Arc<OiState>) {
-    if !state.canopy.is_enabled() || state.canopy.current().is_none() {
-        clear_fault(state);
-    }
 }
 
 #[cfg(test)]
@@ -910,181 +931,231 @@ mod tests {
         ]));
     }
 
-    // spec: CNR#report-failure-fault
+    // spec: CNR#machine-checks
+    // spec: CNR#machine-detail
     #[test]
-    fn a_skipped_report_files_no_fault() {
+    fn the_unreachable_and_report_failed_faults_are_not_counted() {
         let oi = TestOi::new();
-        oi.block_on(report(&oi.state))
-            .expect("skipping is not an error");
+        oi.state.db.call(|db| {
+            for kind in [REPORT_FAILED_FAULT, unreachable::FAULT_KIND] {
+                faults::file_once(
+                    db,
+                    &FaultKey::app_wide(&seedling_app(), kind),
+                    &FaultMeta::default(),
+                    "filed for the test",
+                )
+                .unwrap();
+            }
+        });
+        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let entry = find(&payload, "health/faults");
+        assert_eq!(result_of(entry), "passed", "{entry}");
+        assert_eq!(entry["count"], 0);
+        assert_eq!(payload["machine"]["detail"]["activeFaults"], 0);
 
-        let faults = oi
-            .state
-            .db
-            .call(|db| faults::list_active_faults(db, None).unwrap_or_default());
-        assert!(
-            faults.is_empty(),
-            "no provider is a deployment choice, not a malfunction"
-        );
+        oi.state.db.call(|db| {
+            faults::file_fault(
+                db,
+                &AppName::new_unchecked("tamanu"),
+                None,
+                None,
+                None,
+                "image_pull_failed",
+                "no such tag",
+            )
+            .unwrap();
+        });
+        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let entry = find(&payload, "health/faults");
+        assert_eq!(result_of(entry), "failed");
+        assert_eq!(entry["count"], 1);
+        assert_eq!(entry["kinds"], json!(["image_pull_failed"]));
+        assert_eq!(payload["machine"]["detail"]["activeFaults"], 1);
     }
 
-    // spec: CNR#report-failure-fault
-    #[test]
-    fn a_failing_report_files_a_fault_that_a_lost_provider_then_clears() {
-        let oi = TestOi::new();
-        // An offer whose peer cannot open a stream: enough to get past the
-        // skip checks and fail for a real reason.
-        oi.state.canopy.offer(
-            1,
-            "test".into(),
-            "https://example.invalid".into(),
-            None,
-            None,
-            crate::oi::canopy::test_peer(),
-        );
-
-        oi.block_on(report(&oi.state))
-            .expect_err("no reachable provider is a failure once one is offered");
-
-        let filed = oi
-            .state
-            .db
-            .call(|db| faults::list_active_faults(db, None).unwrap_or_default());
-        assert_eq!(filed.len(), 1, "one fault for one condition");
-        assert_eq!(filed[0].kind, FAULT_KIND);
-
-        let last = oi
-            .state
-            .canopy
-            .last_report()
-            .expect("an attempt was recorded");
-        assert!(!last.ok);
-        assert!(last.error.is_some());
-
-        // Losing the provider means reporting is no longer expected, so a
-        // lingering fault would misdescribe the instance.
-        oi.state.canopy.revoke_all();
-        oi.block_on(report(&oi.state))
-            .expect("skipping is not an error");
-        let after = oi
-            .state
-            .db
-            .call(|db| faults::list_active_faults(db, None).unwrap_or_default());
-        assert!(after.is_empty(), "the fault clears with the expectation");
-    }
-
-    // spec: CNR#report-failure-fault
-    #[test]
-    fn repeated_failures_do_not_accumulate_faults() {
-        let oi = TestOi::new();
-        oi.state.canopy.offer(
-            1,
-            "test".into(),
-            "https://example.invalid".into(),
-            None,
-            None,
-            crate::oi::canopy::test_peer(),
-        );
-
-        for _ in 0..3 {
-            let _ = oi.block_on(report(&oi.state));
-        }
-
-        let filed = oi
-            .state
-            .db
-            .call(|db| faults::list_active_faults(db, None).unwrap_or_default());
-        assert_eq!(
-            filed.len(),
-            1,
-            "successive failures of one condition are one fault with the latest detail"
-        );
-    }
+    use crate::runtime::canopy::link::testing::{
+        EMPTY_STATUS, FakeCanopy, FakeEnroller, registration,
+    };
 
     const SERVER: &str = "6f8a2b1c-0000-4000-8000-000000000000";
 
-    /// Offer a client that authenticated with `key` and answers
-    /// `/servers/self` with the server `SERVER`, returning the paths it was
-    /// asked for in order.
-    fn offer_naming_a_server(
-        oi: &TestOi,
-        key: Option<&str>,
-    ) -> Arc<parking_lot::Mutex<Vec<String>>> {
-        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let log = Arc::clone(&seen);
-        oi.state.canopy.offer(
-            1,
-            "test".into(),
-            "https://example.invalid".into(),
-            None,
-            key.map(str::to_owned),
-            crate::oi::canopy::test_peer_answering(move |path| {
-                log.lock().push(path.to_owned());
-                (
-                    200,
-                    format!(
-                        r#"{{"server_id":"{SERVER}","device_id":"1111aaaa-0000-4000-8000-000000000000"}}"#
-                    )
-                    .into_bytes(),
-                )
-            }),
+    fn active_kinds(oi: &TestOi) -> Vec<String> {
+        oi.state.db.call(|db| {
+            faults::list_active_faults(db, None)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.kind)
+                .collect()
+        })
+    }
+
+    /// A host enrolled as [`SERVER`] whose Canopy answers as `answer` says.
+    fn enrolled(
+        answer: impl Fn(&str) -> Result<(u16, Vec<u8>), String> + Send + Sync + 'static,
+    ) -> (TestOi, Arc<FakeCanopy>) {
+        let canopy = FakeCanopy::answering(answer);
+        let oi = TestOi::with_canopy(Arc::clone(&canopy) as _, FakeEnroller::answering([]));
+        oi.block_on(
+            oi.state
+                .canopy
+                .import_registration_for_tests(registration(SERVER)),
         );
-        seen
+        (oi, canopy)
     }
 
-    fn resolve(oi: &TestOi, key: &str) -> String {
-        let client = CanopyClient::new(OiCanopyTransport::new(Arc::clone(&oi.state.canopy)));
-        oi.block_on(server_id(&oi.state, &client, Some(key)))
-            .expect("the server is resolved")
+    fn tick(oi: &TestOi) -> Result<(), String> {
+        let state = Arc::clone(&oi.state);
+        oi.block_on(async move { report(&state).await })
     }
 
-    fn cache(oi: &TestOi, key: &'static str) {
-        oi.state
+    // spec: CNR#report-schedule
+    // spec: CNR#report-failure-fault
+    #[test]
+    fn a_host_that_is_not_enrolled_attempts_no_report_and_files_no_report_fault() {
+        let oi = TestOi::new();
+        tick(&oi).expect("skipping is not an error");
+        assert!(active_kinds(&oi).is_empty());
+    }
+
+    // spec: CNR#report-payload
+    // spec: CNR#report-outcome
+    // spec: CNPY#contact
+    #[test]
+    fn a_report_goes_to_the_registrations_server_and_its_outcome_is_kept() {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        tick(&oi).expect("the report succeeds");
+        assert_eq!(canopy.seen(), [format!("/status/{SERVER}")]);
+
+        // Read back from storage, as after a restart.
+        let held = oi.state.db.call({
+            let cipher = Arc::clone(&oi.state.cipher);
+            move |db| match registration::load(db, &cipher) {
+                registration::Loaded::Enrolled(held) => *held,
+                _ => panic!("enrolled"),
+            }
+        });
+        let outcome = held.last_report.expect("the outcome is durable");
+        assert!(outcome.ok);
+        assert!(
+            held.last_contact.is_some(),
+            "the tick made its contact durable"
+        );
+    }
+
+    // spec: CNR#report-failure-fault
+    // spec: CNR#report-outcome
+    #[test]
+    fn a_report_canopy_answers_with_an_error_files_the_fault_once_with_the_latest_failure() {
+        let (oi, _) = enrolled(|_| Ok((500, br#"{"title":"database down"}"#.to_vec())));
+        for _ in 0..3 {
+            tick(&oi).expect_err("Canopy refused the report");
+        }
+        let filed = oi
+            .state
             .db
-            .call(move |db| store::cache_server_id(db, "cached-server", key))
-            .unwrap();
+            .call(|db| faults::list_active_faults(db, None).unwrap());
+        let report_faults: Vec<_> = filed
+            .iter()
+            .filter(|f| f.kind == REPORT_FAILED_FAULT)
+            .collect();
+        assert_eq!(report_faults.len(), 1, "one condition, one fault");
+        assert!(report_faults[0].description.contains("500"));
+
+        let Link::Enrolled(active) = oi.state.canopy.standing() else {
+            panic!("enrolled");
+        };
+        let last = active.last_report().expect("an attempt was recorded");
+        assert!(!last.ok);
+        assert!(last.error.is_some());
+
+        // A deregistration clears it.
+        oi.block_on(oi.state.canopy.unenrol()).unwrap();
+        assert!(!active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT));
     }
 
-    // spec: CNR#server-identity
+    // spec: CNR#report-failure-fault
     #[test]
-    fn the_cached_identifier_is_used_only_for_the_key_it_was_resolved_through() {
-        let oi = TestOi::new();
-        cache(&oi, "key-a");
-        let seen = offer_naming_a_server(&oi, Some("key-a"));
-
-        assert_eq!(resolve(&oi, "key-a"), "cached-server");
-        assert!(seen.lock().is_empty(), "the same key resolves nothing");
-    }
-
-    // spec: CNR#server-identity
-    #[test]
-    fn an_identifier_cached_for_another_key_is_discarded_and_resolved_again() {
-        let oi = TestOi::new();
-        cache(&oi, "key-a");
-        let seen = offer_naming_a_server(&oi, Some("key-b"));
-
-        assert_eq!(resolve(&oi, "key-b"), SERVER);
-        assert_eq!(*seen.lock(), ["/servers/self"]);
-        let settings = oi.state.db.call(store::get_settings).unwrap();
-        assert_eq!(settings.server_id_for(Some("key-b")), Some(SERVER));
-        assert_eq!(settings.server_id_for(Some("key-a")), None);
-    }
-
-    // spec: CNR#server-identity
-    #[test]
-    fn an_offer_with_no_known_key_neither_uses_nor_fills_the_cache() {
-        let oi = TestOi::new();
-        cache(&oi, "key-a");
-        let seen = offer_naming_a_server(&oi, None);
-        let client = CanopyClient::new(OiCanopyTransport::new(Arc::clone(&oi.state.canopy)));
-
-        let id = oi
-            .block_on(server_id(&oi.state, &client, None))
-            .expect("the server is resolved");
-        assert_eq!(id, SERVER);
-        assert_eq!(*seen.lock(), ["/servers/self"]);
-        assert_eq!(
-            oi.state.db.call(store::get_settings).unwrap().server_id,
-            None
+    fn a_report_that_reaches_no_one_is_left_to_the_unreachable_fault() {
+        let (oi, _) = enrolled(|_| Err("connection refused".into()));
+        tick(&oi).expect_err("the report did not get through");
+        assert!(
+            !active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT),
+            "no contact is not a report failure"
         );
+        let Link::Enrolled(active) = oi.state.canopy.standing() else {
+            panic!("enrolled");
+        };
+        assert!(!active.last_report().unwrap().ok, "but the outcome says so");
     }
+
+    // spec: CNR#report-failure-fault
+    #[test]
+    fn a_later_report_that_succeeds_clears_the_fault() {
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let answers = Arc::clone(&fail);
+        let (oi, _) = enrolled(move |_| {
+            if answers.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok((500, b"{}".to_vec()))
+            } else {
+                Ok((200, EMPTY_STATUS.as_bytes().to_vec()))
+            }
+        });
+        tick(&oi).expect_err("failed");
+        assert!(active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT));
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        tick(&oi).expect("succeeded");
+        assert!(!active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT));
+    }
+
+    // spec: CNPY#not-enrolled-fault
+    #[test]
+    fn the_tick_faults_each_relying_app_while_not_enrolled() {
+        let oi = TestOi::new();
+        oi.call(
+            "/apps/create",
+            json!({ "app": "central", "script": "app.canopy_type(\"tamanu-central\");" }),
+        )
+        .unwrap();
+        tick(&oi).unwrap();
+        assert_eq!(active_kinds(&oi), [not_enrolled::FAULT_KIND]);
+    }
+
+    // spec: CNPY#unreadable-registration
+    #[test]
+    fn neither_enrolment_fault_moves_while_the_registration_cannot_be_read() {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        oi.call(
+            "/apps/create",
+            json!({ "app": "central", "script": "app.canopy_type(\"tamanu-central\");" }),
+        )
+        .unwrap();
+        oi.state.db.call(|db| {
+            faults::file_once(
+                db,
+                &FaultKey::app_wide(&seedling_app(), unreachable::FAULT_KIND),
+                &FaultMeta::default(),
+                "filed before the registration became unreadable",
+            )
+            .unwrap();
+            db.conn
+                .execute(
+                    "UPDATE canopy_registration SET device_key_ciphertext = x'00'",
+                    [],
+                )
+                .unwrap();
+        });
+        oi.block_on(oi.state.canopy.reload_for_tests());
+
+        tick(&oi).unwrap();
+        let mut kinds = active_kinds(&oi);
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            [registration::UNREADABLE_FAULT, unreachable::FAULT_KIND,],
+            "the unreachable fault is neither cleared nor joined by a not-enrolled one"
+        );
+        assert!(canopy.seen().is_empty(), "and nothing is asked of Canopy");
+    }
+
+    use link::Standing as Link;
 }
