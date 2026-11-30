@@ -2,7 +2,6 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithSession } from "../test/harness";
-import { PACKED } from "../lib/archive.fixtures";
 import type { TemplatePreview } from "../lib/types";
 import CreateApp from "./CreateApp";
 
@@ -164,38 +163,40 @@ describe("CreateApp", () => {
   });
 
   // spec: UI#definition-forms
-  it("creates an app from an archive's files", async () => {
+  it("creates an app from the files the web interface reads out of an archive", async () => {
+    const bundle = { "app.seed.rhai": btoa(script), "assets/blob.bin": btoa("\xff\xfe") };
     const { request } = renderWithSession(<CreateApp />, {
       safetyMode: "write",
-      fixtures: { "/templates/preview": preview },
+      fixtures: { "/archive/unpack": { bundle }, "/templates/preview": preview },
     });
     fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-    const packed = Uint8Array.from(atob(PACKED), (c) => c.charCodeAt(0));
     fireEvent.change(screen.getByLabelText("Definition archive"), {
-      target: { files: [new File([packed], "shop.tar.gz")] },
+      target: { files: [new File([new Uint8Array([0x1f, 0x8b, 1])], "shop.tar.gz")] },
     });
     expect(await screen.findByText("assets/blob.bin")).toBeTruthy();
+    expect(request).toHaveBeenCalledWith("/archive/unpack", { archive: btoa("\x1f\x8b\x01") });
     fireEvent.click(screen.getByRole("button", { name: "Review & create" }));
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith(
-        "/templates/preview",
-        expect.objectContaining({
-          bundle: expect.objectContaining({ "assets/blob.bin": btoa("\xff\xfe") }),
-        }),
-      ),
-    );
+    await waitFor(() => expect(request).toHaveBeenCalledWith("/templates/preview", { bundle }));
   });
 
   // spec: UI#definition-forms
   it("says why an archive is refused and sends nothing", async () => {
-    const { request } = renderWithSession(<CreateApp />, { safetyMode: "write" });
+    const { request } = renderWithSession(<CreateApp />, {
+      safetyMode: "write",
+      fixtures: {
+        "/archive/unpack": {
+          ok: false,
+          error: { code: "bundle_invalid", message: "bundle archive is unreadable" },
+        },
+      },
+    });
     fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     fireEvent.change(screen.getByLabelText("Definition archive"), {
       target: { files: [new File(["app.volume();"], "app.seed.rhai")] },
     });
-    expect(await screen.findByText(/not a gzip-compressed tar archive/)).toBeTruthy();
+    expect(await screen.findByText(/bundle archive is unreadable/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Review & create" }).hasAttribute("disabled")).toBe(
       true,
     );

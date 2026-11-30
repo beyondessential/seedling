@@ -4,7 +4,7 @@
 // spec: UI#definition-forms
 // spec: UI#bundle-editor
 
-import { PACKED } from "../../src/lib/archive.fixtures";
+import { PACKED } from "../packed";
 import { expect, test } from "../test-fixtures";
 
 async function enableWriteMode(page: import("@playwright/test").Page) {

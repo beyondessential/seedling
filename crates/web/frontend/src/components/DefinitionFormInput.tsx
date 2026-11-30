@@ -1,9 +1,9 @@
 import UploadFileIcon from "@mui/icons-material/UploadFile";
 import {
-  Alert,
   Autocomplete,
   Box,
   Button,
+  CircularProgress,
   Stack,
   TextField,
   ToggleButton,
@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { useOiAction } from "../hooks/useOiAction";
-import { readArchive } from "../lib/archive";
+import { filesFromWire, toBase64 } from "../lib/bundle";
 import {
   type DefinitionDraft,
   type DefinitionForm,
@@ -38,21 +38,23 @@ function ArchiveInput({
   onChange: (archive: DefinitionDraft["archive"]) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const { execute, loading, error } = useOiAction();
+  const [chosen, setChosen] = useState<string | null>(null);
 
+  // spec: UI#definition-forms
+  // The web interface reads the archive as the daemon reads a fetched
+  // definition, and says why when it refuses one.
   const choose = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    try {
-      const files = await readArchive(new Uint8Array(await file.arrayBuffer()));
-      setProblem(null);
-      onChange({ name: file.name, files });
-    } catch (err) {
-      // spec: UI#definition-forms
-      setProblem(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
-      onChange(null);
-    }
+    onChange(null);
+    setChosen(file.name);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const result = (await execute("/archive/unpack", { archive: toBase64(bytes) })) as {
+      bundle: Record<string, string>;
+    } | null;
+    if (result) onChange({ name: file.name, files: filesFromWire(result.bundle) });
   };
 
   return (
@@ -74,13 +76,14 @@ function ArchiveInput({
           style={{ display: "none" }}
           onChange={choose}
         />
-        {archive && (
+        {chosen && (
           <Typography variant="body2" sx={mono}>
-            {archive.name}
+            {chosen}
           </Typography>
         )}
+        {loading && <CircularProgress size={16} />}
       </Box>
-      {problem && <Alert severity="error">{problem}</Alert>}
+      {error && <OiErrorAlert error={error} />}
       {archive && (
         <Box component="ul" sx={{ m: 0, pl: 3, ...mono, fontSize: 13 }}>
           {archive.files.map((f) => (

@@ -1,8 +1,3 @@
-/** The size limit of the bundle rules: paths and contents together. */
-export const BUNDLE_SIZE_LIMIT = 2 * 1024 * 1024;
-/** The file-count limit of the bundle rules. */
-export const BUNDLE_FILE_LIMIT = 4096;
-
 /** A bundle's script file when nothing names another. */
 export const DEFAULT_SCRIPT = "app.seed.rhai";
 
@@ -65,7 +60,7 @@ export function bytesOf(file: BundleFile): Uint8Array {
   return isText(file) ? new TextEncoder().encode(file.text) : file.bytes;
 }
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
