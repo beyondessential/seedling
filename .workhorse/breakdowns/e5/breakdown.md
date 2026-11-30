@@ -4,7 +4,7 @@ base: default
 
 # Integrate Canopy
 
-Seedling adopts Canopy for certificates, backups, DNS names and workload identity tokens, with every call going through the existing relay. The groundwork card lands first; the strands after it are independent of each other.
+Seedling becomes its host's Canopy agent, enrolling itself and reusing bestool's library crates, with bestool's daemon kept off its hosts. It adopts Canopy for host reporting, certificates, backups, DNS names and workload identity tokens. Application reporting and certificates landed over the relay; the enrolment card moves them onto Seedling's own connection and comes before every other Canopy card. After it, the strands are independent of each other except where an entry says otherwise.
 
 ## Report apps to Canopy as applications · H5
 
@@ -18,17 +18,39 @@ For a hostname with no operator policy, Seedling requests its certificate from C
 
 Remove backup apps, backup strategies, Seedling's own backup scheduling and the `backup_failed` path across the runtime, OI, ctl and web interface, with a new migration dropping their tables. Operation-scoped volume bindings and the reserved `_volume` and `_filename` param keys stay. Independent of the Canopy work and can land at any point.
 
+## Enrol Seedling with Canopy
+
+An operator enrols the host with the enrolment ticket and passphrase Canopy issues, through ctl, the OI or the web interface, and can unenrol it, or export its registration under a generated passphrase and import it on another host. Seedling keeps the registration in bestool's machine-bound encrypted file, under its own directory, using `bestool-canopy`. Every Canopy call moves onto Seedling's own connection through `bestool-canopy`'s transport, including the application reporting and certificate requests that used the relay. The relay, offers and the Canopy access setting are removed.
+
+Replaces the missing-offer fault. While the host is not enrolled, each app relying on Canopy holds a fault saying so. When nothing has reached Canopy for 15 minutes, the host holds one `canopy_unreachable` fault naming when Canopy was last reached; it touches no app's status and is left out of the `health/faults` machine check. Every remaining Canopy card depends on this one.
+
+## Report the host to Canopy
+
+Seedling's report carries the host facts bestool's daemon reported, the host's name and uptime. Its machine checks gain the daemon's host-level checks: disk space, inodes, memory, load, btrfs, time sync, distrusted trust roots and Tailscale.
+
 ## Back up apps through Canopy
 
-An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types as its own, runs kopia against the target and refreshed credentials Canopy hands out, and reports progress and outcome. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. A type refused because another source owns it faults the app. Needs Canopy card Q5, the change that records an owning source per backup type and routes `backup_now` and credentials to it.
+An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types as its own, runs kopia through `bestool-kopia` against the target and refreshed credentials Canopy hands out, and reports progress and outcome. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. A type refused because another source owns it faults the app. Needs Canopy card Q5, the change that records an owning source per backup type and routes `backup_now` and credentials to it.
+
+## Back up Seedling's own state
+
+Seedling backs up two types of its own, which no app declares. Its configuration: app definitions with their provenance, parameter values including secrets, operator settings, and certificates an operator supplied, backed up whenever it changes. Secret values travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Its logs and audit log, backed up frequently. Runtime state and the Canopy registration are not backed up. Builds on the app backups card's kopia path.
 
 ## Restore apps from Canopy backups
 
 An operator restores an app's backup type from a chosen snapshot through ctl, the OI or the web interface, within the restore window opened in Canopy. Seedling stops the app, swaps the data in and keeps the previous data aside. Follows the backups card.
 
+## Recover a host from its backups
+
+An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives. The operator picks the configuration snapshot from the time of the workload snapshots, so each app's definition and parameters match its data. Follows the state backup and restore cards.
+
 ## Publish DNS names through Canopy
 
 The operator sets the host's public addresses and turns registration on. Seedling then registers every ingress hostname Canopy allows the app to publish with those addresses, and withdraws names that are no longer declared. Includes a helper that detects the public IP and suggests it for the operator to confirm, across ctl, the OI and the web interface. Noting this has nothing to do with TLS, which is separate.
+
+## Serve identity tokens to app containers
+
+Seedling serves a token endpoint at a fixed IPv6 address with a hostname injected into every container, in the manner of a cloud metadata service. It identifies the calling app by the pod the request comes from, its address and the bridge it arrives on, and mints a fresh Canopy identity token over its own connection as that app's application, for any audience; Canopy's grants are the only gate.
 
 ## Package Seedling as a deb · D8
 
@@ -41,7 +63,3 @@ Decides which of bestool's Tamanu-specific health checks (sync sessions and erro
 ## Reach a Seedling host from bestool's CLI
 
 bestool's CLI commands that ask its daemon (Canopy names, certificates and similar) have nothing to ask on a Seedling host, where the daemon does not run. Either Seedling exposes some or all of the daemon's API, or bestool's CLI learns to talk to Seedling's operator interface and run its commands through it. Spans bestool and Seedling, and follows the enrolment work.
-
-## Serve identity tokens to app containers
-
-Seedling serves a token endpoint at a fixed IPv6 address with a hostname injected into every container, in the manner of a cloud metadata service. It identifies the calling app by the pod the request comes from and mints a fresh Canopy identity token through the relay as that app's application, for any audience; Canopy's grants are the only gate.
