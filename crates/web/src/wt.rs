@@ -256,6 +256,16 @@ async fn handle_incoming(incoming: wtransport::endpoint::IncomingSession, state:
                 return;
             }
 
+            // spec: WEB#github-folders
+            if peeked.method == "/github/folder" {
+                let response = crate::github::folder(&state3.github, &peeked.modified_line).await;
+                let _ = wt_send
+                    .write_all((response.to_string() + "\n").as_bytes())
+                    .await;
+                let _ = wt_send.shutdown().await;
+                return;
+            }
+
             // spec: WEB#request-relay
             if let Some(response) = proxy::unrelayable_method_response(&peeked.method) {
                 let _ = wt_send.write_all(&response).await;

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use seedling_bundle::source::github::Github;
 use seedling_protocol::actor::Actor;
 
 use crate::actor_activity::ActorActivityRegistry;
@@ -173,4 +174,6 @@ pub struct AppState {
     pub event_broker: Arc<EventBroker>,
     pub web_sessions: Arc<WebSessionRegistry>,
     pub actor_activity: Arc<ActorActivityRegistry>,
+    /// The client GitHub folders are downloaded with.
+    pub github: Github,
 }

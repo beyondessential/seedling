@@ -11,6 +11,7 @@ mod auth;
 mod config;
 mod daemon;
 mod event_broker;
+mod github;
 mod http;
 mod interfaces;
 mod proxy;
@@ -26,6 +27,7 @@ use config::Config;
 use daemon::DaemonConn;
 use event_broker::{EventBroker, run_event_broker};
 use interfaces::resolve_bind_addrs;
+use seedling_bundle::source::github::Github;
 use seedling_protocol::client::ClientAuth;
 use state::AppState;
 use web_sessions::WebSessionRegistry;
@@ -371,6 +373,19 @@ async fn main() {
     let session_lifetime = Duration::from_secs(cfg.auth.session_lifetime_secs);
     let password_hash = cfg.auth.password_hash;
 
+    // spec: WEB#configuration
+    let github = cfg
+        .github
+        .token()
+        .and_then(|token| {
+            Github::new(concat!("seedling-web/", env!("CARGO_PKG_VERSION")), token)
+                .map_err(config::ConfigError)
+        })
+        .unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        });
+
     #[cfg(debug_assertions)]
     let trust_any = args.daemon_trust_any;
     #[cfg(not(debug_assertions))]
@@ -415,6 +430,7 @@ async fn main() {
         event_broker: Arc::clone(&event_broker),
         web_sessions: Arc::new(WebSessionRegistry::new()),
         actor_activity,
+        github,
     };
 
     // Spawn cert rotation background task.

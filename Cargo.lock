@@ -5106,16 +5106,20 @@ dependencies = [
 name = "seedling-bundle"
 version = "0.12.0"
 dependencies = [
+ "axum",
  "base64 0.23.1",
  "bytes",
  "flate2",
+ "futures-util",
  "ignore",
+ "reqwest",
  "seedling-protocol",
  "semver",
  "serde_json",
  "sha2 0.11.1",
  "tar",
  "tempfile",
+ "tokio",
  "toml 1.2.1+spec-1.1.0",
 ]
 
@@ -5286,6 +5290,7 @@ dependencies = [
  "axum",
  "clap",
  "dirs",
+ "flate2",
  "if-addrs",
  "jiff 1.0.1",
  "lloggs",
@@ -5296,9 +5301,11 @@ dependencies = [
  "rfc2047-decoder",
  "rust-embed",
  "rustls",
+ "seedling-bundle",
  "seedling-protocol",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
