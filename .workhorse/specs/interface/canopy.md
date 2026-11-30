@@ -25,7 +25,7 @@ It MUST refuse an enrolment for which Canopy could not be reached, or whose exch
 ## Refusals
 
 The server MUST decide each refusal this spec names when the runtime carries the change out, not when the request arrives.
-While the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration), the server MUST answer `/canopy/export` and `/canopy/status` with `internal`, and MUST carry out `/canopy/enrol`, `/canopy/import` and `/canopy/unenrol`.
+While the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration), the server MUST answer `/canopy/export` with `internal`, and MUST carry out `/canopy/enrol`, `/canopy/import` and `/canopy/unenrol`.
 
 ## Unenrolling
 
@@ -60,13 +60,13 @@ The server MUST refuse an export the runtime refuses with `requirements_invalid`
 
 | member | type | meaning |
 | --- | --- | --- |
-| `enrolled` | boolean | whether the host is [enrolled](../runtime/canopy.md#enrolled) |
-| `server_id` | string or null | the registration's server identifier, `null` when not enrolled |
-| `device_id` | string or null | the registration's device identifier, `null` when not enrolled |
-| `api_url` | string or null | the address of Canopy's API the registration names, `null` when not enrolled |
-| `enrolled_at` | string or null | when the registration was [made](../runtime/canopy.md#new-registration), `null` when not enrolled |
-| `last_contact` | string or null | when the runtime last made [contact](../runtime/canopy.md#contact) with Canopy under the registration, `null` when not enrolled or when it has made none |
-| `last_report` | object or null | the [outcome](../runtime/canopy-reporting.md#report-outcome) of the latest status report under the registration, `null` when not enrolled or when none has been attempted |
+| `state` | string | `enrolled` while the host is [enrolled](../runtime/canopy.md#enrolled), `unreadable` while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration), and `not_enrolled` otherwise |
+| `server_id` | string or null | the registration's server identifier, `null` unless enrolled |
+| `device_id` | string or null | the registration's device identifier, `null` unless enrolled |
+| `api_url` | string or null | the address of Canopy's API the registration names, `null` unless enrolled |
+| `enrolled_at` | string or null | when the registration was [made](../runtime/canopy.md#new-registration), `null` unless enrolled |
+| `last_contact` | string or null | when the runtime last made [contact](../runtime/canopy.md#contact) with Canopy under the registration, `null` unless enrolled or when it has made none |
+| `last_report` | object or null | the [outcome](../runtime/canopy-reporting.md#report-outcome) of the latest status report under the registration, `null` unless enrolled or when none has been attempted |
 | `applications` | array | one object per app [relying on Canopy](../runtime/canopy-reporting.md#relying-on-canopy), ordered by app name |
 
 Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
