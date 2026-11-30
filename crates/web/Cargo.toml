@@ -34,6 +34,7 @@ quinn.workspace = true
 rustls.workspace = true
 rust-embed.workspace = true
 wtransport.workspace = true
+base64 = "0.23.1"
 
 [dev-dependencies]
 flate2 = "1.1.11"

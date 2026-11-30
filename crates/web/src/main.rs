@@ -7,6 +7,7 @@ use clap::Parser;
 use parking_lot::{Mutex, RwLock};
 
 mod actor_activity;
+mod archive;
 mod auth;
 mod config;
 mod daemon;

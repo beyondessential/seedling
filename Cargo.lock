@@ -5288,6 +5288,7 @@ version = "0.12.0"
 dependencies = [
  "argon2",
  "axum",
+ "base64 0.23.1",
  "clap",
  "dirs",
  "flate2",
