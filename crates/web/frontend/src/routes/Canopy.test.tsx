@@ -8,7 +8,7 @@ import Canopy from "./Canopy";
 const SERVER_ID = "5f0c2a9e-7d41-4b8e-9a63-2c1e0f8b7d52";
 
 const enrolled: CanopyStatus = {
-  enrolled: true,
+  state: "enrolled",
   server_id: SERVER_ID,
   device_id: "0d9a3f2c-1b4e-4c8a-9e7f-6a5b4c3d2e1f",
   api_url: "https://canopy.example.invalid",
@@ -19,7 +19,7 @@ const enrolled: CanopyStatus = {
 };
 
 const notEnrolled: CanopyStatus = {
-  enrolled: false,
+  state: "not_enrolled",
   server_id: null,
   device_id: null,
   api_url: null,
@@ -28,6 +28,8 @@ const notEnrolled: CanopyStatus = {
   last_report: null,
   applications: [],
 };
+
+const unreadable: CanopyStatus = { ...notEnrolled, state: "unreadable" };
 
 const button = (name: string) =>
   screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -155,6 +157,54 @@ describe("Canopy", () => {
       }
     },
   );
+
+  // spec: UI#canopy, UI#guarded-controls
+  it.each([
+    ["write", true],
+    ["dangerous", false],
+  ] as const)(
+    "on a host whose registration cannot be read, in %s mode, has enrol, import and unenrol disabled: %s",
+    async (safetyMode, disabled) => {
+      renderWithSession(<Canopy />, {
+        fixtures: { "/canopy/status": unreadable },
+        safetyMode,
+      });
+      await screen.findByText("This host holds a registration that cannot be read.");
+      expect(screen.getByText("unreadable")).toBeTruthy();
+      for (const name of ["Enrol", "Import", "Unenrol"]) {
+        expect(button(name).disabled).toBe(disabled);
+      }
+      expect(screen.queryByRole("button", { name: "Export" })).toBeNull();
+    },
+  );
+
+  // spec: UI#canopy
+  it("asks to confirm replacing a registration that cannot be read", async () => {
+    const { request } = renderWithSession(<Canopy />, {
+      fixtures: { "/canopy/status": unreadable, "/canopy/enrol": { server_id: "other" } },
+      safetyMode: "dangerous",
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Enrol" }));
+    const form = fillForm("Enrolment ticket", "dGlja2V0", "secret");
+    fireEvent.click(within(form).getByRole("button", { name: "Enrol" }));
+
+    const confirm = await screen.findByRole("dialog", {
+      name: "Replace this host's enrolment?",
+    });
+    expect(
+      within(confirm).getByText(
+        "This replaces the registration this host holds, which cannot be read.",
+      ),
+    ).toBeTruthy();
+    expect(request.mock.calls.some(([m]) => m === "/canopy/enrol")).toBe(false);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Enrol" }));
+    await waitFor(() =>
+      expect(request.mock.calls).toContainEqual([
+        "/canopy/enrol",
+        { ticket: "dGlja2V0", passphrase: "secret" },
+      ]),
+    );
+  });
 
   // spec: UI#canopy
   it("enrols a host that is not enrolled without asking to confirm", async () => {

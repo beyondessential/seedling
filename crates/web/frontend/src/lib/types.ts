@@ -1139,10 +1139,11 @@ export interface CanopyApplication {
   type: string;
 }
 
-/** `/canopy/status`. The registration fields are null while not enrolled;
- *  timestamps are RFC 3339. */
+/** `/canopy/status`. The registration fields are null unless enrolled;
+ *  timestamps are RFC 3339. `unreadable` is a registration the host holds but
+ *  cannot read, which is neither enrolled nor not. */
 export interface CanopyStatus {
-  enrolled: boolean;
+  state: "enrolled" | "not_enrolled" | "unreadable";
   server_id: string | null;
   device_id: string | null;
   api_url: string | null;

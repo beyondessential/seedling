@@ -32,6 +32,15 @@ import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import type { CanopyExport, CanopyStatus, SeedlingEvent } from "../lib/types";
 
+const STATE_CHIPS: Record<
+  CanopyStatus["state"],
+  { label: string; color: "success" | "default" | "error" }
+> = {
+  enrolled: { label: "enrolled", color: "success" },
+  not_enrolled: { label: "not enrolled", color: "default" },
+  unreadable: { label: "unreadable", color: "error" },
+};
+
 const CANOPY_EVENTS = new Set(["CanopyEnrolled", "CanopyUnenrolled"]);
 
 type FormKind = "enrol" | "import";
@@ -91,14 +100,16 @@ export default function Canopy() {
   const [formKind, setFormKind] = useState<FormKind | null>(null);
   const [blob, setBlob] = useState("");
   const [passphrase, setPassphrase] = useState("");
-  const [replacing, setReplacing] = useState<string | null>(null);
+  const [replacing, setReplacing] = useState(false);
   const [unenrolling, setUnenrolling] = useState(false);
   // Held only in this component's state, so the passphrase is gone once the
   // operator leaves the view.
   const [exported, setExported] = useState<CanopyExport | null>(null);
 
-  const enrolled = data?.enrolled === true;
-  const replaceTier = enrolled ? "dangerous" : "write";
+  // A registration the host holds, read or not, is replaced by enrolling or
+  // importing, and can be discarded by unenrolling.
+  const holdsRegistration = !!data && data.state !== "not_enrolled";
+  const replaceTier = holdsRegistration ? "dangerous" : "write";
 
   const openForm = (kind: FormKind) => {
     setBlob("");
@@ -109,7 +120,7 @@ export default function Canopy() {
 
   const closeForm = () => {
     setFormKind(null);
-    setReplacing(null);
+    setReplacing(false);
     setBlob("");
     setPassphrase("");
   };
@@ -117,7 +128,7 @@ export default function Canopy() {
   const submitForm = async () => {
     if (formKind === null) return;
     const spec = FORMS[formKind];
-    setReplacing(null);
+    setReplacing(false);
     const result = await form.execute(spec.method, {
       [spec.param]: blob.trim(),
       passphrase,
@@ -128,8 +139,8 @@ export default function Canopy() {
   };
 
   const requestSubmit = () => {
-    if (enrolled) {
-      setReplacing(data?.server_id ?? "—");
+    if (holdsRegistration) {
+      setReplacing(true);
       return;
     }
     void submitForm();
@@ -194,14 +205,10 @@ export default function Canopy() {
           <Box>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
               <SectionHeading>Registration</SectionHeading>
-              <Chip
-                size="small"
-                label={data.enrolled ? "enrolled" : "not enrolled"}
-                color={data.enrolled ? "success" : "default"}
-              />
+              <Chip size="small" {...STATE_CHIPS[data.state]} />
             </Box>
             <Paper variant="outlined" sx={{ p: 2 }}>
-              {data.enrolled ? (
+              {data.state === "enrolled" ? (
                 <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2 }}>
                   <Box sx={{ flexGrow: 1, minWidth: 0 }}>
                     <Table size="small" sx={tableSx}>
@@ -245,6 +252,22 @@ export default function Canopy() {
                       Unenrol
                     </OutlinedActionButton>
                   </Stack>
+                </Box>
+              ) : data.state === "unreadable" ? (
+                <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+                  <Typography variant="body2" sx={{ flexGrow: 1 }}>
+                    This host holds a registration that cannot be read.
+                  </Typography>
+                  <OutlinedActionButton
+                    safety="dangerous"
+                    size="small"
+                    onClick={() => {
+                      unenrol.clearError();
+                      setUnenrolling(true);
+                    }}
+                  >
+                    Unenrol
+                  </OutlinedActionButton>
                 </Box>
               ) : (
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>
@@ -367,23 +390,29 @@ export default function Canopy() {
       </Dialog>
 
       <Dialog
-        open={replacing !== null}
-        onClose={() => setReplacing(null)}
+        open={replacing}
+        onClose={() => setReplacing(false)}
         fullWidth
         maxWidth="xs"
       >
         <DialogTitle>Replace this host&apos;s enrolment?</DialogTitle>
         <DialogContent>
-          <Typography>
-            This replaces the registration for server{" "}
-            <Box component="span" sx={monoSx}>
-              {replacing}
-            </Box>
-            .
-          </Typography>
+          {data?.state === "unreadable" ? (
+            <Typography>
+              This replaces the registration this host holds, which cannot be read.
+            </Typography>
+          ) : (
+            <Typography>
+              This replaces the registration for server{" "}
+              <Box component="span" sx={monoSx}>
+                {data?.server_id}
+              </Box>
+              .
+            </Typography>
+          )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setReplacing(null)}>Cancel</Button>
+          <Button onClick={() => setReplacing(false)}>Cancel</Button>
           <SolidActionButton safety="dangerous" onClick={() => void submitForm()}>
             {formSpec?.verb}
           </SolidActionButton>
