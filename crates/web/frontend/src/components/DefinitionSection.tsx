@@ -10,14 +10,12 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import type {
   DefinitionActor,
   DefinitionProvenance,
   FaultRecord,
 } from "../lib/types";
-import { OutlinedActionButton } from "./ActionButton";
-import { UpdateDefinitionDialog } from "./UpdateDefinitionDialog";
 
 const mono = { fontFamily: "monospace" } as const;
 
@@ -44,47 +42,29 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-/** Where the app's current definition came from, and the way to replace it
- *  from a registry. */
+/** Where the app's current definition came from. */
 // spec: UI#app-definitions
 export function DefinitionSection({
   appName,
   definition,
   canopyType,
   faults,
-  onUpdated,
 }: {
   appName: string;
   definition: DefinitionProvenance;
   canopyType?: string | null;
   faults: FaultRecord[];
-  onUpdated: () => void;
 }) {
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const navigate = useNavigate();
   const moved = faults.find((f) => f.kind === "definition_source_moved");
   const recordedReference =
     definition.kind === "fetched" ? definition.reference : null;
 
   return (
     <Box>
-      <Box
-        sx={{
-          mb: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 1,
-        }}
-      >
-        <Typography variant="h6">Definition</Typography>
-        <OutlinedActionButton
-          safety="write"
-          size="small"
-          onClick={() => setDialogOpen(true)}
-        >
-          Update from registry
-        </OutlinedActionButton>
-      </Box>
+      <Typography variant="h6" sx={{ mb: 1 }}>
+        Definition
+      </Typography>
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
           <TableBody>
@@ -160,25 +140,23 @@ export function DefinitionSection({
           severity="warning"
           sx={{ mt: 1 }}
           action={
-            <Button color="inherit" size="small" onClick={() => setDialogOpen(true)}>
-              Review
-            </Button>
+            recordedReference && (
+              <Button
+                color="inherit"
+                size="small"
+                onClick={() =>
+                  navigate(
+                    `/apps/${appName}/definition?reference=${encodeURIComponent(recordedReference)}`,
+                  )
+                }
+              >
+                Review
+              </Button>
+            )
           }
         >
           {moved.description}
         </Alert>
-      )}
-      {dialogOpen && (
-        <UpdateDefinitionDialog
-          appName={appName}
-          recordedReference={recordedReference}
-          preselect={moved ? recordedReference : null}
-          onClose={() => setDialogOpen(false)}
-          onApplied={() => {
-            setDialogOpen(false);
-            onUpdated();
-          }}
-        />
       )}
     </Box>
   );

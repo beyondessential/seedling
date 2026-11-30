@@ -2853,9 +2853,9 @@ export default function AppDetail() {
           safety="write"
           size="small"
           startIcon={<EditIcon />}
-          onClick={() => navigate(`/apps/${name}/script`)}
+          onClick={() => navigate(`/apps/${name}/definition`)}
         >
-          Edit script
+          Update definition
         </OutlinedActionButton>
         <RotateSeedButton appName={name!} onRotated={refetch} />
         <IconActionButton
@@ -2998,7 +2998,6 @@ export default function AppDetail() {
             definition={data.definition}
             canopyType={data.canopy_type}
             faults={data.faults}
-            onUpdated={refetch}
           />
 
           <Divider />

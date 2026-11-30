@@ -1,9 +1,11 @@
+use std::path::PathBuf;
+
 use clap::Subcommand;
 use seedling_protocol::client::OiClient;
 use seedling_protocol::names::{AppName, TemplateName};
 
 use super::{
-    definition::{DefinitionArgs, DefinitionKeys, resolve_or_exit},
+    definition::{self, DefinitionArgs, DefinitionKeys, resolve_or_exit},
     print_result,
 };
 
@@ -15,6 +17,12 @@ pub(super) enum TemplatesCommand {
     Show {
         /// Template name
         name: TemplateName,
+    },
+    /// Write a template's definition bundle into a new folder
+    Export {
+        /// Template name
+        name: TemplateName,
+        folder: PathBuf,
     },
     /// Store a new template from a script file, a definition folder, a
     /// GitHub folder URL, or an OCI reference
@@ -85,6 +93,16 @@ pub(super) async fn dispatch(client: &OiClient, cmd: TemplatesCommand) {
                     .request("/templates/show", serde_json::json!({ "name": name }))
                     .await,
             );
+        }
+        // spec: CLI#definition-export
+        TemplatesCommand::Export { name, folder } => {
+            definition::export_from(
+                client,
+                "/templates/bundle",
+                serde_json::json!({ "name": name }),
+                &folder,
+            )
+            .await;
         }
         TemplatesCommand::Create {
             name,
@@ -256,5 +274,16 @@ mod tests {
         };
         assert_eq!(description, None);
         assert!(clear_description);
+    }
+
+    // spec: CLI#definition-export
+    #[test]
+    fn export_takes_a_name_and_a_folder() {
+        let cli = TestCli::try_parse_from(["test", "export", "mytpl", "out"]).unwrap();
+        let TemplatesCommand::Export { name, folder } = cli.cmd else {
+            panic!("expected Export");
+        };
+        assert_eq!(name.as_str(), "mytpl");
+        assert_eq!(folder, PathBuf::from("out"));
     }
 }

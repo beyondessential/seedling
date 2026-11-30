@@ -194,6 +194,9 @@ pub(super) enum AppsCommand {
         /// Proposed parameter to unset (repeatable)
         #[arg(long = "unset", value_name = "NAME")]
         proposed_unset: Vec<String>,
+        /// Also report the images the evaluated definition's handlers might pull
+        #[arg(long)]
+        images: bool,
     },
 }
 
@@ -480,16 +483,7 @@ pub(super) async fn dispatch(client: &OiClient, cmd: AppsCommand) {
             if let Some(g) = generation {
                 params["generation"] = serde_json::json!(g);
             }
-            match client.request("/apps/bundle", params).await {
-                Ok(v) => {
-                    let bundle = v["bundle"].as_object().cloned().unwrap_or_default();
-                    if let Err(e) = definition::export(&bundle, &folder) {
-                        tracing::error!("{e}");
-                        std::process::exit(1);
-                    }
-                }
-                Err(e) => print_result(Err(e)),
-            }
+            definition::export_from(client, "/apps/bundle", params, &folder).await;
         }
         AppsCommand::Params { command } => match command {
             // spec: CLI#parameter-changes
@@ -720,8 +714,13 @@ pub(super) async fn dispatch(client: &OiClient, cmd: AppsCommand) {
             proposed_reference,
             proposed_params,
             proposed_unset,
+            images,
         } => {
             let mut params = serde_json::json!({ "app": app });
+            // spec: PRM#change-planning
+            if images {
+                params["discover_images"] = serde_json::json!(true);
+            }
             let proposed = resolve_or_exit(&DefinitionArgs {
                 source: proposed_script_file,
                 reference: proposed_reference,

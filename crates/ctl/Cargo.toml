@@ -9,7 +9,7 @@ name = "seedling-ctl"
 path = "src/main.rs"
 
 [dependencies]
-seedling-bundle = { path = "../bundle", features = ["source"] }
+seedling-bundle = { path = "../bundle", features = ["github"] }
 seedling-core = { path = "../core" }
 seedling-protocol = { path = "../protocol" }
 

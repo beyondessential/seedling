@@ -222,6 +222,23 @@ pub(crate) fn show_template(state: &OiState, params: NameParams) -> HandlerResul
     }))
 }
 
+// spec: TPL#inspection
+// The bundle is returned as stored, without reading its script, so a
+// template for a newer Seedling can still be read and edited.
+pub(crate) fn show_template_bundle(state: &OiState, params: NameParams) -> HandlerResult {
+    let name = params.name;
+    let name_for_db = name.clone();
+    let row = state
+        .db
+        .call(move |db| runtime::templates::get(db, &name_for_db))
+        .map_err(internal)?
+        .ok_or_else(|| OiError::not_found(format!("template not found: {name}")))?;
+    Ok(json!({
+        "provenance": row.source.to_json(&row.bundle),
+        "bundle": row.bundle.to_wire(),
+    }))
+}
+
 // spec: TPL#update
 pub(crate) fn update_template(
     state: &OiState,

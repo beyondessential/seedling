@@ -9,6 +9,7 @@ name = "seedling-web"
 path = "src/main.rs"
 
 [dependencies]
+seedling-bundle = { path = "../bundle", features = ["github"] }
 seedling-protocol = { path = "../protocol" }
 
 argon2.workspace = true
@@ -33,7 +34,10 @@ quinn.workspace = true
 rustls.workspace = true
 rust-embed.workspace = true
 wtransport.workspace = true
+base64 = "0.23.1"
 
 [dev-dependencies]
+flate2 = "1.1.11"
+tar = "0.4.46"
 tempfile = "3.27.0"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }

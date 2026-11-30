@@ -488,27 +488,6 @@ impl Bundle {
         gz.finish().expect("compressing to memory is infallible")
     }
 
-    /// This bundle with the text of its only script file replaced, every
-    /// other file carried over unchanged.
-    pub fn with_script(&self, text: &str) -> Result<Self, BundleError> {
-        let script = self.script()?;
-        let mut files = script.files();
-        let (Some(only), None) = (files.next(), files.next()) else {
-            return Err(invalid(
-                "the definition's script spans several files; replace the bundle instead",
-            ));
-        };
-        let only = only.to_owned();
-        Self::from_files(self.files.iter().map(|(path, contents)| {
-            let contents = if *path == only {
-                text.as_bytes().to_vec()
-            } else {
-                contents.to_vec()
-            };
-            (path.clone(), contents)
-        }))
-    }
-
     pub fn to_wire(&self) -> serde_json::Map<String, serde_json::Value> {
         self.files
             .iter()

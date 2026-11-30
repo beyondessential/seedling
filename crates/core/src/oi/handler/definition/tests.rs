@@ -900,6 +900,15 @@ fn a_template_from_a_reference_passes_its_provenance_and_files_on() {
     assert_eq!(t["provenance"]["kind"], "fetched");
     assert_eq!(t["provenance"]["digest"], digest);
     assert_eq!(t["supported"], true);
+    // spec: TPL#inspection
+    let b = oi
+        .call("/templates/bundle", json!({ "name": "pages" }))
+        .unwrap();
+    assert_eq!(b["provenance"], t["provenance"]);
+    assert_eq!(
+        b["bundle"]["pages/500.html"],
+        json!(BASE64.encode(b"<h1>oops</h1>"))
+    );
     oi.call(
         "/templates/instantiate",
         json!({ "template": "pages", "app": "site" }),
@@ -931,6 +940,11 @@ fn an_unsupported_template_is_stored_but_not_instantiated() {
         .call("/templates/show", json!({ "name": "future" }))
         .unwrap();
     assert_eq!(shown["provenance"]["metadata"], json!({ "version": "9.0" }));
+    // spec: TPL#inspection
+    let bundle = oi
+        .call("/templates/bundle", json!({ "name": "future" }))
+        .unwrap();
+    assert_eq!(bundle["bundle"]["app.seed.rhai"], "");
     let code = err_code(oi.call(
         "/templates/instantiate",
         json!({ "template": "future", "app": "web" }),
@@ -961,5 +975,140 @@ fn app_updated_carries_the_provenance_and_the_param_change() {
     assert_eq!(
         event["changes"],
         json!([{ "name": "version", "new_value": "v3" }])
+    );
+}
+
+const GATED: &str = r#"
+    app.gate("migrate").key(1).run(|rt, last| {
+        rt.warm_images(app.job().image("ghcr.io/example/first:1")).ready();
+    });
+"#;
+
+// spec: IMGM#image-discovery
+#[test]
+fn discovery_probes_a_proposed_bundle_or_reference() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "script": MINIMAL_SCRIPT }),
+    )
+    .unwrap();
+    publish(&oi, "gated", &[("app.seed.rhai", GATED.as_bytes())]);
+    for proposed in [
+        json!({ "proposed_bundle": wire(&[("app.seed.rhai", GATED.as_bytes())]) }),
+        json!({ "proposed_reference": format!("{REPO}:gated") }),
+    ] {
+        let mut params = json!({ "app": "web" });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(proposed.as_object().unwrap().clone());
+        let result = oi.call("/apps/images/discover", params).unwrap();
+        assert_eq!(
+            result["all_images"],
+            json!(["ghcr.io/example/first:1"]),
+            "{proposed}"
+        );
+    }
+}
+
+// spec: IMGM#image-discovery
+#[test]
+fn discovery_takes_at_most_one_proposed_definition() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "script": MINIMAL_SCRIPT }),
+    )
+    .unwrap();
+    let code = err_code(oi.call(
+        "/apps/images/discover",
+        json!({
+            "app": "web",
+            "proposed_script": GATED,
+            "proposed_reference": format!("{REPO}:gated"),
+        }),
+    ));
+    assert_eq!(code, "requirements_invalid");
+}
+
+// spec: IMGM#image-discovery
+#[test]
+fn a_proposed_script_for_discovery_is_a_whole_definition() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "bundle": wire(&[
+            ("seedling.toml", b"script = [\"a.rhai\", \"b.rhai\"]\n"),
+            ("a.rhai", b"let x = 1;\n"),
+            ("b.rhai", b"let y = 2;\n"),
+        ]) }),
+    )
+    .unwrap();
+    let result = oi
+        .call(
+            "/apps/images/discover",
+            json!({ "app": "web", "proposed_script": GATED }),
+        )
+        .unwrap();
+    assert_eq!(result["all_images"], json!(["ghcr.io/example/first:1"]));
+}
+
+// spec: PRM#change-planning
+#[test]
+fn a_plan_reports_its_definitions_images_from_one_fetch() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "web", "script": MINIMAL_SCRIPT }),
+    )
+    .unwrap();
+    publish(&oi, "gated", &[("app.seed.rhai", GATED.as_bytes())]);
+    let before = oi.registry.requests.load(Ordering::SeqCst);
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({
+                "app": "web",
+                "proposed_reference": format!("{REPO}:gated"),
+                "discover_images": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        plan["images"]["all_images"],
+        json!(["ghcr.io/example/first:1"]),
+        "{plan}"
+    );
+    let after_plan = oi.registry.requests.load(Ordering::SeqCst);
+    // The same plan without images makes as many registry requests: the
+    // images come from the definition the plan already fetched.
+    oi.call(
+        "/apps/plan",
+        json!({ "app": "web", "proposed_reference": format!("{REPO}:gated") }),
+    )
+    .unwrap();
+    let after_second = oi.registry.requests.load(Ordering::SeqCst);
+    assert_eq!(after_plan - before, after_second - after_plan);
+}
+
+// spec: PRM#change-planning
+#[test]
+fn a_plan_reports_images_only_when_asked() {
+    let oi = TestOi::new();
+    oi.call("/apps/create", json!({ "app": "web", "script": GATED }))
+        .unwrap();
+    let plan = oi.call("/apps/plan", json!({ "app": "web" })).unwrap();
+    assert!(plan.get("images").is_none(), "{plan}");
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({ "app": "web", "discover_images": true }),
+        )
+        .unwrap();
+    assert_eq!(
+        plan["images"]["all_images"],
+        json!(["ghcr.io/example/first:1"]),
+        "{plan}"
     );
 }

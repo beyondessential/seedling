@@ -173,4 +173,6 @@ pub struct AppState {
     pub event_broker: Arc<EventBroker>,
     pub web_sessions: Arc<WebSessionRegistry>,
     pub actor_activity: Arc<ActorActivityRegistry>,
+    /// The client GitHub folders are downloaded with.
+    pub github: crate::github::Downloads,
 }

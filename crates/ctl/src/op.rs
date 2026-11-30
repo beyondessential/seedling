@@ -3,7 +3,10 @@ use std::net::SocketAddr;
 use clap::Subcommand;
 use seedling_protocol::{client::OiClient, keys::ClientIdentity};
 
-use super::print_result;
+use super::{
+    definition::{DefinitionArgs, DefinitionKeys, resolve_or_exit},
+    print_result,
+};
 
 #[derive(Subcommand)]
 pub(super) enum ShellsCommand {
@@ -72,6 +75,13 @@ pub(super) enum ImagesCommand {
         /// Run in lenient mode: handlers with unresolved required params are skipped
         #[arg(long)]
         lenient: bool,
+        /// Probe a proposed script file, definition folder, or GitHub folder
+        /// URL in place of the app's current definition
+        #[arg(long = "script", conflicts_with = "proposed_reference")]
+        proposed_script_file: Option<String>,
+        /// Probe a proposed definition, fetched from this OCI reference
+        #[arg(long = "ref")]
+        proposed_reference: Option<String>,
     },
 }
 
@@ -234,15 +244,25 @@ pub(super) async fn dispatch_images(client: &OiClient, cmd: ImagesCommand) {
                     .await,
             );
         }
-        ImagesCommand::Discover { app, lenient } => {
-            print_result(
-                client
-                    .request(
-                        "/apps/images/discover",
-                        serde_json::json!({ "app": app, "lenient": lenient }),
-                    )
-                    .await,
-            );
+        // spec: IMGM#image-discovery
+        ImagesCommand::Discover {
+            app,
+            lenient,
+            proposed_script_file,
+            proposed_reference,
+        } => {
+            let mut params = serde_json::json!({ "app": app, "lenient": lenient });
+            let proposed = resolve_or_exit(&DefinitionArgs {
+                source: proposed_script_file,
+                reference: proposed_reference,
+            })
+            .await;
+            if let Some(proposed) = proposed {
+                for (key, value) in proposed.fields(DefinitionKeys::PROPOSED) {
+                    params[key] = value;
+                }
+            }
+            print_result(client.request("/apps/images/discover", params).await);
         }
         ImagesCommand::Pins { command } => match command {
             PinsCommand::List { app } => {
@@ -360,5 +380,31 @@ mod tests {
             panic!("expected Tags");
         };
         assert_eq!(repository, "ghcr.io/org/app-def");
+    }
+
+    #[derive(Parser)]
+    struct ImagesCli {
+        #[command(subcommand)]
+        cmd: ImagesCommand,
+    }
+
+    // spec: IMGM#image-discovery
+    #[test]
+    fn discover_takes_one_proposed_definition() {
+        assert!(
+            ImagesCli::try_parse_from(["t", "discover", "web", "--script", "a", "--ref", "r"])
+                .is_err()
+        );
+        let cli = ImagesCli::try_parse_from(["t", "discover", "web", "--ref", "r"]).unwrap();
+        let ImagesCommand::Discover {
+            proposed_script_file,
+            proposed_reference,
+            ..
+        } = cli.cmd
+        else {
+            panic!("expected Discover");
+        };
+        assert_eq!(proposed_script_file, None);
+        assert_eq!(proposed_reference.as_deref(), Some("r"));
     }
 }

@@ -10,6 +10,7 @@ base64 = "0.23.1"
 bytes = "1.12.2"
 flate2 = "1.1.11"
 ignore = { version = "0.4.34", optional = true }
+reqwest = { workspace = true, optional = true }
 seedling-protocol = { path = "../protocol" }
 semver = "1.0.28"
 serde_json.workspace = true
@@ -19,6 +20,10 @@ toml.workspace = true
 
 [features]
 source = ["dep:ignore"]
+github = ["source", "dep:reqwest"]
 
 [dev-dependencies]
+axum.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
 tempfile = "3.27.0"

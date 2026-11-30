@@ -256,6 +256,24 @@ async fn handle_incoming(incoming: wtransport::endpoint::IncomingSession, state:
                 return;
             }
 
+            // spec: WEB#github-folders
+            // spec: WEB#definition-archives
+            if matches!(peeked.method.as_str(), "/github/folder" | "/archive/unpack") {
+                let mut remaining = peeked.remaining;
+                crate::own_method::finish_request(&mut remaining).await;
+                let response = match peeked.method.as_str() {
+                    "/github/folder" => {
+                        crate::github::folder(&state3.github, &peeked.modified_line).await
+                    }
+                    _ => crate::archive::unpack(&peeked.modified_line),
+                };
+                let _ = wt_send
+                    .write_all((response.to_string() + "\n").as_bytes())
+                    .await;
+                let _ = wt_send.shutdown().await;
+                return;
+            }
+
             // spec: WEB#request-relay
             if let Some(response) = proxy::unrelayable_method_response(&peeked.method) {
                 let _ = wt_send.write_all(&response).await;

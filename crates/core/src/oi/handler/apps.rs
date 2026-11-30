@@ -87,6 +87,9 @@ pub(crate) struct PlanParams {
     pub proposed_reference: Option<String>,
     #[serde(default, deserialize_with = "super::params::proposed_changes")]
     pub proposed_params: Option<ParamChanges>,
+    // spec: PRM#change-planning
+    #[serde(default)]
+    pub discover_images: bool,
 }
 
 #[derive(Deserialize)]
@@ -1266,12 +1269,21 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         } else {
             Vec::new()
         };
-        return Ok(json!({
+        let mut result = json!({
             "diff": Vec::<Value>::new(),
             "gates_would_run": gates_would_run,
             "rejections": Vec::<Value>::new(),
             "errors": Vec::<String>::new(),
-        }));
+        });
+        if params.discover_images {
+            let (bundle, app) = {
+                let reg = state.registry.read();
+                let entry = reg.get(name).expect("confirmed registered");
+                (Arc::clone(&entry.bundle), entry.app.clone())
+            };
+            result["images"] = planned_images(state, &params.app, &bundle, &app, &app);
+        }
+        return Ok(result);
     }
 
     // A proposed definition is refused on the same terms an update with it
@@ -1376,12 +1388,48 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         .map(|r| json!({ "name": r.name, "reason": r.reason }))
         .collect();
 
-    Ok(json!({
+    let mut result = json!({
         "diff": diff,
         "gates_would_run": gates_would_run,
         "errors": Vec::<String>::new(),
         "rejections": rejections,
-    }))
+    });
+    if params.discover_images {
+        result["images"] = planned_images(
+            state,
+            &params.app,
+            &proposed_bundle,
+            &proposed_app,
+            &current_app,
+        );
+    }
+    Ok(result)
+}
+
+/// The images a planned definition's handlers might pull, probed in lenient
+/// mode, or null where they could not be probed: the plan reports them
+/// without being refused for it.
+// spec: PRM#change-planning
+fn planned_images(
+    state: &OiState,
+    name: &AppName,
+    bundle: &Arc<Bundle>,
+    app: &crate::defs::app::App,
+    stored_app: &crate::defs::app::App,
+) -> Value {
+    super::images::probe_images(
+        state,
+        name,
+        bundle,
+        app,
+        stored_app,
+        Default::default(),
+        true,
+    )
+    .unwrap_or_else(|e| {
+        tracing::warn!(app = %name, "planned image discovery failed: {}", e.message);
+        Value::Null
+    })
 }
 
 // spec: APPS#registration

@@ -178,7 +178,15 @@ different release.
 An update that fails to fetch, breaks the bundle rules, fails to evaluate, or
 is rejected by a parameter validator is refused, and the app keeps running
 what it had. `seedling-ctl apps export bundle-tour ./out [--generation N]` writes
-any generation's bundle back out as a folder.
+any generation's bundle back out as a folder, and `seedling-ctl templates export
+<name> ./out` does the same for a template.
+
+The web console takes a definition the same ways: written in its bundle editor,
+as an archive written by `seedling-ctl definitions pack`, as a GitHub folder URL,
+or as a reference. The web interface downloads a GitHub folder itself, with the
+same 50 MB limit on the repository archive as `seedling-ctl`, so the machine
+running `seedling-web` needs GitHub access; see [GitHub
+access](#github-access-for-the-console) for private repositories.
 
 Parameters that belong together change in one generation, with or without a
 new definition, and each validator sees them together:
@@ -468,6 +476,27 @@ sudo systemctl edit seedling-web.service
 #     --key-file /var/lib/seedling/web.key \
 #     --interface eth0 --wt-interface eth0
 ```
+
+### GitHub access for the console
+
+To let the console read private repositories, and to avoid GitHub's lower rate
+limit for unauthenticated requests, give the web interface a token in a file,
+and name it in `/etc/seedling/web.toml`. The token reaches whatever
+repositories it was granted, so keep the file owned by root with mode `0600`,
+the user `seedling-web` runs as:
+
+```bash
+sudo install -m 0600 -o root -g root /dev/null /etc/seedling/github-token
+sudoedit /etc/seedling/github-token
+```
+
+```toml
+[github]
+token_file = "/etc/seedling/github-token"
+```
+
+The file holds the token alone; surrounding whitespace is ignored. An
+unreadable or empty token file stops `seedling-web` from starting.
 
 ## Standalone binaries (no APT)
 

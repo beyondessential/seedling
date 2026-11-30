@@ -68,6 +68,18 @@ Its `[auth]` table holds these keys, each optional.
 A configuration file that cannot be read or parsed MUST stop the web interface from starting.
 A missing `[auth]` table MUST take the same defaults as an empty one.
 
+Its `[github]` table holds this key, which is optional.
+
+| key | type | meaning | default |
+| --- | --- | --- | --- |
+| `token_file` | string | The path to a file holding a GitHub token, with which the web interface authenticates each request it makes to GitHub; those requests are unauthenticated while it is unset | none |
+
+The token is the file's contents with leading and trailing whitespace removed.
+A token file that cannot be read, or whose token is empty, MUST stop the web interface from starting.
+
+> [!NOTE]
+> A token reaches private repositories, and GitHub allows an authenticated client far more requests than an unauthenticated one.
+
 ## Listen addresses
 
 The web interface MUST serve an HTTP endpoint over TCP, without TLS, and a WebTransport endpoint over UDP.
@@ -301,6 +313,8 @@ The web interface handles these methods itself.
 | `/events/subscribe` | [Event relay](#event-relay) |
 | `/logs/stream` | Subscription, below |
 | `/shells/start`, `/volumes/shell` | [Shell relay](#shell-relay) |
+| `/github/folder` | [GitHub folders](#github-folders) |
+| `/archive/unpack` | [Definition archives](#definition-archives) |
 | `/forwards/start` | Refusal, below |
 | `/canopy/offer`, `/canopy/withdraw` | Refusal, below |
 
@@ -324,6 +338,50 @@ The web interface returns these error codes in addition to those [WIRE](../inter
 | --- | --- |
 | `daemon_unavailable` | The web interface could not open a stream or connection to the daemon |
 | `protocol_error` | The daemon's response to a shell request could not be read |
+
+## GitHub folders
+
+`/github/folder` downloads a folder of a GitHub repository, for a client to send as a [definition](../interface/definitions.md#definition-sources).
+
+| parameter | type | required | meaning |
+| --- | --- | --- | --- |
+| `url` | string | yes | a GitHub URL naming a folder, in the form the [CLI takes as a definition source](../interface/client.md#definition-sources) |
+
+The web interface MUST resolve the URL, download the folder, and read and assemble it as the CLI does for a GitHub URL given as a definition source.
+
+The result is an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `bundle` | object | the assembled files, as a definition source's `bundle` member holds them |
+| `origin` | object | `url` set to the URL as given, and `revision` set to the id of the commit it resolved to |
+
+The web interface MUST refuse a `url` not in that form with `requirements_invalid`, before making any request to GitHub.
+It MUST refuse the request with `fetch_failed`, whose `message` gives the cause, when GitHub cannot be reached or refuses a request, or when the URL names no branch, tag or commit.
+It MUST stop downloading, and refuse the request with `fetch_failed`, once the repository archive exceeds the size limit [the CLI applies](../interface/client.md#definition-sources) to it.
+It MUST refuse the request with `bundle_invalid` when the archive holds more entries that are neither regular files nor directories, or decompresses further, than the CLI allows.
+It MUST refuse the request with `bundle_invalid`, whose `message` names the offending path, when the folder holds no files, when an entry it reads is not a regular file or directory or lies outside the repository, when an include source is out of bounds, or when the assembled files exceed the size or file-count limits of the [bundle rules](../interface/definitions.md#bundle-rules).
+
+> [!NOTE]
+> Returning the files rather than registering them lets a client preview and then register the same commit, and the daemon receives a pushed bundle with a reported origin, as from the CLI.
+
+## Definition archives
+
+`/archive/unpack` reads a definition archive, for a client to send its files as a [definition](../interface/definitions.md#definition-sources).
+
+| parameter | type | required | meaning |
+| --- | --- | --- | --- |
+| `archive` | string | yes | the archive's bytes, base64-encoded |
+
+The web interface MUST read the archive as the server reads the layer of a [fetched definition](../interface/definitions.md#fetching): a gzip-compressed tar archive whose root is the bundle root, holding only regular files and directories.
+
+The result is an object with the member `bundle`, the archive's files as a definition source's `bundle` member holds them.
+
+The web interface MUST refuse an `archive` that is missing or is not base64 with `requirements_invalid`.
+It MUST refuse the request with `bundle_invalid`, whose `message` gives the cause, when the archive is not a gzip-compressed tar archive, holds an entry other than a regular file or directory, or holds files that break the [bundle rules](../interface/definitions.md#bundle-rules).
+
+> [!NOTE]
+> Reading the archive with the reader the server uses for fetched definitions means a client refuses exactly the archives the server would, without an archive reader of its own.
 
 ## Event relay
 

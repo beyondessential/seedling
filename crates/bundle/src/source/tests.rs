@@ -856,3 +856,28 @@ fn an_empty_source_folder_reads_the_same_from_disk_and_from_github() {
     assert!(from_disk.ends_with("holds no files"), "{from_disk}");
     assert!(from_github.ends_with("holds no files"), "{from_github}");
 }
+
+// spec: WEB#github-folders
+#[test]
+fn an_archive_dense_with_links_is_refused_before_they_fill_memory() {
+    let data = tarball(|b| {
+        tar_file(b, "o-r-abc/x/app.seed.rhai", b"app;");
+        for i in 0..=tree::ARCHIVE_LINK_LIMIT {
+            tar_link(b, tar::EntryType::Symlink, &format!("o-r-abc/l{i}"), "x");
+        }
+    });
+    let err = read_archive_definition(&data, "x", None).unwrap_err();
+    assert!(err.to_string().contains("links"), "{err}");
+}
+
+// spec: WEB#github-folders
+#[test]
+fn an_archive_that_decompresses_enormously_is_refused() {
+    let zeros = vec![0u8; tree::ARCHIVE_DECOMPRESSED_LIMIT as usize + 1024 * 1024];
+    let data = tarball(|b| {
+        tar_file(b, "o-r-abc/x/app.seed.rhai", b"app;");
+        tar_file(b, "o-r-abc/blob", &zeros);
+    });
+    let err = read_archive_definition(&data, "x", None).unwrap_err();
+    assert!(err.to_string().contains("decompresses past"), "{err}");
+}

@@ -9,14 +9,15 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use seedling_bundle::{
     Bundle, VERSIONS_ANNOTATION,
-    source::{read_folder_definition, read_lone_file},
+    source::{
+        github::{Github, GithubUrl},
+        read_folder_definition, read_lone_file,
+    },
 };
+use seedling_protocol::client::OiClient;
 use serde_json::{Map, Value, json};
 
-use github::GithubUrl;
-
 mod check;
-mod github;
 
 /// Where a definition comes from.
 // spec: CLI#definition-sources
@@ -66,8 +67,9 @@ impl DefinitionKeys {
         reference: "reference",
         origin: Some("origin"),
     };
-    /// The definition `/apps/plan` is asked to compare against, which it
-    /// never installs and so records no origin for.
+    /// The definition `/apps/plan` compares against and
+    /// `/apps/images/discover` probes, which neither installs and so neither
+    /// records an origin for.
     pub const PROPOSED: Self = Self {
         bundle: "proposed_bundle",
         reference: "proposed_reference",
@@ -104,10 +106,14 @@ impl DefinitionArgs {
             return Ok(None);
         };
         let (files, origin) = if let Some(url) = GithubUrl::parse(source) {
-            let (assembled, origin) = github::download(&url, None)
+            let downloaded = github()?
+                .download(&url, None)
                 .await
                 .map_err(|e| e.to_string())?;
-            (assembled.files, Some(origin))
+            (
+                downloaded.assembled.files,
+                Some((url.url, downloaded.revision)),
+            )
         } else {
             let path = PathBuf::from(source);
             let meta =
@@ -131,6 +137,14 @@ impl DefinitionArgs {
             origin,
         }))
     }
+}
+
+/// The client the CLI downloads GitHub folders with, authenticated with the
+/// token in `GITHUB_TOKEN` where one is set.
+// spec: CLI#definition-sources
+pub(super) fn github() -> Result<Github, String> {
+    let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty());
+    Github::new(concat!("seedling-ctl/", env!("CARGO_PKG_VERSION")), token)
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -235,9 +249,29 @@ pub(super) fn param_changes(
     Ok(changes)
 }
 
-/// Write a bundle from `/apps/bundle` into a new folder.
+/// Read a bundle with `method`, `/apps/bundle` or `/templates/bundle`, and
+/// write it into a new folder, exiting on failure.
 // spec: CLI#definition-export
-pub(super) fn export(bundle: &Map<String, Value>, folder: &Path) -> Result<(), String> {
+pub(super) async fn export_from(client: &OiClient, method: &str, params: Value, folder: &Path) {
+    match client.request(method, params).await {
+        Ok(v) => {
+            let written = v
+                .get("bundle")
+                .and_then(Value::as_object)
+                .ok_or_else(|| format!("the daemon's {method} response holds no bundle"))
+                .and_then(|bundle| export(bundle, folder));
+            if let Err(e) = written {
+                tracing::error!("{e}");
+                std::process::exit(1);
+            }
+        }
+        Err(e) => super::print_result(Err(e)),
+    }
+}
+
+/// Write a bundle into a new folder.
+// spec: CLI#definition-export
+fn export(bundle: &Map<String, Value>, folder: &Path) -> Result<(), String> {
     if folder.exists() {
         let mut entries = std::fs::read_dir(folder)
             .map_err(|e| format!("cannot read {}: {e}", folder.display()))?;

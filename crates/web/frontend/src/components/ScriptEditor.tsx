@@ -10,6 +10,10 @@ interface Props {
   minHeight?: string;
   /** Show the script without letting it be edited or replaced. */
   readOnly?: boolean;
+  /** The caption above the editor. */
+  label?: string;
+  /** Controls shown beside the caption. */
+  actions?: React.ReactNode;
 }
 
 export function ScriptEditor({
@@ -17,6 +21,8 @@ export function ScriptEditor({
   onChange,
   minHeight = "60vh",
   readOnly = false,
+  label = "Script",
+  actions,
 }: Props) {
   const { palette: { mode } } = useTheme();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -57,9 +63,10 @@ export function ScriptEditor({
         <Typography variant="caption" sx={{
           color: "text.secondary"
         }}>
-          Script
+          {label}
         </Typography>
         <Box sx={{ flexGrow: 1 }} />
+        {actions}
         {fileName && (
           <Typography
             variant="caption"

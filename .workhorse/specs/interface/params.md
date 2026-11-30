@@ -91,6 +91,7 @@ It MUST NOT change any stored definition, parameter value or other state.
 | `proposed_bundle` | object | no | as `bundle` in definition sources |
 | `proposed_reference` | string | no | as `reference` in definition sources |
 | `proposed_params` | object | no | parameter changes to evaluate, in the form of `params` in [parameter changes](#parameter-changes) |
+| `discover_images` | boolean | no, default `false` | also report the images the evaluated definition's handlers might pull |
 
 A request MUST carry at most one of `proposed_script`, `proposed_bundle` and `proposed_reference`, and the server MUST refuse one that carries more with `requirements_invalid`.
 Without a proposed definition, the server MUST evaluate the app's current one.
@@ -109,10 +110,14 @@ The result has these members.
 | `gates_would_run` | array of strings | where the app is installed, in ascending order, the names of the gates the evaluated definition declares that would be [unsatisfied](../runtime/gates.md#gate-state) under it and the proposed values |
 | `errors` | array of strings | the parse or evaluation errors, if the evaluated definition fails to parse or evaluate |
 | `rejections` | array | one `{ "name": <string>, "reason": <string> }` for each parameter whose kind check or validator rejects the proposed values, or whose validator is stopped at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time), with a `reason` saying so |
+| `images` | object or null | present only when `discover_images` is `true`: the `per_handler` and `all_images` members [image discovery](images.md#image-discovery) reports in lenient mode for the evaluated definition under the proposed values, or `null` where its handlers could not be probed |
 
 If the evaluated definition fails to parse or evaluate, the result MUST carry `errors` and no other member.
 Otherwise `errors` MUST be empty.
 If the request carries neither a proposed definition nor `proposed_params`, `diff` and `rejections` MUST be empty.
+
+> [!NOTE]
+> Reporting the images with the plan lets a client check them against the definition it plans, without a second request resolving it again, which for a reference would fetch it from the registry a second time.
 
 Each `diff` entry has these members.
 

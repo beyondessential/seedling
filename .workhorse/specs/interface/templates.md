@@ -106,6 +106,11 @@ Its result is an array with one object per stored template, ordered by name in a
 If the running Seedling cannot read the template's script files, `body` MUST be the empty string.
 If no template has the given name, the runtime MUST refuse the request with `not_found`.
 
+`/templates/bundle` takes `name`, a template name, and returns the template's whole definition bundle.
+The result has the members `provenance`, the definition provenance, and `bundle`, in the form of a pushed `bundle` [definition source](definitions.md#definition-sources).
+The runtime MUST return the bundle whether or not the running Seedling can read the template's script files.
+If no template has the given name, the runtime MUST refuse the request with `not_found`.
+
 ## Update
 
 `/templates/update` changes a stored template.

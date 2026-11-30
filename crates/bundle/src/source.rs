@@ -11,6 +11,8 @@ use assembly::{Bounds, assemble, hold_to_version, relative, repository_of, sourc
 use tree::{Archive, Budget, Disk, Kind, ReadError, locate, read_file, read_folder};
 
 mod assembly;
+#[cfg(feature = "github")]
+pub mod github;
 mod tree;
 
 /// Why a definition source could not be read and assembled.

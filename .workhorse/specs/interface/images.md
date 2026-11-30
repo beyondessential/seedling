@@ -136,13 +136,16 @@ The handlers are every action, every shell and every gate's body the app declare
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `app` | string | yes | the app's name |
-| `proposed_script` | string | no | script source to probe in place of the app's stored script |
+| `proposed_script` | string | no | a definition to probe in place of the current one, as `script` in [definition sources](definitions.md#definition-sources) |
+| `proposed_bundle` | object | no | as `bundle` in definition sources |
+| `proposed_reference` | string | no | as `reference` in definition sources |
 | `action_params` | object | no | parameter values per handler: handler `kind` to an object of handler `name` to an object of parameter name to value, each of a type [action parameters](actions.md#action-parameters) allows |
 | `lenient` | boolean | no, default `false` | reports a handler with unresolved required parameters as skipped rather than as an error |
 
 The server MUST reject a request naming an app that is not registered with `not_found`.
-Where `proposed_script` is given, the runtime MUST evaluate it with the app's other bundle files and stored parameter values, and probe the result.
-The server MUST reject a `proposed_script` for an app whose script spans several files with `bundle_invalid`.
+A request MUST carry at most one of `proposed_script`, `proposed_bundle` and `proposed_reference`, and the server MUST refuse one that carries more with `requirements_invalid`.
+Where a proposed definition is given, the runtime MUST evaluate it with the app's stored parameter values, and probe the result.
+The server MUST refuse a proposed definition that cannot be fetched, breaks the bundle rules, or does not support the running Seedling version, with the error [`/apps/update`](apps.md#update) would give, before probing anything.
 The server MUST reject a script that fails to compile or evaluate with `script_error`.
 
 A value in `action_params` MUST take precedence over the handler's stored and default values, as [probe parameters](../runtime/images.md#probe-parameters) specifies.

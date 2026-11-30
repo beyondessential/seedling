@@ -18,7 +18,12 @@ use crate::{
 
 /// The methods that return a definition or a template as stored.
 // spec: SEC#responses-and-events
-const RETURNED_AS_STORED: &[&str] = &["/apps/script", "/apps/bundle", "/templates/show"];
+const RETURNED_AS_STORED: &[&str] = &[
+    "/apps/script",
+    "/apps/bundle",
+    "/templates/show",
+    "/templates/bundle",
+];
 
 /// The sensitive values of `app`, or none for a name that is no app.
 fn values_of(state: &OiState, app: &str) -> Result<SensitiveValues, OiError> {
