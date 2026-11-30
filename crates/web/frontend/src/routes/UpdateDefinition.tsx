@@ -5,10 +5,6 @@ import {
   Button,
   Checkbox,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   FormControlLabel,
   IconButton,
   Stack,
@@ -20,7 +16,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { SolidActionButton } from "../components/ActionButton";
 import { DefinitionFormInput } from "../components/DefinitionFormInput";
-import { DefinitionReview } from "../components/DefinitionReview";
+import { DefinitionReviewDialog } from "../components/DefinitionReview";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { PlanDiff } from "../components/PlanDiff";
 import { useOiQuery } from "../hooks/useOi";
@@ -296,35 +292,26 @@ export default function UpdateDefinition() {
           </Stack>
         </>
       )}
-      <Dialog open={review !== null} onClose={() => !saving && setReview(null)} maxWidth="md" fullWidth>
-        <DialogTitle>
-          Review changes ·{" "}
-          <Box component="span" sx={{ fontFamily: "monospace" }}>
-            {name}
-          </Box>
-        </DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={2}>
-            {saveError && <OiErrorAlert error={saveError} />}
-            {review && <DefinitionReview definition={review.definition} />}
-            {review && <PlanDiff plan={review.plan} unwarmedHandlerImages={review.unwarmed} />}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setReview(null)} disabled={saving}>
-            Back
-          </Button>
-          <SolidActionButton safety="write" onClick={handleApply} disabled={saving || rejected}>
-            {saving ? (
-              <>
-                <CircularProgress size={14} sx={{ mr: 1 }} /> Applying…
-              </>
-            ) : (
-              "Apply"
-            )}
-          </SolidActionButton>
-        </DialogActions>
-      </Dialog>
+      <DefinitionReviewDialog
+        definition={review?.definition ?? null}
+        title={
+          <>
+            Review changes ·{" "}
+            <Box component="span" sx={{ fontFamily: "monospace" }}>
+              {name}
+            </Box>
+          </>
+        }
+        error={saveError}
+        applying={saving}
+        applyLabel="Apply"
+        applyingLabel="Applying…"
+        applyDisabled={rejected}
+        onBack={() => setReview(null)}
+        onApply={handleApply}
+      >
+        {review && <PlanDiff plan={review.plan} unwarmedHandlerImages={review.unwarmed} />}
+      </DefinitionReviewDialog>
     </Box>
   );
 }

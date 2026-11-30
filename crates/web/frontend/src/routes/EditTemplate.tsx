@@ -2,10 +2,6 @@ import {
   Box,
   Button,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Stack,
   TextField,
   Typography,
@@ -14,7 +10,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { SolidActionButton } from "../components/ActionButton";
 import { DefinitionFormInput } from "../components/DefinitionFormInput";
-import { DefinitionReview } from "../components/DefinitionReview";
+import { DefinitionReviewDialog } from "../components/DefinitionReview";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { ScriptInventory } from "../components/ScriptInventory";
 import { useOiQuery } from "../hooks/useOi";
@@ -179,39 +175,25 @@ export default function EditTemplate() {
           />
         </>
       )}
-      <Dialog open={review !== null} onClose={() => !saving && setReview(null)} maxWidth="md" fullWidth>
-        <DialogTitle>
-          Review changes ·{" "}
-          <Box component="span" sx={{ fontFamily: "monospace" }}>
-            {name}
-          </Box>
-        </DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={2}>
-            {saveError && <OiErrorAlert error={saveError} />}
-            {review && <DefinitionReview definition={review.definition} />}
-            {review && <ScriptInventory preview={review.preview} />}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setReview(null)} disabled={saving}>
-            Back
-          </Button>
-          <SolidActionButton
-            safety="write"
-            onClick={() => review && void save(review.definition)}
-            disabled={saving}
-          >
-            {saving ? (
-              <>
-                <CircularProgress size={14} sx={{ mr: 1 }} /> Saving…
-              </>
-            ) : (
-              "Save"
-            )}
-          </SolidActionButton>
-        </DialogActions>
-      </Dialog>
+      <DefinitionReviewDialog
+        definition={review?.definition ?? null}
+        title={
+          <>
+            Review changes ·{" "}
+            <Box component="span" sx={{ fontFamily: "monospace" }}>
+              {name}
+            </Box>
+          </>
+        }
+        error={saveError}
+        applying={saving}
+        applyLabel="Save"
+        applyingLabel="Saving…"
+        onBack={() => setReview(null)}
+        onApply={() => review && void save(review.definition)}
+      >
+        {review && <ScriptInventory preview={review.preview} />}
+      </DefinitionReviewDialog>
     </Box>
   );
 }

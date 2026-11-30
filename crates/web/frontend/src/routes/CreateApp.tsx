@@ -1,11 +1,6 @@
 import {
   Box,
   Button,
-  CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Stack,
   TextField,
   Typography,
@@ -14,7 +9,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { SolidActionButton } from "../components/ActionButton";
 import { DefinitionFormInput } from "../components/DefinitionFormInput";
-import { DefinitionReview } from "../components/DefinitionReview";
+import { DefinitionReviewDialog } from "../components/DefinitionReview";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { ScriptInventory } from "../components/ScriptInventory";
 import { useOiAction } from "../hooks/useOiAction";
@@ -139,49 +134,29 @@ export default function CreateApp() {
 
         <DefinitionFormInput draft={draft} onChange={setDraft} />
       </Stack>
-      <Dialog
-        open={review !== null}
-        onClose={() => !creating && handleCancel()}
-        maxWidth="md"
-        fullWidth
+      <DefinitionReviewDialog
+        definition={review?.definition ?? null}
+        title="Review new app"
+        error={createError}
+        applying={creating}
+        applyLabel="Create app"
+        applyingLabel="Creating…"
+        applyDisabled={review?.preview.script_error !== null}
+        onBack={handleCancel}
+        onApply={handleConfirm}
       >
-        <DialogTitle>Review new app</DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={2}>
-            {createError && <OiErrorAlert error={createError} />}
-            <Typography variant="body2" sx={{
-              color: "text.secondary"
-            }}>
-              Creating app{" "}
-              <Box component="span" sx={{ fontFamily: "monospace", fontWeight: 500 }}>
-                {name}
-              </Box>
-              . The app will be registered in the <code>NotInstalled</code> state;
-              no resources start until you run install.
-            </Typography>
-            {review && <DefinitionReview definition={review.definition} />}
-            {review && <ScriptInventory preview={review.preview} />}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={handleCancel} disabled={creating}>
-            Back
-          </Button>
-          <SolidActionButton
-            safety="write"
-            onClick={handleConfirm}
-            disabled={creating || review?.preview.script_error !== null}
-          >
-            {creating ? (
-              <>
-                <CircularProgress size={14} sx={{ mr: 1 }} /> Creating…
-              </>
-            ) : (
-              "Create app"
-            )}
-          </SolidActionButton>
-        </DialogActions>
-      </Dialog>
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
+          Creating app{" "}
+          <Box component="span" sx={{ fontFamily: "monospace", fontWeight: 500 }}>
+            {name}
+          </Box>
+          . The app will be registered in the <code>NotInstalled</code> state;
+          no resources start until you run install.
+        </Typography>
+        {review && <ScriptInventory preview={review.preview} />}
+      </DefinitionReviewDialog>
     </Box>
   );
 }

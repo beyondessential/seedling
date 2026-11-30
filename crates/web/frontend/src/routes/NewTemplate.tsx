@@ -1,11 +1,6 @@
 import {
   Box,
   Button,
-  CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Stack,
   TextField,
   Typography,
@@ -14,7 +9,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { SolidActionButton } from "../components/ActionButton";
 import { DefinitionFormInput } from "../components/DefinitionFormInput";
-import { DefinitionReview } from "../components/DefinitionReview";
+import { DefinitionReviewDialog } from "../components/DefinitionReview";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { ScriptInventory } from "../components/ScriptInventory";
 import { useOiAction } from "../hooks/useOiAction";
@@ -121,30 +116,18 @@ export default function NewTemplate() {
         />
         <DefinitionFormInput draft={draft} onChange={setDraft} />
       </Stack>
-      <Dialog open={review !== null} onClose={() => !creating && setReview(null)} maxWidth="md" fullWidth>
-        <DialogTitle>Review new template</DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={2}>
-            {createError && <OiErrorAlert error={createError} />}
-            {review && <DefinitionReview definition={review.definition} />}
-            {review && <ScriptInventory preview={review.preview} />}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setReview(null)} disabled={creating}>
-            Back
-          </Button>
-          <SolidActionButton safety="write" onClick={handleCreate} disabled={creating}>
-            {creating ? (
-              <>
-                <CircularProgress size={14} sx={{ mr: 1 }} /> Creating…
-              </>
-            ) : (
-              "Create template"
-            )}
-          </SolidActionButton>
-        </DialogActions>
-      </Dialog>
+      <DefinitionReviewDialog
+        definition={review?.definition ?? null}
+        title="Review new template"
+        error={createError}
+        applying={creating}
+        applyLabel="Create template"
+        applyingLabel="Creating…"
+        onBack={() => setReview(null)}
+        onApply={handleCreate}
+      >
+        {review && <ScriptInventory preview={review.preview} />}
+      </DefinitionReviewDialog>
     </Box>
   );
 }
