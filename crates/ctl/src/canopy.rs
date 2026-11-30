@@ -105,6 +105,7 @@ pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
                     .await,
             );
         }
+        // spec: CLI#canopy
         // Unconfirmed, it never got this far: see `refuse_unconfirmed`.
         CanopyCommand::Unenrol { .. } => {
             print_result(client.request("/canopy/unenrol", json!({})).await);
