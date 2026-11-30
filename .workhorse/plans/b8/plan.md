@@ -16,9 +16,9 @@ Templates gain a whole-bundle read and a CLI export.
 - **One update page per kind replaces the current split.** `EditScript.tsx` (script edit) and `UpdateDefinitionDialog.tsx` (registry update) merge into a single app definition update route; `EditTemplate.tsx` becomes its template counterpart. The moved-tag alert links to the app's update route with the recorded reference preselected.
 - **Template creation becomes a page** (`/templates/new`), like `/apps/new`: a bundle editor does not fit the current upload dialog.
 
-## Open question
+## Image discovery
 
-`/apps/images/discover` takes only `proposed_script`, which the edit page uses for its advisory "images not yet present" check before an update. A bundle or reference update has no script to send. Pending the user's answer, the plan assumes the endpoint gains `proposed_bundle` and `proposed_reference` (spec change to the images spec and CLI), so the check works for every form.
+`/apps/images/discover` takes a proposed definition in any of the three shapes `/apps/plan` takes, at most one, so the update page's "images not yet present" check works for every form. Its `proposed_script` is now a whole definition, as in `/apps/plan`, rather than a replacement for the app's one script file; the only console caller of the old meaning was the script edit page this card replaces.
 
 ## Shared GitHub download
 
@@ -34,7 +34,7 @@ Templates gain a whole-bundle read and a CLI export.
 - [ ] Point `crates/ctl/src/definition.rs` at the shared download, passing `GITHUB_TOKEN` from the environment
 - [ ] Add `templates export <name> <folder>` in `crates/ctl/src/templates.rs`, calling `/templates/bundle` and the existing `definition::export` (`// spec: CLI#definition-export`)
 - [ ] Argument-parsing test for `templates export`
-- [ ] If the open question goes as assumed: let `apps images discover` take a definition source the way `apps plan` does
+- [ ] Give `images discover` in `crates/ctl/src/op.rs` the `--script` and `--ref` options `apps plan` has, resolved through `DefinitionArgs` and sent with `DefinitionKeys::PROPOSED`
 
 ## Daemon
 
@@ -42,7 +42,8 @@ Templates gain a whole-bundle read and a CLI export.
 - [ ] Route `/templates/bundle` in `crates/core/src/oi/handler.rs`
 - [ ] Add `/templates/bundle` to `RETURNED_AS_STORED` in `crates/core/src/oi/redaction.rs`, as `/apps/bundle` and `/templates/show` are
 - [ ] Tests in `crates/core/src/oi/handler/templates/tests.rs`: a stored bundle comes back byte for byte; a template for a newer Seedling still returns its bundle; an unknown name is `not_found`
-- [ ] If the open question goes as assumed: `proposed_bundle` and `proposed_reference` on `/apps/images/discover`, with the at-most-one rule `/apps/plan` has, and tests
+- [ ] `/apps/images/discover` in `crates/core/src/oi/handler/images.rs`: take `proposed_script`, `proposed_bundle` and `proposed_reference` through the same definition input and refusals `/apps/plan` uses (`crates/core/src/oi/handler/apps.rs`), evaluating with stored parameter values (`// spec: IMGM#image-discovery`)
+- [ ] Update the discovery tests in `crates/core/src/oi/test_support.rs`: a bundle and a reference are probed; more than one proposed definition is `requirements_invalid`; a proposed script is a whole definition, not swapped into a multi-file bundle
 
 ## Web interface server
 
