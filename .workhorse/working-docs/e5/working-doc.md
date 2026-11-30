@@ -43,6 +43,21 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - A `backup_now` that arrives while the app is in a lifecycle operation waits for the operation to finish, then runs. If it is still waiting at a deadline, Seedling reports the run to Canopy as failed.
 - Restores are operator-run on the host (ctl, OI, web) for a backup type and snapshot, within the restore window an operator opens in Canopy. Seedling stops the app, swaps the data in, and keeps the previous data aside.
 
+### Seedling's own backups
+
+- Seedling backs up two types of its own, which no app declares:
+  - **Configuration:** what the operator asked for and would find annoying to recreate. App definitions with their provenance, parameter values including secrets, operator settings, and certificates an operator supplied. Backed up whenever it changes.
+  - **Investigation material:** logs and the audit log. Backed up frequently.
+- Runtime state is not backed up: instance and container identities, network state, operations and their journal, observations, and certificates the runtime obtained itself. A rebuilt host derives it again from configuration.
+- Secret values travel in the configuration backup decrypted, protected by the repository's own encryption. The host's secret key never leaves the host; a restoring host encrypts the values under its own key.
+- The Canopy registration is not backed up. It stays bound to the machine.
+
+### Recovering a host
+
+- An operator recovers a lost host by installing a blank OS and Seedling, enrolling it in Canopy as the same server, restoring a configuration snapshot, then restoring each app's workload backups, then starting the apps.
+- Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives.
+- The operator picks the configuration snapshot from the time of the workload snapshots being restored, so each app's definition and parameters match its data.
+
 ### DNS names
 
 - The operator sets the host's public address or addresses once. Registration is off until the operator turns it on.
@@ -78,6 +93,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - **Finding apps the way the daemon does.** The daemon discovers Tamanu installs on the host; Seedling apps declare their Canopy type in BSL, so there is nothing to discover.
 - **Held captures.** Seedling's volume snapshots already cover keeping a copy of data aside.
 - **A kopia passthrough command.**
+- **Backing up Seedling's whole state to restore a host from.** Most of the state describes a running host: restored onto a blank one, every restart path would reconcile against records of containers, units and networks that do not exist. Restoring configuration and reconciling from it is how Seedling brings a host up anyway.
 
 ## Follow-on work
 
@@ -101,6 +117,7 @@ Each has an entry in the card's breakdown.
 - [x] Which of bestool's other functions Seedling takes on? Host facts, host-level checks, and registration export and import.
 - [x] How the conflict with bestool's daemon is enforced? In Seedling's deb and its systemd units, on the packaging card; Seedling itself does not look for the daemon.
 - [x] What Canopy needs for backups now that Seedling is the only source on the host? Canopy Q5 as it stands: per-type owning source, with operator reassignment for converting an existing bestool host.
-- [ ] Who backs up Seedling's own state directory, which bestool covered.
+- [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as two types of its own: configuration, and investigation material. Runtime state is not backed up.
+- [x] Where Seedling keeps its registration? bestool's machine-bound encrypted file, under Seedling's directory. It is not backed up.
 - [ ] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault.
-- [ ] Where Seedling keeps its registration: bestool's machine-bound encrypted file under Seedling's directory, or Seedling's own secret store.
+- [x] Can an operator re-issue enrolment for an existing Canopy server record, so a recovered host keeps its application grants? Yes: Canopy mints a fresh ticket for any machine that is not archived, and enrolling a new box replaces the machine's device and deactivates the old keys. Applications and their grants belong to the machine, so they carry over.
