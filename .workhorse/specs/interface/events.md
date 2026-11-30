@@ -171,11 +171,13 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 | --- | --- | --- |
 | `ServerBusy` | `reason` (string) | when the server refuses a stream at its [stream limit](wire.md#stream-limit) |
 | `EventsDropped` | `skipped` (integer, optional) | as [gaps](#gaps) specifies |
-| `CanopyEnrolled` | `server_id` | as [enrolling](canopy.md#enrolling) and [importing](canopy.md#importing) specify |
-| `CanopyUnenrolled` | | as [unenrolling](canopy.md#unenrolling) specifies |
+| `CanopyEnrolled` | `server_id`, `via` (string) | as [enrolling](canopy.md#enrolling) and [importing](canopy.md#importing) specify |
+| `CanopyUnenrolled` | `server_id` | as [unenrolling](canopy.md#unenrolling) specifies |
 | `CanopyExported` | `server_id` | as [exporting](canopy.md#exporting) specifies |
 
 `reason` in `ServerBusy` is `"stream concurrency limit reached"`.
+`via` in `CanopyEnrolled` is `"enrol"` or `"import"`, naming how the registration was made.
+`server_id` in `CanopyUnenrolled` is that of the registration discarded.
 
 ## Ordering
 
