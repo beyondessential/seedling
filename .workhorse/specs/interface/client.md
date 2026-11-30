@@ -312,10 +312,11 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 `canopy enrol [<ticket>]` MUST [enrol](canopy.md#enrolling) the host with the ticket given, or with the ticket read from standard input when none is.
 `canopy import [<export>]` MUST [import](canopy.md#importing) the export given, or the export read from standard input when none is.
-Both MUST take the passphrase from the file `--passphrase-file <path>` names, or otherwise ask for it on the terminal without echoing it, and MUST NOT accept it as an argument.
+Both MUST take the passphrase from the file `--passphrase-path <path>` (`-P`) names, with surrounding whitespace trimmed, or from `--insecure-passphrase <passphrase>`, and otherwise MUST ask for it without echoing it.
 
 > [!NOTE]
 > A ticket and an export are encrypted, so either is safe on a command line, where a passphrase would be kept in shell history.
+> These are the passphrase options bestool's commands take.
 
 `canopy unenrol` MUST send an [unenrolment](canopy.md#unenrolling) request only when given `--yes`.
 Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
