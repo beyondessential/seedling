@@ -332,8 +332,7 @@ pub trait DataPlane: Send + Sync + 'static {
         sessions: &'a SessionTable,
     ) -> BoxFuture<'a, Result<(), BoxError>>;
 
-    /// Remove the rules held as absolute state, and the routes. Called on
-    /// shutdown.
+    /// Remove the rules held as absolute state, and the routes.
     fn clear_all<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
 }
 
