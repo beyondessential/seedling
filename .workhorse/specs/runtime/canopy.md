@@ -174,11 +174,11 @@ The runtime MUST NOT send a Canopy request, the enrolment exchange included, ove
 
 Other than the enrolment exchange, the runtime MUST NOT contact Canopy while the host is not enrolled, and every Canopy request it would make MUST fail at once.
 
-## Not enrolled
+## Not-enrolled fault
 
 While the host is not enrolled, the runtime MUST hold a [`canopy_not_enrolled`](faults.md#app-faults) fault against each app [relying on Canopy](canopy-reporting.md#relying-on-canopy), and MUST log each such fault when it files it.
 
-## Unreachable
+## Unreachable fault
 
 The runtime MUST record durably when it last made [contact](#contact) with Canopy, and MUST keep that record accurate to within one [report tick](canopy-reporting.md#report-tick) when it stops without warning.
 

@@ -129,7 +129,7 @@ The runtime MUST file and clear the faults below against the app, with an empty 
 | `definition_recheck_failed` | none | 5 consecutive [re-checks](definition-recheck.md#back-off) of the app's definition fail | a re-check succeeds, or the app's definition is replaced | condition |
 | `schedule_params_invalid` | the action | a schedule of the action comes due and its run [fails param validation](../language/action.md#scheduled-actions) | a later scheduled run of the action passes validation, or the definition no longer schedules the action | event |
 | `schedule_unreadable` | the action | the runtime cannot read the [record](scheduled-actions.md#schedule-records) of a schedule of the action, or cannot parse its last fire time | the runtime reads the record and parses its last fire time, or the definition no longer schedules the action | condition |
-| `canopy_not_enrolled` | none | the app [relies on Canopy](canopy-reporting.md#relying-on-canopy) and the host is [not enrolled](canopy.md#not-enrolled) in Canopy | the host is enrolled, or the app stops relying on Canopy | condition |
+| `canopy_not_enrolled` | none | the app [relies on Canopy](canopy-reporting.md#relying-on-canopy) and the host is [not enrolled](canopy.md#not-enrolled-fault) in Canopy | the host is enrolled, or the app stops relying on Canopy | condition |
 | `evaluation_runaway` | the action, shell or gate whose closure the breaker is for, or none for the definition | an evaluation trips its [breaker](engine-limits.md#breakers) | the breaker resets, the definition no longer declares the closure, or an operator clears it | latched |
 | `breaker_state_unreadable` | the action, shell or gate whose closure the breaker is for, or none for the definition | the runtime cannot read whether the [breaker](engine-limits.md#breakers) is tripped | the runtime next reads it, or the definition no longer declares the closure | condition |
 
@@ -239,13 +239,13 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 | kind | filed when | clears when | shape |
 | --- | --- | --- | --- |
 | `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact | a later report succeeds, or the host is unenrolled | condition |
-| `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable) specifies | the runtime makes contact with Canopy, or the host is unenrolled | latched |
+| `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable-fault) specifies | the runtime makes contact with Canopy, or the host is unenrolled | latched |
 | `canopy_registration_unreadable` | the runtime cannot read the [Canopy registration](canopy.md#unreadable-registration) or decrypt its device key | the runtime next reads it, or an enrolment, import or unenrolment replaces or discards it | condition |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
 | `audit_log_unavailable` | the runtime cannot open the [audit log](audit-log.md#write-failures), or cannot write an entry to it | the runtime next writes an entry | condition |
 
 A `canopy_report_failed` fault MUST carry the latest failure.
 A `canopy_registration_unreadable` fault MUST carry the failure.
-A `canopy_unreachable` fault MUST say what [unreachable](canopy.md#unreachable) requires.
+A `canopy_unreachable` fault MUST say what [unreachable](canopy.md#unreachable-fault) requires.
 An `audit_lag` fault MUST state how many events were dropped.
 An `audit_log_unavailable` fault MUST state how many events went unwritten while it was active.

@@ -56,7 +56,7 @@ The machine checks are a fixed set describing Seedling itself, so that Canopy's 
 | `health/proxy` | the ingress proxy is running | | the ingress proxy is not running | |
 | `health/resolver` | the resolver is running | | the resolver is not running | |
 
-Every active fault is counted in `health/faults` except [`canopy_unreachable`](canopy.md#unreachable).
+Every active fault is counted in `health/faults` except [`canopy_unreachable`](canopy.md#unreachable-fault).
 
 > [!NOTE]
 > Canopy receives a report only once it can be reached again, which is also when `canopy_unreachable` clears, so counting it would fail the check for one report after every outage.
@@ -145,4 +145,4 @@ If a report fails for any reason other than a failure to make [contact](canopy.m
 
 > [!NOTE]
 > Canopy answering a report with an error points to a defect on one side or the other, so it is filed at once.
-> A host that cannot reach Canopy is covered by [`canopy_unreachable`](canopy.md#unreachable), which waits out short outages.
+> A host that cannot reach Canopy is covered by [`canopy_unreachable`](canopy.md#unreachable-fault), which waits out short outages.
