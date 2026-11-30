@@ -901,7 +901,7 @@ So after translation the interface and the connection no longer say
 where the packet came from, but the mark does. The `nat64_marks` chain
 sets two bits, after DNAT and before Jool:
 
-    iifname "sdp-*" ip6 daddr 64:ff9b::/96 meta mark set meta mark | 0x01000000
+    iifname "sdp-*" ip6 daddr 64:ff9b::/96 meta mark set meta mark & 0xfdffffff | 0x01000000
     iifname "sdp-*" ip6 daddr 64:ff9b::/96 ct status dnat meta mark set meta mark | 0x02000000
 
 | Bit       | Value        | Set on                                                        |
@@ -909,9 +909,13 @@ sets two bits, after DNAT and before Jool:
 | pod NAT64 | `0x01000000` | every packet from a pod bridge to `64:ff9b::/96`              |
 | mount     | `0x02000000` | those whose destination a mount translation rewrote           |
 
-The mask is `0x03000000`. The bits are ORed in, leaving every other bit
-of the mark alone. They sit above the `0xff0000` mask Tailscale routes
-by and the low 16 bits other host tools use for policy routing. **Leave
+The mask is `0x03000000`. The first rule clears both bits as it sets the
+pod bit (nft lists the mask it clears as `0xfdffffff`, as setting the pod
+bit already covers the other), so only the second rule can produce the
+mounted state, whatever mark the packet arrived with. Both rules leave
+every other bit of the mark alone. The bits sit above the `0xff0000` mask
+Tailscale routes by and the low 16 bits other host tools use for policy
+routing. **Leave
 the bits in `0x03000000` to seedling**: a host rule that routes by them
 or sets them changes what is dropped.
 

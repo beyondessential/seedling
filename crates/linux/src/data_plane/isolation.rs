@@ -48,7 +48,7 @@ const PRIO_FILTER: i32 = 0;
 /// traffic after translation.
 ///
 /// The bits sit above the `0xff0000` mask Tailscale routes by and the low 16
-/// bits other host tools use, and are ORed in, leaving every other bit alone.
+/// bits other host tools use, and setting them leaves every other bit alone.
 pub(super) const MARK_POD_NAT64: u32 = 0x0100_0000;
 /// Mark bit set alongside [`MARK_POD_NAT64`] where a mount translation
 /// rewrote the packet's destination.
@@ -295,7 +295,6 @@ fn match_mark(mask: u32, value: u32) -> Statement<'static> {
     )
 }
 
-/// `meta mark set meta mark | <bit>`, keeping every other bit of the mark.
 /// `meta mark set meta mark & ~MARK_MASK | MARK_POD_NAT64`: the isolation
 /// bits taken from whatever the packet carries, and the pod bit set.
 fn set_pod_mark() -> Statement<'static> {
@@ -311,6 +310,7 @@ fn set_pod_mark() -> Statement<'static> {
     })
 }
 
+/// `meta mark set meta mark | <bit>`, keeping every other bit of the mark.
 fn or_mark(bit: u32) -> Statement<'static> {
     Statement::Mangle(Mangle {
         key: meta(MetaKey::Mark),
