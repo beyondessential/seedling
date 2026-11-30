@@ -56,14 +56,19 @@ restarted, so upgrades (`apt-get upgrade`) are non-disruptive.
 
 Secret values, app seeds and certificate keys are encrypted under a secret key
 kept in the data directory. Where the host has a TPM 2.0, the daemon seals the
-key to it, in `/var/lib/seedling/seedling.db.key.sealed`: a copy of the disk is
-useless on any other machine. Without a TPM, or when started with
+key to it, in `/var/lib/seedling/seedling.db.key.sealed`: on a host that has
+never held the key unsealed, a copy of the disk is useless on any other
+machine. Without a TPM, or when started with
 `--without-tpm`, the key is kept unsealed in `/var/lib/seedling/seedling.db.key`.
 The daemon converts between the two at start to match, and `seedling-ctl
 status` and the web interface's Host page show which form the key is in.
 
 The seal is not tied to boot state, so firmware, bootloader and kernel updates
 never lock the key out. It guards against a copied disk, not a stolen machine.
+Sealing a key that was kept unsealed only deletes the plain key file, whose
+bytes can survive on the disk or in an earlier snapshot of the data directory;
+to be sure a disk holds no usable copy, seal the key on a fresh host, before it
+holds any secrets.
 
 - **Moving a disk to new hardware:** start the daemon once with `--without-tpm`
   on the old machine, so the key is unsealed, then move the disk. Without that

@@ -187,8 +187,12 @@ the upstream base image is out of scope.
 
 Disk encryption and hardware security are the operator's responsibility.
 Where the host has a TPM 2.0, Seedling seals its secret key to it
-([SEC#sealing](../.workhorse/specs/runtime/secrets.md#sealing)), so a copy of the disk, or of
-the data directory, opens nothing on another machine. The seal is not bound
+([SEC#sealing](../.workhorse/specs/runtime/secrets.md#sealing)), so on a host that has never
+held the key unsealed, a copy of the disk, or of the data directory, opens
+nothing on another machine. Sealing a key that was kept unsealed only deletes
+the plain key file: its bytes can survive in unallocated space or in an
+earlier filesystem snapshot, so a disk taken from such a host may still
+yield the key. The seal is not bound
 to boot state: anyone holding the machine itself can boot it into another
 system and have the TPM unseal the key, so a stolen host yields every secret
 parameter ever stored. Without a TPM, or with `--without-tpm`, the key file
