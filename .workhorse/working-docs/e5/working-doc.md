@@ -23,10 +23,13 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 ### Cross-cutting
 
-- Seedling hosts start greenfield: bestool is not installed. Seedling is the host's Canopy agent, and does on its own what bestool does on a host it manages. How a host running both is handled is settled later.
+- Seedling hosts start greenfield. bestool's daemon conflicts with Seedling: a host runs one or the other, and Seedling takes on the daemon's responsibilities on its own hosts.
 - An operator enrols a Seedling host in Canopy with the enrolment ticket and passphrase Canopy issues for a pre-created server record. Seedling claims the record, and holds the device key and server identity from then on.
-- Every Canopy call Seedling makes goes over its own connection, under the host's identity. A host that is not enrolled has no Canopy features.
-- App types, application reporting and app health stay as [CNR](../../specs/runtime/canopy-reporting.md) specifies, sent over Seedling's own connection.
+- An operator can export the host's registration under a generated passphrase and import it on another host, as bestool does, to move a host's identity to new hardware.
+- Every Canopy call Seedling makes goes over its own connection, under the host's identity. The relay and offers go. A host that is not enrolled has no Canopy features.
+- App types, application reporting and app health stay as [CNR](../../specs/runtime/canopy-reporting.md) specifies, sent over Seedling's own connection. Seedling finds the apps to report from their declared Canopy types; it never looks for software installed on the host outside it.
+- Seedling's report carries the host facts the daemon reported: the host's name and uptime.
+- Seedling's machine checks gain the daemon's host-level checks: disk space, inodes, memory, load, btrfs, time sync, distrusted trust roots and Tailscale.
 
 ### Certificates
 
@@ -69,6 +72,18 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - **Operator-run restores.** This matches how bestool restores work today. Restores queued from Canopy would need a new delivery path, and nothing has asked for that yet.
 - **Token endpoint on the app network.** A file mounted into the container needs Seedling to know the audiences in advance and to keep it refreshed. A token minted by a BSL call goes stale once it expires.
 
+## Explicitly rejected
+
+- **Keeping the relay as a fallback.** It only serves a host that also runs bestool's daemon, which conflicts with Seedling.
+- **Finding apps the way the daemon does.** The daemon discovers Tamanu installs on the host; Seedling apps declare their Canopy type in BSL, so there is nothing to discover.
+- **Held captures.** Seedling's volume snapshots already cover keeping a copy of data aside.
+- **A kopia passthrough command.**
+
+## Follow-on work
+
+- Tamanu-specific health (the daemon's sync, FHIR, reporting and Postgres tuning checks) for Tamanu running on Seedling, settled on a Tamanu integration card.
+- bestool's CLI acting on a Seedling host through Seedling's operator interface, or Seedling exposing some of the daemon's API to it.
+
 ## Open questions
 
 - [x] How does Seedling reach Canopy for these calls? With its own enrolment and connection, reusing bestool's crates. (Earlier answer, the relay, superseded by the greenfield direction.)
@@ -80,9 +95,10 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - [x] Which audiences may an app request tokens for? Anything Canopy grants.
 - [x] Does the token endpoint get a hostname injected into containers, like `localmount`? Yes.
 - [x] How does an app declare its checks in BSL? It doesn't; app health comes from its status.
-- [ ] What happens to the relay and offers?
+- [x] What happens to the relay and offers? Removed.
+- [x] Which of bestool's other functions Seedling takes on? Host facts, host-level checks, and registration export and import.
+- [ ] How the conflict with bestool's daemon is enforced: by packaging, or by Seedling refusing to start beside it.
 - [ ] What Canopy needs for backups now that Seedling is the only source on the host: routing `backup_now` to the `seedling` source alone, or the per-type owning source of Canopy Q5.
-- [ ] Which of bestool's other functions Seedling takes on: host checks from alertd, registration export and import, tags, held captures, a kopia passthrough.
 - [ ] Who backs up Seedling's own state directory, which bestool covered.
 - [ ] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault.
 - [ ] Where Seedling keeps its registration: bestool's machine-bound encrypted file under Seedling's directory, or Seedling's own secret store.
