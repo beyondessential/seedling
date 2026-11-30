@@ -322,3 +322,13 @@ async fn a_response_that_stalls_is_given_up_as_a_fetch_failure() {
     .unwrap_err();
     assert!(matches!(err, GithubError::Fetch(_)), "{err:?}");
 }
+
+// spec: CLI#definition-sources
+#[tokio::test]
+async fn a_ref_is_looked_for_in_a_bounded_number_of_segments() {
+    let (mock, api) = serve(Mock::default()).await;
+    let deep = format!("https://github.com/o/r/tree/{}", vec!["a"; 100].join("/"));
+    let err = github(&api).download(&url(&deep), None).await.unwrap_err();
+    assert!(matches!(err, GithubError::Fetch(_)), "{err:?}");
+    assert_eq!(mock.lock().unwrap().asked.len(), MAX_REF_SEGMENTS);
+}

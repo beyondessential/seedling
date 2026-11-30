@@ -10,6 +10,10 @@ use super::{Assembled, SourceError, read_archive_definition};
 /// The API every request goes to, unless a client is pointed elsewhere.
 pub const API_BASE: &str = "https://api.github.com";
 
+/// The most `/`-separated segments a ref is looked for in. No real branch or
+/// tag name comes near it.
+pub const MAX_REF_SEGMENTS: usize = 8;
+
 /// How long a connection to GitHub may take to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -64,10 +68,13 @@ impl GithubUrl {
     }
 
     /// Each way of splitting the rest into a ref and a folder, shortest ref
-    /// first.
+    /// first, for refs of up to [`MAX_REF_SEGMENTS`] segments.
     // spec: CLI#definition-sources
     pub fn splits(&self) -> impl Iterator<Item = (String, String)> + '_ {
-        (1..=self.rest.len()).map(|n| (self.rest[..n].join("/"), self.rest[n..].join("/")))
+        // Each candidate costs a request to GitHub, so a URL with many
+        // segments cannot drive one request per segment.
+        (1..=self.rest.len().min(MAX_REF_SEGMENTS))
+            .map(|n| (self.rest[..n].join("/"), self.rest[n..].join("/")))
     }
 }
 
@@ -212,7 +219,10 @@ impl Github {
             }
         }
         let (sha, folder) = resolved.ok_or_else(|| {
-            GithubError::Fetch(format!("{} names no branch, tag, or commit", url.url))
+            GithubError::Fetch(format!(
+                "{} names no branch, tag, or commit in its first {MAX_REF_SEGMENTS} segments",
+                url.url
+            ))
         })?;
 
         let tarball = format!(
