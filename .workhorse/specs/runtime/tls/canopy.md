@@ -73,13 +73,12 @@ After a refusal, a failed order or a rejected CSR, the runtime MUST NOT ask agai
 
 ## Registration changes
 
-When the host is [unenrolled](../canopy.md#unenrolment), or [enrols](../canopy.md#enrolment) or [imports](../canopy.md#import) a registration with a server identifier other than the one it held, the runtime MUST discard every open Canopy order.
+On a [deregistration](../canopy.md#deregistration), the runtime MUST discard every open Canopy order, and every refusal, failed order and rejected CSR it has recorded from Canopy, together with the after-failure waits they set.
 A hostname whose order is discarded MUST then follow its chain as though it had no order open, passing to the next strategy where Canopy is not available for it.
 The runtime MUST keep each hostname's Canopy key, and every certificate it has stored.
 
 > [!NOTE]
-> An order belongs to the server it was opened for, so no other registration can collect it, and a host that is not enrolled cannot collect it at all.
-> Enrolling again as the same server keeps the orders, which Canopy still holds for it.
+> Deregistration ends every Canopy operation under the registration it discards, and what Canopy said under one registration is no guide to what it will say under the next.
 
 ## Answers
 
@@ -180,6 +179,7 @@ An open Canopy order MUST count as an acquisition in progress for the hostname's
 ## Attempt log entries
 
 Each Canopy order MUST be one entry in the [attempt log](certificates.md#attempt-log), opened by the request that creates it and closed when the certificate is stored, the order fails, Canopy refuses, or the order is [discarded](#registration-changes).
+An entry whose order is discarded MUST close as `failure`, with an error saying the registration was discarded.
 Asking again about an open order MUST NOT add an entry.
 
 ## Faults
