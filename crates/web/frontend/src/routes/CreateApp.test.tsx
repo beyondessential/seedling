@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithSession } from "../test/harness";
+import { PACKED } from "../lib/archive.fixtures";
 import type { TemplatePreview } from "../lib/types";
 import CreateApp from "./CreateApp";
 
@@ -75,13 +76,15 @@ describe("CreateApp", () => {
       </>,
       {
         safetyMode: "write",
-        fixtures: { "/templates/preview": preview },
+        fixtures: { "/templates/preview": preview, "/apps/create": { generation: 1 } },
       },
     );
     fillForm();
     fireEvent.click(screen.getByRole("button", { name: "Review & create" }));
     expect(await screen.findByText("Review new app")).toBeTruthy();
-    expect(request).toHaveBeenCalledWith("/templates/preview", { body: script });
+    expect(request).toHaveBeenCalledWith("/templates/preview", {
+      bundle: { "app.seed.rhai": btoa(script) },
+    });
     // The preview inventory lists the declared resource.
     expect(screen.getByText("web")).toBeTruthy();
 
@@ -89,7 +92,7 @@ describe("CreateApp", () => {
     await waitFor(() =>
       expect(request).toHaveBeenCalledWith("/apps/create", {
         app: "shop",
-        script,
+        bundle: { "app.seed.rhai": btoa(script) },
       }),
     );
     await waitFor(() =>
@@ -110,5 +113,92 @@ describe("CreateApp", () => {
     expect(
       screen.getByRole("button", { name: "Create app" }).hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  // spec: UI#definition-forms
+  it("creates an app from a GitHub folder with the files and commit it reviewed", async () => {
+    const url = "https://github.com/org/repo/tree/main/apps/shop";
+    const files = { "app.seed.rhai": btoa(script) };
+    const origin = { url, revision: "3e1f2a9" };
+    const { request } = renderWithSession(<CreateApp />, {
+      safetyMode: "write",
+      fixtures: {
+        "/github/folder": { bundle: files, origin },
+        "/templates/preview": preview,
+      },
+    });
+    fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
+    fireEvent.click(screen.getByRole("button", { name: "GitHub folder" }));
+    fireEvent.change(screen.getByLabelText("GitHub folder URL"), { target: { value: url } });
+    fireEvent.click(screen.getByRole("button", { name: "Review & create" }));
+    expect(await screen.findByText("3e1f2a9")).toBeTruthy();
+    expect(request).toHaveBeenCalledWith("/github/folder", { url });
+    expect(request).toHaveBeenCalledWith("/templates/preview", { bundle: files, origin });
+    fireEvent.click(screen.getByRole("button", { name: "Create app" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/apps/create", { app: "shop", bundle: files, origin }),
+    );
+    expect(request.mock.calls.filter((c) => c[0] === "/github/folder")).toHaveLength(1);
+  });
+
+  // spec: UI#definition-forms
+  it("creates an app from a reference, showing it before applying", async () => {
+    const { request } = renderWithSession(<CreateApp />, {
+      safetyMode: "write",
+      fixtures: { "/templates/preview": preview },
+    });
+    fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reference" }));
+    fireEvent.change(screen.getByLabelText("Reference"), {
+      target: { value: "ghcr.io/org/shop-def:1.0" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review & create" }));
+    expect(await screen.findByText("ghcr.io/org/shop-def:1.0")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create app" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/apps/create", {
+        app: "shop",
+        reference: "ghcr.io/org/shop-def:1.0",
+      }),
+    );
+  });
+
+  // spec: UI#definition-forms
+  it("creates an app from an archive's files", async () => {
+    const { request } = renderWithSession(<CreateApp />, {
+      safetyMode: "write",
+      fixtures: { "/templates/preview": preview },
+    });
+    fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    const packed = Uint8Array.from(atob(PACKED), (c) => c.charCodeAt(0));
+    fireEvent.change(screen.getByLabelText("Definition archive"), {
+      target: { files: [new File([packed], "shop.tar.gz")] },
+    });
+    expect(await screen.findByText("assets/blob.bin")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review & create" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        "/templates/preview",
+        expect.objectContaining({
+          bundle: expect.objectContaining({ "assets/blob.bin": btoa("\xff\xfe") }),
+        }),
+      ),
+    );
+  });
+
+  // spec: UI#definition-forms
+  it("says why an archive is refused and sends nothing", async () => {
+    const { request } = renderWithSession(<CreateApp />, { safetyMode: "write" });
+    fireEvent.change(screen.getByLabelText(/App name/), { target: { value: "shop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    fireEvent.change(screen.getByLabelText("Definition archive"), {
+      target: { files: [new File(["app.volume();"], "app.seed.rhai")] },
+    });
+    expect(await screen.findByText(/not a gzip-compressed tar archive/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review & create" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(request.mock.calls.filter((c) => c[0] === "/templates/preview")).toHaveLength(0);
   });
 });

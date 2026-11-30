@@ -8,7 +8,6 @@ import Apps from "./routes/Apps";
 import Canopy from "./routes/Canopy";
 import Certificates from "./routes/Certificates";
 import CreateApp from "./routes/CreateApp";
-import EditScript from "./routes/EditScript";
 import EditTemplate from "./routes/EditTemplate";
 import Faults from "./routes/Faults";
 import Images from "./routes/Images";
@@ -23,6 +22,7 @@ import Services from "./routes/Services";
 import Shell from "./routes/Shell";
 import TemplateDetail from "./routes/TemplateDetail";
 import Templates from "./routes/Templates";
+import UpdateDefinition from "./routes/UpdateDefinition";
 import Volumes from "./routes/Volumes";
 
 export const routes: RouteObject[] = [
@@ -34,7 +34,7 @@ export const routes: RouteObject[] = [
       { index: true, element: <Apps /> },
       { path: "apps/new", element: <CreateApp /> },
       { path: "apps/:name", element: <AppDetail /> },
-      { path: "apps/:name/script", element: <EditScript /> },
+      { path: "apps/:name/definition", element: <UpdateDefinition /> },
       { path: "templates", element: <Templates /> },
       { path: "templates/:name", element: <TemplateDetail /> },
       { path: "templates/:name/edit", element: <EditTemplate /> },
