@@ -50,7 +50,8 @@ The host is enrolled while the runtime holds a [registration](#registration).
 
 ### Contact
 
-Canopy answering a request from the runtime with an HTTP response, whatever its status.
+Canopy answering a request the runtime made under the registration it holds with an HTTP response, whatever its status.
+The answer that completes an enrolment is the first contact under the registration it creates.
 
 ## Registration storage
 
@@ -183,6 +184,7 @@ The runtime MUST record durably when it last made [contact](#contact) with Canop
 
 While the host is enrolled and Canopy has not been contacted for 15 minutes, the runtime MUST hold a [`canopy_unreachable`](faults.md#reporting-faults) fault, and MUST log it when it files it.
 The 15 minutes MUST run from the latest of the last contact, the moment the runtime started, and the moment of the last [registration](#new-registration).
+A step in the system clock MUST NOT shorten or lengthen the time that has passed since the runtime started or since the last registration.
 The fault MUST say when Canopy was last contacted, or that it has not been since the host was enrolled, and that the host's network is the place to look.
 A restart MUST NOT clear the fault.
 
