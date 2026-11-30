@@ -42,6 +42,8 @@ It MUST list the volumes apps export.
 It MUST let the operator list, add, remap and remove external volume mappings.
 It MUST list held volumes, and let the operator confirm a held volume's deletion.
 
+The console MUST show the form the host's [secret key](../runtime/secrets.md#secret-key) is kept in, as the [server status](../interface/status.md#server-status) reports it.
+
 The console MUST show the operator the error of each request that fails.
 It MUST NOT present a read that failed as an empty result.
 
