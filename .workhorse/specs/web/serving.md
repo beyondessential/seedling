@@ -68,6 +68,13 @@ Its `[auth]` table holds these keys, each optional.
 A configuration file that cannot be read or parsed MUST stop the web interface from starting.
 A missing `[auth]` table MUST take the same defaults as an empty one.
 
+Its `[github]` table MAY hold `token_file`, the path to a file holding a GitHub token.
+The web interface MUST authenticate each request it makes to GitHub with that token, and MUST make them unauthenticated when `token_file` is unset.
+A token file that cannot be read MUST stop the web interface from starting.
+
+> [!NOTE]
+> A token reaches private repositories, and GitHub allows an authenticated client far more requests than an unauthenticated one.
+
 ## Listen addresses
 
 The web interface MUST serve an HTTP endpoint over TCP, without TLS, and a WebTransport endpoint over UDP.
@@ -301,6 +308,7 @@ The web interface handles these methods itself.
 | `/events/subscribe` | [Event relay](#event-relay) |
 | `/logs/stream` | Subscription, below |
 | `/shells/start`, `/volumes/shell` | [Shell relay](#shell-relay) |
+| `/github/folder` | [GitHub folders](#github-folders) |
 | `/forwards/start` | Refusal, below |
 | `/canopy/offer`, `/canopy/withdraw` | Refusal, below |
 
@@ -324,6 +332,30 @@ The web interface returns these error codes in addition to those [WIRE](../inter
 | --- | --- |
 | `daemon_unavailable` | The web interface could not open a stream or connection to the daemon |
 | `protocol_error` | The daemon's response to a shell request could not be read |
+
+## GitHub folders
+
+`/github/folder` downloads a folder of a GitHub repository, for a client to send as a [definition](../interface/definitions.md#definition-sources).
+
+| parameter | type | required | meaning |
+| --- | --- | --- | --- |
+| `url` | string | yes | a GitHub URL naming a folder, in the form the [CLI takes as a definition source](../interface/client.md#definition-sources) |
+
+The web interface MUST resolve the URL, download the folder, and read and assemble it as the CLI does for a GitHub URL given as a definition source.
+
+The result is an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `bundle` | object | the assembled files, as a definition source's `bundle` member holds them |
+| `origin` | object | `url` set to the URL as given, and `revision` set to the id of the commit it resolved to |
+
+The web interface MUST refuse a `url` not in that form with `requirements_invalid`, before making any request to GitHub.
+It MUST refuse the request with `fetch_failed`, whose `message` gives the cause, when GitHub cannot be reached or refuses a request, or when the URL names no branch, tag or commit.
+It MUST refuse the request with `bundle_invalid`, whose `message` names the offending path, when the folder holds no files, when an entry it reads is not a regular file or directory or lies outside the repository, when an include source is out of bounds, or when the assembled files exceed the size or file-count limits of the [bundle rules](../interface/definitions.md#bundle-rules).
+
+> [!NOTE]
+> Returning the files rather than registering them lets a client preview and then register the same commit, and the daemon receives a pushed bundle with a reported origin, as from the CLI.
 
 ## Event relay
 

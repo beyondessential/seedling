@@ -119,7 +119,7 @@ Wherever a message names a [resource type](../language/overview.md#resource-type
 | `validation_failed` | a [parameter validator](params.md#validation) rejected the proposed values; `message` names each rejecting parameter and its reason |
 | `bundle_invalid` | a definition bundle breaks the [bundle rules](definitions.md#bundle-rules); `message` names the offending path or field |
 | `unsupported_seedling` | a definition does not [support](definitions.md#seedling-version-support) the running Seedling version |
-| `fetch_failed` | a definition could not be [fetched](definitions.md#fetching), or an image [pulled](images.md#pulling-an-image), from its registry; `message` gives the cause |
+| `fetch_failed` | a definition could not be [fetched](definitions.md#fetching), or an image [pulled](images.md#pulling-an-image), from its registry, or a [GitHub folder](../web/serving.md#github-folders) downloaded; `message` gives the cause |
 | `image_in_use` | the request would remove an image that a running container uses |
 | `registry_not_allowed` | the registry a reference names is not on the [registry allowlist](images.md#registry-allowlist) |
 | `server_busy` | the server's [stream limit](#stream-limit) was reached, or every [forward key](port-forwards.md#forward-key) of the connection is held |

@@ -91,10 +91,10 @@ Wherever the console takes a definition, in registering an app, updating an app'
 | --- | --- | --- |
 | script | the text of a script, typed in the editor | `script` |
 | archive | a file in the form [definition packing](../interface/client.md#definition-packing) writes | `bundle`, holding the archive's files |
-| GitHub folder | a URL of the form `https://github.com/<owner>/<repo>/tree/<ref>/<folder>` | `bundle`, holding the named folder at the named branch, tag or commit, with `origin` naming the URL and the commit |
+| GitHub folder | a URL of the form `https://github.com/<owner>/<repo>/tree/<ref>/<folder>` | the `bundle` and `origin` the web interface's [GitHub folders](serving.md#github-folders) method returns for it |
 | reference | an OCI reference | `reference` |
 
-A GitHub folder MUST be read and assembled as the CLI reads one given as a [definition source](../interface/client.md#definition-sources).
+The console MUST download a GitHub folder once for each definition it takes, and send the same files to preview the definition and to apply it.
 The console MUST NOT send a definition from an archive that is not a gzip-compressed tar archive, or that holds an entry other than a regular file or a directory, and MUST show the operator why.
 
 ## App definitions
