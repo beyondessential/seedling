@@ -255,7 +255,33 @@ fn a_deregistration_discards_what_was_recorded_under_the_registration() {
     .unwrap();
     tls::store::set_csr_rejected(&db, "rejected.example.com").unwrap();
 
+    let key = tls::store::insert_certificate(
+        &db,
+        tls::store::NewCertificate {
+            hostname: "open.example.com",
+            requested_hostnames: Some(&["open.example.com"]),
+            state: tls::TlsCertState::CsrPending,
+            origin: tls::TlsCertOrigin::Canopy,
+            cert_pem: None,
+            csr_pem: None,
+            key_ciphertext: b"sealed key",
+            key_type: tls::KeyType::EcdsaP256,
+            metadata: tls::store::CertMetadata::default(),
+            note: None,
+            acme_account_id: None,
+            renews: None,
+        },
+    )
+    .unwrap();
+
     let discarded = commit_change(&db, None).unwrap();
+    assert_eq!(
+        tls::store::find_canopy_key(&db, "open.example.com")
+            .unwrap()
+            .map(|c| c.id),
+        Some(key),
+        "the hostname keeps its Canopy key"
+    );
     assert_eq!(
         discarded,
         Some(Discarded {

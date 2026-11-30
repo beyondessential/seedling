@@ -101,7 +101,43 @@ pub(crate) async fn report(state: &Arc<OiState>) -> Result<(), String> {
     link.reload_if_unreadable().await;
     link.renew_if_due().await;
 
+    let attempted = Timestamp::now();
     let outcome = report_once(state).await;
+    let result = match &outcome {
+        Outcome::Skipped => Ok(()),
+        Outcome::Reported(session, _) => {
+            link.record_report(
+                session,
+                ReportOutcome {
+                    at: attempted,
+                    ok: true,
+                    error: None,
+                },
+            );
+            clear_report_fault(state, session);
+            Ok(())
+        }
+        Outcome::Failed {
+            session,
+            error,
+            uncontacted,
+        } => {
+            link.record_report(
+                session,
+                ReportOutcome {
+                    at: attempted,
+                    ok: false,
+                    error: Some(error.clone()),
+                },
+            );
+            tracing::error!("canopy report failed: {error}");
+            if !uncontacted {
+                file_report_fault(state, session, error);
+            }
+            Err(error.clone())
+        }
+    };
+
     // Whatever the outcome: these faults describe hostnames, and a hostname's
     // condition does not wait for Canopy. One that was filed has to clear when
     // its policy goes or its app gains a type, whether or not a report got
@@ -115,41 +151,6 @@ pub(crate) async fn report(state: &Arc<OiState>) -> Result<(), String> {
         }
         Outcome::Skipped | Outcome::Failed { .. } => certificates::sync_all_faults(state),
     }
-
-    let result = match outcome {
-        Outcome::Skipped => Ok(()),
-        Outcome::Reported(session, _) => {
-            link.record_report(
-                &session,
-                ReportOutcome {
-                    at: Timestamp::now(),
-                    ok: true,
-                    error: None,
-                },
-            );
-            clear_report_fault(state, &session);
-            Ok(())
-        }
-        Outcome::Failed {
-            session,
-            error,
-            uncontacted,
-        } => {
-            link.record_report(
-                &session,
-                ReportOutcome {
-                    at: Timestamp::now(),
-                    ok: false,
-                    error: Some(error.clone()),
-                },
-            );
-            tracing::error!("canopy report failed: {error}");
-            if !uncontacted {
-                file_report_fault(state, &session, &error);
-            }
-            Err(error)
-        }
-    };
 
     sync_enrolment_faults(state);
     // spec: CNPY#unreachable-fault
