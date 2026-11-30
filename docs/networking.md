@@ -111,13 +111,22 @@ arriving on it, and every IPv6 packet whose source is outside the node
 prefix, is dropped.
 
 A network created before seedling named its bridges carries a
-Podman-assigned name (`podman3` and the like). At startup, before Caddy
-is brought up, seedling removes every pod, proxy or resolver network
-whose bridge is not named as above, together with the containers on it,
-and reconciliation creates them again under the right name. A pod
-network whose recorded prefix cannot be read is left alone, as is
-everything when the network listing cannot be read or the container
-runtime is unavailable.
+Podman-assigned name (`podman3` and the like), which the `sdp-*` rules
+do not match. At startup, before Caddy is brought up, seedling removes
+every pod, proxy or resolver network whose bridge is not named as
+above, together with the containers on it, and reconciliation creates
+them again under the right name. A pod network whose recorded prefix
+cannot be read is kept while its bridge starts `sdp-`, as the rules
+still cover it, and removed otherwise. Everything is left alone when
+the network listing cannot be read or the container runtime is
+unavailable, and the check is retried from the reconciliation loop
+until it completes.
+
+Starting a pod instance checks its network the same way: an existing
+network on any bridge but the one named for its prefix is removed with
+its containers and created again, and the start fails if it cannot be
+removed. A network Podman creates on a bridge other than the one
+requested is removed again, and the start fails.
 
 ## Service routing
 

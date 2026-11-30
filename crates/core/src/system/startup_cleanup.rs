@@ -13,7 +13,9 @@
 //!
 //! A network whose bridge is not named as the runtime names it now, as one
 //! created before it named bridges is, goes too, so that it is created again
-//! under that name.
+//! under that name. A pod network whose bridge falls outside the pod bridge
+//! namespace goes even when what it should be named cannot be told, as the
+//! isolation rules match pod bridges by that namespace and miss it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +23,7 @@ use ipnet::Ipv6Net;
 use seedling_protocol::names::AppName;
 
 use super::{
-    ContainerFilter, ContainerRuntime, PROXY_BRIDGE, RESOLVER_BRIDGE,
+    ContainerFilter, ContainerRuntime, POD_BRIDGE_PREFIX, PROXY_BRIDGE, RESOLVER_BRIDGE,
     caddy::PROXY_NETWORK,
     is_infra_network, pod_bridge_name,
     resolver::RESOLVER_NETWORK,
@@ -32,8 +34,10 @@ use super::{
 /// with the containers on it, so that it is created again under that name.
 ///
 /// `recorded` is the prefix recorded for each pod network, `None` when the
-/// records could not be read. A pod network with no readable record is kept,
-/// as what its bridge should be named cannot be told.
+/// records could not be read. What the bridge of a pod network with no
+/// readable record should be named cannot be told, so it is kept while its
+/// bridge is within the pod bridge namespace, which the isolation rules cover,
+/// and replaced otherwise.
 ///
 /// Returns whether every network was checked and each misnamed one replaced:
 /// `false` when the networks could not be listed, when the records could not
@@ -56,7 +60,11 @@ pub async fn replace_misnamed_networks(
             RESOLVER_NETWORK => RESOLVER_BRIDGE.to_owned(),
             name => match recorded.and_then(|r| r.get(name)) {
                 Some(prefix) => pod_bridge_name(prefix),
-                None => continue,
+                // spec: INFRA#pod-network-sources
+                // spec: INFRA#forwarding-policy
+                // spec: INFRA#pod-traffic-to-the-host
+                None if net.bridge_name.starts_with(POD_BRIDGE_PREFIX) => continue,
+                None => format!("{POD_BRIDGE_PREFIX}*"),
             },
         };
         if net.bridge_name == chosen {
@@ -77,7 +85,10 @@ pub async fn replace_misnamed_networks(
 /// network cannot be removed without. A container that cannot be listed or
 /// removed leaves the network in place. Returns whether the network was
 /// removed.
-async fn remove_network_with_containers(container: &dyn ContainerRuntime, name: &str) -> bool {
+pub(crate) async fn remove_network_with_containers(
+    container: &dyn ContainerRuntime,
+    name: &str,
+) -> bool {
     let on_it = match container
         .list(ContainerFilter {
             network: Some(name),
@@ -430,12 +441,13 @@ mod tests {
         assert_eq!(containers(&rt).await, ["seedling-caddy-blue"]);
     }
 
-    // A network with no record has no chosen bridge name, so its own name is
-    // no mismatch.
+    // A network with no record has no chosen bridge name, so a bridge the
+    // isolation rules match is no mismatch.
+    // spec: INFRA#forwarding-policy
     #[tokio::test]
-    async fn a_pod_network_with_no_readable_record_is_kept() {
+    async fn a_pod_network_with_no_readable_record_on_a_pod_bridge_is_kept() {
         let rt = runtime();
-        rt.seed_network("seedling-unrecorded", "podman3");
+        rt.seed_network("seedling-unrecorded", "sdp-0402");
         rt.seed_container_on("unrecorded", "seedling-unrecorded", &[(APP_LABEL, "a")]);
 
         assert!(replace_misnamed_networks(&rt, Some(&HashMap::new())).await);
@@ -446,6 +458,27 @@ mod tests {
 
         assert_eq!(network_names(&rt).await, ["seedling-unrecorded"]);
         assert_eq!(containers(&rt).await, ["unrecorded"]);
+    }
+
+    // The isolation rules match pod bridges by their namespace, so a pod
+    // network on any other bridge is unfiltered whether or not its record can
+    // be read.
+    // spec: INFRA#forwarding-policy
+    #[tokio::test]
+    async fn a_pod_network_with_no_readable_record_outside_the_pod_bridges_is_replaced() {
+        for records in [Some(HashMap::new()), None] {
+            let rt = runtime();
+            rt.seed_network("seedling-unrecorded", "podman3");
+            rt.seed_container_on("unrecorded", "seedling-unrecorded", &[(APP_LABEL, "a")]);
+
+            assert_eq!(
+                replace_misnamed_networks(&rt, records.as_ref()).await,
+                records.is_some()
+            );
+
+            assert!(network_names(&rt).await.is_empty(), "{records:?}");
+            assert!(containers(&rt).await.is_empty(), "{records:?}");
+        }
     }
 
     #[tokio::test]

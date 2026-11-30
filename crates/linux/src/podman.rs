@@ -355,14 +355,24 @@ impl PodmanRuntime {
             .build()
         })?;
         // The packet filter recognises the network by its bridge name, so a
-        // network whose bridge is named otherwise is one it does not cover.
+        // network whose bridge is named otherwise is one it does not cover,
+        // and is removed rather than left for a later start to find.
         if assigned != bridge_name {
-            return ProtocolSnafu {
-                message: format!(
-                    "network {name} was created with bridge {assigned}, not {bridge_name}"
-                ),
-            }
-            .fail();
+            let mismatch =
+                format!("network {name} was created with bridge {assigned}, not {bridge_name}");
+            let message = match self.remove_network_impl(name).await {
+                Ok(()) => mismatch,
+                Err(e) => {
+                    tracing::error!(
+                        network = %name,
+                        bridge = %assigned,
+                        error = %e,
+                        "network was created on the wrong bridge and could not be removed"
+                    );
+                    format!("{mismatch}, and could not be removed: {e}")
+                }
+            };
+            return ProtocolSnafu { message }.fail();
         }
 
         Ok(assigned)
