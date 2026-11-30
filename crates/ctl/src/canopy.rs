@@ -1,53 +1,351 @@
-//! The operator-facing side of the Canopy relay.
+//! Enrolling the host in Canopy, and moving its registration between hosts.
 //!
-//! Registering and withdrawing offers is deliberately absent: those are made by
-//! the client that carries the requests, presenting the connection it will carry
-//! them over, which an operator has nothing to present.
-//!
-//! So is issuing a request. The relay carries what the runtime itself needs; a
-//! command for relaying an arbitrary one would hand every authorised operator
-//! the full authority of the carrying client's Canopy identity, and the path is
-//! exercised end to end by the status reports the runtime already sends.
+//! The runtime makes every Canopy request itself, under the registration these
+//! commands give it.
 
+use std::io::{IsTerminal, Read};
+
+use algae_cli::passphrases::{ExposeSecret, PassphraseArgs};
 use clap::Subcommand;
-use seedling_protocol::client::OiClient;
+use seedling_protocol::{
+    canopy::{EnrolParams, ExportResult, ImportParams, StatusResult},
+    client::OiClient,
+};
 use serde_json::json;
 
 use super::print_result;
 
 #[derive(Subcommand)]
 pub(super) enum CanopyCommand {
-    /// Show whether Canopy access is on, which client is carrying requests, and
-    /// how the last status report went
+    /// Show whether the host is enrolled, under which registration, how its
+    /// contact with Canopy has gone, and which apps rely on it
     Status,
-    /// Turn Canopy access on
-    Enable,
-    /// Turn Canopy access off.
-    ///
-    /// Refuses new offers and revokes any live one immediately, so it takes
-    /// effect without waiting for the carrying client to reconnect.
-    Disable,
+    /// Enrol the host with an enrolment ticket from Canopy
+    Enrol {
+        /// The ticket, as Canopy gives it; read from standard input when absent
+        ticket: Option<String>,
+        #[command(flatten)]
+        passphrase: PassphraseArgs,
+        /// Replace the registration the host is enrolled under; without it,
+        /// nothing is sent while the host is enrolled
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Take over a registration exported from another host
+    Import {
+        /// The export, as `canopy export` gives it; read from standard input
+        /// when absent
+        export: Option<String>,
+        #[command(flatten)]
+        passphrase: PassphraseArgs,
+        /// Replace the registration the host is enrolled under; without it,
+        /// nothing is sent while the host is enrolled
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Withdraw the host's registration, faulting every app relying on Canopy
+    Unenrol {
+        /// Unenrol; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Export the host's registration, to import it on another host
+    Export,
 }
 
-// spec: CLI#canopy-access
+/// Refuse, before anything connects, a command that needs a confirmation it
+/// was not given.
+pub(super) fn refuse_unconfirmed(command: &CanopyCommand) {
+    if let CanopyCommand::Unenrol { yes: false } = command {
+        // spec: CLI#canopy
+        eprintln!("{UNENROL_NOTICE}");
+        std::process::exit(1);
+    }
+}
+
+const UNENROL_NOTICE: &str = "Unenrolling faults each app relying on Canopy, and no certificate \
+     will be obtained or renewed through Canopy until the host is enrolled again. \
+     Run again with --yes to unenrol.";
+
 pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
     match cmd {
+        // spec: CLI#canopy
         CanopyCommand::Status => {
             print_result(client.request("/canopy/status", json!({})).await);
         }
-        CanopyCommand::Enable => {
+        // spec: CLI#canopy
+        CanopyCommand::Enrol {
+            ticket,
+            passphrase,
+            yes,
+        } => {
+            refuse_replacing_unconfirmed(client, yes, "Enrolling").await;
+            let ticket = or_exit(given_or_stdin(ticket, "ticket").await);
+            let passphrase = or_exit(passphrase_from(&passphrase).await);
+            let params = EnrolParams { ticket, passphrase };
             print_result(
                 client
-                    .request("/canopy/settings/set", json!({ "enabled": true }))
+                    .request("/canopy/enrol", serde_json::to_value(params).unwrap())
                     .await,
             );
         }
-        CanopyCommand::Disable => {
+        // spec: CLI#canopy
+        CanopyCommand::Import {
+            export,
+            passphrase,
+            yes,
+        } => {
+            refuse_replacing_unconfirmed(client, yes, "Importing").await;
+            let export = or_exit(given_or_stdin(export, "export").await);
+            let passphrase = or_exit(passphrase_from(&passphrase).await);
+            let params = ImportParams { export, passphrase };
             print_result(
                 client
-                    .request("/canopy/settings/set", json!({ "enabled": false }))
+                    .request("/canopy/import", serde_json::to_value(params).unwrap())
                     .await,
             );
         }
+        // Unconfirmed, it never got this far: see `refuse_unconfirmed`.
+        CanopyCommand::Unenrol { .. } => {
+            print_result(client.request("/canopy/unenrol", json!({})).await);
+        }
+        // spec: CLI#canopy
+        CanopyCommand::Export => {
+            let result = client
+                .request("/canopy/export", json!({}))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|value| {
+                    serde_json::from_value::<ExportResult>(value)
+                        .map_err(|e| format!("unreadable export from the server: {e}"))
+                });
+            let ExportResult { export, passphrase } = or_exit(result);
+            println!("{export}");
+            eprintln!(
+                "Passphrase: {passphrase}\n\
+                 Carry the export and this passphrase to the other host by separate channels."
+            );
+        }
+    }
+}
+
+/// Unless confirmed, ask the server whether the host is enrolled, and exit
+/// without sending anything when it is or when that cannot be told.
+async fn refuse_replacing_unconfirmed(client: &OiClient, yes: bool, doing: &str) {
+    if yes {
+        return;
+    }
+    let status = client
+        .request("/canopy/status", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|value| {
+            serde_json::from_value::<StatusResult>(value)
+                .map_err(|e| format!("unreadable status from the server: {e}"))
+        });
+    let refusal = match status {
+        Ok(status) => replacement_notice(&status, doing),
+        Err(e) => Some(format!(
+            "Cannot tell whether the host is enrolled ({e}). \
+             Run again with --yes to replace any registration it holds."
+        )),
+    };
+    if let Some(refusal) = refusal {
+        eprintln!("{refusal}");
+        std::process::exit(1);
+    }
+}
+
+/// What a new registration would replace, or `None` when the host is not
+/// enrolled and nothing would be.
+fn replacement_notice(status: &StatusResult, doing: &str) -> Option<String> {
+    if !status.enrolled {
+        return None;
+    }
+    let current = match &status.server_id {
+        Some(id) => format!("server {id}"),
+        None => "a server the status does not name".to_owned(),
+    };
+    Some(format!(
+        "The host is enrolled as {current}. {doing} replaces that registration. \
+         Run again with --yes to replace it."
+    ))
+}
+
+/// The argument given, or else everything on standard input, trimmed.
+async fn given_or_stdin(given: Option<String>, what: &'static str) -> Result<String, String> {
+    let text = match given {
+        Some(text) => text,
+        None => tokio::task::spawn_blocking(move || {
+            let mut stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                eprintln!("Paste the {what}, then end the input (Ctrl-D):");
+            }
+            let mut buf = String::new();
+            stdin
+                .read_to_string(&mut buf)
+                .map(|_| buf)
+                .map_err(|e| format!("reading the {what} from standard input: {e}"))
+        })
+        .await
+        .map_err(|e| format!("reading the {what} from standard input: {e}"))??,
+    };
+    nonempty(&text, what)
+}
+
+fn nonempty(text: &str, what: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        Err(format!(
+            "no {what} given, either as an argument or on standard input"
+        ))
+    } else {
+        Ok(text.to_owned())
+    }
+}
+
+/// The passphrase from whichever option gave it, or else asked for on the
+/// controlling terminal.
+///
+/// Clap refuses the two options together. The prompt is not left to
+/// `PassphraseArgs`: it looks for a terminal on standard input, which holds
+/// the ticket when none is given as an argument, and may show a graphical
+/// dialog instead.
+async fn passphrase_from(args: &PassphraseArgs) -> Result<String, String> {
+    if args.passphrase_path.is_some() || args.insecure_passphrase.is_some() {
+        return args
+            .require_phrase()
+            .await
+            .map(|phrase| phrase.expose_secret().to_owned())
+            .map_err(|e| {
+                e.chain()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(": ")
+            });
+    }
+    tokio::task::spawn_blocking(|| {
+        rpassword::prompt_password("Passphrase: ").map_err(|e| {
+            format!(
+                "cannot ask for the passphrase on a terminal ({e}). \
+                 Give it with --passphrase-path <file> or --insecure-passphrase <passphrase>."
+            )
+        })
+    })
+    .await
+    .map_err(|e| format!("asking for the passphrase: {e}"))?
+}
+
+fn or_exit<T>(result: Result<T, String>) -> T {
+    result.unwrap_or_else(|e| {
+        tracing::error!("{e}");
+        std::process::exit(1);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(subcommand)]
+        cmd: CanopyCommand,
+    }
+
+    fn status(enrolled: bool, server_id: Option<&str>) -> StatusResult {
+        StatusResult {
+            enrolled,
+            server_id: server_id.map(str::to_owned),
+            device_id: None,
+            api_url: None,
+            enrolled_at: None,
+            last_contact: None,
+            last_report: None,
+            applications: vec![],
+        }
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn enrolling_over_a_registration_names_the_server_it_replaces() {
+        let notice = replacement_notice(&status(true, Some("srv-1")), "Enrolling")
+            .expect("an enrolled host is refused");
+        assert!(notice.contains("srv-1"), "{notice}");
+        assert!(notice.contains("--yes"), "{notice}");
+        assert_eq!(replacement_notice(&status(false, None), "Enrolling"), None);
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn an_enrolled_host_without_a_server_id_is_still_refused() {
+        assert!(replacement_notice(&status(true, None), "Importing").is_some());
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn enrol_takes_the_ticket_and_a_passphrase_file() {
+        let cli = TestCli::try_parse_from(["t", "enrol", "dGlja2V0", "-P", "/run/pass", "--yes"])
+            .expect("parses");
+        let CanopyCommand::Enrol {
+            ticket,
+            passphrase,
+            yes,
+        } = cli.cmd
+        else {
+            panic!("not enrol");
+        };
+        assert_eq!(ticket.as_deref(), Some("dGlja2V0"));
+        assert_eq!(
+            passphrase.passphrase_path.as_deref(),
+            Some(std::path::Path::new("/run/pass"))
+        );
+        assert!(yes);
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn import_reads_standard_input_when_no_export_is_given() {
+        let cli = TestCli::try_parse_from(["t", "import"]).expect("parses");
+        let CanopyCommand::Import {
+            export,
+            passphrase,
+            yes,
+        } = cli.cmd
+        else {
+            panic!("not import");
+        };
+        assert_eq!(export, None);
+        assert!(passphrase.passphrase_path.is_none());
+        assert!(passphrase.insecure_passphrase.is_none());
+        assert!(!yes);
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn both_passphrase_sources_are_refused() {
+        for sub in ["enrol", "import"] {
+            assert!(
+                TestCli::try_parse_from([
+                    "t",
+                    sub,
+                    "x",
+                    "-P",
+                    "/run/pass",
+                    "--insecure-passphrase",
+                    "hunter2",
+                ])
+                .is_err(),
+                "{sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn input_is_trimmed_and_must_not_be_empty() {
+        assert_eq!(nonempty("  abc\n", "ticket").as_deref(), Ok("abc"));
+        assert!(nonempty(" \n", "ticket").is_err());
     }
 }
