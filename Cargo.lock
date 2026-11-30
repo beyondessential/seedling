@@ -130,33 +130,9 @@ dependencies = [
 
 [[package]]
 name = "algae-cli"
-version = "1.1.14"
+version = "1.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd4d01b2bf43650814c1d1b9b56540786425024ccf0d164f642dfb2efda08cd9"
-dependencies = [
- "age",
- "age-core",
- "clap",
- "clap-markdown",
- "dialoguer",
- "diceware_wordlists",
- "futures",
- "indicatif",
- "itertools 0.15.0",
- "jiff 0.2.46",
- "miette",
- "pinentry",
- "rand 0.10.4",
- "tokio",
- "tokio-util",
- "tracing",
- "windows_exe_info",
-]
-
-[[package]]
-name = "algae-cli"
-version = "1.1.14"
-source = "git+https://github.com/beyondessential/bestool?rev=2708fba91b45d99b4e997fb1c220d6a2d3eced10#2708fba91b45d99b4e997fb1c220d6a2d3eced10"
+checksum = "a6b7a8d4f0aa4dd1043491cc75932539662b977ea506eeee907965c8ce2f0c51"
 dependencies = [
  "age",
  "age-core",
@@ -923,10 +899,11 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.7.22"
-source = "git+https://github.com/beyondessential/bestool?rev=2708fba91b45d99b4e997fb1c220d6a2d3eced10#2708fba91b45d99b4e997fb1c220d6a2d3eced10"
+version = "0.7.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "428c6cbe6b42027ec45a2098ad499c0a857f873665691d9c71b61593db378770"
 dependencies = [
- "algae-cli 1.1.14 (git+https://github.com/beyondessential/bestool?rev=2708fba91b45d99b4e997fb1c220d6a2d3eced10)",
+ "algae-cli",
  "async-trait",
  "base64 0.23.1",
  "bes-canopy-api",
@@ -5416,7 +5393,7 @@ dependencies = [
 name = "seedling-ctl"
 version = "0.12.0"
 dependencies = [
- "algae-cli 1.1.14 (registry+https://github.com/rust-lang/crates.io-index)",
+ "algae-cli",
  "base64 0.23.1",
  "clap",
  "crossterm",
