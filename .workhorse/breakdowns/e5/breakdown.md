@@ -18,7 +18,7 @@ For a hostname with no operator policy, Seedling requests its certificate from C
 
 Remove backup apps, backup strategies, Seedling's own backup scheduling and the `backup_failed` path across the runtime, OI, ctl and web interface, with a new migration dropping their tables. Operation-scoped volume bindings and the reserved `_volume` and `_filename` param keys stay. Independent of the Canopy work and can land at any point.
 
-## Enrol Seedling with Canopy
+## Enrol Seedling with Canopy · E8
 
 An operator enrols the host with the enrolment ticket and passphrase Canopy issues, through ctl, the OI or the web interface, and can unenrol it, or export its registration under a generated passphrase and import it on another host. Seedling keeps the registration in its database, the device key protected under its secret key like its other secrets; enrolment and the export format come from `bestool-canopy`. Every Canopy call moves onto Seedling's own connection through `bestool-canopy`'s transport, including the application reporting and certificate requests that used the relay. The relay, offers and the Canopy access setting are removed.
 
