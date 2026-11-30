@@ -314,7 +314,8 @@ its database with the device key encrypted under the secret key
 (`seedling.db.key`). A ticket can be claimed once. A refused enrolment leaves
 any registration the host already holds as it was. On a host that is already
 enrolled, `enrol` only reports the server identifier it would replace, and goes
-ahead with `--yes`.
+ahead with `--yes`; the same holds where the host's registration cannot be read
+(see `canopy_registration_unreadable` below).
 
 Claiming a machine moves it to the new device key, so whichever host held that
 machine before stops being accepted by Canopy, including a `bestool` on the
@@ -332,7 +333,7 @@ The web interface's Canopy page shows the same state: the registration, when
 Canopy was last contacted, the latest status report, and the apps reported.
 Enrolling there needs the `write` safety mode on a host that is not enrolled,
 and the `dangerous` mode, after a confirmation naming the registration it
-replaces, on one that is.
+replaces, on one that is enrolled or whose registration cannot be read.
 
 An app whose definition declares a Canopy application type (see
 [`app.canopy_type`](bsl-scripting.md#reporting-to-canopy-appcanopy_type)) is
@@ -374,7 +375,8 @@ Export writes the registration, encrypted under a passphrase generated for that
 export alone, to standard output, and the passphrase to standard error. Carry
 the two to the other host by separate channels: together they are what Canopy
 authenticates the host by. Import takes its passphrase the same ways enrol
-does, needs `--yes` on a host that is already enrolled, and does not contact
+does, needs `--yes` on a host that is already enrolled or whose registration cannot
+be read, and does not contact
 Canopy. On the web page, export needs the `dangerous` mode and shows the export
 and the passphrase apart, each with a copy control; the passphrase is shown only
 until you leave the page.
@@ -399,8 +401,8 @@ When moving a server, unenrol the old host once the new one is reporting.
 - `canopy_registration_unreadable`, on the host: Seedling cannot read the stored
   registration or decrypt its device key, for instance in a database restored
   beside a different `seedling.db.key`. The fault carries the failure. Seedling
-  makes no Canopy requests meanwhile, and `canopy status` and `canopy export`
-  fail. Enrolling or importing replaces the registration and unenrolling
+  makes no Canopy requests meanwhile, `canopy status` and the web page show the
+  registration as unreadable, and `canopy export` fails. Enrolling or importing replaces the registration and unenrolling
   discards it; any of the three clears the fault.
 
 Neither `canopy_unreachable` nor `canopy_report_failed` is counted in the
