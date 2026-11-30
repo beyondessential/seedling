@@ -295,3 +295,30 @@ async fn a_link_in_the_folder_is_a_source_error() {
         .unwrap_err();
     assert!(matches!(err, GithubError::Source(_)), "{err:?}");
 }
+
+// spec: CLI#definition-sources
+#[tokio::test]
+async fn a_response_that_stalls_is_given_up_as_a_fetch_failure() {
+    let app = Router::new().route(
+        "/repos/{owner}/{repo}/commits/{*git_ref}",
+        get(|| async {
+            std::future::pending::<()>().await;
+            "never"
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client =
+        Github::with_read_timeout("seedling-test", None, std::time::Duration::from_millis(200))
+            .unwrap()
+            .with_api(format!("http://{addr}"));
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.download(&url("https://github.com/o/r/tree/main/x"), None),
+    )
+    .await
+    .expect("the stalled request was given up")
+    .unwrap_err();
+    assert!(matches!(err, GithubError::Fetch(_)), "{err:?}");
+}

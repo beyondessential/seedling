@@ -1,12 +1,21 @@
 //! Reading a definition from a folder of a GitHub repository, at a branch,
 //! tag or commit.
 
+use std::time::Duration;
+
 use semver::Version;
 
 use super::{Assembled, SourceError, read_archive_definition};
 
 /// The API every request goes to, unless a client is pointed elsewhere.
 pub const API_BASE: &str = "https://api.github.com";
+
+/// How long a connection to GitHub may take to open.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a response from GitHub may send nothing before the request is
+/// given up.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The most of a repository archive a download receives, counted as
 /// downloaded, before decompression.
@@ -122,8 +131,23 @@ impl Github {
     /// A client identifying itself as `user_agent`, authenticating with
     /// `token` where one is given.
     pub fn new(user_agent: &str, token: Option<String>) -> Result<Self, String> {
+        Self::with_read_timeout(user_agent, token, READ_TIMEOUT)
+    }
+
+    /// As [`Self::new`], giving up on a response that sends nothing for
+    /// `read_timeout`.
+    fn with_read_timeout(
+        user_agent: &str,
+        token: Option<String>,
+        read_timeout: Duration,
+    ) -> Result<Self, String> {
+        // A stalled connection gives up rather than hanging the download,
+        // and with it whatever waits on it. The read timeout applies to each
+        // read, so a large archive arriving steadily is never cut off.
         let client = reqwest::Client::builder()
             .user_agent(user_agent)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(read_timeout)
             .build()
             .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
         Ok(Self {
