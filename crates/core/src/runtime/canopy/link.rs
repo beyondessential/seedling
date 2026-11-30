@@ -478,12 +478,21 @@ impl CanopyLink {
     pub fn record_report(&self, session: &Session, outcome: ReportOutcome) {
         let active = Arc::clone(&session.active);
         let id = active.registration_id().to_owned();
+        let token = active.token().clone();
         let stored = outcome.clone();
-        match self
-            .db
-            .call(move |db| registration::record_report(db, &id, &stored))
-        {
-            Ok(()) => *active.last_report.lock() = Some(outcome),
+        match self.db.call(move |db| {
+            // spec: CNPY#deregistration
+            // A report cut short by a change to the registration has no outcome
+            // of its own. Checked on the database thread, which the change
+            // commits on after cancelling, so a change that then fails to
+            // commit leaves the outcome recorded before it in place.
+            if token.is_cancelled() {
+                return Ok(false);
+            }
+            registration::record_report(db, &id, &stored).map(|()| true)
+        }) {
+            Ok(true) => *active.last_report.lock() = Some(outcome),
+            Ok(false) => {}
             Err(e) => tracing::error!("cannot record the outcome of the Canopy report: {e}"),
         }
     }

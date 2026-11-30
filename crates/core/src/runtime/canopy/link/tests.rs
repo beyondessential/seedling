@@ -559,3 +559,33 @@ async fn enrolling_clears_the_not_enrolled_faults_and_unenrolling_files_them() {
     h.link.unenrol().await.unwrap();
     assert_eq!(held(&h), 1);
 }
+
+// spec: CNPY#deregistration
+#[tokio::test]
+async fn a_report_cut_short_by_a_change_records_no_outcome() {
+    let h = harness(FakeEnroller::answering([Ok(registration(SERVER))]));
+    h.link.enrol("ticket", passphrase()).await.unwrap();
+    let session = h.link.session().unwrap();
+    let reported = ReportOutcome {
+        at: "2026-06-01T12:00:00Z".parse().unwrap(),
+        ok: true,
+        error: None,
+    };
+    h.link.record_report(&session, reported.clone());
+
+    session.active().token().cancel();
+    h.link.record_report(
+        &session,
+        ReportOutcome {
+            at: "2026-06-01T12:05:00Z".parse().unwrap(),
+            ok: false,
+            error: Some("the registration was discarded".to_owned()),
+        },
+    );
+
+    assert_eq!(session.active().last_report(), Some(reported.clone()));
+    let Standing::Enrolled(restarted) = h.restarted().standing() else {
+        panic!("the registration is still held");
+    };
+    assert_eq!(restarted.last_report(), Some(reported));
+}
