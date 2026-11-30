@@ -108,7 +108,7 @@ For a hostname with no certificate to replace:
 
 - a strategy that is available for it and refuses or fails MUST be asked again no sooner than the [after-failure interval](certificates.md#after-failure-interval), and the hostname MUST NOT pass to the next strategy;
 - a strategy that is not available for it MUST be skipped at once, and the next strategy made responsible;
-- a hostname with an order open with a strategy MUST stay with that strategy until the order resolves, even if the strategy stops being available meanwhile.
+- a hostname with an order open with a strategy MUST stay with that strategy until the order resolves or is [discarded](canopy.md#registration-changes), even if the strategy stops being available meanwhile.
 
 Canopy is not available for a hostname while the host is not [enrolled](../canopy.md#enrolled), except as the only strategy in its chain.
 

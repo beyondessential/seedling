@@ -71,6 +71,16 @@ The runtime MUST NOT ask Canopy about a hostname except to open an order while C
 After a refusal in the current [cycle](chains.md#cycle), the runtime MUST NOT ask to collect a renewal until the next cycle.
 After a refusal, a failed order or a rejected CSR, the runtime MUST NOT ask again for that hostname until the [after-failure interval](certificates.md#after-failure-interval) has passed, unless an operator retries it.
 
+## Registration changes
+
+When the host is [unenrolled](../canopy.md#unenrolment), or [enrols](../canopy.md#enrolment) or [imports](../canopy.md#import) a registration with a server identifier other than the one it held, the runtime MUST discard every open Canopy order.
+A hostname whose order is discarded MUST then follow its chain as though it had no order open, passing to the next strategy where Canopy is not available for it.
+The runtime MUST keep each hostname's Canopy key, and every certificate it has stored.
+
+> [!NOTE]
+> An order belongs to the server it was opened for, so no other registration can collect it, and a host that is not enrolled cannot collect it at all.
+> Enrolling again as the same server keeps the orders, which Canopy still holds for it.
+
 ## Answers
 
 An answer Canopy gives with a success status is a JSON object, of which the runtime reads these members.
@@ -169,7 +179,7 @@ An open Canopy order MUST count as an acquisition in progress for the hostname's
 
 ## Attempt log entries
 
-Each Canopy order MUST be one entry in the [attempt log](certificates.md#attempt-log), opened by the request that creates it and closed when the certificate is stored, the order fails, or Canopy refuses.
+Each Canopy order MUST be one entry in the [attempt log](certificates.md#attempt-log), opened by the request that creates it and closed when the certificate is stored, the order fails, Canopy refuses, or the order is [discarded](#registration-changes).
 Asking again about an open order MUST NOT add an entry.
 
 ## Faults
