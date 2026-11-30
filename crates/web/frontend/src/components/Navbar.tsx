@@ -1,6 +1,7 @@
 import AltRouteIcon from "@mui/icons-material/AltRoute";
 import CloudQueueIcon from "@mui/icons-material/CloudQueue";
 import DescriptionIcon from "@mui/icons-material/Description";
+import DnsIcon from "@mui/icons-material/Dns";
 import EventNoteIcon from "@mui/icons-material/EventNote";
 import HubIcon from "@mui/icons-material/Hub";
 import HttpsIcon from "@mui/icons-material/Https";
@@ -290,6 +291,16 @@ export function Navbar() {
             sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
           >
             <RestartAltIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="Host">
+          <IconButton
+            size="small"
+            component={Link}
+            to="/host"
+            sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
+          >
+            <DnsIcon fontSize="small" />
           </IconButton>
         </Tooltip>
         <Box sx={{ flexGrow: 1 }} />
