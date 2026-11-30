@@ -318,6 +318,9 @@ Both MUST take the passphrase from the file `--passphrase-path <path>` (`-P`) na
 > A ticket and an export are encrypted, so either is safe on a command line, where a passphrase would be kept in shell history.
 > These are the passphrase options bestool's commands take.
 
+While the host is enrolled, `canopy enrol` and `canopy import` MUST send their request only when given `--yes`.
+Without it, the CLI MUST send no request, and MUST report the server identifier the new registration would replace.
+
 `canopy unenrol` MUST send an [unenrolment](canopy.md#unenrolling) request only when given `--yes`.
 Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
 

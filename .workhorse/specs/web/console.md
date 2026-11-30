@@ -205,10 +205,15 @@ It MUST show the outcome and time of the most recent status report, with its err
 
 The console MUST let the operator [enrol](../interface/canopy.md#enrolling) the host with a ticket and passphrase, and [import](../interface/canopy.md#importing) a registration with an export and passphrase, whether or not the host is enrolled.
 It MUST take each passphrase in a field that does not show what is typed.
+Enrolling and importing MUST require the `write` [safety mode](#guarded-controls) while the host is not enrolled.
+While it is enrolled, they MUST require the `dangerous` mode, and the console MUST first ask the operator to confirm, naming the server identifier the new registration replaces.
 
-While the host is enrolled, the console MUST let the operator [unenrol](../interface/canopy.md#unenrolling) it, and MUST first ask the operator to confirm, saying that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
-While the host is enrolled, it MUST let the operator [export](../interface/canopy.md#exporting) the registration, and MUST show the passphrase and the export apart, each with a control to copy it.
+While the host is enrolled, the console MUST let the operator [unenrol](../interface/canopy.md#unenrolling) it, in the `dangerous` mode, and MUST first ask the operator to confirm, saying that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
+While the host is enrolled, it MUST let the operator [export](../interface/canopy.md#exporting) the registration, in the `dangerous` mode, and MUST show the passphrase and the export apart, each with a control to copy it.
 The console MUST show an export's passphrase only until the operator leaves the view.
+
+> [!NOTE]
+> An export changes nothing on the host, but it hands out the key material Canopy authenticates the host by, so it is guarded as a destructive control is.
 
 ## Connected clients
 
