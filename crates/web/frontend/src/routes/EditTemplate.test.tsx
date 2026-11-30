@@ -106,6 +106,22 @@ describe("EditTemplate", () => {
     );
   });
 
+  it("trims the description, and does not count surrounding whitespace as a change", async () => {
+    const { request } = renderEdit();
+    await screen.findByLabelText("script-editor");
+    const field = screen.getByLabelText(/Description/);
+    fireEvent.change(field, { target: { value: "A blog  " } });
+    expect(screen.getByRole("button", { name: "No changes" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.change(field, { target: { value: " A better blog " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/templates/update", {
+        name: "blog",
+        description: "A better blog",
+      }),
+    );
+  });
+
   // spec: UI#definition-forms
   it("opens a fetched template on its reference and sends it only once changed", async () => {
     const { request } = renderEdit({}, fetched);

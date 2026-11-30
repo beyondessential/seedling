@@ -84,7 +84,9 @@ export default function EditTemplate() {
   const repository = recorded?.repository ?? null;
   const gives = draft !== null && opened !== null && givesDefinition(draft, opened, repository);
   const originalDescription = data?.description ?? null;
-  const newDescription = description === null || description.trim() === "" ? null : description;
+  // Trimmed as the new template page trims it, so both store the same text.
+  const newDescription =
+    description === null || description.trim() === "" ? null : description.trim();
   const describes = data != null && description !== null && newDescription !== originalDescription;
   const busy = resolving || previewing || saving;
   const canSave = !busy && draft !== null && data != null && (gives || describes);
