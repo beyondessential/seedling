@@ -123,6 +123,35 @@ pub struct Downloaded {
     pub revision: String,
 }
 
+/// A repository archive downloaded at a resolved commit, with the folder
+/// the URL named in it.
+#[derive(Debug)]
+pub struct Fetched {
+    url: String,
+    folder: String,
+    revision: String,
+    archive: Vec<u8>,
+}
+
+impl Fetched {
+    /// Read the folder out of the archive. This decompresses the archive,
+    /// which can take a while, so a server runs it off its async runtime.
+    ///
+    /// Where `running` is given, the definition is held to it before its
+    /// include table is read.
+    // spec: CLI#definition-sources
+    pub fn read(self, running: Option<&Version>) -> Result<Downloaded, GithubError> {
+        let assembled = read_archive_definition(&self.archive, &self.folder, running)?;
+        if assembled.files.is_empty() {
+            return Err(SourceError::Other(format!("{} holds no files", self.url)).into());
+        }
+        Ok(Downloaded {
+            assembled,
+            revision: self.revision,
+        })
+    }
+}
+
 /// A client for GitHub's API, with the token it authenticates with.
 #[derive(Clone)]
 pub struct Github {
@@ -212,6 +241,14 @@ impl Github {
         url: &GithubUrl,
         running: Option<&Version>,
     ) -> Result<Downloaded, GithubError> {
+        self.fetch(url).await?.read(running)
+    }
+
+    /// Resolve the URL's ref to a commit and download that commit's
+    /// archive, leaving the folder to be read out of it by
+    /// [`Fetched::read`], which decompresses and so blocks.
+    // spec: CLI#definition-sources
+    pub async fn fetch(&self, url: &GithubUrl) -> Result<Fetched, GithubError> {
         let mut resolved = None;
         for (git_ref, folder) in url.splits() {
             // Each segment of the ref is percent-encoded, so a `?` or `#` in
@@ -249,15 +286,12 @@ impl Github {
         })?;
 
         let tarball = self.endpoint(&["repos", &url.owner, &url.repo, "tarball", &sha])?;
-        let bytes = self.download_archive(&tarball).await?;
-
-        let assembled = read_archive_definition(&bytes, &folder, running)?;
-        if assembled.files.is_empty() {
-            return Err(SourceError::Other(format!("{} holds no files", url.url)).into());
-        }
-        Ok(Downloaded {
-            assembled,
+        let archive = self.download_archive(&tarball).await?;
+        Ok(Fetched {
+            url: url.url.clone(),
+            folder,
             revision: sha,
+            archive,
         })
     }
 

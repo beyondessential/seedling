@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use seedling_bundle::{
     Bundle,
-    source::github::{Github, GithubError, GithubUrl},
+    source::{
+        SourceError,
+        github::{Github, GithubError, GithubUrl},
+    },
 };
 use seedling_protocol::error::{ErrorCode, OiError};
 use serde_json::{Value, json};
@@ -58,22 +61,32 @@ async fn download(downloads: &Downloads, line: &[u8]) -> Result<Value, OiError> 
         .acquire()
         .await
         .map_err(|e| OiError::internal(format!("the download queue is closed: {e}")))?;
-    let downloaded = downloads
-        .github
-        .download(&url, None)
-        .await
-        .map_err(|e| match e {
-            GithubError::Fetch(message) => {
-                tracing::warn!(url = raw, "GitHub folder download failed: {message}");
-                OiError::new(ErrorCode::FetchFailed, message)
-            }
-            GithubError::Source(e) => OiError::new(ErrorCode::BundleInvalid, e.to_string()),
-        })?;
-    let bundle = Bundle::from_files(downloaded.assembled.files)
-        .map_err(|e| OiError::new(ErrorCode::BundleInvalid, e.to_string()))?;
+    let refused = |e: GithubError| match e {
+        GithubError::Fetch(message) => {
+            tracing::warn!(url = raw, "GitHub folder download failed: {message}");
+            OiError::new(ErrorCode::FetchFailed, message)
+        }
+        GithubError::Source(e) => OiError::new(ErrorCode::BundleInvalid, e.to_string()),
+    };
+    let fetched = downloads.github.fetch(&url).await.map_err(refused)?;
+    // Reading the folder out decompresses the archive, which can take a
+    // while for a large one, so it runs off the async runtime. The permit is
+    // held until it is done, so it bounds the reads as it bounds downloads.
+    let read = tokio::task::spawn_blocking(move || {
+        let downloaded = fetched.read(None)?;
+        let bundle = Bundle::from_files(downloaded.assembled.files)
+            .map_err(|e| GithubError::Source(SourceError::Bundle(e)))?;
+        Ok::<_, GithubError>((bundle, downloaded.revision))
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(url = raw, "reading a downloaded GitHub folder failed: {e}");
+        OiError::internal(format!("reading the GitHub folder failed: {e}"))
+    })?;
+    let (bundle, revision) = read.map_err(refused)?;
     Ok(json!({
         "bundle": bundle.to_wire(),
-        "origin": { "url": url.url, "revision": downloaded.revision },
+        "origin": { "url": url.url, "revision": revision },
     }))
 }
 
