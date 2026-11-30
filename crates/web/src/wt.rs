@@ -258,14 +258,15 @@ async fn handle_incoming(incoming: wtransport::endpoint::IncomingSession, state:
 
             // spec: WEB#github-folders
             // spec: WEB#definition-archives
-            let answered = match peeked.method.as_str() {
-                "/github/folder" => {
-                    Some(crate::github::folder(&state3.github, &peeked.modified_line).await)
-                }
-                "/archive/unpack" => Some(crate::archive::unpack(&peeked.modified_line)),
-                _ => None,
-            };
-            if let Some(response) = answered {
+            if matches!(peeked.method.as_str(), "/github/folder" | "/archive/unpack") {
+                let mut remaining = peeked.remaining;
+                crate::own_method::finish_request(&mut remaining).await;
+                let response = match peeked.method.as_str() {
+                    "/github/folder" => {
+                        crate::github::folder(&state3.github, &peeked.modified_line).await
+                    }
+                    _ => crate::archive::unpack(&peeked.modified_line),
+                };
                 let _ = wt_send
                     .write_all((response.to_string() + "\n").as_bytes())
                     .await;

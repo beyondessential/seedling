@@ -1,8 +1,31 @@
 //! The request and reply handling shared by the methods the web interface
 //! answers itself, rather than relaying to the daemon.
 
+use std::time::Duration;
+
 use seedling_protocol::error::{ErrorCode, OiError};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
+
+/// The most a request may send after its request line, which an answered
+/// request has no use for.
+const TRAILING_LIMIT: u64 = 64 * 1024;
+
+/// How long a client may take to finish sending its request.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Read what remains of a request after its line, up to its end, before the
+/// request is answered.
+///
+/// Dropping the receive side of a stream the client has not finished
+/// sending on stops the client's sending, and a client waiting for its
+/// request to close takes that as a failed request. A client sending more
+/// than it should, or not finishing, is not waited on past a bound.
+pub async fn finish_request(remaining: &mut (impl AsyncRead + Unpin)) {
+    let mut sink = tokio::io::sink();
+    let mut bounded = remaining.take(TRAILING_LIMIT);
+    let _ = tokio::time::timeout(FINISH_TIMEOUT, tokio::io::copy(&mut bounded, &mut sink)).await;
+}
 
 /// The string parameter `name` of a request line, refused with
 /// `requirements_invalid` when the line is not JSON or the parameter is
@@ -52,6 +75,13 @@ mod tests {
             let e = string_param(line, "url").unwrap_err();
             assert_eq!(e.code.wire_name(), "requirements_invalid");
         }
+    }
+
+    #[tokio::test]
+    async fn a_finished_request_is_read_to_its_end() {
+        let mut rest = &b"trailing"[..];
+        finish_request(&mut rest).await;
+        assert!(rest.is_empty());
     }
 
     #[test]
