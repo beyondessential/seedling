@@ -6,6 +6,7 @@ import {
   normalisePath,
   pathProblem,
   sameFiles,
+  toBase64,
 } from "./bundle";
 
 describe("normalisePath", () => {
@@ -55,6 +56,13 @@ describe("wire form", () => {
     ]);
     expect(filesToWire(files)).toEqual(wire);
     expect(sameFiles(files, filesFromWire(wire))).toBe(true);
+  });
+
+  it("encodes a file larger than one chunk the same as byte by byte", () => {
+    const bytes = new Uint8Array(100_000).map((_, i) => (i * 7) % 256);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    expect(toBase64(bytes)).toBe(btoa(binary));
   });
 
   it("encodes text as UTF-8", () => {

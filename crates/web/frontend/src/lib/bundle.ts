@@ -60,10 +60,16 @@ export function bytesOf(file: BundleFile): Uint8Array {
   return isText(file) ? new TextEncoder().encode(file.text) : file.bytes;
 }
 
+/** Bytes per `String.fromCharCode` call: well under the engines' argument
+ *  limits, and few enough calls that a large file encodes quickly. */
+const CHUNK = 0x8000;
+
 export function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)));
+  }
+  return btoa(chunks.join(""));
 }
 
 function fromBase64(encoded: string): Uint8Array {
