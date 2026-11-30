@@ -21,6 +21,22 @@ pub(super) const VCS_METADATA_DIRS: &[&str] = &[
 
 const IGNORE_FILE: &str = ".seedignore";
 
+/// The most links and other non-file entries a downloaded archive may hold,
+/// each of which is held in memory however little a definition reads.
+/// Far above what a source repository holds.
+#[cfg(not(test))]
+const ARCHIVE_LINK_LIMIT: usize = 100_000;
+#[cfg(test)]
+pub(super) const ARCHIVE_LINK_LIMIT: usize = 8;
+
+/// The most bytes a downloaded archive may decompress to, bounding the time
+/// spent walking a small archive that expands enormously. Far above the
+/// ratio a source repository compresses by.
+#[cfg(not(test))]
+const ARCHIVE_DECOMPRESSED_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+#[cfg(test)]
+pub(super) const ARCHIVE_DECOMPRESSED_LIMIT: u64 = 16 * 1024 * 1024;
+
 /// What a path in a tree holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -476,6 +492,7 @@ impl Archive {
             children: HashMap::new(),
         };
         let mut budget = Budget::full();
+        let mut links = 0usize;
         let mut tar = open(tarball);
         for entry in tar.entries().map_err(unreadable)? {
             let entry = entry.map_err(unreadable)?;
@@ -486,7 +503,15 @@ impl Archive {
                 continue;
             };
             match held_kind(entry.header().entry_type()) {
-                Some(Kind::Other) => archive.hold(name, Held::Other)?,
+                Some(Kind::Other) => {
+                    links += 1;
+                    if links > ARCHIVE_LINK_LIMIT {
+                        return Err(ReadError::OverLimit(format!(
+                            "the downloaded archive holds more than {ARCHIVE_LINK_LIMIT} links"
+                        )));
+                    }
+                    archive.hold(name, Held::Other)?
+                }
                 Some(Kind::File)
                     if name == metadata || name.rsplit('/').next() == Some(IGNORE_FILE) =>
                 {
@@ -715,8 +740,31 @@ impl Tree for Archive {
 
 /// The archive, decoded afresh for each pass rather than holding the
 /// decompressed repository.
-fn open(tarball: &[u8]) -> tar::Archive<flate2::read::GzDecoder<&[u8]>> {
-    tar::Archive::new(flate2::read::GzDecoder::new(tarball))
+fn open(tarball: &[u8]) -> tar::Archive<Decompressed<'_>> {
+    tar::Archive::new(Decompressed {
+        inner: flate2::read::GzDecoder::new(tarball),
+        read: 0,
+    })
+}
+
+/// A downloaded archive's decompressed bytes, failing past
+/// [`ARCHIVE_DECOMPRESSED_LIMIT`].
+struct Decompressed<'a> {
+    inner: flate2::read::GzDecoder<&'a [u8]>,
+    read: u64,
+}
+
+impl Read for Decompressed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        if self.read > ARCHIVE_DECOMPRESSED_LIMIT {
+            return Err(std::io::Error::other(format!(
+                "it decompresses past {ARCHIVE_DECOMPRESSED_LIMIT} bytes"
+            )));
+        }
+        Ok(n)
+    }
 }
 
 fn unreadable(e: std::io::Error) -> String {
