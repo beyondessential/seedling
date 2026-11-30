@@ -312,7 +312,8 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 `canopy enrol [<ticket>]` MUST [enrol](canopy.md#enrolling) the host with the ticket given, or with the ticket read from standard input when none is.
 `canopy import [<export>]` MUST [import](canopy.md#importing) the export given, or the export read from standard input when none is.
-Both MUST take the passphrase from the file `--passphrase-path <path>` (`-P`) names, with surrounding whitespace trimmed, or from `--insecure-passphrase <passphrase>`, and otherwise MUST ask for it without echoing it.
+Both MUST take the passphrase from the file `--passphrase-path <path>` (`-P`) names, with surrounding whitespace trimmed, or from `--insecure-passphrase <passphrase>`, and MUST refuse to run when given both.
+Given neither, they MUST ask for the passphrase on the controlling terminal without echoing it, and MUST fail with an error saying how to give it when there is no terminal to ask on.
 
 > [!NOTE]
 > A ticket and an export are encrypted, so either is safe on a command line, where a passphrase would be kept in shell history.
@@ -324,4 +325,4 @@ Without it, the CLI MUST send no request, and MUST report the server identifier 
 `canopy unenrol` MUST send an [unenrolment](canopy.md#unenrolling) request only when given `--yes`.
 Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
 
-`canopy export` MUST [export](canopy.md#exporting) the registration, and MUST show the passphrase and the export apart, saying to carry them to the other host by separate channels.
+`canopy export` MUST [export](canopy.md#exporting) the registration, writing the export alone to standard output, and the passphrase to standard error, saying to carry the two to the other host by separate channels.
