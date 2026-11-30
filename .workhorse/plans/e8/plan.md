@@ -88,8 +88,8 @@
 
 ### Docs and citations
 
-- [ ] Rewrite the Canopy section of `docs/deploying.md` around enrolment, unenrolment, export and import, and the new faults
-- [ ] Update `docs/bsl-scripting.md`'s Canopy note and `docs/networking.md` where they mention offers or the relay
-- [ ] Delete `docs/plans/canopy-relay.md`
+- [x] Rewrite the Canopy section of `docs/deploying.md` around enrolment, unenrolment, export and import, and the new faults
+- [x] Update `docs/bsl-scripting.md`'s Canopy note and `docs/networking.md` where they mention offers or the relay
+- [x] Delete `docs/plans/canopy-relay.md`
 - [ ] Rewrite or remove every `// spec:` citing RLY, CNR#canopy-access, CNR#server-identity, CNR#missing-offers, WIRE#canopy-relay-streams and CLI#canopy-access, until `etc/ci/check-spec-citations.sh` passes
 - [ ] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`, and the frontend tests
