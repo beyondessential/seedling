@@ -80,9 +80,10 @@ fn probe_at(devices: &[&Path], version_major: &Path) -> KeyStoreProbe {
         return KeyStoreProbe::Absent;
     };
     match std::fs::read_to_string(version_major) {
-        Ok(version) if version.trim() == "2" => {
-            KeyStoreProbe::Present(Box::new(TpmKeyStore::Device(device)))
-        }
+        Ok(version) if version.trim() == "2" => match TpmKeyStore::device(device) {
+            Ok(store) => KeyStoreProbe::Present(Box::new(store)),
+            Err(reason) => KeyStoreProbe::Undetermined(reason.to_string()),
+        },
         Ok(_) => KeyStoreProbe::Absent,
         Err(e) => KeyStoreProbe::Undetermined(format!(
             "cannot read the TPM's version from {}: {e}",
@@ -91,34 +92,33 @@ fn probe_at(devices: &[&Path], version_major: &Path) -> KeyStoreProbe {
     }
 }
 
-/// Where a [`TpmKeyStore`] reaches its TPM.
-enum TpmKeyStore {
-    Device(PathBuf),
-    /// A TPM reached through any TCTI the stack understands, such as a
-    /// simulator in tests.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests reach a simulator"))]
-    Tcti(TctiNameConf),
+/// A TPM, reached through the TPM stack's transmission interface.
+struct TpmKeyStore {
+    tcti: TctiNameConf,
+    /// The device node behind `tcti`, where it is one, opened before the
+    /// stack is, since the stack reports a node it cannot open with no reason.
+    device: Option<PathBuf>,
 }
 
 impl TpmKeyStore {
+    fn device(path: PathBuf) -> Result<Self, KeyStoreError> {
+        let config = DeviceConfig::from_str(&path.to_string_lossy())
+            .map_err(|e| failed(&format!("naming the TPM device {}", path.display()), e))?;
+        Ok(Self {
+            tcti: TctiNameConf::Device(config),
+            device: Some(path),
+        })
+    }
+
     fn context(&self) -> Result<Context, KeyStoreError> {
-        let tcti = match self {
-            Self::Device(path) => {
-                // The TPM stack reports a device it cannot open with no
-                // reason, so open it first for one an operator can act on.
-                std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(path)
-                    .map_err(|e| failed(&format!("opening {}", path.display()), e))?;
-                TctiNameConf::Device(
-                    DeviceConfig::from_str(&path.to_string_lossy())
-                        .map_err(|e| failed("naming the TPM device", e))?,
-                )
-            }
-            Self::Tcti(tcti) => tcti.clone(),
-        };
-        Context::new(tcti).map_err(|e| failed("opening the TPM", e))
+        if let Some(path) = &self.device {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|e| failed(&format!("opening {}", path.display()), e))?;
+        }
+        Context::new(self.tcti.clone()).map_err(|e| failed("opening the TPM", e))
     }
 
     /// Run `f` with the primary storage key loaded, flushing it afterwards
@@ -388,7 +388,10 @@ mod tests {
     #[ignore = "needs a TPM simulator; see the doc comment"]
     fn seals_and_unseals_against_a_simulator() {
         let tcti = std::env::var("SEEDLING_TEST_TCTI").unwrap_or_else(|_| "swtpm:port=2321".into());
-        let store = TpmKeyStore::Tcti(TctiNameConf::from_str(&tcti).expect("a TCTI"));
+        let store = TpmKeyStore {
+            tcti: TctiNameConf::from_str(&tcti).expect("a TCTI"),
+            device: None,
+        };
 
         let key = [7u8; 32];
         let sealed = store.seal(&key).expect("seals");
