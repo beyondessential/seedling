@@ -36,20 +36,29 @@ export function formatUptime(secs: number): string {
   return `${secs}s`;
 }
 
+// A form this console does not know, from a newer or older daemon, says
+// nothing about the TPM, so it reads as missing rather than as one of these.
 function SecretKey({ form }: { form: SecretKeyForm }) {
-  if (form === "sealed") return <>Sealed to the TPM</>;
-  return (
-    <>
-      <Chip label="unsealed" size="small" variant="outlined" color="warning" sx={{ mr: 1 }} />
-      {form === "opted_out" ? (
+  switch (form) {
+    case "sealed":
+      return <>Sealed to the TPM</>;
+    case "unsealed":
+      return (
         <>
+          <Chip label="unsealed" size="small" variant="outlined" color="warning" sx={{ mr: 1 }} />
+          The host has no TPM
+        </>
+      );
+    case "opted_out":
+      return (
+        <>
+          <Chip label="unsealed" size="small" variant="outlined" color="warning" sx={{ mr: 1 }} />
           Started with <code>--without-tpm</code>
         </>
-      ) : (
-        "The host has no TPM"
-      )}
-    </>
-  );
+      );
+    default:
+      return <>—</>;
+  }
 }
 
 function Row({ label, mono, children }: { label: string; mono?: boolean; children: ReactNode }) {

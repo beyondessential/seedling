@@ -42,6 +42,13 @@ describe("Host", () => {
     expect(screen.getByText("--without-tpm")).toBeTruthy();
   });
 
+  it("shows an unrecognised key form as missing, not as no TPM", async () => {
+    renderWithSession(<Host />, { fixtures: { "/server/status": status("escrowed") } });
+    expect(await screen.findByText("—")).toBeTruthy();
+    expect(screen.queryByText("unsealed")).toBeNull();
+    expect(screen.queryByText("The host has no TPM")).toBeNull();
+  });
+
   it("shows an error rather than an empty table when the read fails", async () => {
     renderWithSession(<Host />, {
       fixtures: {
