@@ -104,6 +104,40 @@ describe("UpdateDefinition", () => {
   });
 
   // spec: UI#app-definitions
+  it("applies the parameter changes the plan was made with", async () => {
+    let releasePlan: (v: unknown) => void = () => {};
+    const planned = new Promise((resolve) => {
+      releasePlan = resolve;
+    });
+    const { request } = mount(fetched, { "/apps/plan": () => planned.then(() => plan) });
+    fireEvent.change(await screen.findByLabelText("Tag or reference"), {
+      target: { value: "v2.12.0" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Change a param" }));
+    fireEvent.change(screen.getByLabelText("Param"), { target: { value: "version" } });
+    fireEvent.change(screen.getByLabelText("Value"), { target: { value: "2.12.0" } });
+    fireEvent.click(review());
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/apps/plan", {
+        app: "central",
+        proposed_reference: "ghcr.io/org/central-def:v2.12.0",
+        proposed_params: { version: "2.12.0" },
+      }),
+    );
+    // Edited while the plan is still being made.
+    fireEvent.change(screen.getByLabelText("Value"), { target: { value: "9.9.9" } });
+    releasePlan(undefined);
+    fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/apps/update", {
+        app: "central",
+        reference: "ghcr.io/org/central-def:v2.12.0",
+        params: { version: "2.12.0" },
+      }),
+    );
+  });
+
+  // spec: UI#app-definitions
   it("starts from a moved tag passed to it", async () => {
     mount(fetched, {}, `/apps/central/definition?reference=${encodeURIComponent("ghcr.io/org/central-def:v2.11.3")}`);
     const input = (await screen.findByLabelText("Tag or reference")) as HTMLInputElement;

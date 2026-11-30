@@ -125,6 +125,9 @@ export default function UpdateDefinition() {
     definition: ResolvedDefinition;
     plan: PlanResponse;
     unwarmed: string[];
+    /** The parameter changes the plan was made with, which are the ones
+     *  applied, whatever the fields hold by then. */
+    changes: ParamChanges | null;
   } | null>(null);
 
   const preselect = search.get("reference");
@@ -153,29 +156,31 @@ export default function UpdateDefinition() {
 
   const handleReview = async () => {
     if (!draft || !canReview) return;
+    const planned = changes;
     const definition = await resolve(draft, repository);
     if (!definition) return;
     const proposed = definitionFields(definition, "proposed_");
     const plan = (await planExec("/apps/plan", {
       app: name,
       ...proposed,
-      ...(changes ? { proposed_params: changes } : {}),
+      ...(planned ? { proposed_params: planned } : {}),
     })) as PlanResponse | null;
     if (!plan) return;
     const unwarmed =
       (plan.errors?.length ?? 0) === 0 ? await unwarmedImages(discoverExec, name, proposed) : [];
-    setReview({ definition, plan, unwarmed });
+    setReview({ definition, plan, unwarmed, changes: planned });
   };
 
   const handleApply = async () => {
     if (!review) return;
     // spec: UI#definition-forms
-    // The definition reviewed is the one applied: a GitHub folder is not
-    // downloaded again.
+    // The definition and parameters reviewed are the ones applied: a GitHub
+    // folder is not downloaded again, and a field edited while the plan was
+    // being made does not reach the update unplanned.
     const result = await saveExec("/apps/update", {
       app: name,
       ...definitionFields(review.definition),
-      ...(changes ? { params: changes } : {}),
+      ...(review.changes ? { params: review.changes } : {}),
     });
     if (result !== null) navigate(`/apps/${name}`);
   };
