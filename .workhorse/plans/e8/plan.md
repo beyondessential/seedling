@@ -7,3 +7,5 @@
 - **Transport.** `bestool-canopy`'s transport, built from the stored registration, replaces the relay transport under the same typed client; reporting and Canopy certificates change transport and little else. Device certificate renewal runs on the transport's own schedule.
 - **CLI passphrases.** `canopy enrol` and `canopy import` flatten algae's `PassphraseArgs` (`-P`/`--passphrase-path`, `--insecure-passphrase`, prompt otherwise).
 - **Removal.** The relay, offers, the Canopy access setting, the `canopy` server-initiated stream kind, `CanopyOffered`/`CanopyWithdrawn`, `canopy_disabled` and `canopy_offer_absent` go, with a new migration dropping their tables. Code citing RLY and the removed CNR, WIRE, CLI and UI sections is rewritten with it.
+- **Docs.** Rewrite the Canopy section of `docs/deploying.md` around enrolment, and delete `docs/plans/canopy-relay.md`.
+- **Enrolment exchange timing.** Deregistration cancels in-flight Canopy requests outright, so the transport needs a cancellation handle per registration rather than letting requests drain.
