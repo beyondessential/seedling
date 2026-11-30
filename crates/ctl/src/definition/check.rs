@@ -10,7 +10,11 @@ use std::{
 
 use seedling_bundle::{
     Bundle, BundleError, METADATA_FILE, Place,
-    source::{SourceError, read_folder_definition, read_lone_file},
+    source::{
+        SourceError,
+        github::{GithubError, GithubUrl},
+        read_folder_definition, read_lone_file,
+    },
 };
 use seedling_core::{
     ScriptLimits,
@@ -27,8 +31,6 @@ use seedling_core::{
 use seedling_protocol::names::AppName;
 use semver::Version;
 use serde_json::{Value, json};
-
-use super::github::{self, GithubUrl};
 
 /// `definitions check`.
 // spec: CLI#definition-checks
@@ -434,10 +436,15 @@ async fn read(
     }
     let source = source.expect("clap requires a source or a reference");
     let (files, origin) = if let Some(url) = GithubUrl::parse(source) {
-        let (assembled, _) = github::download(&url, Some(running))
+        let downloaded = super::github()
+            .map_err(|e| CheckError::new(Kind::Source, e))?
+            .download(&url, Some(running))
             .await
-            .map_err(|e| Origin::Bundle.source_error(e))?;
-        (assembled.files, Origin::Bundle)
+            .map_err(|e| match e {
+                GithubError::Fetch(message) => CheckError::new(Kind::Source, message),
+                GithubError::Source(e) => Origin::Bundle.source_error(e),
+            })?;
+        (downloaded.assembled.files, Origin::Bundle)
     } else {
         let path = PathBuf::from(source);
         let meta = std::fs::metadata(&path)

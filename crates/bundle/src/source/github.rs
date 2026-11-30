@@ -1,0 +1,239 @@
+//! Reading a definition from a folder of a GitHub repository, at a branch,
+//! tag or commit.
+
+use semver::Version;
+
+use super::{Assembled, SourceError, read_archive_definition};
+
+/// The API every request goes to, unless a client is pointed elsewhere.
+pub const API_BASE: &str = "https://api.github.com";
+
+/// The most of a repository archive a download receives, counted as
+/// downloaded, before decompression.
+// spec: CLI#definition-sources
+pub const ARCHIVE_LIMIT: u64 = 50_000_000;
+
+/// A GitHub URL naming a folder: `https://github.com/<owner>/<repo>/tree/<rest>`,
+/// where `<rest>` is a ref followed by a path and the split between them is
+/// only known once the ref is resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GithubUrl {
+    pub url: String,
+    pub owner: String,
+    pub repo: String,
+    pub rest: Vec<String>,
+}
+
+impl GithubUrl {
+    /// Parse `raw`, or `None` when it is not a GitHub URL naming a folder.
+    ///
+    /// A segment that is empty, `.` or `..` is refused here: no ref holds
+    /// one, and in the folder it would name a path the URL does not spell.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let path = raw
+            .strip_prefix("https://github.com/")
+            .or_else(|| raw.strip_prefix("http://github.com/"))?;
+        let mut parts = path.trim_end_matches('/').split('/');
+        let owner = parts.next()?.to_owned();
+        let repo = parts.next()?.to_owned();
+        if parts.next()? != "tree" {
+            return None;
+        }
+        let rest: Vec<String> = parts.map(str::to_owned).collect();
+        if rest.is_empty() || owner.is_empty() || repo.is_empty() {
+            return None;
+        }
+        if rest.iter().any(|s| matches!(s.as_str(), "" | "." | "..")) {
+            return None;
+        }
+        Some(Self {
+            url: raw.to_owned(),
+            owner,
+            repo,
+            rest,
+        })
+    }
+
+    /// Each way of splitting the rest into a ref and a folder, shortest ref
+    /// first.
+    // spec: CLI#definition-sources
+    pub fn splits(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        (1..=self.rest.len()).map(|n| (self.rest[..n].join("/"), self.rest[n..].join("/")))
+    }
+}
+
+/// Why a GitHub folder could not be read.
+#[derive(Debug)]
+pub enum GithubError {
+    /// GitHub could not be reached or refused a request, the URL names no
+    /// branch, tag or commit, or the archive is over [`ARCHIVE_LIMIT`].
+    Fetch(String),
+    /// The downloaded folder could not be read and assembled.
+    Source(SourceError),
+}
+
+impl From<SourceError> for GithubError {
+    fn from(e: SourceError) -> Self {
+        Self::Source(e)
+    }
+}
+
+impl std::fmt::Display for GithubError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fetch(e) => f.write_str(e),
+            Self::Source(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for GithubError {}
+
+/// A downloaded folder and the commit its ref resolved to.
+#[derive(Debug)]
+pub struct Downloaded {
+    pub assembled: Assembled,
+    /// The commit's id.
+    pub revision: String,
+}
+
+/// A client for GitHub's API, with the token it authenticates with.
+#[derive(Debug, Clone)]
+pub struct Github {
+    client: reqwest::Client,
+    api: String,
+    token: Option<String>,
+    /// The archive limit, [`ARCHIVE_LIMIT`] outside tests.
+    limit: u64,
+}
+
+impl Github {
+    /// A client identifying itself as `user_agent`, authenticating with
+    /// `token` where one is given.
+    pub fn new(user_agent: &str, token: Option<String>) -> Result<Self, String> {
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .build()
+            .map_err(|e| format!("cannot build an HTTP client: {e}"))?;
+        Ok(Self {
+            client,
+            api: API_BASE.to_owned(),
+            token,
+            limit: ARCHIVE_LIMIT,
+        })
+    }
+
+    /// This client with its requests sent to `api` in place of GitHub's.
+    pub fn with_api(mut self, api: impl Into<String>) -> Self {
+        self.api = api.into();
+        self
+    }
+
+    fn get(&self, url: &str) -> reqwest::RequestBuilder {
+        let req = self.client.get(url);
+        match &self.token {
+            Some(token) => req.bearer_auth(token),
+            None => req,
+        }
+    }
+
+    /// Resolve the URL's ref to a commit, download that commit, and read the
+    /// folder out of it.
+    ///
+    /// Where `running` is given, the definition is held to it before its
+    /// include table is read.
+    // spec: CLI#definition-sources
+    pub async fn download(
+        &self,
+        url: &GithubUrl,
+        running: Option<&Version>,
+    ) -> Result<Downloaded, GithubError> {
+        let mut resolved = None;
+        for (git_ref, folder) in url.splits() {
+            let api = format!(
+                "{}/repos/{}/{}/commits/{}",
+                self.api, url.owner, url.repo, git_ref
+            );
+            let resp = self
+                .get(&api)
+                .header("Accept", "application/vnd.github.sha")
+                .send()
+                .await
+                .map_err(|e| GithubError::Fetch(format!("cannot reach GitHub: {e}")))?;
+            if resp.status().is_success() {
+                let sha = resp.text().await.map_err(|e| {
+                    GithubError::Fetch(format!("cannot read GitHub's response: {e}"))
+                })?;
+                resolved = Some((sha.trim().to_owned(), folder));
+                break;
+            }
+            if resp.status() != reqwest::StatusCode::NOT_FOUND
+                && resp.status() != reqwest::StatusCode::UNPROCESSABLE_ENTITY
+            {
+                return Err(GithubError::Fetch(format!(
+                    "GitHub refused {api}: {}",
+                    resp.status()
+                )));
+            }
+        }
+        let (sha, folder) = resolved.ok_or_else(|| {
+            GithubError::Fetch(format!("{} names no branch, tag, or commit", url.url))
+        })?;
+
+        let tarball = format!(
+            "{}/repos/{}/{}/tarball/{sha}",
+            self.api, url.owner, url.repo
+        );
+        let bytes = self.download_archive(&tarball).await?;
+
+        let assembled = read_archive_definition(&bytes, &folder, running)?;
+        if assembled.files.is_empty() {
+            return Err(SourceError::Other(format!("{} holds no files", url.url)).into());
+        }
+        Ok(Downloaded {
+            assembled,
+            revision: sha,
+        })
+    }
+
+    /// Download `tarball`, stopping once more than the archive limit has
+    /// arrived.
+    // spec: CLI#definition-sources
+    async fn download_archive(&self, tarball: &str) -> Result<Vec<u8>, GithubError> {
+        let limit = self.limit;
+        let over = || {
+            GithubError::Fetch(format!(
+                "{tarball} is larger than the {limit}-byte limit on a repository archive"
+            ))
+        };
+        let mut resp = self
+            .get(tarball)
+            .send()
+            .await
+            .map_err(|e| GithubError::Fetch(format!("cannot download {tarball}: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(GithubError::Fetch(format!(
+                "GitHub refused {tarball}: {}",
+                resp.status()
+            )));
+        }
+        if resp.content_length().is_some_and(|n| n > limit) {
+            return Err(over());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| GithubError::Fetch(format!("cannot download {tarball}: {e}")))?
+        {
+            if (bytes.len() + chunk.len()) as u64 > limit {
+                return Err(over());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests;

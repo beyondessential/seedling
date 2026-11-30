@@ -9,14 +9,14 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use seedling_bundle::{
     Bundle, VERSIONS_ANNOTATION,
-    source::{read_folder_definition, read_lone_file},
+    source::{
+        github::{Github, GithubUrl},
+        read_folder_definition, read_lone_file,
+    },
 };
 use serde_json::{Map, Value, json};
 
-use github::GithubUrl;
-
 mod check;
-mod github;
 
 /// Where a definition comes from.
 // spec: CLI#definition-sources
@@ -104,10 +104,14 @@ impl DefinitionArgs {
             return Ok(None);
         };
         let (files, origin) = if let Some(url) = GithubUrl::parse(source) {
-            let (assembled, origin) = github::download(&url, None)
+            let downloaded = github()?
+                .download(&url, None)
                 .await
                 .map_err(|e| e.to_string())?;
-            (assembled.files, Some(origin))
+            (
+                downloaded.assembled.files,
+                Some((url.url, downloaded.revision)),
+            )
         } else {
             let path = PathBuf::from(source);
             let meta =
@@ -131,6 +135,14 @@ impl DefinitionArgs {
             origin,
         }))
     }
+}
+
+/// The client the CLI downloads GitHub folders with, authenticated with the
+/// token in `GITHUB_TOKEN` where one is set.
+// spec: CLI#definition-sources
+pub(super) fn github() -> Result<Github, String> {
+    let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty());
+    Github::new(concat!("seedling-ctl/", env!("CARGO_PKG_VERSION")), token)
 }
 
 #[derive(clap::Subcommand, Debug)]
