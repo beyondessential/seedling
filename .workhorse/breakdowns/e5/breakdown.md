@@ -4,7 +4,7 @@ base: default
 
 # Integrate Canopy
 
-Seedling becomes its host's Canopy agent, enrolling itself and reusing bestool's library crates, with bestool's daemon kept off its hosts. It adopts Canopy for host reporting, certificates, backups, DNS names and workload identity tokens. Application reporting and certificates landed over the relay; the enrolment card moves them onto Seedling's own connection and comes before every other Canopy card. After it, the strands are independent of each other except where an entry says otherwise.
+Seedling becomes its host's Canopy agent, enrolling itself and reusing bestool's library crates, with bestool's daemon kept off its hosts. It adopts Canopy for host reporting, certificates, backups, DNS names and workload identity tokens. Application reporting and certificates landed over the relay; the enrolment card moves them onto Seedling's own connection and comes before every other Canopy card. After it, the strands are independent of each other except where an entry says otherwise. This card is for tracking and never merges: its working doc, `.workhorse/working-docs/e5/working-doc.md` on the `workhorse/e5` branch, holds the decisions and their reasons, and each card specs its own part.
 
 ## Report apps to Canopy as applications · H5
 
