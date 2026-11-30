@@ -25,6 +25,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 - Seedling hosts start greenfield. bestool's daemon conflicts with Seedling: a host runs one or the other, and Seedling takes on the daemon's responsibilities on its own hosts.
 - An operator enrols a Seedling host in Canopy with the enrolment ticket and passphrase Canopy issues for a pre-created server record. Seedling claims the record, and holds the device key and server identity from then on.
+- Seedling keeps the registration (server identity, device key, API address) in its database, the device key protected under its [secret key](../../specs/runtime/secrets.md#secret-key) like the other secret values it holds.
 - An operator can export the host's registration under a generated passphrase and import it on another host, as bestool does, to move a host's identity to new hardware.
 - Every Canopy call Seedling makes goes over its own connection, under the host's identity. The relay and offers go, and so does the Canopy access setting: unenrolling is how an operator turns Canopy off. A host that is not enrolled has no Canopy features.
 - While the host is not enrolled, each app relying on Canopy holds a fault saying so, filed at once.
@@ -53,7 +54,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
   - **Investigation material:** logs and the audit log. Backed up frequently.
 - Runtime state is not backed up: instance and container identities, network state, operations and their journal, observations, and certificates the runtime obtained itself. A rebuilt host derives it again from configuration.
 - Secret values travel in the configuration backup decrypted, protected by the repository's own encryption. The host's secret key never leaves the host; a restoring host encrypts the values under its own key.
-- The Canopy registration is not backed up. It stays bound to the machine.
+- The Canopy registration is not backed up.
 
 ### Recovering a host
 
@@ -74,13 +75,14 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 ## Implementation options
 
-- **Reuse bestool's crates.** `bestool-canopy`'s transport replaces Seedling's relay transport under the same typed client, so the existing reporting and certificate code changes transport and little else. Enrolment and the registration store come from the same crate, stored under Seedling's own directory through its explicit-directory functions. Backups run kopia through `bestool-kopia`, re-signing proxy included.
+- **Reuse bestool's crates.** `bestool-canopy`'s transport replaces Seedling's relay transport under the same typed client, so the existing reporting and certificate code changes transport and little else. Enrolment and the export format come from the same crate. Its transport takes the device key and API address as values, so the registration can live in Seedling's database rather than bestool's file, and the crate's passphrase functions work on the registration itself. Backups run kopia through `bestool-kopia`, re-signing proxy included.
 - **Token endpoint address.** The node-wide mount endpoint (`<host prefix>:fffe::1`, `localmount`) already shows the pattern: an address no interface holds, intercepted by nftables prerouting and gated on the caller's pod prefix and bridge interface. A sibling address in the `fffe` subnet, translated to a runtime listener, gives the same per-pod source identity: pod to pod instance to app. Y7 also opens a second shape: a listener on each permitted pod's gateway address, bound to that pod's bridge.
 - **Enrolment card first.** Seedling's own identity and connection, with reporting and certificates moved onto it. After that the strands (backups, DNS names, identity tokens) are independent and can run in parallel.
 
 ## Trade-offs
 
 - **Own identity rather than the relay.** A greenfield host has no bestool to borrow an identity from. Reusing bestool's library crates keeps one implementation of enrolment, auth paths and the wire format across the fleet, rather than a second one in Seedling.
+- **Registration in Seedling's database rather than bestool's file.** One store and one key for everything secret Seedling holds, rather than a second file with its own encryption keyed from the machine ID. That binding is weak by bestool's own account, and the secret key beside the database already protects the rest of the host's secrets.
 - **Type declared in BSL.** Definitions are moving to the app repos, so the app's own repo states what it is to Canopy. Using the app name would tie Seedling naming to Canopy's type slugs. Operator configuration would repeat the same fact on every host.
 - **Seedling runs kopia.** Seedling owns the app data and how to make it consistent, and the operation-scoped volume bindings give a backup run a path without inventing a name. An in-process uploader would diverge from the repository format the rest of the fleet uses.
 - **BSL-declared backups.** An app knows which volumes belong together and what has to happen for them to be consistent. Implicit per-app or per-volume backups would either over-collect or leave consistency to chance.
@@ -121,6 +123,6 @@ Each has an entry in the card's breakdown.
 - [x] How the conflict with bestool's daemon is enforced? In Seedling's deb and its systemd units, on the packaging card; Seedling itself does not look for the daemon.
 - [x] What Canopy needs for backups now that Seedling is the only source on the host? Canopy Q5 as it stands: per-type owning source, with operator reassignment for converting an existing bestool host.
 - [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as two types of its own: configuration, and investigation material. Runtime state is not backed up.
-- [x] Where Seedling keeps its registration? bestool's machine-bound encrypted file, under Seedling's directory. It is not backed up.
+- [x] Where Seedling keeps its registration? In its database, the device key under the secret key, as for its other secrets. It is not backed up.
 - [x] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault? Not enrolled: a fault on each relying app at once. Unreachable: one host fault after 15 minutes, touching no app status and left out of `health/faults`.
 - [x] Can an operator re-issue enrolment for an existing Canopy server record, so a recovered host keeps its application grants? Yes: Canopy mints a fresh ticket for any machine that is not archived, and enrolling a new box replaces the machine's device and deactivates the old keys. Applications and their grants belong to the machine, so they carry over.
