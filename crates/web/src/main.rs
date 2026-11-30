@@ -15,6 +15,7 @@ mod event_broker;
 mod github;
 mod http;
 mod interfaces;
+mod own_method;
 mod proxy;
 mod shell;
 mod spa;

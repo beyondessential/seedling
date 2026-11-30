@@ -8,29 +8,20 @@ use seedling_bundle::{
 use seedling_protocol::error::{ErrorCode, OiError};
 use serde_json::{Value, json};
 
+use crate::own_method::{reply, string_param};
+
 /// The response to a `/github/folder` request line, as one JSON object.
 // spec: WEB#github-folders
 pub async fn folder(github: &Github, line: &[u8]) -> Value {
-    match download(github, line).await {
-        Ok(result) => json!({ "result": result }),
-        Err(e) => json!({
-            "error": { "code": e.code.wire_name(), "message": e.message }
-        }),
-    }
+    reply(download(github, line).await)
 }
 
 // spec: WEB#github-folders
 async fn download(github: &Github, line: &[u8]) -> Result<Value, OiError> {
-    let invalid = |message: String| OiError::new(ErrorCode::RequirementsInvalid, message);
-    let request: Value = serde_json::from_slice(line)
-        .map_err(|e| invalid(format!("the request is not valid JSON: {e}")))?;
-    let raw = request
-        .get("params")
-        .and_then(|p| p.get("url"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("`url` is required and must be a string".to_owned()))?;
+    let raw = string_param(line, "url")?;
+    let raw = raw.as_str();
     let url = GithubUrl::parse(raw).ok_or_else(|| {
-        invalid(format!(
+        OiError::new(ErrorCode::RequirementsInvalid, format!(
             "{raw:?} is not a GitHub URL of the form https://github.com/<owner>/<repo>/tree/<ref>/<folder>"
         ))
     })?;
