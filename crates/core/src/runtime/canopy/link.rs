@@ -417,12 +417,6 @@ impl CanopyLink {
         self.standing.read().clone()
     }
 
-    /// Whether the host is enrolled: false while not, and while the
-    /// registration cannot be read, since nothing can be asked under it.
-    pub fn is_enrolled(&self) -> bool {
-        matches!(*self.standing.read(), Standing::Enrolled(_))
-    }
-
     // spec: CNPY#connection
     /// Requests under the registration held now, or why there are none: every
     /// request that would be made without one fails at once.

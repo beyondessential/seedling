@@ -1651,7 +1651,7 @@ fn the_hostname_view_shows_what_the_proxy_holds() {
     // view shows; nothing re-reads it.
     let env = crate::runtime::tls::state::ChainEnv {
         known: true,
-        canopy_enrolled: false,
+        canopy_not_enrolled: true,
         canopy_types: Default::default(),
         proxy: std::collections::BTreeMap::from([(
             "shop.example.com".to_owned(),
@@ -1804,7 +1804,7 @@ fn the_certificate_status_is_the_first_meaning_that_holds() {
     let load = |oi: &TestOi, proxy: Option<ProxyHolding>| {
         let env = ChainEnv {
             known: true,
-            canopy_enrolled: false,
+            canopy_not_enrolled: true,
             canopy_types: Default::default(),
             proxy: proxy
                 .map(|p| std::collections::BTreeMap::from([("shop.example.com".to_owned(), p)]))

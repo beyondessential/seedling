@@ -136,9 +136,11 @@ pub struct Inputs<'a> {
     pub now: i64,
     pub serving: Option<Serving>,
     pub row: Option<&'a Row>,
-    /// Whether the host is enrolled in Canopy, which decides whether a hostname with
-    /// nothing to replace skips Canopy.
-    pub canopy_enrolled: bool,
+    /// Whether the host is known not to be enrolled in Canopy, which decides
+    /// whether a hostname with nothing to replace skips Canopy. A registration
+    /// that cannot be read is not this: Canopy stays responsible and its
+    /// requests fail.
+    pub canopy_not_enrolled: bool,
     /// An operator retry is queued: a cycle starts now whatever the certificate
     /// says.
     pub force: bool,
@@ -178,7 +180,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
         now,
         serving,
         row,
-        canopy_enrolled,
+        canopy_not_enrolled,
         force,
     } = *inputs;
     assert!(!chain.is_empty(), "a chain has at least one strategy");
@@ -233,7 +235,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Cycle {
                 Some(r) => r.step.min(last),
                 None => chain
                     .iter()
-                    .position(|s| available(*s, chain.len(), canopy_enrolled))
+                    .position(|s| available(*s, chain.len(), canopy_not_enrolled))
                     .unwrap_or(last),
             };
             Cycle::Running(Running {
@@ -305,9 +307,9 @@ pub fn proxy_from(chain: &[Strategy], serving: Option<Serving>, cycle: &Cycle) -
 /// Whether a strategy can be asked right now, for a hostname with nothing to
 /// replace. Only Canopy can be unavailable, and not when it is the whole
 /// chain: a Canopy-only hostname is never moved on because the host is not enrolled.
-fn available(strategy: Strategy, chain_len: usize, canopy_enrolled: bool) -> bool {
+fn available(strategy: Strategy, chain_len: usize, canopy_not_enrolled: bool) -> bool {
     match strategy {
-        Strategy::Canopy => canopy_enrolled || chain_len == 1,
+        Strategy::Canopy => !canopy_not_enrolled || chain_len == 1,
         Strategy::Http01 | Strategy::InternalCa => true,
     }
 }
@@ -402,7 +404,7 @@ mod tests {
             now,
             serving,
             row,
-            canopy_enrolled: true,
+            canopy_not_enrolled: false,
             force: false,
         }
     }
@@ -591,7 +593,7 @@ mod tests {
     #[test]
     fn nothing_to_replace_skips_canopy_at_once_while_not_enrolled() {
         let mut i = inputs(&TWO, 5, None, None);
-        i.canopy_enrolled = false;
+        i.canopy_not_enrolled = true;
         let r = running_of(resolve(&i));
         assert_eq!(r.responsible, Strategy::Http01);
     }
@@ -625,7 +627,7 @@ mod tests {
             retry_not_before: None,
         };
         let mut i = inputs(&TWO, 100, None, Some(&row));
-        i.canopy_enrolled = false;
+        i.canopy_not_enrolled = true;
         let r = running_of(resolve(&i));
         assert_eq!(r.responsible, Strategy::Canopy);
         assert!(r.open_order);
@@ -636,7 +638,7 @@ mod tests {
     fn a_canopy_only_chain_is_never_skipped_while_not_enrolled() {
         let chain = [Strategy::Canopy];
         let mut i = inputs(&chain, 5, None, None);
-        i.canopy_enrolled = false;
+        i.canopy_not_enrolled = true;
         let r = running_of(resolve(&i));
         assert_eq!(r.responsible, Strategy::Canopy);
     }

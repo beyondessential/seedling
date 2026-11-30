@@ -176,8 +176,9 @@ pub struct ChainEnv {
     /// what it did not know. Set by [`crate::runtime::tls::env::collect`], which
     /// is the one thing that gathers them.
     pub known: bool,
-    /// Whether the host is enrolled in Canopy.
-    pub canopy_enrolled: bool,
+    /// Whether the host is known not to be enrolled in Canopy. False while the
+    /// registration cannot be read, which is neither enrolled nor not.
+    pub canopy_not_enrolled: bool,
     /// The Canopy application types of the apps declaring each hostname.
     /// A hostname absent from the map, or mapped to an empty set, is declared
     /// by no app with a Canopy type.
@@ -198,7 +199,7 @@ impl ChainEnv {
     pub fn none() -> Self {
         Self {
             known: false,
-            canopy_enrolled: false,
+            canopy_not_enrolled: true,
             canopy_types: BTreeMap::new(),
             proxy: BTreeMap::new(),
         }
@@ -1019,7 +1020,7 @@ struct ChainContext {
     now: i64,
     internal_name: bool,
     canopy: CanopyStanding,
-    canopy_enrolled: bool,
+    canopy_not_enrolled: bool,
     serving: Option<(chain::Serving, ServingSource)>,
     row: Option<chain::Row>,
     last_error: Option<String>,
@@ -1105,7 +1106,7 @@ impl ChainContext {
             now,
             internal_name,
             canopy,
-            canopy_enrolled: snap.env.canopy_enrolled,
+            canopy_not_enrolled: snap.env.canopy_not_enrolled,
             serving,
             row: chain_row.map(|r| r.row.clone()),
             last_error: chain_row.and_then(|r| r.last_error.clone()),
@@ -1146,7 +1147,7 @@ fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
             now: ctx.now,
             serving: ctx.serving.map(|(s, _)| s),
             row: ctx.row.as_ref(),
-            canopy_enrolled: ctx.canopy_enrolled,
+            canopy_not_enrolled: ctx.canopy_not_enrolled,
             force: ctx.force,
         }),
     };
@@ -1570,10 +1571,10 @@ mod tests {
         assert_eq!(st.active_cert.map(|c| c.id), Some(7));
     }
 
-    fn canopy_env(hostname: &str, types: &[&str], canopy_enrolled: bool) -> ChainEnv {
+    fn canopy_env(hostname: &str, types: &[&str], canopy_not_enrolled: bool) -> ChainEnv {
         ChainEnv {
             known: true,
-            canopy_enrolled,
+            canopy_not_enrolled,
             canopy_types: BTreeMap::from([(
                 hostname.to_owned(),
                 types.iter().map(|t| (*t).to_owned()).collect(),
@@ -1586,7 +1587,7 @@ mod tests {
     #[test]
     fn a_typed_app_puts_canopy_first_in_the_chain() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         let st = compute_state(&s, "host.example.com");
         let c = chain_of(&st);
         assert_eq!(c.strategies, vec![Strategy::Canopy, Strategy::Http01]);
@@ -1603,7 +1604,7 @@ mod tests {
     #[test]
     fn apps_of_different_types_on_one_hostname_send_no_type() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
-        s.env = canopy_env("host.example.com", &["tamanu", "other"], true);
+        s.env = canopy_env("host.example.com", &["tamanu", "other"], false);
         let st = compute_state(&s, "host.example.com");
         assert_eq!(
             chain_of(&st).canopy,
@@ -1615,7 +1616,7 @@ mod tests {
     #[test]
     fn a_new_hostname_on_a_host_not_enrolled_goes_straight_to_the_proxy() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
-        s.env = canopy_env("host.example.com", &["tamanu"], false);
+        s.env = canopy_env("host.example.com", &["tamanu"], true);
         let st = compute_state(&s, "host.example.com");
         let c = chain_of(&st);
         assert_eq!(c.act, ChainAct::Wait);
@@ -1626,7 +1627,7 @@ mod tests {
     #[test]
     fn a_proxy_held_certificate_is_left_alone_until_its_renewal_point() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 100);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.env.proxy.insert(
             "host.example.com".to_owned(),
             ProxyHolding::Holds(ProxyCert {
@@ -1651,7 +1652,7 @@ mod tests {
     #[test]
     fn a_proxy_held_certificate_past_its_renewal_point_starts_with_canopy() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 200);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.env.proxy.insert(
             "host.example.com".to_owned(),
             ProxyHolding::Holds(ProxyCert {
@@ -1675,7 +1676,7 @@ mod tests {
     #[test]
     fn an_unreadable_proxy_cache_is_not_a_certificate_and_not_an_absence() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 100);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.env
             .proxy
             .insert("host.example.com".to_owned(), ProxyHolding::Unreadable);
@@ -1723,7 +1724,7 @@ mod tests {
             "ops@x",
             100,
         );
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.env
             .proxy
             .insert("host.example.com".to_owned(), ProxyHolding::Unreadable);
@@ -1749,7 +1750,7 @@ mod tests {
             "ops@x",
             1000,
         );
-        s.env = canopy_env("host.example.com", &["tamanu"], false);
+        s.env = canopy_env("host.example.com", &["tamanu"], true);
         let st = compute_state(&s, "host.example.com");
         let c = chain_of(&st);
         assert_eq!(c.strategies, vec![Strategy::Canopy]);
@@ -1795,7 +1796,7 @@ mod tests {
             "ops@x",
             1000,
         );
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         let st = compute_state(&s, "host.example.com");
         assert_eq!(
             chain_of(&st).act,
@@ -1825,7 +1826,7 @@ mod tests {
     #[test]
     fn a_refused_hostname_is_asked_again_at_the_after_failure_cadence() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.chain_rows = vec![refused_row(None)];
         let st = compute_state(&s, "host.example.com");
         assert_eq!(chain_of(&st).act, ChainAct::Debounced { until: 2000 });
@@ -1839,7 +1840,7 @@ mod tests {
     #[test]
     fn an_open_order_is_asked_about_whatever_the_cadence() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 1000);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.chain_rows = vec![refused_row(Some(900))];
         let st = compute_state(&s, "host.example.com");
         assert_eq!(chain_of(&st).act, ChainAct::AskCanopy);
@@ -1860,7 +1861,7 @@ mod tests {
             "ops@x",
             1000,
         );
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.chain_rows = vec![refused_row(None)];
         let st = compute_state(&s, "host.example.com");
         assert_eq!(chain_of(&st).act, ChainAct::AskCanopy);
@@ -1883,7 +1884,7 @@ mod tests {
             "ops@x",
             100,
         );
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         let st = compute_state(&s, "host.example.com");
         assert_eq!(chain_of(&st).act, ChainAct::AskCanopy);
     }
@@ -2300,7 +2301,7 @@ mod tests {
         let mut staged = fake_cert("host.example.com", 1, 0, now + 90 * 86_400);
         staged.not_before = Some(now + 3_600);
         let mut s = snap(vec![], vec![staged], vec![], vec![], vec![], "ops@x", now);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.env
             .proxy
             .insert("host.example.com".to_owned(), ProxyHolding::Nothing);
@@ -2323,7 +2324,7 @@ mod tests {
     #[test]
     fn the_proxy_is_held_to_the_point_canopy_falls_through() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 100);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.env
             .proxy
             .insert("host.example.com".to_owned(), held_by_proxy(0, 600));
@@ -2337,7 +2338,7 @@ mod tests {
     #[test]
     fn a_proxy_that_may_order_keeps_its_own_schedule() {
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 100);
-        s.env = canopy_env("host.example.com", &[], true);
+        s.env = canopy_env("host.example.com", &[], false);
         s.env
             .proxy
             .insert("host.example.com".to_owned(), held_by_proxy(0, 600));
@@ -2361,7 +2362,7 @@ mod tests {
             "ops@x",
             100,
         );
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.env
             .proxy
             .insert("host.example.com".to_owned(), held_by_proxy(0, 600));
@@ -2376,7 +2377,7 @@ mod tests {
         let mut cert = fake_cert("host.example.com", 7, 0, 300);
         cert.origin = TlsCertOrigin::Canopy;
         let mut s = snap(vec![], vec![cert], vec![], vec![], vec![], "ops@x", 250);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
 
         // At the renewal point and inside Canopy's window, the held chain is
         // collected on every tick.
@@ -2414,7 +2415,7 @@ mod tests {
         // the one being replaced, the hostname passed to the proxy, and the
         // replacement outstanding.
         let mut s = snap(vec![], vec![], vec![], vec![], vec![], "ops@x", 250);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         s.chain_rows = vec![TlsChainRow {
             hostname: "host.example.com".to_owned(),
             row: chain::Row {
@@ -2462,7 +2463,7 @@ mod tests {
         // Nothing running: a retry replaces what is serving, so that the cycle
         // it records is the one the next decision resolves against.
         let mut s = snap(vec![], vec![cert], vec![], vec![], vec![], "ops@x", 100);
-        s.env = canopy_env("host.example.com", &["tamanu"], true);
+        s.env = canopy_env("host.example.com", &["tamanu"], false);
         let idle = chain_of(&compute_state(&s, "host.example.com")).replacing();
         assert_eq!(idle.cert_id, Some(7));
 

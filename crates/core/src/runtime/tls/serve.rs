@@ -653,7 +653,7 @@ mod tests {
     };
 
     struct Facts {
-        canopy_enrolled: bool,
+        canopy_not_enrolled: bool,
         typed: bool,
         proxy: Option<ProxyHolding>,
         /// What a reading taken now says, where that differs from what the
@@ -686,7 +686,7 @@ mod tests {
             };
             let env = ChainEnv {
                 known: true,
-                canopy_enrolled: self.canopy_enrolled,
+                canopy_not_enrolled: self.canopy_not_enrolled,
                 canopy_types: BTreeMap::from([("shop.example.com".to_owned(), types)]),
                 proxy: self
                     .proxy
@@ -725,7 +725,7 @@ mod tests {
 
     fn typed(proxy: Option<ProxyHolding>) -> Facts {
         Facts {
-            canopy_enrolled: true,
+            canopy_not_enrolled: false,
             typed: true,
             proxy,
             holds_now: None,
@@ -846,7 +846,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_proxy_is_let_order_once_it_is_responsible() {
         let mut facts = typed(Some(ProxyHolding::Nothing));
-        facts.canopy_enrolled = false;
+        facts.canopy_not_enrolled = true;
         assert_eq!(
             status_for(Some(facts)).await,
             204,

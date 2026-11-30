@@ -135,7 +135,6 @@ async fn nothing_is_sent_while_the_registration_cannot_be_read() {
 
     let restarted = h.restarted();
     assert!(matches!(restarted.standing(), Standing::Unreadable(_)));
-    assert!(!restarted.is_enrolled());
     assert!(matches!(restarted.session(), Err(CanopyError::Internal(_))));
     assert!(
         h.fault(UNREADABLE_FAULT),

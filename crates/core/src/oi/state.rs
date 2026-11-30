@@ -126,11 +126,16 @@ impl OiState {
         self.shells.stop_app(app);
     }
 
-    // spec: TCAN#applicability-and-availability
-    /// Whether the host is enrolled in Canopy, so that Canopy is available.
-    /// A registration that cannot be read makes no request, so it does not.
-    pub fn canopy_enrolled(&self) -> bool {
-        self.canopy.is_enrolled()
+    // spec: CHAIN#hostnames-with-no-certificate
+    // spec: CNPY#unreadable-registration
+    /// Whether the host is known not to be enrolled in Canopy, which makes
+    /// Canopy unavailable. A registration that cannot be read is neither
+    /// enrolled nor not: Canopy stays available, and its requests fail at once.
+    pub fn canopy_not_enrolled(&self) -> bool {
+        matches!(
+            self.canopy.standing(),
+            crate::runtime::canopy::link::Standing::NotEnrolled
+        )
     }
 
     /// Resolve (and cache) the host filesystem path of the Caddy data volume.
@@ -181,10 +186,10 @@ impl OiState {
     ) -> rusqlite::Result<crate::runtime::tls::state::ChainEnv> {
         match self.tls_coordinator.proxy_holdings() {
             Some(proxy) => {
-                let canopy_enrolled = self.canopy_enrolled();
+                let canopy_not_enrolled = self.canopy_not_enrolled();
                 let managed = managed.to_vec();
                 self.db.call(move |db| {
-                    crate::runtime::tls::env::collect(db, &managed, canopy_enrolled, proxy)
+                    crate::runtime::tls::env::collect(db, &managed, canopy_not_enrolled, proxy)
                 })
             }
             // The coordinator has none to give, so they are gathered here as
@@ -199,7 +204,7 @@ impl OiState {
         &self,
         managed: &[crate::runtime::tls::state::ManagedIngress],
     ) -> rusqlite::Result<crate::runtime::tls::state::ChainEnv> {
-        let canopy_enrolled = self.canopy_enrolled();
+        let canopy_not_enrolled = self.canopy_not_enrolled();
         // The proxy's cache is read here, outside the database thread: see
         // `env::proxy_holdings`.
         let proxy = crate::runtime::tls::env::proxy_holdings(
@@ -207,7 +212,8 @@ impl OiState {
             self.resolve_caddy_data_path().as_deref(),
         );
         let managed = managed.to_vec();
-        self.db
-            .call(move |db| crate::runtime::tls::env::collect(db, &managed, canopy_enrolled, proxy))
+        self.db.call(move |db| {
+            crate::runtime::tls::env::collect(db, &managed, canopy_not_enrolled, proxy)
+        })
     }
 }
