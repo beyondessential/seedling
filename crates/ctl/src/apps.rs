@@ -480,16 +480,7 @@ pub(super) async fn dispatch(client: &OiClient, cmd: AppsCommand) {
             if let Some(g) = generation {
                 params["generation"] = serde_json::json!(g);
             }
-            match client.request("/apps/bundle", params).await {
-                Ok(v) => {
-                    let bundle = v["bundle"].as_object().cloned().unwrap_or_default();
-                    if let Err(e) = definition::export(&bundle, &folder) {
-                        tracing::error!("{e}");
-                        std::process::exit(1);
-                    }
-                }
-                Err(e) => print_result(Err(e)),
-            }
+            definition::export_from(client, "/apps/bundle", params, &folder).await;
         }
         AppsCommand::Params { command } => match command {
             // spec: CLI#parameter-changes
