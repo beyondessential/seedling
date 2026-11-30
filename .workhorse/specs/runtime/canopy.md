@@ -57,10 +57,16 @@ Canopy answering a request from the runtime with an HTTP response, whatever its 
 The runtime MUST store the registration durably in its database.
 It MUST protect the device key at rest with authenticated encryption under the [secret key](secrets.md#secret-key).
 
-The runtime MUST change the registration only by [enrolment](#enrolment), [import](#import) or [unenrolment](#unenrolment).
-It MUST carry these out one at a time, in the order they are asked for, and MUST decide whether to refuse each when it carries it out, not when it is asked for.
+### Unreadable registration
+
+When the runtime cannot read the registration, or cannot decrypt its device key, it MUST treat the host as neither enrolled nor not enrolled.
+While it cannot, the runtime MUST make no Canopy request, MUST neither file nor clear [`canopy_not_enrolled`](faults.md#app-faults) or [`canopy_unreachable`](faults.md#reporting-faults), and MUST hold a [`canopy_registration_unreadable`](faults.md#reporting-faults) fault, logging it when it files it.
+Enrolment, import and unenrolment MUST still be carried out, replacing or discarding the registration that cannot be read.
 
 ## Registration changes
+
+The runtime MUST change the registration only by [enrolment](#enrolment), [import](#import) or [unenrolment](#unenrolment).
+It MUST carry these out one at a time, in the order they are asked for, and MUST decide whether to refuse each when it carries it out, not when it is asked for.
 
 Every change to the registration is a [deregistration](#deregistration), a [registration](#new-registration), or a deregistration followed by a registration.
 Unenrolment is a deregistration.

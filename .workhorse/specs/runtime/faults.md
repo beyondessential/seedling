@@ -240,10 +240,12 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 | --- | --- | --- | --- |
 | `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact | a later report succeeds, or the host is unenrolled | condition |
 | `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable) specifies | the runtime makes contact with Canopy, or the host is unenrolled | latched |
+| `canopy_registration_unreadable` | the runtime cannot read the [Canopy registration](canopy.md#unreadable-registration) or decrypt its device key | the runtime next reads it, or an enrolment, import or unenrolment replaces or discards it | condition |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
 | `audit_log_unavailable` | the runtime cannot open the [audit log](audit-log.md#write-failures), or cannot write an entry to it | the runtime next writes an entry | condition |
 
 A `canopy_report_failed` fault MUST carry the latest failure.
+A `canopy_registration_unreadable` fault MUST carry the failure.
 A `canopy_unreachable` fault MUST say what [unreachable](canopy.md#unreachable) requires.
 An `audit_lag` fault MUST state how many events were dropped.
 An `audit_log_unavailable` fault MUST state how many events went unwritten while it was active.
