@@ -18,47 +18,47 @@ Where the host has a TPM and the daemon was not started with `--without-tpm`, th
 
 ### Core: key store and key file logic
 
-- [ ] Add `KeyStore` trait and `KeyStoreProbe` (present / absent / undetermined) in `crates/core/src/runtime/secrets.rs`, or a `secrets/key_store.rs` submodule if the file grows past comfort
-- [ ] Rework `Cipher::load_or_create` to take the data directory, the probe result and whether sealing is opted out, and to: work out the called-for form; read whichever files exist; settle the both-files case (same key: remove the other; different or unreadable: error naming both); convert the form, new before old; create a fresh key in the called-for form only when neither file exists and nothing is protected
-- [ ] Return the form the key ended up in (`Sealed` / `Unsealed` / `OptedOut`) alongside the cipher, for the status member
-- [ ] New `Error` variants, each naming its file(s): key store undetermined (naming `--without-tpm` via a platform-supplied opt-out name), seal failed (naming the opt-out), unseal failed with the reason, both files disagree or one is unreadable; extend `MissingKey` to name both files
-- [ ] Keep the permission check on whichever key file is read, sealed included (INFRA#file-permissions)
-- [ ] `// spec:` citations at each decision: SEC#secret-key, SEC#sealing, SEC#changing-form
-- [ ] Unit tests with a fake store: fresh host with and without a store; opted out with a store; plain key sealed at start and the plain file gone; sealed key unsealed under the opt-out; sealed key with the store now absent fails naming the file; unseal refused; undetermined probe fails naming the opt-out, and is never consulted under the opt-out; seal failure names the opt-out; both files with the same key, with different keys, with one unreadable; a crash between writing the new form and removing the old (simulate by leaving both) recovers on the next start
+- [x] Add `KeyStore` trait and `KeyStoreProbe` (present / absent / undetermined) in `crates/core/src/runtime/secrets.rs`, or a `secrets/key_store.rs` submodule if the file grows past comfort
+- [x] Rework `Cipher::load_or_create` to take the data directory, the probe result and whether sealing is opted out, and to: work out the called-for form; read whichever files exist; settle the both-files case (same key: remove the other; different or unreadable: error naming both); convert the form, new before old; create a fresh key in the called-for form only when neither file exists and nothing is protected
+- [x] Return the form the key ended up in (`Sealed` / `Unsealed` / `OptedOut`) alongside the cipher, for the status member
+- [x] New `Error` variants, each naming its file(s): key store undetermined (naming `--without-tpm` via a platform-supplied opt-out name), seal failed (naming the opt-out), unseal failed with the reason, both files disagree or one is unreadable; extend `MissingKey` to name both files
+- [x] Keep the permission check on whichever key file is read, sealed included (INFRA#file-permissions)
+- [x] `// spec:` citations at each decision: SEC#secret-key, SEC#sealing, SEC#changing-form
+- [x] Unit tests with a fake store: fresh host with and without a store; opted out with a store; plain key sealed at start and the plain file gone; sealed key unsealed under the opt-out; sealed key with the store now absent fails naming the file; unseal refused; undetermined probe fails naming the opt-out, and is never consulted under the opt-out; seal failure names the opt-out; both files with the same key, with different keys, with one unreadable; a crash between writing the new form and removing the old (simulate by leaving both) recovers on the next start
 
 ### Linux: TPM key store
 
-- [ ] `cargo add tss-esapi@7.7.0 -p seedling-linux`
-- [ ] `crates/linux/src/tpm.rs`: probe (`/dev/tpmrm0`, then `/dev/tpm0`; a TPM whose sysfs `tpm_version_major` is not 2 counts as absent; any error other than not-found is undetermined), and the `KeyStore` impl doing seal and unseal as the tech notes describe, cited `LINUX#secret-key-sealing`
-- [ ] Envelope encode/decode with a round-trip unit test and a test that a wrong magic or version is refused
-- [ ] An `#[ignore]`d integration test that seals and unseals against a TPM simulator (swtpm) through a TCTI given on the command line of the test run, plus a note in `docs/` on how to run it
+- [x] `cargo add tss-esapi@7.7.0 -p seedling-linux`
+- [x] `crates/linux/src/tpm.rs`: probe (`/dev/tpmrm0`, then `/dev/tpm0`; a TPM whose sysfs `tpm_version_major` is not 2 counts as absent; any error other than not-found is undetermined), and the `KeyStore` impl doing seal and unseal as the tech notes describe, cited `LINUX#secret-key-sealing`
+- [x] Envelope encode/decode with a round-trip unit test and a test that a wrong magic or version is refused
+- [x] An `#[ignore]`d integration test that seals and unseals against a TPM simulator (swtpm), with how to run it in the test's doc comment
 
 ### Daemon wiring
 
-- [ ] `--without-tpm` flag in `crates/daemon/src/main.rs`, documented like `--without-btrfs`
-- [ ] Probe the TPM (skipped under the flag), pass the result to `Cipher::load_or_create`, and log at start which form the key is in
-- [ ] Store the form in `OiState` (`crates/core/src/oi/state.rs`) and the test support state
-- [ ] Pass `--without-tpm` in `crates/web/frontend/e2e/fixture.ts` and `etc/ci/dast-stack.sh`
+- [x] `--without-tpm` flag in `crates/daemon/src/main.rs`, documented like `--without-btrfs`
+- [x] Probe the TPM (skipped under the flag), pass the result to `Cipher::load_or_create`, and log at start which form the key is in
+- [x] Store the form in `OiState` (`crates/core/src/oi/state.rs`) and the test support state
+- [x] Pass `--without-tpm` in `crates/web/frontend/e2e/fixture.ts` and `etc/ci/dast-stack.sh`
 
 ### Status
 
-- [ ] Add `secret_key` to `get_status` in `crates/core/src/oi/handler/status.rs`, cited STS#server-status, and extend its test
-- [ ] `seedling-ctl status` prints the response as JSON, so it shows the member with no change; confirm in its test or snapshot if one exists
-- [ ] Console (UI#operator-capabilities): `crates/web/frontend/src/routes/Host.tsx` reading `/server/status` into a key/value table (Name, Version, Up, OI fingerprint, Secret key), with a refresh button, at the 900px container width; the secret key row reads "Sealed to the TPM", or an outlined warning `unsealed` chip with "The host has no TPM" or "Started with `--without-tpm`"
-- [ ] Register the `/host` route in `App.tsx`, and add a `Dns` icon link with the tooltip "Host" to `Navbar.tsx` after the restart history link
-- [ ] `Host.test.tsx`: a fixture per key form checking the row's text and chip, a failed read shown as an error rather than an empty table, and `—` for a value the status leaves `null`
+- [x] Add `secret_key` to `get_status` in `crates/core/src/oi/handler/status.rs`, cited STS#server-status, and extend its test
+- [x] `seedling-ctl status` prints the response as JSON, so it shows the member with no change
+- [x] Console (UI#operator-capabilities): `crates/web/frontend/src/routes/Host.tsx` reading `/server/status` into a key/value table (Name, Version, Up, OI fingerprint, Secret key), with a refresh button, at the 900px container width; the secret key row reads "Sealed to the TPM", or an outlined warning `unsealed` chip with "The host has no TPM" or "Started with `--without-tpm`"
+- [x] Register the `/host` route in `App.tsx`, and add a `Dns` icon link with the tooltip "Host" to `Navbar.tsx` after the restart history link
+- [x] `Host.test.tsx`: a fixture per key form checking the row's text and chip, a failed read shown as an error rather than an empty table, and `—` for a value the status leaves `null`
 
 ### Build and packaging
 
-- [ ] Add `libtss2-dev` to the apt installs in `rust.yml`, `coverage.yml`, `dast.yml`, `frontend.yml`, `caddy-config.yml` and `release.yml`
-- [ ] Add the tpm2-tss runtime libraries to the deb's `Depends` in `release.yml`, with package names checked against Ubuntu 24.04 (`apt-cache show`) rather than assumed
+- [x] Add `libtss2-dev` to the apt installs in `rust.yml`, `coverage.yml`, `dast.yml`, `frontend.yml`, `caddy-config.yml` and `release.yml`
+- [x] Add the tpm2-tss runtime libraries to the deb's `Depends` in `release.yml`, with package names checked against Ubuntu 24.04 (`apt-cache show`) rather than assumed
 
 ### Docs
 
-- [ ] `docs/threat-model.md`: rewrite N5 (physical access) for sealing, including that it guards a copied disk and not a stolen host, and update the encryption-at-rest mentions
-- [ ] `docs/deploying.md`: the state listing names both key files; `--without-tpm`; moving a sealed host's disk to new hardware (start once with `--without-tpm` on the old machine); that losing or clearing the TPM loses the key and recovery is from backups
+- [x] `docs/threat-model.md`: rewrite N5 (physical access) for sealing, including that it guards a copied disk and not a stolen host, and update the encryption-at-rest mentions
+- [x] `docs/deploying.md`: the state listing names both key files; `--without-tpm`; moving a sealed host's disk to new hardware (start once with `--without-tpm` on the old machine); that losing or clearing the TPM loses the key and recovery is from backups
 
 ### Finish
 
-- [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`
+- [x] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`
 - [ ] Manual check on a host with a TPM: fresh start seals; restart unseals; `--without-tpm` converts to plain and back again without it; `status` shows each form
