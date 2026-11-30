@@ -26,7 +26,10 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - Seedling hosts start greenfield. bestool's daemon conflicts with Seedling: a host runs one or the other, and Seedling takes on the daemon's responsibilities on its own hosts.
 - An operator enrols a Seedling host in Canopy with the enrolment ticket and passphrase Canopy issues for a pre-created server record. Seedling claims the record, and holds the device key and server identity from then on.
 - An operator can export the host's registration under a generated passphrase and import it on another host, as bestool does, to move a host's identity to new hardware.
-- Every Canopy call Seedling makes goes over its own connection, under the host's identity. The relay and offers go. A host that is not enrolled has no Canopy features.
+- Every Canopy call Seedling makes goes over its own connection, under the host's identity. The relay and offers go, and so does the Canopy access setting: unenrolling is how an operator turns Canopy off. A host that is not enrolled has no Canopy features.
+- While the host is not enrolled, each app relying on Canopy holds a fault saying so, filed at once.
+- A host is expected to go offline and keep working. When nothing has reached Canopy for 15 minutes, the host holds one `canopy_unreachable` fault, against no app, saying when Canopy was last reached and to check the network. It clears on the next successful contact. It leaves app statuses alone, and does not count towards the `health/faults` machine check, since Canopy only ever receives it once the outage is over.
+- Canopy answering a report with an error stays `canopy_report_failed`, filed at once: that is a defect rather than a network problem.
 - App types, application reporting and app health stay as [CNR](../../specs/runtime/canopy-reporting.md) specifies, sent over Seedling's own connection. Seedling finds the apps to report from their declared Canopy types; it never looks for software installed on the host outside it.
 - Seedling's report carries the host facts the daemon reported: the host's name and uptime.
 - Seedling's machine checks gain the daemon's host-level checks: disk space, inodes, memory, load, btrfs, time sync, distrusted trust roots and Tailscale.
@@ -119,5 +122,5 @@ Each has an entry in the card's breakdown.
 - [x] What Canopy needs for backups now that Seedling is the only source on the host? Canopy Q5 as it stands: per-type owning source, with operator reassignment for converting an existing bestool host.
 - [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as two types of its own: configuration, and investigation material. Runtime state is not backed up.
 - [x] Where Seedling keeps its registration? bestool's machine-bound encrypted file, under Seedling's directory. It is not backed up.
-- [ ] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault.
+- [x] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault? Not enrolled: a fault on each relying app at once. Unreachable: one host fault after 15 minutes, touching no app status and left out of `health/faults`.
 - [x] Can an operator re-issue enrolment for an existing Canopy server record, so a recovered host keeps its application grants? Yes: Canopy mints a fresh ticket for any machine that is not archived, and enrolling a new box replaces the machine's device and deactivates the old keys. Applications and their grants belong to the machine, so they carry over.
