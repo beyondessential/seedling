@@ -94,6 +94,8 @@ Wherever the console takes a definition, in registering an app, updating an app'
 | GitHub folder | a URL of the form `https://github.com/<owner>/<repo>/tree/<ref>/<folder>` | the `bundle` and `origin` the web interface's [GitHub folders](serving.md#github-folders) method returns for it |
 | reference | an OCI reference | `reference` |
 
+An update of an app's or a template's definition MUST open on the form its current definition came from: reference for a fetched definition, GitHub folder with the reported origin's URL filled in for a pushed definition whose reported origin is a GitHub folder URL, and editor otherwise.
+
 The console MUST download a GitHub folder once for each definition it takes, and send the same files to preview the definition and to apply it.
 Before it applies a definition from a GitHub folder, the console MUST show the operator the URL and the commit the folder resolved to.
 Before it applies a definition from a reference, it MUST show the operator the reference.
@@ -123,7 +125,6 @@ For a pushed definition, it MUST show the content hash and the actor who pushed 
 Where the definition's [metadata table](../language/bundle.md#metadata-table) holds any keys, the view MUST show each top-level key with its value, showing an array or a table as JSON.
 
 The console MUST let the operator update an app's definition in any of the [definition forms](#definition-forms).
-The update MUST open on the form the app's current definition came from: reference for a fetched definition, GitHub folder with the reported origin's URL filled in for a pushed definition whose reported origin is a GitHub folder URL, and editor otherwise.
 For an app whose definition was fetched, it MUST offer the [tags](../interface/definitions.md#repository-tags) of the recorded reference's repository to pick from, and the operator MAY instead enter a complete reference.
 The operator MAY change parameters alongside the new definition.
 Before the update is applied, the console MUST show the [planned change](../interface/params.md#change-planning), including any validator rejections, and MUST NOT apply a change that is rejected.
