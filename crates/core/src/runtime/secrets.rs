@@ -9,6 +9,8 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::runtime::db::Db;
 
+pub mod key_file;
+
 // spec: SEC#secret-key
 // spec: SEC#storage
 pub struct Cipher {
@@ -50,13 +52,46 @@ pub enum Error {
     Io(std::io::Error),
     Crypto(orion::errors::UnknownCryptoError),
     BadEncoding,
+    /// A key file could not be read, written or removed.
+    KeyFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// A key file holds something other than a key.
+    InvalidKeyFile {
+        path: PathBuf,
+    },
     InsecurePermissions {
         path: PathBuf,
         mode: u32,
     },
-    /// The key file is gone while the database holds values protected under it.
+    /// Neither key file exists while the database holds values protected
+    /// under the secret key.
     MissingKey {
+        plain: PathBuf,
+        sealed: PathBuf,
+    },
+    /// Whether the host has a hardware key store could not be told.
+    KeyStoreUndetermined {
+        reason: String,
+        opt_out: &'static str,
+    },
+    /// The host's hardware key store would not seal the key.
+    SealFailed {
+        reason: String,
+        opt_out: &'static str,
+    },
+    /// The sealed key could not be unsealed.
+    UnsealFailed {
         path: PathBuf,
+        reason: String,
+    },
+    /// Both key files exist, and they hold different keys or one of them
+    /// cannot be read.
+    KeyFilesConflict {
+        plain: PathBuf,
+        sealed: PathBuf,
+        reason: String,
     },
     /// Whether the database holds protected values could not be read.
     Database(rusqlite::Error),
@@ -68,11 +103,42 @@ impl std::fmt::Display for Error {
             Self::Io(e) => write!(f, "key file I/O error: {e}"),
             Self::Crypto(_) => write!(f, "cipher operation failed"),
             Self::BadEncoding => write!(f, "key file contains invalid data"),
-            Self::MissingKey { path } => write!(
+            Self::KeyFile { path, source } => write!(f, "key file {}: {source}", path.display()),
+            Self::InvalidKeyFile { path } => {
+                write!(f, "key file {} does not hold a key", path.display())
+            }
+            Self::MissingKey { plain, sealed } => write!(
                 f,
-                "key file {} is missing, and the database holds values protected under it; \
-                 restore the file it was created with",
+                "neither key file {} nor {} exists, and the database holds values protected \
+                 under the secret key; restore the file it was kept in",
+                plain.display(),
+                sealed.display(),
+            ),
+            Self::KeyStoreUndetermined { reason, opt_out } => write!(
+                f,
+                "cannot tell whether the host has a hardware key store to seal the secret key \
+                 with: {reason}; pass {opt_out} to keep the key unsealed instead"
+            ),
+            Self::SealFailed { reason, opt_out } => write!(
+                f,
+                "cannot seal the secret key with the host's hardware key store: {reason}; \
+                 pass {opt_out} to keep the key unsealed instead"
+            ),
+            Self::UnsealFailed { path, reason } => write!(
+                f,
+                "cannot unseal the secret key in {}: {reason}",
                 path.display()
+            ),
+            Self::KeyFilesConflict {
+                plain,
+                sealed,
+                reason,
+            } => write!(
+                f,
+                "key files {} and {} both exist and {reason}; remove the one that does not \
+                 hold the key the database was protected under",
+                plain.display(),
+                sealed.display(),
             ),
             Self::Database(e) => write!(
                 f,
@@ -109,39 +175,6 @@ impl From<orion::errors::UnknownCryptoError> for Error {
 }
 
 impl Cipher {
-    // spec: SEC#secret-key
-    /// Load the key file, or create it when there is none and nothing in `db`
-    /// is protected under a key. A missing file beside protected values is an
-    /// error: a fresh key could never open them, and would let the runtime
-    /// start as though they were not there.
-    pub fn load_or_create(path: &Path, db: &Db) -> Result<Self, Error> {
-        let missing = matches!(
-            std::fs::symlink_metadata(path),
-            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
-        );
-        if missing && protected_values_exist(db)? {
-            return Err(Error::MissingKey {
-                path: path.to_owned(),
-            });
-        }
-        if !missing {
-            if let Some(mode) = crate::runtime::private_files::exposed_mode(path)? {
-                return Err(Error::InsecurePermissions {
-                    path: path.to_owned(),
-                    mode,
-                });
-            }
-            let bytes = std::fs::read(path)?;
-            let key = aead::SecretKey::try_from(bytes.as_slice())?;
-            return Self::from_key(key);
-        }
-
-        let key = aead::SecretKey::generate()?;
-        // spec: INFRA#file-permissions
-        seedling_protocol::keys::write_new_private_file(path, key.unprotected_as_ref())?;
-        Self::from_key(key)
-    }
-
     fn from_key(key: aead::SecretKey) -> Result<Self, Error> {
         let subkey = |context: &[u8]| -> Result<auth::SecretKey, Error> {
             let mut bytes = [0u8; 32];
@@ -314,75 +347,5 @@ mod tests {
         let digest = Cipher::for_tests().key_digest(b"1").expect("digests");
         assert_eq!(KeyDigest::from_bytes(digest.as_bytes()), Some(digest));
         assert_eq!(KeyDigest::from_bytes(&digest.as_bytes()[1..]), None);
-    }
-
-    // spec: SEC#secret-key
-    #[cfg(unix)]
-    #[test]
-    fn keyfile_created_with_secure_perms() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("test.key");
-        Cipher::load_or_create(&path, &Db::open_in_memory().unwrap()).expect("create");
-        let mode = path.metadata().unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "key file must be 0600");
-    }
-
-    // spec: INFRA#file-permissions
-    #[cfg(unix)]
-    #[test]
-    fn keyfile_creation_does_not_follow_a_planted_symlink() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("test.key");
-        let target = dir.path().join("elsewhere");
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert!(Cipher::load_or_create(&path, &Db::open_in_memory().unwrap()).is_err());
-        assert!(
-            !target.exists(),
-            "the key must not be written through the link"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn insecure_perms_rejected() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("loose.key");
-        std::fs::write(&path, [0u8; 32]).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(
-            Cipher::load_or_create(&path, &Db::open_in_memory().unwrap()),
-            Err(Error::InsecurePermissions { .. })
-        ));
-    }
-
-    // spec: SEC#secret-key
-    #[test]
-    fn a_missing_key_file_beside_protected_values_stops_startup_naming_the_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("seedling.db.key");
-        let db = Db::open_in_memory().unwrap();
-        let first = Cipher::load_or_create(&path, &db).expect("a fresh database creates a key");
-        let app = seedling_protocol::names::AppName::new("demo").unwrap();
-        crate::runtime::apps::secret_params::upsert_secret_param(
-            &db,
-            &first,
-            &app,
-            &seedling_protocol::names::ParamName::new("token").unwrap(),
-            &SecretString::new("hunter2".into()),
-        )
-        .unwrap();
-
-        std::fs::remove_file(&path).unwrap();
-        let err = Cipher::load_or_create(&path, &db)
-            .err()
-            .expect("must not start");
-        assert!(
-            matches!(&err, Error::MissingKey { path: p } if p == &path),
-            "{err}"
-        );
-        assert!(err.to_string().contains("seedling.db.key"));
-        assert!(!path.exists(), "a fresh key must not be created");
     }
 }

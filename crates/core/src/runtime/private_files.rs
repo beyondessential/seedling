@@ -66,3 +66,61 @@ pub(crate) fn file_identity(meta: &Metadata) -> u64 {
 pub(crate) fn file_identity(_meta: &Metadata) -> u64 {
     todo!("file identity on a platform without inodes")
 }
+
+/// Write `contents` to `path` readable and writable by its owner alone, such
+/// that once this returns the file survives a crash, and before then `path`
+/// holds either nothing or what it held before.
+///
+/// The contents go to a temporary file beside `path`, which is synced and
+/// renamed over it, and the directory is synced after the rename.
+// spec: INFRA#file-permissions
+#[cfg(unix)]
+pub(crate) fn write_private_file_durably(path: &Path, contents: &[u8]) -> io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let temporary = temporary_path(path);
+    remove_if_present(&temporary)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, path)?;
+    sync_parent(path)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn write_private_file_durably(_path: &Path, _contents: &[u8]) -> io::Result<()> {
+    todo!("private file modes on a platform without Unix permissions")
+}
+
+/// Remove `path` such that the removal survives a crash once this returns.
+pub(crate) fn remove_durably(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)?;
+    sync_parent(path)
+}
+
+/// The temporary file [`write_private_file_durably`] writes before renaming it
+/// over `path`.
+pub(crate) fn temporary_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    File::open(parent)?.sync_all()
+}
