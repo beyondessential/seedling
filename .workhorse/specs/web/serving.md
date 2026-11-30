@@ -68,8 +68,12 @@ Its `[auth]` table holds these keys, each optional.
 A configuration file that cannot be read or parsed MUST stop the web interface from starting.
 A missing `[auth]` table MUST take the same defaults as an empty one.
 
-Its `[github]` table MAY hold `token_file`, the path to a file holding a GitHub token.
-The web interface MUST authenticate each request it makes to GitHub with that token, and MUST make them unauthenticated when `token_file` is unset.
+Its `[github]` table holds this key, which is optional.
+
+| key | type | meaning | default |
+| --- | --- | --- | --- |
+| `token_file` | string | The path to a file holding a GitHub token, with which the web interface authenticates each request it makes to GitHub; those requests are unauthenticated while it is unset | none |
+
 The token is the file's contents with leading and trailing whitespace removed.
 A token file that cannot be read, or whose token is empty, MUST stop the web interface from starting.
 
