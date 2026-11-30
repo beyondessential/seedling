@@ -40,7 +40,9 @@ A non-empty value that is the stored or default value of a secret parameter, a v
 
 The runtime MUST keep a secret key for protecting secret values at rest, in a key file in its [data directory](actuation.md#data-directory), beside the database.
 The key file MUST carry the same [file permissions](infrastructure.md#file-permissions) as the database.
-The runtime MUST keep the key [sealed](#sealing) in the file `seedling.db.key.sealed` where the host has a hardware key store, and unsealed in the file `seedling.db.key` otherwise or where the daemon was started with the platform's opt-out from sealing.
+Each platform MUST offer an opt-out from sealing, which the daemon is started with.
+Where the host has a hardware key store and the daemon was started without the opt-out from sealing, the runtime MUST keep the key [sealed](#sealing), in the file `seedling.db.key.sealed`.
+Otherwise, the runtime MUST keep the key unsealed, in the file `seedling.db.key`.
 If neither key file exists when the runtime starts and the database holds no value protected under the secret key, the runtime MUST create one holding a freshly generated key.
 If neither key file exists while the database holds a value protected under the secret key, the runtime MUST NOT start, and MUST report an error naming the missing key files.
 
