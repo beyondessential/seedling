@@ -53,7 +53,7 @@ The CSR's SAN set MUST name exactly the hostname.
 A wildcard policy MUST result in a request for each concrete hostname it matches, and never in a request for the wildcard.
 The request MUST carry `application_type` when the typed apps declaring the hostname share exactly one type, and MUST omit it otherwise.
 
-The runtime MUST ask Canopy about certificates only on a [report tick](../canopy-reporting.md#report-schedule) whose report succeeded.
+The runtime MUST ask Canopy about certificates only on a [report tick](../canopy-reporting.md#report-schedule) whose [Seedling report](../canopy-reporting.md#seedling-report) succeeded.
 The runtime SHOULD make its requests one at a time, SHOULD make no more than 8 in one tick, and SHOULD start none once 20 seconds of the tick have passed.
 A tick that stops early SHOULD resume, on the next tick, after the last hostname it asked about.
 
@@ -150,7 +150,7 @@ The runtime MUST store it, and retire the certificates it [supersedes](certifica
 
 ## Revocation
 
-The runtime learns of a revocation from an answer to a request, and from the certificates Canopy lists as held for the server in the [response to each report](../canopy-reporting.md#report-response).
+The runtime learns of a revocation from an answer to a request, and from the certificates Canopy lists as held for the server in the [response to each Seedling report](../canopy-reporting.md#report-response).
 That list is the response's `certificates` member, an array of objects of which the runtime reads these members.
 
 | member | type | meaning |
@@ -194,7 +194,7 @@ The runtime MUST hold a fault of kind `canopy_certificate_failed` against each i
 
 The fault MUST name the hostname and the reason.
 The runtime MUST clear the fault when none of these holds, or when the ingress no longer exists.
-The runtime MUST bring these faults into line on every report tick, whether or not the report succeeded, and MUST log each fault it files.
+The runtime MUST bring these faults into line on every report tick, whether or not the Seedling report succeeded, and MUST log each fault it files.
 
 > [!NOTE]
 > A hostname excepted from the fault has a chain still working on its certificate.
