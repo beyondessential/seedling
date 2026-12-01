@@ -46,7 +46,8 @@ The runtime MUST grade an instance by its percentage used unrounded, and MUST re
 
 ### Inodes
 
-`inodes` has one instance for each mounted filesystem that has a fixed inode count, other than those the runtime mounts for its workloads.
+`inodes` has one instance for each mounted filesystem that has a fixed inode count, other than read-only filesystems, network filesystems, and those the runtime mounts for its workloads.
+The [Linux platform](../platform/linux.md#host-reporting) settles which filesystems are read-only and which are network filesystems.
 An instance carries `mountpoint`, `fstype`, `inodes_total`, `inodes_used` and `percent_used`.
 
 > [!NOTE]

@@ -64,6 +64,8 @@ The runtime determines the [host facts](../runtime/host.md#host-facts) and runs 
 | whether Munin's node agent is installed | whether a `munin-node.service` unit file is installed, or a program named `munin-node` is on the daemon's search path |
 | whether the clock is synchronised | systemd's NTP synchronisation property |
 | the host's trust store | the system CA bundle the distribution maintains |
+| a read-only filesystem | one mounted read-only, or of a type that cannot be written, such as `squashfs`, `iso9660` or `erofs` |
+| a network filesystem | one of a type served over the network, such as `nfs`, `nfs4`, `cifs`, `smb3`, `ceph`, `glusterfs` or `fuse.sshfs` |
 | the Tailscale daemon | the `tailscaled.service` unit, absent when no unit file of that name is installed |
 | whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled`; no other state, `enabled-runtime` included, counts |
 
