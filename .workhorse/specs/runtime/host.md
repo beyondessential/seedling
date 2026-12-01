@@ -127,6 +127,8 @@ The runtime MUST determine the host facts on each [report tick](canopy-reporting
 The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from.
 
 The runtime MUST leave out a host fact it cannot determine, and MUST NOT report it as empty, as zero or as `false`.
+The runtime MUST bound the time it takes to determine each host fact, the cloud instance's tags and the public addresses included, so that no fact holds up the host report.
+A fact whose determination runs past its bound is one the runtime cannot determine on that tick.
 
 > [!NOTE]
 > A fact left out holds the value last reported for it in Canopy, rather than reading as absent.
