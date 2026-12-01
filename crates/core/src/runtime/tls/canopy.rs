@@ -94,14 +94,12 @@ pub trait CertificateRelay: Send + Sync {
 /// Requests over the runtime's Canopy link, under the registration held when
 /// the relay was made.
 pub struct CanopyRelay {
-    session: std::result::Result<Session, String>,
+    session: Session,
 }
 
 impl CanopyRelay {
-    pub fn new(session: std::result::Result<Session, CanopyError>) -> Self {
-        Self {
-            session: session.map_err(|e| e.to_string()),
-        }
+    pub fn new(session: Session) -> Self {
+        Self { session }
     }
 }
 
@@ -115,9 +113,7 @@ impl CertificateRelay for CanopyRelay {
     ) -> std::result::Result<CertificateResponse, RelayFailure> {
         use bestool_canopy::{CanopyClient, schema::RequestCertificateArgs};
 
-        // The host not being enrolled is classified as unavailable.
-        let session = self.session.clone().map_err(RelayFailure::Unreachable)?;
-        let client = CanopyClient::new(session);
+        let client = CanopyClient::new(self.session.clone());
         let args = RequestCertificateArgs::builder()
             .name(name.to_owned())
             .csr(csr_der_b64.to_owned())
@@ -137,10 +133,7 @@ impl CertificateRelay for CanopyRelay {
 
     // spec: TCAN#registration-changes
     fn registration(&self) -> Option<CancellationToken> {
-        self.session
-            .as_ref()
-            .ok()
-            .map(|s| s.active().token().clone())
+        Some(self.session.active().token().clone())
     }
 }
 

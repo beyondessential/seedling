@@ -116,7 +116,7 @@ pub async fn run(state: &Arc<OiState>, session: &Session, names: &Entitlements) 
     let engine = Engine::new(
         state.db.clone(),
         Arc::clone(&state.cipher),
-        CanopyRelay::new(Ok(session.clone())),
+        CanopyRelay::new(session.clone()),
     );
 
     // One reading for both phases, and the hostnames the first wrote for are
