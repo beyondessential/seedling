@@ -152,5 +152,6 @@ The host's local addresses are the addresses its network interfaces hold, other 
 ### Public addresses
 
 A public address is the address of the host as a service outside the host sees it, over the address family it names.
-The runtime MUST look a public address up no more than once an hour while it runs.
-While a lookup fails, the runtime MUST report the address it last found, and MUST leave the address out if it has found none.
+While the host is enrolled, the runtime MUST look up the public address of each address family once an hour.
+The runtime MUST leave a family's public address out while the host has no egress in that family.
+While the host has egress in a family and the lookups of its public address fail or run past their bound, the runtime MUST report the address it last found, and MUST leave the address out if it has found none.
