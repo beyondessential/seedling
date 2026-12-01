@@ -91,12 +91,25 @@ impl Enroller for BestoolEnroller {
         let accepted = exchange
             .await
             .map_err(|e| CanopyError::Internal(format!("the enrolment exchange stopped: {e}")))??;
-        complete(accepted).map_err(|missing| {
-            CanopyError::Refused(format!(
-                "Canopy accepted the enrolment with an answer that names no {missing}"
-            ))
-        })
+        accepted_registration(accepted)
     }
+}
+
+// spec: CNPY#enrolment
+/// The registration an accepted enrolment leaves, checked as the runtime
+/// stores it.
+///
+/// The ticket's API address is what every later request goes to, so the https
+/// rule is held here, over what is stored, and not left to the library that
+/// read the ticket.
+fn accepted_registration(accepted: portable::Registration) -> Result<Registration, CanopyError> {
+    let registration = complete(accepted).map_err(|missing| {
+        CanopyError::Refused(format!(
+            "Canopy accepted the enrolment with an answer that names no {missing}"
+        ))
+    })?;
+    check_api_url(&registration.api_url).map_err(CanopyError::Invalid)?;
+    Ok(registration)
 }
 
 // spec: CNPY#enrolment
@@ -198,13 +211,14 @@ fn check_device_key(pem: &str) -> Result<(), String> {
 
 /// Refuse an API address that is not an `https` URL.
 // spec: CNPY#import
+// spec: CNPY#enrolment
 fn check_api_url(api_url: &str) -> Result<(), String> {
     let url: url::Url = api_url
         .parse()
-        .map_err(|e| format!("the export's api_url is not a URL: {e}"))?;
+        .map_err(|e| format!("the registration's api_url is not a URL: {e}"))?;
     if url.scheme() != "https" {
         return Err(format!(
-            "the export's api_url must be https, not {}",
+            "the registration's api_url must be https, not {}",
             url.scheme()
         ));
     }

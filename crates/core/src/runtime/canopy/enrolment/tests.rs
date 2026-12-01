@@ -142,6 +142,27 @@ fn an_export_whose_api_url_is_not_https_is_refused() {
     assert!(why.contains("api_url"), "{why}");
 }
 
+// spec: CNPY#enrolment
+#[test]
+fn an_enrolment_whose_api_url_is_not_https_is_refused() {
+    let accepted = portable::Registration {
+        api_url: Some("http://canopy.invalid/".into()),
+        ..valid()
+    };
+    match accepted_registration(accepted) {
+        Err(CanopyError::Invalid(why)) => assert!(why.contains("https"), "{why}"),
+        other => panic!("expected the enrolment refused, got {other:?}"),
+    }
+}
+
+// spec: CNPY#enrolment
+#[test]
+fn an_enrolment_canopy_answers_in_full_is_kept() {
+    let accepted = accepted_registration(valid()).unwrap();
+    assert_eq!(accepted.server_id, SERVER);
+    assert_eq!(accepted.api_url, registration(SERVER).api_url);
+}
+
 // spec: CNPY#export
 #[test]
 fn an_export_opens_with_its_own_passphrase_and_no_other() {
