@@ -311,7 +311,7 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 ## Host checks
 
-`host` MUST show the [host facts and checks](status.md#host-checks), with each check's result, and each instance's key and result for a check graded across instances.
+`host` MUST show the [host facts and checks](status.md#host-checks), with when the checks last ran, each check's result, and each instance's key and result for a check graded across instances.
 
 ## Registry tags
 

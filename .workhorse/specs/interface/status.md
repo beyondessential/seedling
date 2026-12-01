@@ -50,7 +50,7 @@ A member whose state the server cannot determine MUST be `null`, and MUST NOT be
 
 | member | type | meaning |
 | --- | --- | --- |
-| `checked_at` | string or null | when the host checks last ran, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp, `null` before they first have |
+| `checked_at` | string or null | when the latest report tick's host checks finished, which is when the last of them finished or reached its bound, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp, `null` before they first have |
 | `facts` | object | the host facts, as the host report carries them, empty before they are first determined |
 | `checks` | array | the host checks, each as the host report carries it, empty before they first have run |
 
