@@ -141,8 +141,8 @@ Each tick runs in this order:
 
 ### Console (crates/web/frontend)
 
-- [ ] `lib/types.ts`: the host response and the `last_reports` types.
-- [ ] `routes/Host.tsx`: add the Checks and Facts tables from the host page mockup, with when the checks last ran (UI host page).
+- [x] `lib/types.ts`: the host response and the `last_reports` types.
+- [x] `routes/Host.tsx`: add the Checks and Facts tables from the host page mockup, with when the checks last ran (UI host page).
 - [x] `routes/Canopy.tsx`: show the latest Seedling and host report outcomes.
 
 ### Release

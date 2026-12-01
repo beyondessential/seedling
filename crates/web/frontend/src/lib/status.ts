@@ -1,6 +1,8 @@
 import type {
   AppPriority,
   AppStatus,
+  CheckResult,
+  HostCheck,
   DeploymentPriority,
   GateState,
 } from "./types";
@@ -76,4 +78,41 @@ export function gateStateColor(state: GateState): ChipColor {
     case "undetermined":
       return "default";
   }
+}
+
+// spec: UI#operator-capabilities
+export function checkResultColor(result: CheckResult): ChipColor {
+  switch (result) {
+    case "passed":
+      return "success";
+    case "warning":
+      return "warning";
+    case "failed":
+    case "broken":
+      return "error";
+    case "skipped":
+      return "default";
+  }
+}
+
+const URGENCY: Record<CheckResult, number> = {
+  skipped: 0,
+  passed: 1,
+  warning: 2,
+  broken: 3,
+  failed: 4,
+};
+
+// spec: UI#operator-capabilities
+// A check graded across instances has no result of its own; Canopy grades it
+// by its most urgent instance not skipped, skipped when every one is, and
+// passed when it has none.
+export function checkResult(check: HostCheck): CheckResult | null {
+  if (check.result) return check.result;
+  if (!check.instances) return null;
+  const results = Object.values(check.instances).map((i) => i.result);
+  if (results.length === 0) return "passed";
+  const counted = results.filter((r) => r !== "skipped");
+  if (counted.length === 0) return "skipped";
+  return counted.reduce((a, b) => (URGENCY[b] > URGENCY[a] ? b : a));
 }

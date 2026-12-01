@@ -1174,3 +1174,60 @@ export interface CanopyExport {
   export: string;
   passphrase: string;
 }
+
+// ---------------------------------------------------------------------------
+// Host facts and checks
+// ---------------------------------------------------------------------------
+
+export type CheckResult = "passed" | "warning" | "failed" | "broken" | "skipped";
+
+/** One instance of a check graded across instances. */
+export interface CheckInstance {
+  result: CheckResult;
+  label?: string;
+  detail?: Record<string, unknown>;
+}
+
+/** A host check as the host report carries it: a single `result`, or
+ *  `instances` keyed by instance key in its place. Detail members keep the
+ *  report's snake_case names. */
+export interface HostCheck {
+  check: string;
+  result?: CheckResult;
+  detail?: Record<string, unknown>;
+  instances?: Record<string, CheckInstance>;
+}
+
+/** The host facts, with the report's camelCase names. A fact the runtime has
+ *  not determined is absent, never false, zero or empty. */
+export interface HostFacts {
+  hostname?: string;
+  uptimeSecs?: number;
+  osKind?: string;
+  osName?: string;
+  osVersion?: string;
+  kernel?: string;
+  arch?: string;
+  cpuCores?: number;
+  totalMemoryBytes?: number;
+  osTimezone?: string;
+  virtualised?: boolean;
+  virtualisation?: string;
+  filesystems?: { mountpoint: string; fsType: string }[];
+  ipv4?: boolean;
+  ipv6?: boolean;
+  nat64?: boolean;
+  lanIps?: string[];
+  wanIpv4?: string;
+  wanIpv6?: string;
+  instanceTags?: Record<string, string>;
+  munin?: boolean;
+}
+
+/** `/server/host`. `checked_at` is null, with no facts or checks, before the
+ *  checks first run. */
+export interface HostStatus {
+  checked_at: string | null;
+  facts: HostFacts;
+  checks: HostCheck[];
+}
