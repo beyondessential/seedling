@@ -23,7 +23,7 @@ A host check that cannot start on a tick for that reason MUST be graded `broken`
 | `load` | the five-minute load average at most 1.5 times the logical processors | above 1.5 times | above 4 times | |
 | `btrfs` | each instance has no finding | an instance has a warning finding and no failing one | an instance has a failing finding | no BTRFS filesystem is mounted |
 | `time_sync` | the system clock is synchronised to a time source | it is not | | |
-| `distrusted_roots` | the host's trust store trusts no [distrusted root](#distrusted-roots) | the trust store cannot be read, or holds no certificates | it trusts a distrusted root | |
+| `distrusted_roots` | the host's trust store trusts no [distrusted root](#distrusted-roots) | the trust store holds no certificates | it trusts a distrusted root | |
 | `tailscale_config` | the Tailscale daemon is set to start when the host boots | | it is not | the host has no Tailscale daemon |
 
 Each host check with a single result MUST carry a `summary` detail member, a short line describing its result for an operator.
@@ -87,6 +87,8 @@ The distrusted roots are root certificate authorities no trust store on a host i
 | name | SHA-256 fingerprint of the certificate |
 | --- | --- |
 | emSign ECC Root CA - G3 | `86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B` |
+
+When the runtime cannot read the host's trust store, `distrusted_roots` MUST be `broken`, with a `reason` saying why.
 
 `distrusted_roots` carries `stores`, an object with the one member `host trust store`, which is an object with `trusts`, the names of the distrusted roots it trusts, or with `unreadable`, saying why it could not be read.
 
