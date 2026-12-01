@@ -23,8 +23,8 @@ use seedling_protocol::canopy::ReportOutcome;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    enrolment::{self, Enroller, report_text},
     ReportKind,
+    enrolment::{self, Enroller, report_text},
     registration::{self, Held, LastReports, Loaded, Registration, Sealed},
     unreachable::Quiet,
 };

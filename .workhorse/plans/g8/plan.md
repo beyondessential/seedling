@@ -123,9 +123,9 @@ Each tick runs in this order:
 
 ### Outcome storage
 
-- [ ] `db/migrations/v87.sql` and its `MIGRATIONS` entry: add the host report outcome columns.
-- [ ] `canopy/registration.rs`: `LastReports`, read both kinds, and `record_report(db, id, kind, outcome)`.
-- [ ] `canopy/link.rs`: hold both outcomes in memory, keyed by kind. `last_report()` becomes `last_reports()`.
+- [x] `db/migrations/v87.sql` and its `MIGRATIONS` entry: add the host report outcome columns.
+- [x] `canopy/registration.rs`: `LastReports`, read both kinds, and `record_report(db, id, kind, outcome)`.
+- [x] `canopy/link.rs`: hold both outcomes in memory, keyed by kind. `last_report()` becomes `last_reports()`.
 
 ### Operator interface
 
@@ -180,5 +180,5 @@ Each tick runs in this order:
   - `canopy_report_failed` filed and cleared per subject;
   - the host report carries `source: "alertd"` and this tick's checks;
   - nothing is sent while not enrolled, yet the checks still run.
-- [ ] Registration tests: both outcomes survive a restart, a half-recorded host outcome is unreadable, and deregistration discards both.
+- [x] Registration tests: both outcomes survive a restart, a half-recorded host outcome is unreadable, and deregistration discards both.
 - [ ] OI handler tests for `/server/host` and `last_reports`. CLI render tests for `host` and `canopy status`. `Host.test.tsx` and `Canopy.test.tsx` for the new tables and outcomes.

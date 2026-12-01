@@ -211,7 +211,13 @@ fn recording_one_kind_of_report_leaves_the_other_as_it_was() {
     let host = outcome("2026-06-01T12:00:00Z", Some("canopy answered 500"));
     record_report(&db, &sealed.registration_id, ReportKind::Host, &host).unwrap();
     let seedling = outcome("2026-06-01T12:01:00Z", None);
-    record_report(&db, &sealed.registration_id, ReportKind::Seedling, &seedling).unwrap();
+    record_report(
+        &db,
+        &sealed.registration_id,
+        ReportKind::Seedling,
+        &seedling,
+    )
+    .unwrap();
     assert_eq!(held(&db, &cipher).last_reports.host, Some(host));
 
     let later = outcome("2026-06-01T12:02:00Z", None);
@@ -400,7 +406,11 @@ fn a_change_that_cannot_commit_changes_nothing() {
     assert!(commit_change(&db, Some(&second)).is_err());
 
     assert_eq!(held(&db, &cipher).registration.server_id, SERVER);
-    assert_eq!(active_kinds(&db), [REPORT_FAILED]);
+    assert_eq!(
+        active_kinds(&db),
+        [REPORT_FAILED, REPORT_FAILED],
+        "one under each subject"
+    );
     let row = tls::store::get_chain_row(&db, "open.example.com")
         .unwrap()
         .unwrap();

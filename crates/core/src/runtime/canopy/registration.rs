@@ -6,8 +6,9 @@
 //!
 //! - **Who writes the row?** [`commit_change`], from the link's serial change
 //!   queue alone; and the link's contact flush and the reporting loop's
-//!   outcome of each kind of report, each of which names the registration it writes for, so a write
-//!   for a registration that has since been replaced lands nowhere.
+//!   outcome of each kind of report, each of which names the registration it
+//!   writes for and only its own columns, so a write for a registration that
+//!   has since been replaced lands nowhere.
 //! - **Which restart path reads it?** [`load`], once at daemon start, and again
 //!   on each report tick while it could not be read.
 //! - **What does an abort leave?** Nothing: a change is one transaction, and a
@@ -80,13 +81,6 @@ pub struct LastReports {
 }
 
 impl LastReports {
-    pub fn of(&self, kind: ReportKind) -> Option<&ReportOutcome> {
-        match kind {
-            ReportKind::Seedling => self.seedling.as_ref(),
-            ReportKind::Host => self.host.as_ref(),
-        }
-    }
-
     pub fn set(&mut self, kind: ReportKind, outcome: ReportOutcome) {
         let slot = match kind {
             ReportKind::Seedling => &mut self.seedling,
@@ -160,11 +154,7 @@ impl StoredOutcome {
         let what = kind.subject();
         match (self.at, self.ok) {
             (Some(at), Some(ok)) => Ok(Some(ReportOutcome {
-                at: at.parse::<Timestamp>().map_err(|e| {
-                    format!(
-                        "the Canopy registration's latest {what} report time {at:?} cannot be read: {e}"
-                    )
-                })?,
+                at: timestamp(&format!("latest {what} report time"), &at)?,
                 ok,
                 error: if ok {
                     None
@@ -183,6 +173,11 @@ impl StoredOutcome {
             )),
         }
     }
+}
+
+fn timestamp(what: &str, text: &str) -> Result<Timestamp, String> {
+    text.parse()
+        .map_err(|e| format!("the Canopy registration's {what} {text:?} cannot be read: {e}"))
 }
 
 fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
@@ -225,10 +220,6 @@ fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
     let device_key = cipher.decrypt(&row.device_key_ciphertext).map_err(|e| {
         format!("the Canopy registration's device key cannot be decrypted with the secret key: {e}")
     })?;
-    let timestamp = |what: &str, text: &str| {
-        text.parse::<Timestamp>()
-            .map_err(|e| format!("the Canopy registration's {what} {text:?} cannot be read: {e}"))
-    };
     let registered_at = timestamp("registration time", &row.registered_at)?;
     let last_contact = row
         .last_contact_at
