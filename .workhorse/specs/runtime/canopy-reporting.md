@@ -43,7 +43,7 @@ A `broken` check MUST carry a `reason` detail member saying why.
 > Canopy neither opens nor closes a check's issue on `broken`, so a known failure keeps its standing while the inability to check is itself visible.
 > Reporting the proxy as stopped when the runtime could not ask would open an incident against a component that may be healthy, across every host at once.
 
-No report carries the version of any app.
+A report MUST NOT carry the version of any app.
 
 ## Seedling report
 
