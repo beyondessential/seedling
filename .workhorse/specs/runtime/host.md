@@ -27,6 +27,7 @@ A host check that cannot start on a tick for that reason MUST be graded `broken`
 | `tailscale_config` | the Tailscale daemon is set to start when the host boots | | it is not | the host has no Tailscale daemon |
 
 Each host check with a single result MUST carry a `summary` detail member, a short line describing its result for an operator.
+Each host check with a single result other than `passed`, and each instance with a result other than `passed`, MUST carry a `reason` detail member saying why it has that result.
 A check whose result is graded across instances carries them as Canopy's [instances](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/statuses.md#instances), in the [shape a report gives them](canopy-reporting.md#report-payload), each keyed by the mount point of the filesystem it describes, and has no result of its own.
 Where a filesystem is mounted at several points, the runtime MUST key its instance by the shortest of them, and by the first in byte order among the shortest.
 
