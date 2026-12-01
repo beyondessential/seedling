@@ -82,7 +82,7 @@ Each tick runs in this order:
 
 ### Dependency
 
-- [ ] `cargo add` `bestool-alertd` to `crates/core` and `crates/linux` from `https://github.com/beyondessential/bestool`, branch `workhorse/u4`, with default features off. Move `crates/core`'s `bestool-canopy` to the same git source, and check `Cargo.lock` holds one `bestool-canopy`.
+- [x] `cargo add` `bestool-alertd` to `crates/core` and `crates/linux` from `https://github.com/beyondessential/bestool`, branch `workhorse/u4`, with default features off. Move `crates/core`'s `bestool-canopy` to the same git source, and check `Cargo.lock` holds one `bestool-canopy`.
 - [ ] Build against it and compare bestool's output with HOST: check names, detail members, thresholds, and `filesystems` listing each filesystem once at its key mount point. File each difference on U4.
 
 ### Host source (crates/linux)

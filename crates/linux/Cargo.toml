@@ -27,6 +27,7 @@ tracing.workspace = true
 zbus = { version = "6.3.0", features = ["tokio"] }
 tss-esapi = "7.7.0"
 secrecy = "0.10.3"
+bestool-alertd = { git = "https://github.com/beyondessential/bestool", branch = "workhorse/u4", version = "29.0.0", default-features = false }
 
 [dev-dependencies]
 bytes = "1.12.2"
