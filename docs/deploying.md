@@ -27,14 +27,17 @@ sudo apt-get install seedling
 ```
 
 The package depends on `podman` (5.x — podman 4 is too old and 6 is not yet
-supported), `nftables`, `libsystemd0`, the tpm2-tss libraries, and `bestool` (the BES deployment CLI,
-which drives Tamanu through the daemon on a Seedling host — see
-[Host tooling](#host-tooling-bestool)), and recommends
-`btrfs-progs` (for named-volume snapshots) and `jool-dkms` + `jool-tools` (for
-NAT64). Recommends are installed by default; if you run without NAT64 or on a
+supported), `nftables`, `libsystemd0` and the tpm2-tss libraries, and recommends
+`btrfs-progs` (for named-volume snapshots), `jool-dkms` + `jool-tools` (for
+NAT64), and `bestool` (the BES deployment CLI, which drives Tamanu through the
+daemon on a Seedling host — see [Host tooling](#host-tooling-bestool)).
+Recommends are installed by default; if you run without NAT64 or on a
 non-btrfs data directory you can skip them with `--no-install-recommends`. It
 also suggests `tailscale`, used to front the web interface (see below); install
 it separately if you want that.
+
+The package conflicts with `bestool-alertd`, and keeps bestool's daemon from
+running beside Seedling — see [bestool's daemon](#bestools-daemon).
 
 ### What the package installs
 
@@ -47,6 +50,8 @@ it separately if you want that.
 - Config: `/etc/seedling/web.toml` (a conffile — your edits survive upgrades).
 - Host tooling credentials: `/etc/bestool/seedling.key`, pre-generated and
   authorised with the daemon (see [Host tooling](#host-tooling-bestool)).
+- A drop-in, `/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf`,
+  that stops bestool's daemon starting (see [bestool's daemon](#bestools-daemon)).
 
 On first install the daemon starts immediately with sensible defaults
 (`--data-dir /var/lib/seedling`). Workloads keep running while the daemon is
@@ -285,7 +290,7 @@ never fetches or applies the new definition on its own.
 
 ## Host tooling (bestool)
 
-`bestool` is a hard dependency of the package. On a Seedling host it is the
+The package recommends `bestool`. On a Seedling host it is the
 tool that operates Tamanu — `bestool tamanu start`, `stop`, `restart`,
 `status`, `logs`, `psql`, `doctor` — and it detects the host by the presence of
 `seedling.service`, then acts through the OI instead of through the host
@@ -296,7 +301,8 @@ package bootstraps a host-wide interface identity for it, the same way it does
 for the web interface:
 
 - `/etc/bestool/seedling.key`, generated on install (and backfilled on upgrade
-  if absent), mode `0600` and owned by root.
+  if absent) whether or not `bestool` is installed, mode `0600` and owned by
+  root.
 - Its fingerprint authorised in `/var/lib/seedling/authorized_keys` under the
   label `bestool`.
 
@@ -324,6 +330,24 @@ Removing the key file alone does not revoke it — the daemon imports
 `authorized_keys` into its database on start, so revoke through
 `seedling-ctl user remove` (or the web interface). A `dpkg --purge seedling`
 deletes the key file along with the rest of the daemon's state.
+
+### bestool's daemon
+
+Seedling takes on the work of bestool's host daemon (`bestool-alertd`) on its
+own hosts, so the two never run together:
+
+- The package conflicts with the standalone `bestool-alertd` package, so apt
+  removes it to install Seedling.
+- The `bestool` package also carries `bestool-alertd.service`. Seedling ships a
+  drop-in on that unit which fails every start while Seedling is installed:
+  `systemctl start bestool-alertd` exits non-zero and the journal reports the
+  unmet `AssertPathExists=!/usr/bin/seedling`. Restart policies do not retry it.
+- Installing Seedling stops a running `bestool-alertd`, but leaves it enabled
+  or disabled as it was; removing Seedling removes the drop-in, and an enabled
+  unit starts again on the next boot or `systemctl start`.
+
+Deployment tooling that enables `bestool-alertd` on every host should skip
+Seedling hosts; on one, its start task fails.
 
 ### Enrolling with Canopy
 

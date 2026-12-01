@@ -122,6 +122,8 @@ jobs:
           install -Dm644 services/seedling.service     "$deb_dir/usr/lib/systemd/system/seedling.service"
           install -Dm644 services/seedling-web.service "$deb_dir/usr/lib/systemd/system/seedling-web.service"
           install -Dm644 services/seedling-web-tailscale-serve.service "$deb_dir/usr/lib/systemd/system/seedling-web-tailscale-serve.service"
+          # spec: DEB#bestools-daemon
+          install -Dm644 services/bestool-alertd-seedling.conf "$deb_dir/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf"
           install -Dm644 etc/logrotate.d/seedling      "$deb_dir/etc/logrotate.d/seedling"
           install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
           install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
@@ -181,12 +183,22 @@ jobs:
             # daemon rather than through the host service manager. The key is
             # root-only, so it grants no authority root does not already have
             # over this data directory, and `sudo bestool tamanu ...` works on
-            # a freshly provisioned host with no operator step.
+            # a freshly provisioned host with no operator step. bestool is only
+            # recommended, so the key is made whether or not it is installed,
+            # ready for when it is.
+            # spec: DEB#bestool-identity
             bootstrap_identity "$BESTOOL_KEY" bestool
           fi
 
           if [ -d /run/systemd/system ]; then
             systemctl daemon-reload || true
+            # spec: DEB#bestools-daemon
+            # The drop-in now refuses new starts of bestool's daemon, but one
+            # already running would carry on until it next stopped. Its
+            # enablement is the operator's, so it is left as it is.
+            if [ "$1" = configure ] && systemctl is-active --quiet bestool-alertd.service; then
+              systemctl stop bestool-alertd.service || true
+            fi
             if [ "$1" = configure ] && [ -z "$2" ]; then
               # First install: start the daemon and the web interface. The web
               # interface authenticates via Tailscale headers and binds loopback,
@@ -243,8 +255,9 @@ jobs:
           Section: admin
           Priority: optional
           Architecture: $arch
-          Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, kmod, bestool
-          Recommends: btrfs-progs, jool-dkms, jool-tools
+          Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, kmod
+          Recommends: btrfs-progs, jool-dkms, jool-tools, bestool
+          Conflicts: bestool-alertd
           Suggests: tailscale
           Maintainer: BES Developers <support@bes.au>
           Description: Lightweight high-level container app management
