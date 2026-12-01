@@ -2,11 +2,11 @@
 
 Build the host facts and checks (HOST), run them on every report tick, send them to Canopy as a second report under the `alertd` source (CNR#host-report), and show them through `/server/host`, `seedling-ctl host` and the console's host page. The Seedling report keeps what it sends today; its outcome and failure fault become one of two kinds.
 
-## Open decision: share bestool's check code or port it
+## Decided: use bestool's check code
 
 bestool's `bestool-alertd` crate (28.6.2, GPL-3.0-or-later like `bestool-canopy`, which Seedling already depends on) has every check and fact this card needs, in `src/checks/{disk_free,inodes,memory,load,btrfs,time_sync,distrusted_roots,tailscale_config,munin}.rs` and `src/server_info.rs`.
 
-- **Depend on it.** One implementation of thresholds, members and parsing. But the crate brings in its daemon, `tokio-postgres`, `bestool-tamanu` and miette. Its checks take its own `MachineCx` and return its own `Check`. Seedling's checks also differ by design: undetermined is `broken`, not `skipped`; btrfs counts unrecorded subvolumes against Seedling's records; workload mounts are excluded. Until #bestool/U4 lands, its `inodes` and `tailscale_config` grade differently too. So most checks would be wrapped or replaced rather than called.
+- **Depend on it.** One implementation of thresholds, members and parsing. But the crate brings in its daemon, `tokio-postgres`, `bestool-tamanu` and miette. Its checks take its own `MachineCx` and return its own `Check`. Seedling's checks also differ by design: undetermined is `broken`, not `skipped`; btrfs counts unrecorded subvolumes against Seedling's records; workload mounts are excluded. Until bestool card U4 lands, its `inodes` and `tailscale_config` grade differently too. So most checks would be wrapped or replaced rather than called.
 - **Port now, converge later.** Write the checks in `crates/linux`, following bestool's structure, names and parsers closely, and cite bestool's file in each module doc so the two can be compared. Once U4 lands, ask bestool to split its host checks and facts into a small crate with no daemon or database dependencies, then switch to it.
 - **Ask bestool for feature gates and seams, and depend on it.** Feature gates alone fix the weight but not the fit. bestool's checks choose their own inputs inside `run(MachineCx)`: `disk_free` finds the Tamanu root through `ctx.tamanu`, a missing mount is a `warning`, and its grading functions are private. So the ask to bestool is:
   - feature-gate the daemon, Postgres and Tamanu parts so the host checks and `server_info` build alone;
@@ -14,7 +14,7 @@ bestool's `bestool-alertd` crate (28.6.2, GPL-3.0-or-later like `bestool-canopy`
   - grade a check it cannot determine as `broken` with a `reason`, which is what HOST requires and what Canopy reads correctly;
   - U4's `inodes` and `tailscale_config` corrections.
 
-Recommendation: feature gates and seams. One implementation of the checks serves both daemons, so Canopy's picture stays consistent without a later convergence. The rest of this plan does not depend on bestool: the runner, the reports, outcome storage, OI, CLI and console build against the `HostSource` trait below, with the bestool-backed implementation added once its release is out.
+Decided: feature gates and seams, asked for in bestool card U4. One implementation of the checks serves both daemons, so Canopy's picture stays consistent without a later convergence. The rest of this plan does not depend on bestool: the runner, the reports, outcome storage, OI, CLI and console build against the `HostSource` trait below, with the bestool-backed implementation added once its release is out.
 
 ## Design notes
 
