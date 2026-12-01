@@ -137,7 +137,7 @@ pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {
                 api_url: Some(registration.api_url.clone()),
                 enrolled_at: Some(active.registered_at()),
                 last_contact: active.last_contact(),
-                last_report: active.last_report(),
+                last_report: active.last_reports().seedling,
                 applications,
             }
         }

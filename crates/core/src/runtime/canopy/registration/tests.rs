@@ -35,14 +35,24 @@ fn active_kinds(db: &Db) -> Vec<String> {
     kinds
 }
 
+/// File `kind`, under each report's subject for the report fault.
 fn file(db: &Db, kind: &str) {
-    faults::file_once(
-        db,
-        &FaultKey::app_wide(&seedling_app(), kind),
-        &FaultMeta::default(),
-        "filed for the test",
-    )
-    .unwrap();
+    let keys = if kind == REPORT_FAILED {
+        ReportKind::ALL.map(ReportKind::fault_key).to_vec()
+    } else {
+        vec![FaultKey::app_wide(&seedling_app(), kind)]
+    };
+    for key in keys {
+        faults::file_once(db, &key, &FaultMeta::default(), "filed for the test").unwrap();
+    }
+}
+
+fn outcome(at: &str, error: Option<&str>) -> ReportOutcome {
+    ReportOutcome {
+        at: at.parse().unwrap(),
+        ok: error.is_none(),
+        error: error.map(str::to_owned),
+    }
 }
 
 // spec: CNPY#registration-storage
@@ -73,7 +83,7 @@ fn a_registration_round_trips_with_its_key_sealed_under_the_secret_key() {
     );
     assert_eq!(held.registered_at, sealed.registered_at);
     assert_eq!(held.last_contact, None);
-    assert_eq!(held.last_report, None);
+    assert_eq!(held.last_reports, LastReports::default());
 
     let stored: Vec<u8> = db
         .conn
@@ -131,6 +141,17 @@ fn a_row_that_cannot_be_read_is_unreadable_not_absent() {
     );
 
     db.conn
+        .execute(
+            "UPDATE canopy_registration SET report_ok = NULL, host_report_at = '2026-06-01T12:00:00Z'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        matches!(load(&db, &cipher), Loaded::Unreadable { .. }),
+        "a host report outcome without its result is not read as no outcome"
+    );
+
+    db.conn
         .execute_batch("DROP TABLE canopy_registration")
         .unwrap();
     assert!(
@@ -142,7 +163,7 @@ fn a_row_that_cannot_be_read_is_unreadable_not_absent() {
 // spec: CNPY#unreachable-fault
 // spec: CNR#report-outcome
 #[test]
-fn contact_and_the_report_outcome_are_kept_for_their_own_registration_only() {
+fn contact_and_the_report_outcomes_are_kept_for_their_own_registration_only() {
     let db = db();
     let cipher = Cipher::for_tests();
     let (_, first) = sealed(&cipher, SERVER);
@@ -150,25 +171,57 @@ fn contact_and_the_report_outcome_are_kept_for_their_own_registration_only() {
 
     let at: Timestamp = "2026-06-01T12:00:00Z".parse().unwrap();
     record_contact(&db, &first.registration_id, at).unwrap();
-    let outcome = ReportOutcome {
-        at,
-        ok: false,
-        error: Some("canopy answered 500".into()),
-    };
-    record_report(&db, &first.registration_id, &outcome).unwrap();
+    let failed = outcome("2026-06-01T12:00:00Z", Some("canopy answered 500"));
+    let reported = outcome("2026-06-01T12:00:20Z", None);
+    record_report(&db, &first.registration_id, ReportKind::Seedling, &failed).unwrap();
+    record_report(&db, &first.registration_id, ReportKind::Host, &reported).unwrap();
     let read = held(&db, &cipher);
     assert_eq!(read.last_contact, Some(at));
-    assert_eq!(read.last_report, Some(outcome.clone()));
+    assert_eq!(
+        read.last_reports,
+        LastReports {
+            seedling: Some(failed.clone()),
+            host: Some(reported.clone()),
+        },
+        "each kind's outcome is read back from storage alone"
+    );
 
     let (_, second) = sealed(&cipher, "7deb2793-0425-427e-8a19-7213946fa9be");
     commit_change(&db, Some(&second)).unwrap();
     record_contact(&db, &first.registration_id, at).unwrap();
-    record_report(&db, &first.registration_id, &outcome).unwrap();
+    for kind in ReportKind::ALL {
+        record_report(&db, &first.registration_id, kind, &failed).unwrap();
+    }
     let read = held(&db, &cipher);
     assert_eq!(
-        (read.last_contact, read.last_report),
-        (None, None),
+        (read.last_contact, read.last_reports),
+        (None, LastReports::default()),
         "a write for a registration that is gone lands nowhere"
+    );
+}
+
+// spec: CNR#report-outcome
+#[test]
+fn recording_one_kind_of_report_leaves_the_other_as_it_was() {
+    let db = db();
+    let cipher = Cipher::for_tests();
+    let (_, sealed) = sealed(&cipher, SERVER);
+    commit_change(&db, Some(&sealed)).unwrap();
+
+    let host = outcome("2026-06-01T12:00:00Z", Some("canopy answered 500"));
+    record_report(&db, &sealed.registration_id, ReportKind::Host, &host).unwrap();
+    let seedling = outcome("2026-06-01T12:01:00Z", None);
+    record_report(&db, &sealed.registration_id, ReportKind::Seedling, &seedling).unwrap();
+    assert_eq!(held(&db, &cipher).last_reports.host, Some(host));
+
+    let later = outcome("2026-06-01T12:02:00Z", None);
+    record_report(&db, &sealed.registration_id, ReportKind::Host, &later).unwrap();
+    assert_eq!(
+        held(&db, &cipher).last_reports,
+        LastReports {
+            seedling: Some(seedling),
+            host: Some(later),
+        }
     );
 }
 
@@ -211,19 +264,18 @@ fn open_order(db: &Db, hostname: &str) -> i64 {
 fn a_deregistration_discards_what_was_recorded_under_the_registration() {
     let db = db();
     let cipher = Cipher::for_tests();
-    let (_, sealed) = sealed(&cipher, SERVER);
-    commit_change(&db, Some(&sealed)).unwrap();
-    record_contact(&db, &sealed.registration_id, Timestamp::now()).unwrap();
-    record_report(
-        &db,
-        &sealed.registration_id,
-        &ReportOutcome {
-            at: Timestamp::now(),
-            ok: true,
-            error: None,
-        },
-    )
-    .unwrap();
+    let (_, first) = sealed(&cipher, SERVER);
+    commit_change(&db, Some(&first)).unwrap();
+    record_contact(&db, &first.registration_id, Timestamp::now()).unwrap();
+    for kind in ReportKind::ALL {
+        record_report(
+            &db,
+            &first.registration_id,
+            kind,
+            &outcome("2026-06-01T12:00:00Z", None),
+        )
+        .unwrap();
+    }
     file(&db, REPORT_FAILED);
     file(&db, unreachable::FAULT_KIND);
     file(&db, UNREADABLE_FAULT);
@@ -289,6 +341,14 @@ fn a_deregistration_discards_what_was_recorded_under_the_registration() {
         })
     );
     assert!(matches!(load(&db, &cipher), Loaded::NotEnrolled));
+    let (_, next) = sealed(&cipher, "7deb2793-0425-427e-8a19-7213946fa9be");
+    commit_change(&db, Some(&next)).unwrap();
+    assert_eq!(
+        held(&db, &cipher).last_reports,
+        LastReports::default(),
+        "neither report's outcome outlives the registration it was made under"
+    );
+    commit_change(&db, None).unwrap();
     assert!(
         active_kinds(&db).is_empty(),
         "every fault the change ends is cleared: {:?}",

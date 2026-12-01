@@ -22,7 +22,7 @@ use tokio::{task::JoinHandle, time::Instant};
 use crate::{
     oi::state::OiState,
     runtime::{
-        canopy::{HOST_CHECK_LIMIT, HOST_FACT_LIMIT, PUBLIC_ADDRESS_LIMIT, link::Standing},
+        canopy::{HOST_CHECK_LIMIT, HOST_FACT_LIMIT, PUBLIC_ADDRESS_LIMIT},
         db::DbHandle,
         history,
         identity::VolumeName,
@@ -493,10 +493,9 @@ impl HostReporting {
 
 /// Run the host checks and determine the host facts for this report tick, and
 /// hold the results for the operator interface. The public addresses are
-/// looked up only while the host is enrolled in Canopy.
+/// looked up only while the host is `enrolled` in Canopy.
 // spec: HOST#host-checks
 // spec: HOST#host-facts
-pub async fn run_tick(state: &OiState) -> Arc<HostSnapshot> {
-    let enrolled = matches!(state.canopy.standing(), Standing::Enrolled(_));
+pub async fn run_tick(state: &OiState, enrolled: bool) -> Arc<HostSnapshot> {
     state.host.tick(&sysconst::get(), enrolled).await
 }

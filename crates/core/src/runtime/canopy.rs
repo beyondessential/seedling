@@ -21,7 +21,7 @@ use crate::{
         faults::{self, FaultKey, FaultMeta},
         host,
     },
-    system::types::ContainerStatus,
+    system::{host_report::Check, types::ContainerStatus},
 };
 
 mod applications;
@@ -57,7 +57,41 @@ pub const HOST_FACT_LIMIT: Duration = Duration::from_secs(10);
 pub const PUBLIC_ADDRESS_LIMIT: Duration = Duration::from_secs(16);
 
 /// The source name Seedling reports under.
+// spec: CNR#seedling-report
 const SOURCE: &str = "seedling";
+
+/// The source name the host is reported under, bestool's daemon's.
+// spec: CNR#host-report
+const HOST_SOURCE: &str = "alertd";
+
+/// One of the two reports sent on each report tick.
+// spec: CNR#report-schedule
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    // spec: CNR#seedling-report
+    Seedling,
+    // spec: CNR#host-report
+    Host,
+}
+
+impl ReportKind {
+    pub const ALL: [Self; 2] = [Self::Seedling, Self::Host];
+
+    /// The subject a failure of this kind of report is filed under.
+    // spec: FLT#reporting-faults
+    pub fn subject(self) -> &'static str {
+        match self {
+            Self::Seedling => "seedling",
+            Self::Host => "host",
+        }
+    }
+
+    /// The key of the fault a failure of this kind of report files.
+    // spec: FLT#reporting-faults
+    pub(crate) fn fault_key(self) -> FaultKey {
+        FaultKey::new(&seedling_app(), REPORT_FAILED_FAULT, self.subject())
+    }
+}
 
 /// Fault kind filed when a report fails other than for want of contact.
 // spec: FLT#reporting-faults
@@ -99,14 +133,14 @@ pub(crate) fn seedling_app() -> AppName {
 // spec: CNR#seedling-checks
 const UNCOUNTED_FAULTS: [&str; 2] = [unreachable::FAULT_KIND, REPORT_FAILED_FAULT];
 
-/// What one turn of the reporting loop did.
+/// How one report of a tick went.
 #[derive(Debug)]
 enum Outcome {
     /// The host is not enrolled, or its registration cannot be read. Not a
     /// failure: there is nothing to report under.
     Skipped,
-    /// Reported, with what Canopy said this server holds.
-    Reported(link::Session, Box<bestool_canopy::schema::Entitlements>),
+    /// Reported, with Canopy's answer.
+    Reported(link::Session, Box<bestool_canopy::schema::StatusResponse>),
     Failed {
         session: link::Session,
         error: String,
@@ -114,6 +148,23 @@ enum Outcome {
         /// the unreachable fault covers rather than the report fault.
         uncontacted: bool,
     },
+}
+
+impl Outcome {
+    fn result(&self) -> Result<(), String> {
+        match self {
+            Self::Skipped | Self::Reported(..) => Ok(()),
+            Self::Failed { error, .. } => Err(error.clone()),
+        }
+    }
+}
+
+/// How each report of one tick went, for tests: the loop leaves failures to
+/// the fault surface and the log.
+#[derive(Debug)]
+pub(crate) struct TickReports {
+    pub seedling: Result<(), String>,
+    pub host: Result<(), String>,
 }
 
 // spec: CNR#report-schedule
@@ -130,66 +181,62 @@ pub fn spawn(state: Arc<OiState>) -> tokio::task::JoinHandle<()> {
 }
 
 // spec: CNR#report-schedule
-// spec: CNR#report-failure-fault
-/// One report tick: the report, the certificate work it enables, and the
-/// enrolment faults brought into line.
+/// One report tick: the host checks, the Seedling and host reports, the
+/// certificate work the Seedling report enables, and the enrolment faults
+/// brought into line.
 ///
-/// Reporting is driven by the schedule alone — there is no interface for forcing
-/// one — so the error is returned only for the benefit of tests; the loop above
-/// leaves it to the fault surface and the log.
-pub(crate) async fn report(state: &Arc<OiState>) -> Result<(), String> {
+/// Runs whether or not the host is enrolled, since the host checks run on
+/// every tick; only the reports wait on a registration.
+pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     let link = &state.canopy;
     link.reload_if_unreadable().await;
     link.renew_if_due().await;
 
-    let attempted = Timestamp::now();
-    // spec: HOST#host-checks
-    // spec: HOST#host-facts
-    let (outcome, _) = tokio::join!(report_once(state), host::run_tick(state));
-    let result = match &outcome {
-        Outcome::Skipped => Ok(()),
-        Outcome::Reported(session, _) => {
-            link.record_report(
-                session,
-                ReportOutcome {
-                    at: attempted,
-                    ok: true,
-                    error: None,
-                },
-            );
-            clear_report_fault(state, session);
-            Ok(())
-        }
-        Outcome::Failed {
-            session,
-            error,
-            uncontacted,
-        } => {
-            link.record_report(
-                session,
-                ReportOutcome {
-                    at: attempted,
-                    ok: false,
-                    error: Some(error.clone()),
-                },
-            );
-            tracing::error!("canopy report failed: {error}");
-            if !uncontacted {
-                file_report_fault(state, session, error);
-            }
-            Err(error.clone())
-        }
+    // spec: CNR#report-schedule
+    // Both reports go out under the registration held as the tick starts, or
+    // neither does.
+    let session = link.session().ok();
+    // spec: CNR#report-schedule
+    // Neither report waits on the other, and one failing to be put together
+    // or sent leaves the other to go out.
+    let seedling = send_report(
+        state,
+        session.clone(),
+        ReportKind::Seedling,
+        build_payload(state),
+    );
+    let host = async {
+        // spec: HOST#host-checks
+        // spec: HOST#host-facts
+        let snapshot = host::run_tick(state, session.is_some()).await;
+        // spec: CNR#host-report
+        // Built from this tick's own checks, so it waits on every one of them
+        // finishing or reaching its limit.
+        let outcome = send_report(
+            state,
+            session.clone(),
+            ReportKind::Host,
+            async { build_host_payload(&snapshot) },
+        )
+        .await;
+        // spec: CNR#report-response
+        // The answer to the host report can list backups to run now. That
+        // list is addressed to the agent that owns backups on a host, so
+        // nothing in the answer is acted on.
+        outcome.result()
     };
+    let (seedling, host) = tokio::join!(seedling, host);
 
     // Whatever the outcome: these faults describe hostnames, and a hostname's
     // condition does not wait for Canopy. One that was filed has to clear when
     // its policy goes or its app gains a type, whether or not a report got
     // through.
-    match &outcome {
-        // The answer carries what Canopy holds for this server, which is what
-        // certificate requests are made against.
-        Outcome::Reported(session, names) => {
-            let tick = certificates::run(state, session, names).await;
+    match &seedling {
+        // spec: CNR#report-response
+        // The answer to the Seedling report carries what Canopy holds for
+        // this server, which is what certificate requests are made against.
+        Outcome::Reported(session, response) => {
+            let tick = certificates::run(state, session, &response.names).await;
             certificates::sync_faults_after(state, tick);
         }
         Outcome::Skipped | Outcome::Failed { .. } => certificates::sync_all_faults(state),
@@ -200,7 +247,59 @@ pub(crate) async fn report(state: &Arc<OiState>) -> Result<(), String> {
     // At the end of the tick, so every contact the tick made is durable by
     // the next.
     link.flush_contact();
-    result
+    TickReports {
+        seedling: seedling.result(),
+        host,
+    }
+}
+
+// spec: CNR#report-outcome
+// spec: CNR#report-failure-fault
+/// Send one report of `kind` under `session`, if there is one, then record
+/// its outcome under its kind and bring its report fault into line.
+async fn send_report(
+    state: &Arc<OiState>,
+    session: Option<link::Session>,
+    kind: ReportKind,
+    build: impl Future<Output = Result<Value, String>>,
+) -> Outcome {
+    let attempted = Timestamp::now();
+    let outcome = report_once(session, build).await;
+    match &outcome {
+        Outcome::Skipped => {}
+        Outcome::Reported(session, _) => {
+            state.canopy.record_report(
+                session,
+                kind,
+                ReportOutcome {
+                    at: attempted,
+                    ok: true,
+                    error: None,
+                },
+            );
+            clear_report_fault(state, session, kind);
+        }
+        Outcome::Failed {
+            session,
+            error,
+            uncontacted,
+        } => {
+            state.canopy.record_report(
+                session,
+                kind,
+                ReportOutcome {
+                    at: attempted,
+                    ok: false,
+                    error: Some(error.clone()),
+                },
+            );
+            tracing::error!("the Canopy {} report failed: {error}", kind.subject());
+            if !uncontacted {
+                file_report_fault(state, session, kind, error);
+            }
+        }
+    }
+    outcome
 }
 
 // spec: CNPY#not-enrolled-fault
@@ -245,41 +344,60 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
 }
 
 // spec: CNR#report-failure-fault
-/// File the report fault with the latest failure, unless the registration the
-/// report was made under has since been discarded, which clears it.
-fn file_report_fault(state: &Arc<OiState>, session: &link::Session, error: &str) {
+// spec: FLT#reporting-faults
+/// File the report fault for `kind` with the latest failure, unless the
+/// registration the report was made under has since been discarded, which
+/// clears it.
+fn file_report_fault(
+    state: &Arc<OiState>,
+    session: &link::Session,
+    kind: ReportKind,
+    error: &str,
+) {
     let token = session.active().token().clone();
     let message = error.to_owned();
     link::write_if_current(&state.db, token, move |db| {
-        let key = FaultKey::app_wide(&seedling_app(), REPORT_FAILED_FAULT);
+        let key = kind.fault_key();
         // Successive failures of the same condition are one fault, carrying
         // the latest failure.
         let filed = faults::file_once(db, &key, &FaultMeta::default(), &message)
             .and_then(|_| faults::update_description(db, &key, &message));
         if let Err(e) = filed {
-            tracing::error!("cannot file {REPORT_FAILED_FAULT}: {e}");
+            tracing::error!(
+                "cannot file {REPORT_FAILED_FAULT} for the {} report: {e}",
+                kind.subject()
+            );
         }
     });
 }
 
-// spec: CNR#report-failure-fault
-fn clear_report_fault(state: &Arc<OiState>, session: &link::Session) {
+// spec: FLT#reporting-faults
+/// Clear the report fault for `kind` alone, as a report of that kind has
+/// succeeded.
+fn clear_report_fault(state: &Arc<OiState>, session: &link::Session, kind: ReportKind) {
     let token = session.active().token().clone();
     link::write_if_current(&state.db, token, move |db| {
-        let key = FaultKey::app_wide(&seedling_app(), REPORT_FAILED_FAULT);
-        if let Err(e) = faults::clear_fault_by_key(db, &key) {
-            tracing::error!("cannot clear {REPORT_FAILED_FAULT}: {e}");
+        if let Err(e) = faults::clear_fault_by_key(db, &kind.fault_key()) {
+            tracing::error!(
+                "cannot clear {REPORT_FAILED_FAULT} for the {} report: {e}",
+                kind.subject()
+            );
         }
     });
 }
 
 // spec: CNR#report-schedule
 // spec: CNR#report-payload
-async fn report_once(state: &Arc<OiState>) -> Outcome {
-    let Ok(session) = state.canopy.session() else {
+/// Put together one report with `build` and send it under `session`. Nothing
+/// is built or sent without a session.
+async fn report_once(
+    session: Option<link::Session>,
+    build: impl Future<Output = Result<Value, String>>,
+) -> Outcome {
+    let Some(session) = session else {
         return Outcome::Skipped;
     };
-    let payload = match build_payload(state).await {
+    let payload = match build.await {
         Ok(payload) => payload,
         Err(error) => {
             return Outcome::Failed {
@@ -292,12 +410,7 @@ async fn report_once(state: &Arc<OiState>) -> Outcome {
     let client = CanopyClient::new(session.clone());
     let sent = send_status(&client, session.server_id(), &payload).await;
     match sent {
-        // spec: CNR#report-response — the response carries return-path
-        // instructions, including backups to run now. That list is addressed to
-        // whichever source owns backups on a host, which is never this one, so it
-        // arrives empty and is discarded rather than being read as "nothing to
-        // do" and acted on.
-        Ok(response) => Outcome::Reported(session, Box::new(response.names)),
+        Ok(response) => Outcome::Reported(session, Box::new(response)),
         Err(e) => {
             let uncontacted = matches!(e, bestool_canopy::Error::Transport(_));
             Outcome::Failed {
@@ -439,6 +552,26 @@ async fn build_payload(state: &Arc<OiState>) -> Result<Value, String> {
             },
         },
         "applications": applications,
+    }))
+}
+
+// spec: CNR#host-report
+/// The host report, from one tick's host checks and facts.
+fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<Value, String> {
+    // spec: CNR#report-payload
+    // Each check in bestool's daemon's own wire form.
+    let health: Vec<_> = snapshot
+        .checks
+        .iter()
+        .map(Check::to_health_check)
+        .collect();
+    let health = serde_json::to_value(health)
+        .map_err(|e| format!("cannot put the host checks into the report: {e}"))?;
+    let detail = serde_json::to_value(&snapshot.facts)
+        .map_err(|e| format!("cannot put the host facts into the report: {e}"))?;
+    Ok(json!({
+        "source": HOST_SOURCE,
+        "machine": { "health": health, "detail": detail },
     }))
 }
 
