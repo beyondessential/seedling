@@ -94,6 +94,8 @@ The distrusted roots are root certificate authorities no trust store on a host i
 
 ## Host facts
 
+The runtime MUST determine the host facts on each [report tick](canopy-reporting.md#report-tick), whether or not the host is enrolled in Canopy, except that it MUST look up the [public addresses](#public-addresses) only while the host is enrolled.
+
 | member | type | meaning |
 | --- | --- | --- |
 | `hostname` | string | the host's name, as [server status](../interface/status.md#server-status) gives it |
