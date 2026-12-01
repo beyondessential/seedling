@@ -99,14 +99,14 @@ pub trait HostSource: Send + Sync + 'static {
 // spec: HOST#host-facts
 pub fn facts_from_machine(machine: MachineInfo) -> HostFacts {
     HostFacts {
-        uptime_secs: Some(machine.uptime_secs),
+        uptime_secs: machine.uptime_secs,
         os_kind: Some(machine.os_kind.to_owned()),
         os_name: machine.os_name,
         os_version: machine.os_version,
         kernel: machine.kernel,
         arch: Some(machine.arch),
-        cpu_cores: Some(machine.cpu_cores as u64),
-        total_memory_bytes: Some(machine.total_memory_bytes),
+        cpu_cores: machine.cpu_cores.map(|cores| cores as u64),
+        total_memory_bytes: machine.total_memory_bytes,
         virtualised: machine.virtualised,
         virtualisation: machine.virtualisation,
         filesystems: Some(
@@ -147,9 +147,9 @@ mod tests {
             bestool_version: None,
             hostname: Some("from-bestool".to_owned()),
             os_timezone: Some("UTC".to_owned()),
-            uptime_secs: 42,
-            cpu_cores: 4,
-            total_memory_bytes: 1 << 30,
+            uptime_secs: Some(42),
+            cpu_cores: Some(4),
+            total_memory_bytes: Some(1 << 30),
             os_kind: "linux",
             os_name: Some("Debian GNU/Linux".to_owned()),
             os_version: None,
@@ -253,7 +253,9 @@ mod tests {
                 synchronized: true,
                 source: None,
             }),
-            HostCheck::DistrustedRoots => distrusted_roots::grade(&Ok(Vec::new())),
+            HostCheck::DistrustedRoots => {
+                distrusted_roots::grade(&distrusted_roots::Reading::Trusts(Vec::new()))
+            }
             HostCheck::TailscaleConfig => {
                 tailscale_config::grade(&tailscale_config::Reading::Systemd {
                     unit_file_state: "enabled".to_owned(),

@@ -156,7 +156,7 @@ dependencies = [
 [[package]]
 name = "algae-cli"
 version = "1.1.15"
-source = "git+https://github.com/beyondessential/bestool?branch=workhorse%2Fu4#c7e4c90849d0d7f8f66bd03bb9a10e39f19c8fa9"
+source = "git+https://github.com/beyondessential/bestool?rev=1e4bc7525f7f58d2f7f820c3170b88806399df85#1e4bc7525f7f58d2f7f820c3170b88806399df85"
 dependencies = [
  "age",
  "age-core",
@@ -947,7 +947,7 @@ dependencies = [
 [[package]]
 name = "bestool-alertd"
 version = "29.0.0"
-source = "git+https://github.com/beyondessential/bestool?branch=workhorse%2Fu4#c7e4c90849d0d7f8f66bd03bb9a10e39f19c8fa9"
+source = "git+https://github.com/beyondessential/bestool?rev=1e4bc7525f7f58d2f7f820c3170b88806399df85#1e4bc7525f7f58d2f7f820c3170b88806399df85"
 dependencies = [
  "bestool-canopy",
  "bestool-systemd",
@@ -970,9 +970,9 @@ dependencies = [
 [[package]]
 name = "bestool-canopy"
 version = "0.7.23"
-source = "git+https://github.com/beyondessential/bestool?branch=workhorse%2Fu4#c7e4c90849d0d7f8f66bd03bb9a10e39f19c8fa9"
+source = "git+https://github.com/beyondessential/bestool?rev=1e4bc7525f7f58d2f7f820c3170b88806399df85#1e4bc7525f7f58d2f7f820c3170b88806399df85"
 dependencies = [
- "algae-cli 1.1.15 (git+https://github.com/beyondessential/bestool?branch=workhorse%2Fu4)",
+ "algae-cli 1.1.15 (git+https://github.com/beyondessential/bestool?rev=1e4bc7525f7f58d2f7f820c3170b88806399df85)",
  "async-trait",
  "base64 0.23.1",
  "bes-canopy-api",
@@ -1003,7 +1003,7 @@ dependencies = [
 [[package]]
 name = "bestool-systemd"
 version = "0.1.0"
-source = "git+https://github.com/beyondessential/bestool?branch=workhorse%2Fu4#c7e4c90849d0d7f8f66bd03bb9a10e39f19c8fa9"
+source = "git+https://github.com/beyondessential/bestool?rev=1e4bc7525f7f58d2f7f820c3170b88806399df85#1e4bc7525f7f58d2f7f820c3170b88806399df85"
 dependencies = [
  "futures",
  "miette",
@@ -6336,7 +6336,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -139,7 +139,7 @@ impl HostSource for HostReportSource {
 
     // spec: LINUX#host-reporting
     fn munin(&self) -> BoxFuture<'static, Result<bool, String>> {
-        async { Ok(munin::gather().await) }.boxed()
+        munin::gather().boxed()
     }
 
     fn local_addresses(&self) -> BoxFuture<'static, Result<Vec<IpAddr>, String>> {
