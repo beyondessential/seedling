@@ -143,7 +143,7 @@ The runtime MUST bound the time it takes to determine each host fact, the cloud 
 A fact whose determination runs past its bound is one the runtime cannot determine on that tick.
 
 > [!NOTE]
-> A fact left out holds the value last reported for it in Canopy, rather than reading as absent.
+> Canopy replaces what a source reported with each report it receives from that source, keeping only an application's version, so a fact left out drops from what Canopy shows for the host until a report carries it again.
 
 ### Local addresses
 
