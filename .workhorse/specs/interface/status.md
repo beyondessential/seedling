@@ -56,3 +56,7 @@ A member whose state the server cannot determine MUST be `null`, and MUST NOT be
 
 The server MUST answer from the results the runtime holds, and MUST NOT run a check to answer.
 
+> [!NOTE]
+> `facts` and `checks` keep the host report's own member names, camelCase for the facts and snake_case for the checks' detail members, rather than this interface's.
+> They are the members Canopy receives, so one reading of them serves both.
+
