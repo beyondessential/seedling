@@ -31,6 +31,9 @@ pub struct Quiet {
     /// How long ago the registration was made, on the monotonic clock, or
     /// `None` when it was made before the runtime started.
     pub since_registration: Option<Duration>,
+    /// How long ago Canopy was contacted since the runtime started, on the
+    /// monotonic clock, or `None` when it has not been contacted in this run.
+    pub since_contact: Option<Duration>,
 }
 
 impl Quiet {
@@ -38,19 +41,24 @@ impl Quiet {
     /// How long the host has gone without contact at `now`: since the latest
     /// of the last contact, the runtime's start and the last registration.
     ///
-    /// The start and the registration are measured on the monotonic clock, so
-    /// a step in the system clock moves neither; only the last contact is a
-    /// wall-clock time, being the one that has to survive a restart. A contact
-    /// that reads as later than `now` counts as having just happened.
+    /// Everything that happened in this run is measured on the monotonic
+    /// clock, so a step in the system clock moves none of it. Only a contact
+    /// inherited from before the runtime started is a wall-clock time, being
+    /// the one that has to survive a restart, and one that reads as later than
+    /// `now` counts as having just happened.
     pub fn quiet_for(&self, now: Timestamp) -> Duration {
         let mut quiet = self.since_start;
         if let Some(since) = self.since_registration {
             quiet = quiet.min(since);
         }
-        if let Some(contact) = self.last_contact {
-            let since = now.duration_since(contact);
-            let since = Duration::try_from(since).unwrap_or(Duration::ZERO);
-            quiet = quiet.min(since);
+        match (self.since_contact, self.last_contact) {
+            (Some(since), _) => quiet = quiet.min(since),
+            (None, Some(contact)) => {
+                let since = now.duration_since(contact);
+                let since = Duration::try_from(since).unwrap_or(Duration::ZERO);
+                quiet = quiet.min(since);
+            }
+            (None, None) => {}
         }
         quiet
     }
@@ -79,8 +87,13 @@ pub fn sync(db: &Db, quiet: &Quiet, now: Timestamp) -> rusqlite::Result<()> {
         &FaultScope::AppKind(seedling_app(), FAULT_KIND.to_owned()),
     )?;
     match filed.first() {
-        Some(fault) => {
-            if quiet.last_contact.is_some_and(|c| c > fault.timestamp) {
+        Some(_) => {
+            // A contact younger than the period is one made since the fault was
+            // filed: filing takes [`AFTER`] of quiet, so a contact that came
+            // before it was already that old when it was filed, and only grows
+            // older. Read on the monotonic clock, so a step in the system clock
+            // neither clears the fault nor holds it through a contact.
+            if quiet.since_contact.is_some_and(|since| since < AFTER) {
                 faults::clear_fault_by_key(db, &key)?;
                 tracing::info!("Canopy has been contacted again");
             }
@@ -121,6 +134,7 @@ mod tests {
             last_contact: Some(ago(16 * MINUTE)),
             since_start: 60 * MINUTE,
             since_registration: Some(60 * MINUTE),
+            since_contact: None,
         };
         assert_eq!(quiet.quiet_for(now()), 16 * MINUTE);
     }
@@ -132,6 +146,7 @@ mod tests {
             last_contact: Some(ago(600 * MINUTE)),
             since_start: 14 * MINUTE,
             since_registration: None,
+            since_contact: None,
         };
         assert!(quiet.quiet_for(now()) < AFTER);
         let quiet = Quiet {
@@ -148,6 +163,7 @@ mod tests {
             last_contact: None,
             since_start: 600 * MINUTE,
             since_registration: Some(3 * MINUTE),
+            since_contact: None,
         };
         assert_eq!(quiet.quiet_for(now()), 3 * MINUTE);
     }
@@ -159,6 +175,7 @@ mod tests {
             last_contact: None,
             since_start: 20 * MINUTE,
             since_registration: Some(5 * MINUTE),
+            since_contact: None,
         };
         let stepped: Timestamp = "2031-01-01T00:00:00Z".parse().unwrap();
         let back: Timestamp = "2001-01-01T00:00:00Z".parse().unwrap();
@@ -173,6 +190,7 @@ mod tests {
             last_contact: Some(now() + jiff::SignedDuration::from_hours(1)),
             since_start: 600 * MINUTE,
             since_registration: None,
+            since_contact: None,
         };
         assert_eq!(quiet.quiet_for(now()), Duration::ZERO);
     }
@@ -187,6 +205,7 @@ mod tests {
             last_contact: Some(contact),
             since_start: 60 * MINUTE,
             since_registration: None,
+            since_contact: None,
         };
         sync(&db, &quiet, now()).unwrap();
         let filed = active(&db);
@@ -207,6 +226,7 @@ mod tests {
             last_contact: None,
             since_start: 60 * MINUTE,
             since_registration: Some(16 * MINUTE),
+            since_contact: None,
         };
         sync(&db, &quiet, now()).unwrap();
         assert!(
@@ -224,6 +244,7 @@ mod tests {
             last_contact: Some(ago(14 * MINUTE)),
             since_start: 60 * MINUTE,
             since_registration: None,
+            since_contact: None,
         };
         sync(&db, &quiet, now()).unwrap();
         assert!(active(&db).is_empty());
@@ -239,6 +260,7 @@ mod tests {
             last_contact: Some(contact),
             since_start: 60 * MINUTE,
             since_registration: None,
+            since_contact: None,
         };
         sync(&db, &quiet, jiff::Timestamp::now()).unwrap();
         assert_eq!(active(&db).len(), 1);
@@ -253,10 +275,53 @@ mod tests {
         assert_eq!(active(&db).len(), 1, "a restart does not clear the fault");
 
         let contacted = Quiet {
-            last_contact: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1)),
+            last_contact: Some(jiff::Timestamp::now()),
+            since_contact: Some(Duration::ZERO),
             ..restarted
         };
         sync(&db, &contacted, jiff::Timestamp::now()).unwrap();
         assert!(active(&db).is_empty(), "contact clears it");
+    }
+
+    // spec: CNPY#unreachable-fault
+    // spec: FLT#reporting-faults
+    #[test]
+    fn a_clock_step_back_does_not_hold_the_fault_through_a_contact() {
+        let db = Db::open_in_memory().unwrap();
+        let quiet = Quiet {
+            last_contact: Some(ago(20 * MINUTE)),
+            since_start: 60 * MINUTE,
+            since_registration: None,
+            since_contact: None,
+        };
+        sync(&db, &quiet, now()).unwrap();
+        assert_eq!(active(&db).len(), 1);
+
+        // The clock steps back an hour, and then Canopy answers: the contact
+        // reads as earlier than the filed fault, but it was made after it.
+        let stepped = now() - jiff::SignedDuration::from_hours(1);
+        let contacted = Quiet {
+            last_contact: Some(stepped),
+            since_contact: Some(Duration::ZERO),
+            ..quiet
+        };
+        sync(&db, &contacted, stepped).unwrap();
+        assert!(active(&db).is_empty(), "the contact clears it");
+    }
+
+    // spec: CNPY#unreachable-fault
+    #[test]
+    fn a_contact_older_than_the_period_does_not_clear_the_fault() {
+        let db = Db::open_in_memory().unwrap();
+        let quiet = Quiet {
+            last_contact: Some(ago(20 * MINUTE)),
+            since_start: 60 * MINUTE,
+            since_registration: None,
+            since_contact: Some(20 * MINUTE),
+        };
+        sync(&db, &quiet, now()).unwrap();
+        assert_eq!(active(&db).len(), 1);
+        sync(&db, &quiet, now()).unwrap();
+        assert_eq!(active(&db).len(), 1, "the contact predates the fault");
     }
 }

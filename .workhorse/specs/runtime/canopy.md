@@ -187,9 +187,10 @@ The runtime MUST record durably when it last made [contact](#contact) with Canop
 
 While the host is enrolled and Canopy has not been contacted for 15 minutes, the runtime MUST hold a [`canopy_unreachable`](faults.md#reporting-faults) fault, and MUST log it when it files it.
 The 15 minutes MUST run from the latest of the last contact, the moment the runtime started, and the moment of the last [registration](#new-registration).
-A step in the system clock MUST NOT shorten or lengthen the time that has passed since the runtime started or since the last registration.
+A step in the system clock MUST NOT shorten or lengthen the time that has passed since the runtime started, since the last registration, or since a contact made since the runtime started.
 The fault MUST say when Canopy was last contacted, or that it has not been since the host was enrolled, and that the host's network is the place to look.
 A restart MUST NOT clear the fault.
 
 > [!NOTE]
 > A host is expected to go offline for a time and keep working, so a short outage files nothing, and the fault touches no app.
+> Only a contact inherited from before the runtime started is held as a wall-clock time, being the one that has to survive a restart.

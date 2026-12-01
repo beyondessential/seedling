@@ -155,6 +155,9 @@ pub struct Active {
 struct Contact {
     latest: Option<Timestamp>,
     flushed: Option<Timestamp>,
+    /// When contact was last made in this run, on the monotonic clock, so a
+    /// step in the system clock does not move it.
+    at: Option<Instant>,
 }
 
 impl Active {
@@ -162,6 +165,7 @@ impl Active {
         let contact = Contact {
             latest: held.last_contact,
             flushed: held.last_contact,
+            at: None,
         };
         let last_report = held.last_report.clone();
         Self {
@@ -183,7 +187,9 @@ impl Active {
         held.last_contact = self.contact.lock().latest;
         held.last_report = self.last_report.lock().clone();
         let mut revived = Self::new(held, self.registered, Arc::clone(&self.connector));
-        revived.contact.get_mut().flushed = self.contact.lock().flushed;
+        let held_contact = *self.contact.lock();
+        revived.contact.get_mut().flushed = held_contact.flushed;
+        revived.contact.get_mut().at = held_contact.at;
         revived
     }
 
@@ -224,6 +230,8 @@ impl Active {
         if contact.latest.is_none_or(|latest| at > latest) {
             contact.latest = Some(at);
         }
+        // Whatever the wall clock reads, contact was made now.
+        contact.at = Some(Instant::now());
     }
 
     async fn upstream(&self) -> Result<Arc<dyn Upstream>, String> {
@@ -473,6 +481,7 @@ impl CanopyLink {
             last_contact: active.last_contact(),
             since_start: self.started.elapsed(),
             since_registration: active.registered.map(|r| r.elapsed()),
+            since_contact: active.contact.lock().at.map(|c| c.elapsed()),
         }
     }
 
@@ -482,7 +491,9 @@ impl CanopyLink {
         let Standing::Enrolled(active) = self.standing() else {
             return;
         };
-        let Contact { latest, flushed } = *active.contact.lock();
+        let Contact {
+            latest, flushed, ..
+        } = *active.contact.lock();
         let Some(latest) = latest.filter(|l| Some(*l) != flushed) else {
             return;
         };
