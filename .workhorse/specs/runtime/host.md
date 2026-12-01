@@ -138,6 +138,7 @@ The `filesystems` fact MUST list each filesystem once, at the mount point that w
 The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from.
 
 The runtime MUST leave out a host fact it cannot determine, and MUST NOT report it as empty, as zero or as `false`.
+While whether the host has IPv4 egress, whether it has IPv6 egress, the host's local time zone, or whether its network provides NAT64 is undetermined, the runtime MUST leave out `ipv4`, `ipv6`, `osTimezone` or `nat64` respectively, and MUST NOT report the value the host constants or NAT64 detection take meanwhile.
 The runtime MUST bound the time it takes to determine each host fact, the cloud instance's tags and the public addresses included, so that no fact holds up the host report.
 A fact whose determination runs past its bound is one the runtime cannot determine on that tick.
 
