@@ -1639,18 +1639,28 @@ pub const REGISTRATION_DISCARDED: &str =
 // spec: TCAN#registration-changes
 // spec: TCAN#attempt-log-entries
 pub fn discard_canopy_orders(db: &Db) -> rusqlite::Result<()> {
-    for row in list_chain_rows(db)? {
-        if row.row.open_order_since.is_some()
-            && let Some(id) = latest_pending_attempt(db, &row.hostname)?
-        {
-            finalize_attempt(
-                db,
-                id,
-                AttemptOutcome::Failure,
-                None,
-                Some(REGISTRATION_DISCARDED),
-            )?;
-        }
+    // The latest pending attempt of every hostname with an open order, in one
+    // query rather than one per hostname inside the transaction.
+    let open: Vec<i64> = db
+        .conn
+        .prepare(
+            "SELECT MAX(id) FROM tls_cert_attempts
+             WHERE outcome = 'pending'
+               AND hostname IN (
+                   SELECT hostname FROM tls_chain_state WHERE open_order_since IS NOT NULL
+               )
+             GROUP BY hostname",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in open {
+        finalize_attempt(
+            db,
+            id,
+            AttemptOutcome::Failure,
+            None,
+            Some(REGISTRATION_DISCARDED),
+        )?;
     }
     db.conn.execute(
         "UPDATE tls_chain_state
