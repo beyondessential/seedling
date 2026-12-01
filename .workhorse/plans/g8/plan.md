@@ -96,11 +96,11 @@ Each tick runs in this order:
 - [ ] `host_report/addresses.rs`:
   - Local addresses, leaving out loopback, link-local, the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), container bridges and pod networks.
   - The public address lookup per family, bounded.
-- [ ] A stub `HostSource` in `crates/core/src/system/stub.rs`.
+- [x] A stub `HostSource` in `crates/core/src/system/stub.rs`.
 
 ### Runner (crates/core)
 
-- [ ] `system/host_report.rs`: the `HostSource` trait and `HostFacts`.
+- [x] `system/host_report.rs`: the `HostSource` trait and `HostFacts`.
 - [ ] `runtime/host.rs`: grade `btrfs`. Gather the filesystems first, then read the records, then call `btrfs::grade` with a predicate matching host paths exactly (HOST#unrecorded-subvolumes). The record set is:
   - app volume paths from the volume store;
   - `site_volumes` rows, managed, snapshot and promoted;
