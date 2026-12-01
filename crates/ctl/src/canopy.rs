@@ -292,7 +292,7 @@ mod tests {
             api_url: None,
             enrolled_at: None,
             last_contact: None,
-            last_report: None,
+            last_reports: None,
             applications: vec![],
         }
     }

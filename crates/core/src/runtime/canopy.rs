@@ -13,7 +13,10 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use bestool_canopy::CanopyClient;
 use jiff::Timestamp;
-use seedling_protocol::{canopy::ReportOutcome, names::AppName};
+use seedling_protocol::{
+    canopy::{LastReports, ReportOutcome},
+    names::AppName,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -92,6 +95,15 @@ impl ReportKind {
     // spec: FLT#reporting-faults
     pub(crate) fn fault_key(self) -> FaultKey {
         FaultKey::new(&seedling_app(), REPORT_FAILED_FAULT, self.subject())
+    }
+
+    /// Where the outcome of the latest report of this kind is held.
+    // spec: CNR#report-outcome
+    pub fn latest_in(self, reports: &mut LastReports) -> &mut Option<ReportOutcome> {
+        match self {
+            Self::Seedling => &mut reports.seedling,
+            Self::Host => &mut reports.host,
+        }
     }
 }
 
@@ -1227,7 +1239,7 @@ mod tests {
             })
     }
 
-    fn last_reports(oi: &TestOi) -> registration::LastReports {
+    fn last_reports(oi: &TestOi) -> LastReports {
         let Link::Enrolled(active) = oi.state.canopy.standing() else {
             panic!("enrolled");
         };

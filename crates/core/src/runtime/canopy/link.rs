@@ -19,13 +19,13 @@ use bestool_canopy::{CanopyRequest, CanopyResponse, CanopyTransport, Error};
 use jiff::Timestamp;
 use parking_lot::{Mutex, RwLock};
 use secrecy::{ExposeSecret as _, SecretString};
-use seedling_protocol::canopy::ReportOutcome;
+use seedling_protocol::canopy::{LastReports, ReportOutcome};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     ReportKind,
     enrolment::{self, Enroller, report_text},
-    registration::{self, Held, LastReports, Loaded, Registration, Sealed},
+    registration::{self, Held, Loaded, Registration, Sealed},
     unreachable::Quiet,
 };
 use crate::runtime::{
@@ -529,7 +529,7 @@ impl CanopyLink {
             registration::record_report(db, &id, kind, &stored)
         }) {
             // Durable before it is observable.
-            Some(Ok(())) => active.last_reports.lock().set(kind, outcome),
+            Some(Ok(())) => *kind.latest_in(&mut active.last_reports.lock()) = Some(outcome),
             None => {}
             Some(Err(e)) => tracing::error!(
                 "cannot record the outcome of the Canopy {} report: {e}",

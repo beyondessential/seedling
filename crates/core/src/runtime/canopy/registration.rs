@@ -20,7 +20,7 @@
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension as _, params};
 use secrecy::SecretString;
-use seedling_protocol::canopy::ReportOutcome;
+use seedling_protocol::canopy::{LastReports, ReportOutcome};
 
 use super::{ReportKind, not_enrolled, seedling_app, unreachable};
 use crate::runtime::{
@@ -70,24 +70,6 @@ pub struct Held {
     pub last_contact: Option<Timestamp>,
     /// The outcomes of the latest status reports made under it.
     pub last_reports: LastReports,
-}
-
-/// The outcome of the latest report of each kind, where one was made.
-// spec: CNR#report-outcome
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LastReports {
-    pub seedling: Option<ReportOutcome>,
-    pub host: Option<ReportOutcome>,
-}
-
-impl LastReports {
-    pub fn set(&mut self, kind: ReportKind, outcome: ReportOutcome) {
-        let slot = match kind {
-            ReportKind::Seedling => &mut self.seedling,
-            ReportKind::Host => &mut self.host,
-        };
-        *slot = Some(outcome);
-    }
 }
 
 /// What reading the registration found.
