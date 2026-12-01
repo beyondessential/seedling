@@ -65,7 +65,10 @@ The runtime determines the [host facts](../runtime/host.md#host-facts) and runs 
 | whether the clock is synchronised | systemd's NTP synchronisation property |
 | the host's trust store | the system CA bundle the distribution maintains |
 | the Tailscale daemon | the `tailscaled.service` unit, absent when no unit file of that name is installed |
-| whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled` or `enabled-runtime` |
+| whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled`; no other state, `enabled-runtime` included, counts |
+
+> [!NOTE]
+> A unit enabled for the running system only is enabled until the host next boots, so it does not start at boot.
 
 ## Supervised units
 
