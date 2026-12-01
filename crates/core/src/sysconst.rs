@@ -14,10 +14,11 @@ use parking_lot::RwLock;
 /// the [`Default`] value, which models a minimally-capable environment.
 #[derive(Debug, Clone)]
 pub struct SystemFacts {
-    /// Host has a default IPv4 route.
-    pub ipv4_egress: bool,
-    /// Host has IPv6 egress (default route plus a global-unicast source).
-    pub ipv6_egress: bool,
+    /// Whether the host has a default IPv4 route; `None` while undetermined.
+    pub ipv4_egress: Option<bool>,
+    /// Whether the host has IPv6 egress (default route plus a global-unicast
+    /// source); `None` while undetermined.
+    pub ipv6_egress: Option<bool>,
     /// Seedling has activated its own NAT64 translator on this node.
     pub nat64_active: bool,
     /// Compute threads available to the app; `None` while undetermined.
@@ -30,9 +31,9 @@ pub struct SystemFacts {
     pub node_name: Result<String, String>,
     /// The processor architecture, as Rust names it (e.g. `x86_64`).
     pub cpu_architecture: String,
-    /// IANA timezone name of the host (e.g. `Pacific/Auckland`); `UTC` while
+    /// IANA timezone name of the host (e.g. `Pacific/Auckland`); `None` while
     /// the host's local timezone is undetermined.
-    pub timezone: String,
+    pub timezone: Option<String>,
     /// What an undetermined memory or node name does to an evaluation.
     pub undetermined: Undetermined,
 }
@@ -80,14 +81,23 @@ impl SystemFacts {
             "CPU_ARCHITECTURE",
             HostConstant::Text(self.cpu_architecture.clone()),
         ));
-        constants.push(("HOST_HAS_IPV4", HostConstant::Bool(self.ipv4_egress)));
-        constants.push(("HOST_HAS_IPV6", HostConstant::Bool(self.ipv6_egress)));
+        constants.push((
+            "HOST_HAS_IPV4",
+            HostConstant::Bool(self.ipv4_egress.unwrap_or(false)),
+        ));
+        constants.push((
+            "HOST_HAS_IPV6",
+            HostConstant::Bool(self.ipv6_egress.unwrap_or(false)),
+        ));
         constants.push(("NAT64_ACTIVE", HostConstant::Bool(self.nat64_active)));
         constants.push(("HAS_SNAPSHOTS", HostConstant::Bool(self.has_snapshots)));
         if let Ok(name) = &self.node_name {
             constants.push(("NODE_NAME", HostConstant::Text(name.clone())));
         }
-        constants.push(("TIMEZONE", HostConstant::Text(self.timezone.clone())));
+        constants.push((
+            "TIMEZONE",
+            HostConstant::Text(self.timezone.clone().unwrap_or_else(|| "UTC".to_owned())),
+        ));
         constants
     }
 
@@ -105,20 +115,20 @@ impl SystemFacts {
 
 impl Default for SystemFacts {
     /// Outside a running daemon the host's identity has no meaning, so the
-    /// node name is empty; the compute figure is still the host's. Memory is
-    /// read through a platform, which a non-daemon caller does not have, so
-    /// it is undetermined.
+    /// node name is empty; the compute figure is still the host's. Memory,
+    /// egress and the time zone are read through a platform, which a
+    /// non-daemon caller does not have, so they are undetermined.
     fn default() -> Self {
         Self {
-            ipv4_egress: false,
-            ipv6_egress: false,
+            ipv4_egress: None,
+            ipv6_egress: None,
             nat64_active: false,
             available_threads: detect_available_threads().ok(),
             available_memory: Err("the host's memory is read only by the daemon".to_owned()),
             has_snapshots: false,
             node_name: Ok(String::new()),
             cpu_architecture: std::env::consts::ARCH.to_owned(),
-            timezone: "UTC".to_owned(),
+            timezone: None,
             undetermined: Undetermined::FailsEvaluation,
         }
     }
@@ -209,13 +219,13 @@ pub fn determined(found: Determined) {
     let mut held = FACTS.write();
     let facts = held.get_or_insert_with(unset);
     if let Some(v4) = found.ipv4_egress {
-        facts.ipv4_egress = v4;
+        facts.ipv4_egress = Some(v4);
     }
     if let Some(v6) = found.ipv6_egress {
-        facts.ipv6_egress = v6;
+        facts.ipv6_egress = Some(v6);
     }
     if let Some(zone) = found.timezone {
-        facts.timezone = zone;
+        facts.timezone = Some(zone);
     }
     if let Some(threads) = found.available_threads {
         facts.available_threads = Some(threads);
@@ -236,5 +246,26 @@ mod tests {
     #[test]
     fn outside_the_daemon_memory_is_undetermined() {
         assert!(SystemFacts::default().available_memory.is_err());
+    }
+
+    // spec: CONST#host-constants
+    #[test]
+    fn undetermined_egress_and_time_zone_take_their_stand_ins() {
+        let facts = SystemFacts::default();
+        assert_eq!((facts.ipv4_egress, facts.ipv6_egress), (None, None));
+        assert_eq!(facts.timezone, None);
+        let constants = facts.host_constants();
+        let value = |name| {
+            constants
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(value("HOST_HAS_IPV4"), Some(HostConstant::Bool(false)));
+        assert_eq!(value("HOST_HAS_IPV6"), Some(HostConstant::Bool(false)));
+        assert_eq!(
+            value("TIMEZONE"),
+            Some(HostConstant::Text("UTC".to_owned()))
+        );
     }
 }

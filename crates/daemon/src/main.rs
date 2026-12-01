@@ -354,8 +354,8 @@ async fn main() {
 
     // spec: CONST#host-constants
     seedling_core::sysconst::set(seedling_core::sysconst::SystemFacts {
-        ipv4_egress: ipv4_fact.determined().unwrap_or(false),
-        ipv6_egress: ipv6_fact.determined().unwrap_or(false),
+        ipv4_egress: ipv4_fact.determined(),
+        ipv6_egress: ipv6_fact.determined(),
         nat64_active,
         available_threads: constants.available_threads.determined(),
         available_memory: constants.available_memory.clone().into_result(),
@@ -363,9 +363,7 @@ async fn main() {
         has_snapshots: use_btrfs,
         node_name: constants.node_name.clone().into_result(),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
-        timezone: timezone_fact
-            .determined()
-            .unwrap_or_else(|| "UTC".to_owned()),
+        timezone: timezone_fact.determined(),
         undetermined: seedling_core::sysconst::Undetermined::FailsEvaluation,
     });
 

@@ -109,7 +109,7 @@ Each tick runs in this order:
 
   Confirm during the build that this covers every subvolume the runtime makes. Grade unreadable records as set out under undetermined values.
 - [ ] `runtime/host.rs`: the runner, with per-check tasks, time limits, in-flight handles and the `HostSnapshot` swap.
-- [ ] `sysconst.rs`: split `ipv4_egress`, `ipv6_egress` and `timezone` into determined-or-not. `host_constants` keeps the stand-ins. Update `determined()` and the daemon's start-up in `crates/daemon/src/main.rs`.
+- [x] `sysconst.rs`: split `ipv4_egress`, `ipv6_egress` and `timezone` into determined-or-not. `host_constants` keeps the stand-ins. Update `determined()` and the daemon's start-up in `crates/daemon/src/main.rs`.
 - [ ] `OiState`: hold the `HostSource`, the runner and the latest `HostSnapshot`. Wire them up in the daemon and in `oi/test_support.rs`.
 
 ### Reports (crates/core/src/runtime/canopy.rs)
