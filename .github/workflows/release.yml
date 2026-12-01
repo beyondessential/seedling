@@ -197,8 +197,14 @@ jobs:
             # The drop-in now refuses new starts of bestool's daemon, but one
             # already running would carry on until it next stopped. Its
             # enablement is the operator's, so it is left as it is.
+            # A stop that fails (a wedged unit timing out, say) leaves the two
+            # daemons running together, which is the whole thing the drop-in
+            # prevents, so say so rather than install silently over it. It is
+            # still not fatal: the package is installed either way, and the
+            # operator deals with the unit the message names.
             if [ "$1" = configure ] && systemctl is-active --quiet bestool-alertd.service; then
-              systemctl stop bestool-alertd.service || true
+              systemctl stop bestool-alertd.service \
+                || echo "WARNING: bestool-alertd.service is running and could not be stopped; stop it before using Seedling" >&2
             fi
             if [ "$1" = configure ] && [ -z "$2" ]; then
               # First install: start the daemon and the web interface. The web
