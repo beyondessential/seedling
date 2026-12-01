@@ -8,8 +8,8 @@ use crate::{
     actor::Actor,
     names::{
         ActionName, AppName, AppServiceName, ExternalServiceName, ExternalVolumeName, ForwardId,
-        GateName, HeldVolumeId, OfferId, ParamName, ServiceRef, SessionId, ShellName,
-        SiteIngressName, TemplateName, VolumeRef,
+        GateName, HeldVolumeId, ParamName, ServiceRef, SessionId, ShellName, SiteIngressName,
+        TemplateName, VolumeRef,
     },
 };
 
@@ -293,25 +293,6 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
-    // spec: RLY#offers
-    CanopyOffered {
-        timestamp: Timestamp,
-        offer_id: OfferId,
-        agent: String,
-        endpoint: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        actor: Option<Arc<Actor>>,
-    },
-    // spec: RLY#offer-lifetime
-    CanopyWithdrawn {
-        timestamp: Timestamp,
-        offer_id: OfferId,
-        /// Which of connection loss, voluntary withdrawal, or revocation by the
-        /// disabled setting ended the offer.
-        reason: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        actor: Option<Arc<Actor>>,
-    },
     ScaleChanged {
         timestamp: Timestamp,
         app: AppName,
@@ -384,6 +365,31 @@ pub enum OiEvent {
         timestamp: Timestamp,
         #[serde(skip_serializing_if = "Option::is_none")]
         skipped: Option<u64>,
+    },
+    // spec: CNPM#enrolling
+    // spec: CNPM#importing
+    CanopyEnrolled {
+        timestamp: Timestamp,
+        server_id: String,
+        /// `enrol` or `import`, naming how the registration was made.
+        via: CanopyEnrolledVia,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: CNPM#unenrolling
+    CanopyUnenrolled {
+        timestamp: Timestamp,
+        /// The server identifier of the registration discarded.
+        server_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: CNPM#exporting
+    CanopyExported {
+        timestamp: Timestamp,
+        server_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
     },
     HeldVolumeCreated {
         timestamp: Timestamp,
@@ -718,6 +724,15 @@ impl std::ops::Deref for EventSender {
     }
 }
 
+/// How a Canopy registration was made, as `CanopyEnrolled` reports it.
+// spec: EVT#server-events
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanopyEnrolledVia {
+    Enrol,
+    Import,
+}
+
 pub fn new_event_channel() -> EventSender {
     let (tx, _) = broadcast::channel(256);
     EventSender(tx)
@@ -1005,31 +1020,36 @@ impl EventSender {
         });
     }
 
-    // spec: RLY#offers
-    pub fn canopy_offered(
+    // spec: CNPM#enrolling
+    // spec: CNPM#importing
+    pub fn canopy_enrolled(
         &self,
-        offer_id: OfferId,
-        agent: &str,
-        endpoint: &str,
+        server_id: &str,
+        via: CanopyEnrolledVia,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::CanopyOffered {
+        self.emit(OiEvent::CanopyEnrolled {
             timestamp: now(),
-            offer_id,
-            agent: agent.to_owned(),
-            endpoint: endpoint.to_owned(),
+            server_id: server_id.to_owned(),
+            via,
             actor,
         });
     }
 
-    // spec: RLY#offer-lifetime
-    /// `actor` is absent when the offer ended without anyone asking — the
-    /// connection was lost — as [event.types] requires of autonomous events.
-    pub fn canopy_withdrawn(&self, offer_id: OfferId, reason: &str, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::CanopyWithdrawn {
+    // spec: CNPM#unenrolling
+    pub fn canopy_unenrolled(&self, server_id: &str, actor: Option<Arc<Actor>>) {
+        self.emit(OiEvent::CanopyUnenrolled {
             timestamp: now(),
-            offer_id,
-            reason: reason.to_owned(),
+            server_id: server_id.to_owned(),
+            actor,
+        });
+    }
+
+    // spec: CNPM#exporting
+    pub fn canopy_exported(&self, server_id: &str, actor: Option<Arc<Actor>>) {
+        self.emit(OiEvent::CanopyExported {
+            timestamp: now(),
+            server_id: server_id.to_owned(),
             actor,
         });
     }
@@ -1585,16 +1605,23 @@ impl EventSenderWithActor {
             .app_registered(app, generation, Some(Arc::clone(&self.actor)));
     }
 
-    // spec: RLY#offers
-    pub fn canopy_offered(&self, offer_id: OfferId, agent: &str, endpoint: &str) {
+    // spec: CNPM#enrolling
+    // spec: CNPM#importing
+    pub fn canopy_enrolled(&self, server_id: &str, via: CanopyEnrolledVia) {
         self.inner
-            .canopy_offered(offer_id, agent, endpoint, Some(Arc::clone(&self.actor)));
+            .canopy_enrolled(server_id, via, Some(Arc::clone(&self.actor)));
     }
 
-    // spec: RLY#offer-lifetime
-    pub fn canopy_withdrawn(&self, offer_id: OfferId, reason: &str) {
+    // spec: CNPM#unenrolling
+    pub fn canopy_unenrolled(&self, server_id: &str) {
         self.inner
-            .canopy_withdrawn(offer_id, reason, Some(Arc::clone(&self.actor)));
+            .canopy_unenrolled(server_id, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: CNPM#exporting
+    pub fn canopy_exported(&self, server_id: &str) {
+        self.inner
+            .canopy_exported(server_id, Some(Arc::clone(&self.actor)));
     }
 
     pub fn app_deregistered(&self, app: &AppName) {

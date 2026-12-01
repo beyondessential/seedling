@@ -27,9 +27,12 @@ pub enum ErrorCode {
     RegistryNotAllowed,
     ServerBusy,
     Internal,
-    // spec: RLY#disabled-access
-    // spec: RLY#unavailability
-    CanopyDisabled,
+    // spec: WIRE#error-codes
+    NotEnrolled,
+    // spec: WIRE#error-codes
+    CanopyRefused,
+    // spec: WIRE#error-codes
+    CanopyUnreachable,
 }
 
 impl ErrorCode {
@@ -57,7 +60,9 @@ impl ErrorCode {
             Self::RegistryNotAllowed => "registry_not_allowed",
             Self::ServerBusy => "server_busy",
             Self::Internal => "internal",
-            Self::CanopyDisabled => "canopy_disabled",
+            Self::NotEnrolled => "not_enrolled",
+            Self::CanopyRefused => "canopy_refused",
+            Self::CanopyUnreachable => "canopy_unreachable",
         }
     }
 }
@@ -120,7 +125,9 @@ mod tests {
             (ErrorCode::RegistryNotAllowed, "registry_not_allowed"),
             (ErrorCode::ServerBusy, "server_busy"),
             (ErrorCode::Internal, "internal"),
-            (ErrorCode::CanopyDisabled, "canopy_disabled"),
+            (ErrorCode::NotEnrolled, "not_enrolled"),
+            (ErrorCode::CanopyRefused, "canopy_refused"),
+            (ErrorCode::CanopyUnreachable, "canopy_unreachable"),
         ];
         for (code, expected) in cases {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(expected));

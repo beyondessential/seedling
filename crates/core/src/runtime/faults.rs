@@ -560,6 +560,20 @@ pub fn count_active_faults(db: &crate::runtime::db::Db) -> rusqlite::Result<i64>
     )
 }
 
+/// How many faults are active, other than those of the kinds `except`.
+pub fn count_active_faults_except(
+    db: &crate::runtime::db::Db,
+    except: &[&str],
+) -> rusqlite::Result<i64> {
+    let excluded = serde_json::to_string(except).expect("kinds serialise");
+    db.conn.query_row(
+        "SELECT COUNT(*) FROM faults
+         WHERE cleared_at IS NULL AND kind NOT IN (SELECT value FROM json_each(?1))",
+        [excluded],
+        |r| r.get(0),
+    )
+}
+
 /// Which active faults a [`sync_faults`] call owns, and may therefore clear.
 ///
 /// Scoping is what keeps a converge call from clearing kinds it knows nothing

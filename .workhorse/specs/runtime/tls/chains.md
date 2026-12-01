@@ -62,7 +62,7 @@ It serves for as long as [certificate selection](certificates.md#certificate-sel
 
 The runtime MUST start a cycle for a hostname when it has no usable certificate, and when the certificate serving it, of whatever origin, reaches its [renewal point](certificates.md#renewal-point).
 The runtime MUST leave alone a hostname whose serving certificate is usable and has not reached its renewal point, whatever its chain would now resolve to.
-A change in which strategies are available, such as an offer connecting, an app gaining a Canopy type or a policy being set, MUST NOT start a cycle.
+A change in which strategies are available, such as the host enrolling in Canopy, an app gaining a Canopy type or a policy being set, MUST NOT start a cycle.
 
 > [!NOTE]
 > Replacing a working certificate early spends the issuing authority's capacity for no gain, and leaves no fallback if the new source then fails.
@@ -108,9 +108,13 @@ For a hostname with no certificate to replace:
 
 - a strategy that is available for it and refuses or fails MUST be asked again no sooner than the [after-failure interval](certificates.md#after-failure-interval), and the hostname MUST NOT pass to the next strategy;
 - a strategy that is not available for it MUST be skipped at once, and the next strategy made responsible;
-- a hostname with an order open with a strategy MUST stay with that strategy until the order resolves, even if the strategy stops being available meanwhile.
+- a hostname with an order open with a strategy MUST stay with that strategy until the order resolves or is [discarded](canopy.md#registration-changes), even if the strategy stops being available meanwhile.
 
-Canopy is not available for a hostname while no offer is live, except as the only strategy in its chain.
+Canopy is not available for a hostname while the host is not [enrolled](../canopy.md#enrolled), except as the only strategy in its chain.
+A host whose [registration cannot be read](../canopy.md#unreadable-registration) is not one that is not enrolled, so Canopy stays responsible for such a hostname, and it waits without a request being made until the registration is read, replaced or discarded.
+
+> [!NOTE]
+> Passing the hostname on would act on not knowing whether the host is enrolled as though it were known not to be.
 
 ## Return to the first strategy
 

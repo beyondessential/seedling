@@ -12,7 +12,7 @@ fn open_in_memory_succeeds() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 85);
+    assert_eq!(version, 86);
 }
 
 // spec: HIST#durability
@@ -44,7 +44,7 @@ fn params_table_exists() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 85);
+    assert_eq!(version, 86);
 }
 
 // spec: APPS#persistence
@@ -470,27 +470,6 @@ fn resource_type_records_are_renamed_to_the_wire_names() {
         .query_row("SELECT resource_type FROM faults", [], |r| r.get(0))
         .unwrap();
     assert_eq!(fault_type, "external_service");
-}
-
-// spec: CNR#server-identity
-#[test]
-fn a_cached_canopy_server_id_with_no_recorded_key_is_dropped() {
-    let db = Db::open_in_memory_through(75).expect("open");
-    db.conn
-        .execute("UPDATE canopy_settings SET server_id = 'cached'", [])
-        .expect("cache an identifier before keys were recorded");
-
-    db.finish_migrations().expect("the later migrations apply");
-
-    let (id, key): (Option<String>, Option<String>) = db
-        .conn
-        .query_row(
-            "SELECT server_id, server_id_key FROM canopy_settings",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .expect("row");
-    assert_eq!((id, key), (None, None));
 }
 
 // spec: GEN#history-entries
@@ -929,4 +908,49 @@ fn an_active_packet_filter_fault_under_its_old_name_takes_the_new_one() {
         .query_row("SELECT kind FROM faults WHERE id = 'f1'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(kind, "packet_filter_failed");
+}
+
+// spec: CNPY#registration-storage
+// spec: CNR#applications
+#[test]
+fn the_canopy_access_setting_goes_and_the_apps_keep_their_type_and_grade() {
+    let db = Db::open_in_memory_through(85).expect("open at v85");
+    db.conn
+        .execute(
+            "INSERT INTO canopy_apps (app, type, since, last_grade)
+             VALUES ('central', 'tamanu-central', 100, 'passed')",
+            [],
+        )
+        .expect("an app relying on Canopy");
+
+    db.finish_migrations().expect("the later migrations apply");
+
+    let settings: i64 = db
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'canopy_settings'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(settings, 0);
+    let app: (String, String, Option<String>) = db
+        .conn
+        .query_row("SELECT * FROM canopy_apps", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        app,
+        (
+            "central".to_owned(),
+            "tamanu-central".to_owned(),
+            Some("passed".to_owned())
+        )
+    );
+    let registrations: i64 = db
+        .conn
+        .query_row("SELECT COUNT(*) FROM canopy_registration", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(registrations, 0, "a host starts out not enrolled");
 }

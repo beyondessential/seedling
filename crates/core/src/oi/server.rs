@@ -353,29 +353,6 @@ async fn handle_connection(
     for entry in entries {
         let _ = entry.stop_tx.send(true);
     }
-
-    // spec: RLY#offer-lifetime — an offer lives no longer than the connection
-    // that made it. No actor on the event: nobody asked for this, the connection
-    // simply went away.
-    let ended = state.canopy.remove_by_conn(conn_id);
-    for offer in &ended {
-        tracing::info!(
-            offer_id = %offer.offer_id,
-            agent = %offer.agent,
-            "a Canopy offer ended with its connection"
-        );
-        state.event_tx.canopy_withdrawn(
-            offer.offer_id,
-            crate::oi::canopy::WithdrawReason::Disconnected.as_str(),
-            None,
-        );
-    }
-    // spec: CNR#report-failure-fault — losing the last offer ends the expectation
-    // to report, so a fault from when it held must not outlive it.
-    if !ended.is_empty() {
-        crate::runtime::canopy::absent::offer_was_live(&state);
-        crate::runtime::canopy::clear_fault_if_not_expected(&state);
-    }
 }
 
 async fn handle_bidi_stream(
@@ -403,7 +380,19 @@ async fn handle_bidi_stream(
 
     let first_obj = serde_json::from_slice::<serde_json::Value>(&line).unwrap_or_default();
 
-    tracing::trace!(line = %String::from_utf8_lossy(&line).trim_end(), "bidi stream dispatch");
+    // Never the line itself: a request's params carry secrets, such as the
+    // passphrase of an enrolment ticket or of a Canopy export.
+    tracing::trace!(
+        method = first_obj
+            .get("method")
+            .and_then(|m| m.as_str())
+            .unwrap_or("-"),
+        forward = first_obj
+            .get("forward")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-"),
+        "bidi stream dispatch"
+    );
 
     let forward_id = first_obj
         .get("forward")
@@ -645,18 +634,6 @@ async fn handle_bidi_stream(
         events: EventSenderWithActor::new(state.event_tx.clone(), actor),
     };
 
-    // spec: RLY#offers — registering an offer needs the connection it arrived on,
-    // so these are dispatched here rather than through the shared table. Done
-    // after the actor is resolved so their events carry it like every other
-    // request's do.
-    if let Some(response) = super::handler::dispatch_connection_bound(&state, &conn, &buf, &ctx) {
-        if let Err(e) = send.write_all(&response).await {
-            tracing::warn!("stream write error: {e}");
-        }
-        let _ = send.finish();
-        return;
-    }
-
     let response = tokio::task::block_in_place(|| dispatch(&state, &buf, &ctx));
     if let Err(e) = send.write_all(&response).await {
         tracing::warn!("stream write error: {e}");
@@ -849,11 +826,9 @@ mod event_stream_tests {
 mod connection_tests {
     //! What a real connection carries, and what ends it.
     //!
-    //! Registering an offer needs the connection it arrived on, and an offer's
-    //! lifetime is that connection's, so neither the accept side nor the
-    //! teardown hook can be exercised without a connection actually existing.
-    //! Revocation is the same: it is a property of a connection the handshake
-    //! already let through.
+    //! The stream limit and revocation are properties of a connection the
+    //! handshake already let through, so neither can be exercised without a
+    //! connection actually existing.
 
     use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -862,7 +837,6 @@ mod connection_tests {
     use rand::rngs::ThreadRng;
     use seedling_protocol::{
         actor::Actor,
-        canopy::OfferResult,
         client::{ClientAuth, OiClient},
         keys::{self, ClientIdentity},
     };
@@ -902,86 +876,6 @@ mod connection_tests {
             }
         });
         addr
-    }
-
-    /// Wait for the offer count to reach `want`, or give up.
-    ///
-    /// Teardown happens when the handler notices the connection is gone, which
-    /// is not synchronous with the client dropping it.
-    /// Wait for the active faults to reach `want`.
-    ///
-    /// Losing a connection removes its offers first and clears the report
-    /// fault several steps later, with an event sent per offer in between.
-    /// Waiting on the offer count and then asserting on the fault reads
-    /// that gap as a failure whenever the machine is busy enough to widen
-    /// it past a poll.
-    async fn await_faults(state: &Arc<OiState>, want: usize) -> usize {
-        let count = |state: &Arc<OiState>| {
-            state.db.call(|db| {
-                crate::runtime::faults::list_active_faults(db, None)
-                    .unwrap_or_default()
-                    .len()
-            })
-        };
-        for _ in 0..100 {
-            if count(state) == want {
-                return want;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        count(state)
-    }
-
-    async fn await_offers(state: &Arc<OiState>, want: usize) -> usize {
-        for _ in 0..100 {
-            let count = state.canopy.count();
-            if count == want {
-                return count;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        state.canopy.count()
-    }
-
-    // spec: RLY#offers
-    // spec: RLY#offer-lifetime
-    #[test]
-    fn an_offer_is_registered_over_a_connection_and_dies_with_it() {
-        let oi = TestOi::new();
-        oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
-            let identity = ClientIdentity::ephemeral();
-            oi.state.trusted_keys.insert(identity.fingerprint.clone());
-            let addr = spawn_server(Arc::clone(&oi.state));
-
-            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
-                .await
-                .expect("connect");
-
-            let result = client
-                .request(
-                    "/canopy/offer",
-                    json!({ "agent": "test 1.0", "endpoint": "https://example.invalid" }),
-                )
-                .await
-                .expect("the offer is accepted");
-            let offer: OfferResult = serde_json::from_value(result).expect("an offer id");
-
-            assert_eq!(oi.state.canopy.count(), 1);
-            let live = oi.state.canopy.current().expect("a live offer");
-            assert_eq!(live.offer_id, offer.offer_id);
-            assert_eq!(live.agent, "test 1.0");
-
-            // Dropping the client closes the connection, which is what ends the
-            // offer: nothing has to ask for it.
-            drop(client);
-            assert_eq!(
-                await_offers(&oi.state, 0).await,
-                0,
-                "an offer must not outlive the connection that made it"
-            );
-        });
     }
 
     /// Send `request` raw on a fresh control stream and return the response.
@@ -1057,125 +951,6 @@ mod connection_tests {
                 }
                 other => panic!("a forward data stream is reset, not answered: {other:?}"),
             }
-        });
-    }
-
-    // spec: CNR#report-failure-fault
-    #[test]
-    fn losing_the_last_offer_clears_a_report_fault() {
-        let oi = TestOi::new();
-        oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
-            let identity = ClientIdentity::ephemeral();
-            oi.state.trusted_keys.insert(identity.fingerprint.clone());
-            let addr = spawn_server(Arc::clone(&oi.state));
-
-            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
-                .await
-                .expect("connect");
-            client
-                .request(
-                    "/canopy/offer",
-                    json!({ "agent": "test", "endpoint": "https://example.invalid" }),
-                )
-                .await
-                .expect("the offer is accepted");
-
-            // As a failing report would have left it.
-            oi.state.db.call(|db| {
-                crate::runtime::faults::file_fault(
-                    db,
-                    &seedling_protocol::names::AppName::new_unchecked("seedling"),
-                    None,
-                    None,
-                    None,
-                    "canopy_report_failed",
-                    "canopy said no",
-                )
-                .expect("file a fault");
-            });
-
-            drop(client);
-            assert_eq!(await_offers(&oi.state, 0).await, 0);
-
-            let remaining = await_faults(&oi.state, 0).await;
-            assert_eq!(
-                remaining, 0,
-                "nothing is expected of an instance with no provider, so the \
-                 fault must go with the connection rather than linger until the \
-                 next scheduled tick"
-            );
-        });
-    }
-
-    // spec: RLY#offer-lifetime
-    #[test]
-    fn a_client_can_withdraw_its_own_offer_and_keep_the_connection() {
-        let oi = TestOi::new();
-        oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
-            let identity = ClientIdentity::ephemeral();
-            oi.state.trusted_keys.insert(identity.fingerprint.clone());
-            let addr = spawn_server(Arc::clone(&oi.state));
-
-            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
-                .await
-                .expect("connect");
-
-            let result = client
-                .request(
-                    "/canopy/offer",
-                    json!({ "agent": "test", "endpoint": "https://example.invalid" }),
-                )
-                .await
-                .expect("the offer is accepted");
-            let offer: OfferResult = serde_json::from_value(result).expect("an offer id");
-
-            client
-                .request("/canopy/withdraw", json!({ "offer_id": offer.offer_id }))
-                .await
-                .expect("withdrawing our own offer");
-            assert_eq!(oi.state.canopy.count(), 0);
-
-            // The connection is still usable: withdrawing stops carrying
-            // requests, it does not hang up.
-            client
-                .request("/server/ping", json!({}))
-                .await
-                .expect("the connection outlives the offer");
-        });
-    }
-
-    // spec: RLY#disabled-access
-    #[test]
-    fn a_disabled_instance_refuses_an_offer() {
-        let oi = TestOi::new();
-        oi.state.canopy.set_enabled(false);
-        oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
-            let identity = ClientIdentity::ephemeral();
-            oi.state.trusted_keys.insert(identity.fingerprint.clone());
-            let addr = spawn_server(Arc::clone(&oi.state));
-
-            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
-                .await
-                .expect("connect");
-
-            let err = client
-                .request(
-                    "/canopy/offer",
-                    json!({ "agent": "test", "endpoint": "https://example.invalid" }),
-                )
-                .await
-                .expect_err("a disabled instance accepts no offers");
-            assert!(
-                format!("{err}").contains("canopy_disabled"),
-                "the client must be able to tell a refusal from a breakage: {err}"
-            );
-            assert_eq!(oi.state.canopy.count(), 0);
         });
     }
 
@@ -1318,10 +1093,7 @@ mod connection_tests {
                 .await
                 .expect("connect");
             client
-                .request(
-                    "/canopy/offer",
-                    json!({ "agent": "test", "endpoint": "https://example.invalid" }),
-                )
+                .request("/server/ping", json!({}))
                 .await
                 .expect("the connection is usable while the key is authorised");
 

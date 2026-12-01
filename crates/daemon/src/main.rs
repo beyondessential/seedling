@@ -759,18 +759,16 @@ async fn main() {
     // OI server
     // ---------------------------------------------------------------------------
 
-    // spec: CNR#canopy-access — the database is the source of truth
-    // across restarts; the in-memory mirror is what the relay's hot path reads.
-    let canopy_state = Arc::new(seedling_core::oi::canopy::CanopyState::new());
-    match db.call(seedling_core::runtime::canopy::get_settings) {
-        Ok(settings) => canopy_state.set_enabled(settings.enabled),
-        Err(e) => {
-            // Default to enabled rather than off: an unreadable setting must not
-            // silently stop a host reporting, which would look like the host
-            // being down rather than like a local fault.
-            tracing::warn!("cannot read the Canopy settings, assuming enabled: {e}");
-        }
-    }
+    // spec: CNPY#registration-storage
+    // spec: CNPY#unreadable-registration
+    // A registration that cannot be read is logged and faulted as it is read,
+    // and the runtime carries on: nothing is asked of Canopy until it can be,
+    // or until an operator enrols, imports or unenrols.
+    let canopy = Arc::new(seedling_core::runtime::canopy::link::CanopyLink::load(
+        db.clone(),
+        Arc::clone(&cipher),
+        Instant::now(),
+    ));
 
     let engine = Arc::new(seedling_core::runtime::operations::Engine {
         registry: Arc::clone(&registry),
@@ -797,7 +795,7 @@ async fn main() {
         trusted_keys: seedling_core::oi::auth::new_trusted_keys(),
         shells,
         forwards: seedling_core::oi::forwards::ForwardRegistry::new(),
-        canopy: canopy_state,
+        canopy,
         container_runtime: Arc::clone(&engine.container_runtime),
         driver: Arc::clone(&engine.driver),
         node_prefix,
@@ -891,9 +889,9 @@ async fn main() {
                     db, &app, &bundle, &running,
                 );
                 if let Some(canopy_type) = canopy_type
-                    && let Err(e) = seedling_core::runtime::canopy::absent::sync_app_type(
+                    && let Err(e) = seedling_core::runtime::canopy::store::sync_app_type(
                         db,
-                        &app,
+                        app.as_str(),
                         canopy_type.as_deref(),
                     )
                 {
@@ -910,8 +908,8 @@ async fn main() {
         Arc::clone(&oi_state.definition_registry),
     );
 
-    // spec: CNR#report-schedule — reports go quiet on their own when no
-    // client is offering to carry them, so this runs unconditionally.
+    // spec: CNR#report-schedule — the tick runs whether or not the host is
+    // enrolled, since it also keeps the enrolment faults in line.
     let _canopy_report_handle = seedling_core::runtime::canopy::spawn(Arc::clone(&oi_state));
 
     // Spawn the reconciler + schedule ticker now that OiState is available.

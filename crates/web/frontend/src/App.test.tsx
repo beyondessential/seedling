@@ -6,7 +6,7 @@ describe("routes", () => {
   // spec: UI#images
   // spec: UI#restart-history
   // spec: UI#certificates
-  // spec: UI#canopy-access
+  // spec: UI#canopy
   it.each(["/images", "/restarts", "/certificates", "/canopy"])("has the %s view", (path) => {
     const matches = matchRoutes(routes, path);
     expect(matches).not.toBeNull();

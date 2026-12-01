@@ -47,7 +47,7 @@ Each member in the table below has the same type and meaning in every event type
 | `operation_id` | string | a [lifecycle operation](../overview.md#lifecycle-operation)'s identifier |
 | `session_id` | string | a [shell session](shells.md#shell-session)'s identifier |
 | `forward_id` | string | a [port forward](port-forwards.md#port-forward)'s identifier |
-| `offer_id` | string | a Canopy [offer](canopy-relay.md#offer)'s identifier |
+| `server_id` | string | a Canopy [registration](../runtime/canopy.md#registration)'s server identifier |
 | `held_id` | string | a [held volume](../runtime/actuation.md#held-volume)'s identifier |
 | `name` | string | the name of the thing the event is about |
 | `external_name` | string | the name of an app's external volume or external service slot |
@@ -122,10 +122,6 @@ In `InstanceHealthChanged`, `resource_type` is the resource's type name, and `he
 | `ShellExited` | `session_id`, `exit_code` (integer) | as [shell session events](shells.md#session-events) specifies |
 | `ForwardStarted` | `forward_id`, `app`, `service` (string), `port` (integer) | as [forward events](port-forwards.md#forward-events) specifies |
 | `ForwardStopped` | `forward_id` | as [forward events](port-forwards.md#forward-events) specifies |
-| `CanopyOffered` | `offer_id`, `agent` (string), `endpoint` (string) | as [Canopy offers](canopy-relay.md#offers) specifies |
-| `CanopyWithdrawn` | `offer_id`, `reason` (string) | as [Canopy offer lifetime](canopy-relay.md#offer-lifetime) specifies |
-
-`reason` in `CanopyWithdrawn` is one of the reasons [offer lifetime](canopy-relay.md#offer-lifetime) defines.
 
 > [!NOTE]
 > The web interface adds its own web session events to the feed it relays, as [session tracking](../web/serving.md#session-tracking) specifies.
@@ -175,8 +171,13 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 | --- | --- | --- |
 | `ServerBusy` | `reason` (string) | when the server refuses a stream at its [stream limit](wire.md#stream-limit) |
 | `EventsDropped` | `skipped` (integer, optional) | as [gaps](#gaps) specifies |
+| `CanopyEnrolled` | `server_id`, `via` (string) | as [enrolling](canopy.md#enrolling) and [importing](canopy.md#importing) specify |
+| `CanopyUnenrolled` | `server_id` | as [unenrolling](canopy.md#unenrolling) specifies |
+| `CanopyExported` | `server_id` | as [exporting](canopy.md#exporting) specifies |
 
 `reason` in `ServerBusy` is `"stream concurrency limit reached"`.
+`via` in `CanopyEnrolled` is `"enrol"` or `"import"`, naming how the registration was made.
+`server_id` in `CanopyUnenrolled` is that of the registration discarded.
 
 ## Ordering
 

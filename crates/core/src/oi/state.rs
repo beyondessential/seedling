@@ -27,9 +27,9 @@ pub struct OiState {
     pub trusted_keys: crate::oi::auth::TrustedKeys,
     pub shells: Arc<crate::oi::shells::ShellRegistry>,
     pub forwards: Arc<parking_lot::Mutex<ForwardRegistry>>,
-    /// Live offers to carry Canopy requests, and the settings governing them.
-    // spec: RLY#offers
-    pub canopy: Arc<crate::oi::canopy::CanopyState>,
+    /// The runtime's link to Canopy, under the registration it holds.
+    // spec: CNPY#connection
+    pub canopy: Arc<crate::runtime::canopy::link::CanopyLink>,
     pub container_runtime: Arc<dyn crate::system::ContainerRuntime>,
     pub driver: Arc<crate::system::System>,
     /// Node-wide /48 IPv6 prefix, used to derive pod network addresses for
@@ -128,10 +128,18 @@ impl OiState {
         self.shells.stop_app(app);
     }
 
-    /// Whether Canopy access is enabled and a client is offering to carry
-    /// requests.
-    pub fn canopy_offer_live(&self) -> bool {
-        self.canopy.is_enabled() && self.canopy.current().is_some()
+    // spec: CHAIN#hostnames-with-no-certificate
+    // spec: CNPY#unreadable-registration
+    /// Whether the host is known not to be enrolled in Canopy, which makes
+    /// Canopy unavailable. A registration that cannot be read is neither
+    /// enrolled nor not: Canopy stays available, and a hostname waiting on it
+    /// waits, with no request made, until the registration is read, replaced
+    /// or discarded.
+    pub fn canopy_not_enrolled(&self) -> bool {
+        matches!(
+            self.canopy.standing(),
+            crate::runtime::canopy::link::Standing::NotEnrolled
+        )
     }
 
     /// Resolve (and cache) the host filesystem path of the Caddy data volume.
@@ -182,10 +190,10 @@ impl OiState {
     ) -> rusqlite::Result<crate::runtime::tls::state::ChainEnv> {
         match self.tls_coordinator.proxy_holdings() {
             Some(proxy) => {
-                let offer_live = self.canopy_offer_live();
+                let canopy_not_enrolled = self.canopy_not_enrolled();
                 let managed = managed.to_vec();
                 self.db.call(move |db| {
-                    crate::runtime::tls::env::collect(db, &managed, offer_live, proxy)
+                    crate::runtime::tls::env::collect(db, &managed, canopy_not_enrolled, proxy)
                 })
             }
             // The coordinator has none to give, so they are gathered here as
@@ -200,7 +208,7 @@ impl OiState {
         &self,
         managed: &[crate::runtime::tls::state::ManagedIngress],
     ) -> rusqlite::Result<crate::runtime::tls::state::ChainEnv> {
-        let offer_live = self.canopy_offer_live();
+        let canopy_not_enrolled = self.canopy_not_enrolled();
         // The proxy's cache is read here, outside the database thread: see
         // `env::proxy_holdings`.
         let proxy = crate::runtime::tls::env::proxy_holdings(
@@ -208,7 +216,8 @@ impl OiState {
             self.resolve_caddy_data_path().as_deref(),
         );
         let managed = managed.to_vec();
-        self.db
-            .call(move |db| crate::runtime::tls::env::collect(db, &managed, offer_live, proxy))
+        self.db.call(move |db| {
+            crate::runtime::tls::env::collect(db, &managed, canopy_not_enrolled, proxy)
+        })
     }
 }

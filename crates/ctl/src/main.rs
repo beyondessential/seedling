@@ -130,7 +130,8 @@ enum Command {
         #[command(subcommand)]
         command: templates::TemplatesCommand,
     },
-    /// Canopy access: whether it is on, which client carries requests, and reporting
+    /// Canopy enrolment: status, enrolling and unenrolling the host, and moving
+    /// its registration to another host
     Canopy {
         #[command(subcommand)]
         command: canopy::CanopyCommand,
@@ -260,6 +261,9 @@ async fn main() {
     if let Command::Apps { command } = &top_cmd {
         apps::refuse_unconfirmed(command);
     }
+    if let Command::Canopy { command } = &top_cmd {
+        canopy::refuse_unconfirmed(command);
+    }
 
     // spec: WIRE#actor-attribution
     let actor = {
@@ -354,9 +358,7 @@ async fn main() {
                 write!(stderr, "Continue connecting? (yes/no) ").ok();
                 stderr.flush().ok();
 
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line).ok();
-                if line.trim() != "yes" {
+                if read_terminal_line().trim() != "yes" {
                     eprintln!("Aborted.");
                     std::process::exit(1);
                 }
@@ -530,6 +532,25 @@ fn leaf_args(cmd: &clap::Command) -> String {
     }
 
     parts.join(" ")
+}
+
+/// Reads one line from the controlling terminal, so input piped to the command
+/// (a ticket or export) is not taken as the answer. Falls back to standard
+/// input where there is no terminal to open.
+fn read_terminal_line() -> String {
+    use std::io::BufRead;
+
+    #[cfg(unix)]
+    const TERMINAL: &str = "/dev/tty";
+    #[cfg(windows)]
+    const TERMINAL: &str = "CONIN$";
+
+    let mut line = String::new();
+    match std::fs::File::open(TERMINAL) {
+        Ok(tty) => std::io::BufReader::new(tty).read_line(&mut line).ok(),
+        Err(_) => std::io::stdin().read_line(&mut line).ok(),
+    };
+    line
 }
 
 #[cfg(test)]

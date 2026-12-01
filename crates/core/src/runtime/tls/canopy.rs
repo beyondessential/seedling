@@ -11,7 +11,7 @@
 //!   an [`Answer`]. The one place where "refused" is told from "could not be
 //!   asked", which the chain treats very differently.
 //! - [`apply`] turns an [`Answer`] into stored state, in one transaction.
-//! - [`Engine`] ties them to the relay: find or make the key, ask, apply.
+//! - [`Engine`] ties them to Canopy: find or make the key, ask, apply.
 //!
 //! Whether to ask at all is not decided here: [`super::state`] decides, and the
 //! caller hands this module an [`Ask`] describing the position it decided on.
@@ -31,10 +31,16 @@ use super::{
     store::{self, NewCertificate},
 };
 use crate::runtime::{
+    canopy::{
+        REASON_LIMIT,
+        link::{CanopyError, Session, write_if_current},
+        tidy,
+    },
     db::{Db, DbHandle},
     secrets::Cipher,
 };
 use bestool_canopy::schema::CertificateResponse;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
@@ -48,6 +54,11 @@ pub enum Error {
 
     #[snafu(display("key error: {source}"))]
     Key { source: keypair::Error },
+
+    /// The registration the work was for was discarded before it was written,
+    /// and the discard took what it would have written with it.
+    #[snafu(display("the Canopy registration was discarded"))]
+    Discarded,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -71,20 +82,29 @@ pub trait CertificateRelay: Send + Sync {
         csr_der_b64: &str,
         app_type: Option<&str>,
     ) -> impl Future<Output = std::result::Result<CertificateResponse, RelayFailure>> + Send;
+
+    /// Cancelled once the registration the requests are made under is
+    /// discarded, after which no answer is acted on. `None` for a relay that
+    /// is under no registration.
+    fn registration(&self) -> Option<CancellationToken> {
+        None
+    }
 }
 
-/// The relay a connected client offers, as a [`CertificateRelay`].
+/// Requests over the runtime's Canopy link, under the registration held when
+/// the relay was made.
 pub struct CanopyRelay {
-    canopy: Arc<crate::oi::canopy::CanopyState>,
+    session: Session,
 }
 
 impl CanopyRelay {
-    pub fn new(canopy: Arc<crate::oi::canopy::CanopyState>) -> Self {
-        Self { canopy }
+    pub fn new(session: Session) -> Self {
+        Self { session }
     }
 }
 
 impl CertificateRelay for CanopyRelay {
+    // spec: TCAN#answers
     async fn request(
         &self,
         name: &str,
@@ -93,9 +113,7 @@ impl CertificateRelay for CanopyRelay {
     ) -> std::result::Result<CertificateResponse, RelayFailure> {
         use bestool_canopy::{CanopyClient, schema::RequestCertificateArgs};
 
-        let client = CanopyClient::new(crate::oi::canopy::OiCanopyTransport::new(Arc::clone(
-            &self.canopy,
-        )));
+        let client = CanopyClient::new(self.session.clone());
         let args = RequestCertificateArgs::builder()
             .name(name.to_owned())
             .csr(csr_der_b64.to_owned())
@@ -111,6 +129,11 @@ impl CertificateRelay for CanopyRelay {
                 None => RelayFailure::Unreachable(format!("{report}")),
             }),
         }
+    }
+
+    // spec: TCAN#registration-changes
+    fn registration(&self) -> Option<CancellationToken> {
+        Some(self.session.active().token().clone())
     }
 }
 
@@ -130,7 +153,7 @@ pub enum Answer {
     /// asking.
     OrderFailed { reason: String },
     /// The question could not be put or answered: Canopy paused, the device
-    /// not attached, the relay down, an answer not understood. Not a refusal.
+    /// not attached, Canopy out of reach, an answer not understood. Not a refusal.
     Unavailable { reason: String },
     /// The certificate was revoked or its key condemned. It is not to be
     /// served, and the key is to be replaced.
@@ -138,30 +161,6 @@ pub enum Answer {
     /// Canopy rejected the signing request itself. The fault is the runtime's
     /// own.
     Malformed { reason: String },
-}
-
-/// The most of a reason from Canopy that is kept.
-const REASON_LIMIT: usize = 500;
-
-/// A reason as it is safe to put in a fault, a log line and the operator's view.
-///
-/// What Canopy says of an order travels through whichever client is carrying the
-/// relay and ends up interpolated into a log line and a fault description, so a
-/// line feed or a terminal escape in it would forge log lines and garble the
-/// operator's screen. Control characters become spaces rather than being dropped,
-/// so nothing is silently joined into a different word, and the whole is bounded.
-fn tidy(reason: impl AsRef<str>) -> String {
-    let mut out: String = reason
-        .as_ref()
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(REASON_LIMIT)
-        .collect();
-    let trimmed = out.trim();
-    if trimmed.len() != out.len() {
-        out = trimmed.to_owned();
-    }
-    out
 }
 
 /// Classify Canopy's answer to a request that reached it.
@@ -345,6 +344,11 @@ impl<R: CertificateRelay> Engine<R> {
         Self { db, cipher, relay }
     }
 
+    /// The token of the registration requests go out under, if any.
+    pub fn registration(&self) -> Option<CancellationToken> {
+        self.relay.registration()
+    }
+
     /// Ask Canopy for the hostname's certificate, and keep the answer.
     ///
     /// The same call opens an order and collects it, and is safe to repeat.
@@ -371,8 +375,8 @@ impl<R: CertificateRelay> Engine<R> {
     /// Stop serving a revoked certificate and pass the hostname to the next
     /// strategy, without going on to ask for the replacement.
     ///
-    /// Database work alone, reaching no relay, so a caller bounding what it
-    /// spends on the relay does not hold this back: a certificate Canopy has
+    /// Database work alone, reaching no Canopy, so a caller bounding what it
+    /// spends on Canopy does not hold this back: a certificate Canopy has
     /// revoked stops being served the moment the runtime learns of it. The
     /// chain row it leaves carries the open order, which is what has a later
     /// opportunity ask for the replacement.
@@ -380,11 +384,16 @@ impl<R: CertificateRelay> Engine<R> {
     pub fn revoke(&self, ask: &Ask, cert_id: i64, reason: String) -> Result<Replacement> {
         let for_apply = ask.clone();
         let now = jiff::Timestamp::now().as_second();
-        self.db
-            .call(move |db| {
-                db.atomically(|db| apply_revocation(db, &for_apply, cert_id, &reason, now))
-            })
-            .context(StorageSnafu)
+        let registration = self.relay.registration();
+        // spec: TCAN#registration-changes
+        // The revocation was learnt under the relay's registration, and a
+        // discarded registration's answers change nothing.
+        write_if_current(&self.db, registration, move |db| {
+            db.atomically(|db| apply_revocation(db, &for_apply, cert_id, &reason, now))
+        })
+        .transpose()
+        .context(StorageSnafu)?
+        .ok_or(Error::Discarded)
     }
 
     /// Open the order for the key that replaced a condemned one.
@@ -425,11 +434,18 @@ impl<R: CertificateRelay> Engine<R> {
 
         let for_apply = ask.clone();
         let now = jiff::Timestamp::now().as_second();
-        self.db
-            .call(move |db| {
-                db.atomically(|db| apply(db, &for_apply, key.id, &key.spki, answer, now))
-            })
-            .context(StorageSnafu)
+        let registration = self.relay.registration();
+        // spec: TCAN#registration-changes
+        // An answer under a discarded registration is not recorded.
+        write_if_current(&self.db, registration, move |db| {
+            db.atomically(|db| apply(db, &for_apply, key.id, &key.spki, answer, now))
+        })
+        .unwrap_or_else(|| {
+            Ok(ApplyResult::Done(Outcome::Failed(
+                store::REGISTRATION_DISCARDED.to_owned(),
+            )))
+        })
+        .context(StorageSnafu)
     }
 
     /// The key for a hostname, generating and storing one when none is held.
@@ -635,7 +651,7 @@ fn apply(
                             "no names".to_owned()
                         } else {
                             // The names come from the certificate, which a
-                            // relay chooses as much as it chooses its answers.
+                            // sender chooses as much as it chooses its answers.
                             tidy(names.join(", "))
                         },
                         ask.hostname
@@ -773,11 +789,11 @@ fn pending(db: &Db, mut row: chain::Row, ask: &Ask, now: i64) -> rusqlite::Resul
 ///
 /// No wait is recorded, so the question is put again on the next report tick.
 /// That tick is the back-off, and it is one question per hostname per interval
-/// at the report's own pace, only while an offer is live to carry it. The
-/// causes here (the relay down, a paused server, an answer not understood) are
+/// at the report's own pace, only while the host is enrolled. The causes here
+/// (Canopy out of reach, a paused server, an answer not understood) are
 /// ones that pass on Canopy's side without the runtime doing anything, and the
 /// hour [`AUTO_RETRY_DEBOUNCE_SECS`] holds a failed order back would leave a
-/// hostname without a certificate for that hour after the relay returned. A
+/// hostname without a certificate for that hour after Canopy came back. A
 /// failure to put the question at all, which the runtime itself causes and
 /// which does not pass by waiting, is held back for that hour by the driver.
 fn unavailable(

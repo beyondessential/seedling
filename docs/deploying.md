@@ -325,20 +325,51 @@ Removing the key file alone does not revoke it — the daemon imports
 `seedling-ctl user remove` (or the web interface). A `dpkg --purge seedling`
 deletes the key file along with the rest of the daemon's state.
 
-### Reaching Canopy through bestool
+### Enrolling with Canopy
 
-Seedling has no Canopy identity of its own. Giving it one would mean a second
-enrolment and a second key to rotate on every host, so instead the connected
-`bestool` offers to carry Seedling's Canopy requests: Seedling hands over a whole
-HTTP request on the interface connection, `bestool` issues it under the host's
-device identity, and hands the response back. Seedling uses that channel to
-report its own health to Canopy as the `seedling` source, alongside whatever
-`bestool` reports as its own.
+Seedling reports its health to Canopy, and obtains certificates from it, under
+a registration of its own. Until the host is enrolled it makes no Canopy
+requests at all.
 
-Nothing happens on a host where no client offers one. Seedling never dials out —
-`bestool` initiates both the connection and the offer — so a host without it, or
-without a Canopy auth path, simply has the facility sitting idle: no retry loop
-and no connection timeout.
+To enrol, create the machine in Canopy and have Canopy issue an enrolment
+ticket for it. Canopy gives a ticket, a long base64 string, and a passphrase
+beside it. Then, on the host:
+
+```bash
+seedling-ctl canopy enrol <ticket>          # asks for the passphrase
+seedling-ctl canopy enrol -P passphrase.txt < ticket.txt
+seedling-ctl canopy status
+```
+
+The ticket is encrypted, so it is safe on a command line or on standard input.
+The passphrase is asked for on the terminal without echo, or read from the file
+`-P`/`--passphrase-path` names. `--insecure-passphrase <passphrase>` takes it as
+an argument, where it ends up in shell history. Seedling generates a fresh
+device key, claims the machine with the ticket, and stores the registration in
+its database with the device key encrypted under the secret key
+(`seedling.db.key`). A ticket can be claimed once. A refused enrolment leaves
+any registration the host already holds as it was. On a host that is already
+enrolled, `enrol` only reports the server identifier it would replace, and goes
+ahead with `--yes`; the same holds where the host's registration cannot be read
+(see `canopy_registration_unreadable` below).
+
+Claiming a machine moves it to the new device key, so whichever host held that
+machine before stops being accepted by Canopy, including a `bestool` on the
+same host. Where `bestool` on the host is already enrolled and should stay so,
+import its registration into Seedling instead (see
+[Moving a registration](#moving-a-registration-to-another-host)).
+
+Once enrolled, Seedling makes every Canopy request over its own connection:
+over Canopy's tailnet where the host is a node on it, and otherwise to Canopy's
+API address over HTTPS, presenting a client certificate for the device key that
+Seedling issues and renews itself. Either way the host needs outbound access to
+Canopy; nothing connects in.
+
+The web interface's Canopy page shows the same state: the registration, when
+Canopy was last contacted, the latest status report, and the apps reported.
+Enrolling there needs the `write` safety mode on a host that is not enrolled,
+and the `dangerous` mode, after a confirmation naming the registration it
+replaces, on one that is enrolled or whose registration cannot be read.
 
 An app whose definition declares a Canopy application type (see
 [`app.canopy_type`](bsl-scripting.md#reporting-to-canopy-appcanopy_type)) is
@@ -349,22 +380,70 @@ one of another name makes a new Canopy application, so its DNS and TLS
 permissions in Canopy are granted again, and the old one shows as unreachable
 until it is archived there.
 
-Such an app relies on Canopy, so on a host where no offer has been live for
-fifteen minutes it is faulted with `canopy_offer_absent`. The fault clears as
-soon as an offer is live again. Disabling Canopy access files nothing.
+Such an app relies on Canopy, so while the host is not enrolled it carries a
+`canopy_not_enrolled` fault. The fault clears as soon as the host is enrolled,
+or when a registration is imported.
 
-To see the current state, or to turn the facility off on a host that has a
-`bestool` but should not appear in Canopy:
+#### Unenrolling
 
 ```bash
-seedling-ctl canopy status
-seedling-ctl canopy disable
-seedling-ctl canopy enable
+seedling-ctl canopy unenrol --yes
 ```
 
-Disabling refuses new offers and revokes any live one immediately, rather than
-waiting for the carrying client to reconnect. The same state and the on/off
-control are on the web interface's Canopy page.
+Unenrolling discards the registration, device key included. Without `--yes`
+nothing is sent, and the command says what unenrolling does: each app relying on
+Canopy is faulted with `canopy_not_enrolled`, and no certificate is obtained or
+renewed through Canopy until the host is enrolled again. Certificates Canopy
+already issued keep serving, and a hostname that needs a new one passes to the
+next strategy in its chain. Seedling does not tell Canopy, which keeps the
+machine and its device until it is archived there or another host enrols as it.
+On the web page, unenrolling needs the `dangerous` mode.
+
+#### Moving a registration to another host
+
+```bash
+seedling-ctl canopy export > registration.txt   # the passphrase goes to standard error
+# then, on the other host:
+seedling-ctl canopy import -P passphrase.txt < registration.txt
+```
+
+Export writes the registration, encrypted under a passphrase generated for that
+export alone, to standard output, and the passphrase to standard error. Carry
+the two to the other host by separate channels: together they are what Canopy
+authenticates the host by. Import takes its passphrase the same ways enrol
+does, needs `--yes` on a host that is already enrolled or whose registration cannot
+be read, and does not contact
+Canopy. On the web page, export needs the `dangerous` mode and shows the export
+and the passphrase apart, each with a copy control; the passphrase is shown only
+until you leave the page.
+
+The format is `bestool`'s, so a registration moves between `bestool` and
+Seedling hosts in either direction. Exporting leaves the source host enrolled,
+and both hosts are the same server to Canopy until one of them is unenrolled.
+When moving a server, unenrol the old host once the new one is reporting.
+
+#### Canopy faults
+
+- `canopy_not_enrolled`, on each app relying on Canopy: the host is not
+  enrolled. Enrol it, or import a registration.
+- `canopy_unreachable`, on the host: it is enrolled, but Canopy has not answered
+  a request for fifteen minutes, counted from the last answer, start-up or
+  enrolment, whichever is latest. The fault says when Canopy last answered.
+  Check that the host's network reaches Canopy. A short outage files nothing,
+  the fault touches no app, and it survives a restart; it clears at the next
+  answer.
+- `canopy_report_failed`, on the host: Canopy answered a status report with an
+  error. The fault carries the error, and clears at the next successful report.
+- `canopy_registration_unreadable`, on the host: Seedling cannot read the stored
+  registration or decrypt its device key, for instance in a database restored
+  beside a different `seedling.db.key`. The fault carries the failure. Seedling
+  makes no Canopy requests meanwhile, `canopy status` and the web page show the
+  registration as unreadable, and `canopy export` fails. Enrolling or importing replaces the registration and unenrolling
+  discards it; any of the three clears the fault.
+
+Neither `canopy_unreachable` nor `canopy_report_failed` is counted in the
+`health/faults` check Seedling reports to Canopy, since both are still active
+when the report that ends them is put together. Unenrolling clears both.
 
 ### Certificates from Canopy
 
@@ -377,12 +456,12 @@ first of these that is available, unless an operator policy says otherwise:
    asks again on each report until the certificate comes back.
 2. **ACME HTTP-01**, which the proxy carries out itself.
 
-A hostname with no certificate yet goes to Canopy first when an offer is live and
-straight to the proxy when none is. A hostname that already has a usable
-certificate is left alone until the certificate reaches its renewal point (a
-third of its life from the end, or the start of the CA's suggested window), so
-connecting a Canopy offer, giving an app a type or binding a policy never
-replaces a working certificate early.
+A hostname with no certificate yet goes to Canopy first while the host is
+enrolled and straight to the proxy while it is not. A hostname that already has
+a usable certificate is left alone until the certificate reaches its renewal
+point (a third of its life from the end, or the start of the CA's suggested
+window), so enrolling, giving an app a type or binding a policy never replaces a
+working certificate early.
 
 From its renewal point a hostname moves down the chain in steps. Each strategy
 gets half of the time left before the certificate expires, so on a typical
@@ -416,20 +495,18 @@ A Canopy-only hostname that no app with a Canopy type declares cannot be asked
 about, and is faulted with `canopy_certificate_failed` even while a certificate
 serves it. So is a hostname whose last answer from Canopy rejected the signing
 request, and any hostname whose request keeps failing while it has no usable
-certificate. If Canopy revokes a
-certificate or condemns its key, Seedling stops serving it, makes a new key and
+certificate. A Canopy-only hostname keeps waiting for Canopy while the host is
+not enrolled. If Canopy revokes a certificate or condemns its key, Seedling stops serving it, makes a new key and
 asks again, and the hostname passes to the next strategy meanwhile.
 
 A certificate from Canopy is stored and served by Seedling like any other it
 manages, so it appears in the hostname view and satisfies `rt.warm_certs`. It
 does not carry the `cert_expiring_soon` fault, since renewal is Canopy's.
 
-There is deliberately no way to relay an arbitrary request through the OI. The
-relay carries what the runtime itself needs, and an interface for relaying
-anything else would hand every authorised operator the full authority of the
-carrying client's Canopy identity. The path is exercised end to end by the
-status reports the runtime already sends, whose outcome `canopy status`
-reports.
+There is no way to send an arbitrary request to Canopy through the OI: the
+connection carries only what the runtime itself needs. It is exercised end to
+end by the status reports the runtime sends every minute, whose outcome
+`canopy status` shows.
 
 ## The web interface (seedling-web)
 

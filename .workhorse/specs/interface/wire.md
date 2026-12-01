@@ -49,10 +49,8 @@ An opening line that further data follows MUST NOT exceed 65,536 bytes including
 If the opening line has a `forward` member, the server MUST treat the stream as a [port forward data stream](#port-forward-data).
 Otherwise the server MUST treat the stream as a call of the method its `method` member names.
 
-The server MUST begin every server-initiated bidirectional stream with an opening line.
-The member that opening line carries names the stream's kind.
-A `canopy` member names a [Canopy relay stream](#canopy-relay-streams), and no other kind is defined.
-A client MUST reset a server-initiated bidirectional stream whose kind it does not recognise, so that the server can tell an unsupported kind from an empty answer.
+The server MUST NOT open a bidirectional stream.
+A client MUST reset any server-initiated bidirectional stream.
 
 A server-initiated unidirectional stream carries no opening line.
 Its content is defined by the request that caused the server to open it.
@@ -124,7 +122,9 @@ Wherever a message names a [resource type](../language/overview.md#resource-type
 | `registry_not_allowed` | the registry a reference names is not on the [registry allowlist](images.md#registry-allowlist) |
 | `server_busy` | the server's [stream limit](#stream-limit) was reached, or every [forward key](port-forwards.md#forward-key) of the connection is held |
 | `internal` | a failure inside the server, such as a storage error, kept the request from completing; a read that fails is answered with `internal`, never as `not_found` or an empty result |
-| `canopy_disabled` | Canopy access is turned off on the host, and the request was refused for that reason alone |
+| `not_enrolled` | the request needs the host [enrolled](../runtime/canopy.md#enrolled) in Canopy, and it is not |
+| `canopy_refused` | Canopy refused the request the server made of it on the client's behalf, or answered it in a way the server cannot read; `message` says which and why |
+| `canopy_unreachable` | the server could not make [contact](../runtime/canopy.md#contact) with Canopy for the request |
 
 Where a request fails because an evaluation failed at the evaluation time limit, or because its breaker is tripped, the server MUST reject it with `evaluation_runaway` in place of `script_error` or `validation_failed`.
 
@@ -177,16 +177,6 @@ Each end finishes or resets the stream as [TCP tunnelling](port-forwards.md#tcp-
 Each UDP datagram tunnelled through a port forward is carried as one QUIC datagram.
 A datagram MUST begin with the forward's 16-bit `forward_key`, in network byte order, immediately followed by the UDP payload.
 The server routes each datagram by its key as [UDP tunnelling](port-forwards.md#udp-tunnelling) specifies, and handles a payload larger than the path's maximum datagram size as [relay resilience](port-forwards.md#relay-resilience) specifies.
-
-## Canopy relay streams
-
-Each request relayed to Canopy uses one server-initiated bidirectional stream.
-Each direction carries a header line, a JSON object followed by a line feed, then the body as raw bytes to the end of the stream, with no length prefix.
-A header line MUST NOT exceed 65,536 bytes including its line feed.
-
-The server MUST write the request's header line and body and then finish its side of the stream.
-The client MUST write the response's header line and body and then finish its side.
-The header lines' members are defined by the [Canopy relay](canopy-relay.md#relay-streams).
 
 ## Stream limit
 

@@ -313,13 +313,23 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 `registries tags <repository>` MUST list a repository's tags as [repository tags](definitions.md#repository-tags) does.
 
-## Canopy access
+## Canopy
 
-`canopy status` MUST show the [Canopy access status](canopy-relay.md#status).
-`canopy enable` and `canopy disable` MUST turn Canopy access on and off through the [Canopy settings](canopy-relay.md#settings).
+`canopy status` MUST show the [Canopy status](canopy.md#status).
 
-The CLI MUST NOT offer commands that register or withdraw a Canopy offer, or that relay a request to Canopy.
+`canopy enrol [<ticket>]` MUST [enrol](canopy.md#enrolling) the host with the ticket given, or with the ticket read from standard input when none is.
+`canopy import [<export>]` MUST [import](canopy.md#importing) the export given, or the export read from standard input when none is.
+Both MUST take the passphrase from the file `--passphrase-path <path>` (`-P`) names, with surrounding whitespace trimmed, or from `--insecure-passphrase <passphrase>`, and MUST refuse to run when given both.
+Given neither, they MUST ask for the passphrase on the controlling terminal without echoing it, and MUST fail with an error saying how to give it when there is no terminal to ask on.
 
 > [!NOTE]
-> An offer is made by the client that carries the requests, over its own connection, and an operator has no such connection to present.
-> A command relaying an arbitrary request would give every authorised operator the full authority of the offering client's Canopy identity.
+> A ticket and an export are encrypted, so either is safe on a command line, where a passphrase would be kept in shell history.
+> These are the passphrase options bestool's commands take.
+
+While the host is enrolled, or the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration), `canopy enrol` and `canopy import` MUST send their request only when given `--yes`.
+Without it, the CLI MUST send no request, and MUST report the server identifier the new registration would replace, or that it would replace a registration that cannot be read.
+
+`canopy unenrol` MUST send an [unenrolment](canopy.md#unenrolling) request only when given `--yes`.
+Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
+
+`canopy export` MUST [export](canopy.md#exporting) the registration, writing the export alone to standard output, and the passphrase to standard error, saying to carry the two to the other host by separate channels.

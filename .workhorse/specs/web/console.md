@@ -230,18 +230,24 @@ Where the certificate already has a pending renewal, the console MUST lead to th
 > [!NOTE]
 > The TLS secrets the Operator Interface withholds, and the console therefore never receives, are set by [TLSM](../interface/tls.md#conventions).
 
-## Canopy access
+## Canopy
 
 The console MUST offer a Canopy view at the path `/canopy`.
-It MUST show whether Canopy access is enabled, and let the operator turn it on or off.
-It MUST show the offer that would serve the next request, with its agent, endpoint and time offered, or that no client is offering one.
-It MUST show the outcome and time of the most recent status report, with its error when it failed, and each app reported to Canopy with its type.
+It MUST show whether the host is [enrolled](../runtime/canopy.md#enrolled), not enrolled, or holds a registration the runtime [cannot read](../runtime/canopy.md#unreadable-registration), and while it is enrolled, the server identifier, the API address, when it was enrolled, and when Canopy was last contacted.
+It MUST show the outcome and time of the most recent status report, with its error when it failed, and each app relying on Canopy with its type.
 
-The console MUST NOT offer to register or withdraw an offer, to relay a request, or to force a status report.
+The console MUST let the operator [enrol](../interface/canopy.md#enrolling) the host with a ticket and passphrase, and [import](../interface/canopy.md#importing) a registration with an export and passphrase, whether or not the host is enrolled.
+It MUST take each passphrase in a field that does not show what is typed.
+Enrolling and importing MUST require the `write` [safety mode](#guarded-controls) while the host is not enrolled.
+While it is enrolled, they MUST require the `dangerous` mode, and the console MUST first ask the operator to confirm, naming the server identifier the new registration replaces.
+While the registration cannot be read, they MUST require the `dangerous` mode, and the console MUST first ask the operator to confirm, saying that the registration the host holds will be replaced.
+
+While the host is enrolled, or the registration cannot be read, the console MUST let the operator [unenrol](../interface/canopy.md#unenrolling) it, in the `dangerous` mode, and MUST first ask the operator to confirm, saying that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
+While the host is enrolled, it MUST let the operator [export](../interface/canopy.md#exporting) the registration, in the `dangerous` mode, and MUST show the passphrase and the export apart, each with a control to copy it.
+The console MUST show an export's passphrase only until the operator leaves the view.
 
 > [!NOTE]
-> Offers come from the client that carries the requests, not from an operator.
-> A control relaying an arbitrary request would give any operator the full authority of that client's Canopy identity.
+> An export changes nothing on the host, but it hands out the key material Canopy authenticates the host by, so it is guarded as a destructive control is.
 
 ## Connected clients
 

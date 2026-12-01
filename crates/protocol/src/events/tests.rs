@@ -1038,3 +1038,33 @@ fn event_sender_with_actor_attaches_actor_to_every_event() {
     }
     assert_eq!(count, 44, "every delegate emitted exactly one event");
 }
+
+// spec: EVT#server-events
+// spec: EVT#common-members
+#[test]
+fn canopy_events_wire_shape() {
+    let server = "6f8a2b1c-0000-4000-8000-000000000000";
+
+    assert_eq!(
+        shape(|tx| tx.canopy_enrolled(server, CanopyEnrolledVia::Enrol, None)),
+        json!({"type": "CanopyEnrolled", "server_id": server, "via": "enrol"})
+    );
+    assert_eq!(
+        shape(|tx| tx.canopy_enrolled(server, CanopyEnrolledVia::Import, None)),
+        json!({"type": "CanopyEnrolled", "server_id": server, "via": "import"})
+    );
+    assert_eq!(
+        shape(|tx| tx.canopy_unenrolled(server, None)),
+        json!({"type": "CanopyUnenrolled", "server_id": server})
+    );
+    assert_eq!(
+        shape(|tx| tx.canopy_exported(server, None)),
+        json!({"type": "CanopyExported", "server_id": server})
+    );
+
+    let enrolled = shape(|tx| {
+        EventSenderWithActor::new(tx.clone(), test_actor())
+            .canopy_enrolled(server, CanopyEnrolledVia::Enrol)
+    });
+    assert_eq!(enrolled["actor"]["id"], "fp123");
+}

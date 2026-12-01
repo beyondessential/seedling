@@ -123,8 +123,6 @@ const SQL_V50: &str = include_str!("db/migrations/v50.sql");
 const SQL_V51: &str = include_str!("db/migrations/v51.sql");
 // spec: PRX#proxy-upgrades
 const SQL_V52: &str = include_str!("db/migrations/v52.sql");
-// spec: CNR#canopy-access
-// spec: CNR#server-identity
 const SQL_V53: &str = include_str!("db/migrations/v53.sql");
 // spec: AUTO#restart-record
 // spec: AUTO#crash-loop-detection
@@ -136,7 +134,6 @@ const SQL_V57: &str = include_str!("db/migrations/v57.sql");
 const SQL_V58: &str = migrations::v58::SQL;
 const SQL_V59: &str = include_str!("db/migrations/v59.sql");
 // spec: CNR#applications
-// spec: CNR#missing-offers
 const SQL_V60: &str = include_str!("db/migrations/v60.sql");
 // spec: TCAN#applicability-and-availability
 // spec: CHAIN#fall-through
@@ -155,7 +152,6 @@ const SQL_V72: &str = include_str!("db/migrations/v72.sql");
 const SQL_V73: &str = include_str!("db/migrations/v73.sql");
 const SQL_V74: &str = include_str!("db/migrations/v74.sql");
 const SQL_V75: &str = include_str!("db/migrations/v75.sql");
-// spec: CNR#server-identity
 const SQL_V76: &str = include_str!("db/migrations/v76.sql");
 // spec: TCAN#faults
 const SQL_V77: &str = include_str!("db/migrations/v77.sql");
@@ -176,6 +172,8 @@ const SQL_V83: &str = include_str!("db/migrations/v83.sql");
 const SQL_V84: &str = include_str!("db/migrations/v84.sql");
 // spec: LIM#breakers
 const SQL_V85: &str = include_str!("db/migrations/v85.sql");
+// spec: CNPY#registration-storage
+const SQL_V86: &str = include_str!("db/migrations/v86.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -596,6 +594,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 85,
         sql: SQL_V85,
+        custom_run: None,
+    },
+    Migration {
+        version: 86,
+        sql: SQL_V86,
         custom_run: None,
     },
 ];

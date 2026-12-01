@@ -165,46 +165,6 @@ pub fn dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Vec<u8> {
     envelope(parse_and_dispatch(state, buf, ctx))
 }
 
-/// Dispatch the methods that cannot go through [`dispatch`], because they need
-/// the connection the request arrived on.
-///
-/// Returns `None` when `buf` names none of them, so the caller falls through to
-/// the shared table rather than this having to know every other method.
-pub fn dispatch_connection_bound(
-    state: &Arc<OiState>,
-    conn: &quinn::Connection,
-    buf: &[u8],
-    ctx: &RequestCtx,
-) -> Option<Vec<u8>> {
-    #[derive(serde::Deserialize)]
-    struct Request {
-        method: String,
-        #[serde(default)]
-        params: Value,
-    }
-    let req: Request = serde_json::from_slice(buf).ok()?;
-
-    /// The methods handled here. Listed rather than matched by prefix because
-    /// the rest of the Canopy surface is ordinary and belongs in the shared
-    /// table; swallowing it here would leave those methods unreachable.
-    const CONNECTION_BOUND: [&str; 2] = ["/canopy/offer", "/canopy/withdraw"];
-    if !CONNECTION_BOUND.contains(&req.method.as_str()) {
-        return None;
-    }
-
-    let result = (|| match req.method.as_str() {
-        // spec: RLY#offers
-        "/canopy/offer" => canopy::offer(state, conn, parse_params(req.params)?, ctx),
-        // spec: RLY#offer-lifetime
-        "/canopy/withdraw" => canopy::withdraw(state, conn, parse_params(req.params)?, ctx),
-        other => Err(OiError::new(
-            ErrorCode::NotFound,
-            format!("unknown method: {other}"),
-        )),
-    })();
-    Some(envelope(result))
-}
-
 fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> HandlerResult {
     // spec: WIRE#control-requests
     #[derive(serde::Deserialize)]
@@ -293,12 +253,16 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/restarts/settings/get" => restarts::get_settings(state),
         // spec: FLTS#crash-loop-settings
         "/restarts/settings/set" => restarts::set_settings(state, params.parse()?),
-        // spec: RLY#status
+        // spec: CNPM#status
         "/canopy/status" => canopy::status(state),
-        // spec: RLY#settings
-        "/canopy/settings/get" => canopy::get_settings(state),
-        // spec: RLY#settings
-        "/canopy/settings/set" => canopy::set_settings(state, params.parse()?, ctx),
+        // spec: CNPM#enrolling
+        "/canopy/enrol" => canopy::enrol(state, params.parse()?, ctx),
+        // spec: CNPM#unenrolling
+        "/canopy/unenrol" => canopy::unenrol(state, ctx),
+        // spec: CNPM#exporting
+        "/canopy/export" => canopy::export(state, ctx),
+        // spec: CNPM#importing
+        "/canopy/import" => canopy::import(state, params.parse()?, ctx),
         // spec: IMGM#registry-allowlist
         "/registries/list" => registries::list_registries(state),
         // spec: IMGM#registry-allowlist
