@@ -27,7 +27,8 @@ A host check that cannot start on a tick for that reason MUST be graded `broken`
 | `tailscale_config` | the Tailscale daemon is set to start when the host boots | | it is not | the host has no Tailscale daemon |
 
 Each host check with a single result MUST carry a `summary` detail member, a short line describing its result for an operator.
-A check whose result is graded across instances carries them as Canopy's [instances](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/statuses.md#instances), in the [shape a report gives them](canopy-reporting.md#report-payload), each keyed by the mount point it describes, and has no result of its own.
+A check whose result is graded across instances carries them as Canopy's [instances](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/statuses.md#instances), in the [shape a report gives them](canopy-reporting.md#report-payload), each keyed by the mount point of the filesystem it describes, and has no result of its own.
+Where a filesystem is mounted at several points, the runtime MUST key its instance by the shortest of them, and by the first in byte order among the shortest.
 
 > [!NOTE]
 > These are bestool's daemon's checks for a host, with its names, thresholds and detail members, so that Canopy grades a Seedling host's checks by the policies operators already set for them.
@@ -131,6 +132,8 @@ The runtime MUST determine the host facts on each [report tick](canopy-reporting
 | `wanIpv6` | string | the host's [public](#public-addresses) IPv6 address |
 | `instanceTags` | object | the tags of the cloud instance the host runs as, where its provider's instance metadata gives them, as strings keyed by tag name |
 | `munin` | boolean | whether Munin's node agent is installed on the host |
+
+The `filesystems` fact MUST list each filesystem once, at the mount point that would key its instance.
 
 The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from.
 
