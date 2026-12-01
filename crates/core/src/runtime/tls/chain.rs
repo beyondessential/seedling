@@ -138,8 +138,9 @@ pub struct Inputs<'a> {
     pub row: Option<&'a Row>,
     /// Whether the host is known not to be enrolled in Canopy, which decides
     /// whether a hostname with nothing to replace skips Canopy. A registration
-    /// that cannot be read is not this: Canopy stays responsible and its
-    /// requests fail.
+    /// that cannot be read is not this: Canopy stays responsible, and the
+    /// hostname waits, with no request made, until the registration is read,
+    /// replaced or discarded.
     pub canopy_not_enrolled: bool,
     /// An operator retry is queued: a cycle starts now whatever the certificate
     /// says.

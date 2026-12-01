@@ -111,6 +111,10 @@ For a hostname with no certificate to replace:
 - a hostname with an order open with a strategy MUST stay with that strategy until the order resolves or is [discarded](canopy.md#registration-changes), even if the strategy stops being available meanwhile.
 
 Canopy is not available for a hostname while the host is not [enrolled](../canopy.md#enrolled), except as the only strategy in its chain.
+A host whose [registration cannot be read](../canopy.md#unreadable-registration) is not one that is not enrolled, so Canopy stays responsible for such a hostname, and it waits without a request being made until the registration is read, replaced or discarded.
+
+> [!NOTE]
+> Passing the hostname on would act on not knowing whether the host is enrolled as though it were known not to be.
 
 ## Return to the first strategy
 

@@ -130,7 +130,9 @@ impl OiState {
     // spec: CNPY#unreadable-registration
     /// Whether the host is known not to be enrolled in Canopy, which makes
     /// Canopy unavailable. A registration that cannot be read is neither
-    /// enrolled nor not: Canopy stays available, and its requests fail at once.
+    /// enrolled nor not: Canopy stays available, and a hostname waiting on it
+    /// waits, with no request made, until the registration is read, replaced
+    /// or discarded.
     pub fn canopy_not_enrolled(&self) -> bool {
         matches!(
             self.canopy.standing(),
