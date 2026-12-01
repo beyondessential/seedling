@@ -201,12 +201,32 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     // spec: CNR#report-schedule
     // Neither report waits on the other, and one failing to be put together
     // or sent leaves the other to go out.
-    let seedling = send_report(
-        state,
-        session.clone(),
-        ReportKind::Seedling,
-        build_payload(state),
-    );
+    let seedling = async {
+        let outcome = send_report(
+            state,
+            session.clone(),
+            ReportKind::Seedling,
+            build_payload(state),
+        )
+        .await;
+        // Whatever the outcome: these faults describe hostnames, and a
+        // hostname's condition does not wait for Canopy. One that was filed
+        // has to clear when its policy goes or its app gains a type, whether
+        // or not a report got through. Run here rather than after the tick,
+        // so certificate work does not wait on the host checks.
+        match &outcome {
+            // spec: CNR#report-response
+            // The answer to the Seedling report carries what Canopy holds for
+            // this server, which is what certificate requests are made
+            // against.
+            Outcome::Reported(session, response) => {
+                let tick = certificates::run(state, session, &response.names).await;
+                certificates::sync_faults_after(state, tick);
+            }
+            Outcome::Skipped | Outcome::Failed { .. } => certificates::sync_all_faults(state),
+        }
+        outcome.result()
+    };
     let host = async {
         // spec: HOST#host-checks
         // spec: HOST#host-facts
@@ -226,30 +246,12 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     };
     let (seedling, host) = tokio::join!(seedling, host);
 
-    // Whatever the outcome: these faults describe hostnames, and a hostname's
-    // condition does not wait for Canopy. One that was filed has to clear when
-    // its policy goes or its app gains a type, whether or not a report got
-    // through.
-    match &seedling {
-        // spec: CNR#report-response
-        // The answer to the Seedling report carries what Canopy holds for
-        // this server, which is what certificate requests are made against.
-        Outcome::Reported(session, response) => {
-            let tick = certificates::run(state, session, &response.names).await;
-            certificates::sync_faults_after(state, tick);
-        }
-        Outcome::Skipped | Outcome::Failed { .. } => certificates::sync_all_faults(state),
-    }
-
     sync_enrolment_faults(state);
     // spec: CNPY#unreachable-fault
     // At the end of the tick, so every contact the tick made is durable by
     // the next.
     link.flush_contact();
-    TickReports {
-        seedling: seedling.result(),
-        host,
-    }
+    TickReports { seedling, host }
 }
 
 /// Send one report of `kind` under `session`, if there is one, then record
@@ -721,10 +723,18 @@ fn active_operations(state: &Arc<OiState>) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    use futures_util::FutureExt as _;
+
     use super::*;
     use crate::{
         oi::test_support::TestOi,
-        system::host_report::{BTRFS_CHECK, HostCheck},
+        system::{
+            BoxFuture,
+            host_report::{BTRFS_CHECK, HostCheck, HostFacts, HostSource, btrfs},
+            stub::StubHostSource,
+        },
     };
 
     /// Answers every request with an empty status response, keeping the one it
@@ -1516,6 +1526,98 @@ mod tests {
         *refused.lock() = vec![];
         tick(&oi);
         assert!(report_fault_subjects(&oi).is_empty());
+    }
+
+    /// The stub host, except that its `memory` check waits for the
+    /// certificate step to file its fault, and passes only if it sees it
+    /// within a bound shorter than the check's own limit.
+    struct AwaitingCertificates(Arc<std::sync::OnceLock<crate::runtime::db::DbHandle>>);
+
+    impl HostSource for AwaitingCertificates {
+        fn check(&self, check: HostCheck) -> BoxFuture<'static, Check> {
+            if check != HostCheck::Memory {
+                return StubHostSource.check(check);
+            }
+            let db = Arc::clone(&self.0);
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while tokio::time::Instant::now() < deadline {
+                    let filed = db.get().is_some_and(|db| {
+                        db.call(|db| faults::any_active_fault_of_kind(db, certificates::FAULT_KIND))
+                            .unwrap()
+                    });
+                    if filed {
+                        return Check::pass(check.name(), "the certificate step ran first");
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Check::skip(
+                    check.name(),
+                    "the certificate step had not run",
+                    "the certificate step had not run",
+                )
+            }
+            .boxed()
+        }
+
+        fn btrfs(&self) -> BoxFuture<'static, Result<Vec<btrfs::Filesystem>, Check>> {
+            StubHostSource.btrfs()
+        }
+
+        fn machine_facts(&self) -> BoxFuture<'static, HostFacts> {
+            StubHostSource.machine_facts()
+        }
+
+        fn munin(&self) -> BoxFuture<'static, Result<bool, String>> {
+            StubHostSource.munin()
+        }
+
+        fn local_addresses(&self) -> BoxFuture<'static, Result<Vec<IpAddr>, String>> {
+            StubHostSource.local_addresses()
+        }
+
+        fn public_ipv4(&self) -> BoxFuture<'static, Result<Ipv4Addr, String>> {
+            StubHostSource.public_ipv4()
+        }
+
+        fn public_ipv6(&self) -> BoxFuture<'static, Result<Ipv6Addr, String>> {
+            StubHostSource.public_ipv6()
+        }
+    }
+
+    // spec: CNR#report-response
+    // spec: TCAN#faults
+    // The certificate step follows the Seedling report alone, so it does not
+    // wait behind the host checks.
+    #[test]
+    fn the_certificate_step_does_not_wait_on_the_host_checks() {
+        let db = Arc::new(std::sync::OnceLock::new());
+        let oi = TestOi::with_host_source(Arc::new(AwaitingCertificates(Arc::clone(&db))));
+        let _ = db.set(oi.state.db.clone());
+        oi.call(
+            "/apps/create",
+            json!({ "app": "shop", "script": r#"
+                let web = app.service("web").exported().http(80);
+                web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
+                app.deployment("web").image("docker.io/library/nginx:1.29").http(80, web.route("/"));
+            "# }),
+        )
+        .unwrap();
+        oi.install("shop");
+        oi.call(
+            "/tls/policies/set-canopy",
+            json!({ "hostname": "shop.example.com" }),
+        )
+        .unwrap();
+
+        tick(&oi);
+        let snapshot = oi.state.host.latest();
+        let memory = snapshot
+            .checks
+            .iter()
+            .find(|c| c.name == HostCheck::Memory.name())
+            .unwrap();
+        assert_eq!(memory.summary, "the certificate step ran first");
     }
 
     // spec: CNPY#not-enrolled-fault
