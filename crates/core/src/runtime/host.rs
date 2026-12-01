@@ -14,9 +14,11 @@ use std::{
 };
 
 use bestool_alertd::check::CheckStatus;
+use bestool_canopy::schema;
 use futures_util::{FutureExt, future::join_all};
 use jiff::Timestamp;
 use parking_lot::RwLock;
+use seedling_protocol::host::{CheckInstance, CheckResult, HealthCheck, HostFacts, HostResult};
 use tokio::{task::JoinHandle, time::Instant};
 
 use crate::{
@@ -31,7 +33,7 @@ use crate::{
     sysconst::{self, SystemFacts},
     system::{
         BoxFuture, System,
-        host_report::{BTRFS_CHECK, Check, HostCheck, HostFacts, HostSource, btrfs},
+        host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs, take_system_facts},
     },
 };
 
@@ -51,6 +53,55 @@ pub struct HostSnapshot {
     pub checked_at: Option<Timestamp>,
     pub facts: HostFacts,
     pub checks: Vec<Check>,
+}
+
+impl HostSnapshot {
+    /// The snapshot as `/server/host` gives it, with each check as the host
+    /// report carries it.
+    // spec: STS#host-checks
+    pub fn to_result(&self) -> HostResult {
+        HostResult {
+            checked_at: self.checked_at,
+            facts: self.facts.clone(),
+            checks: self
+                .checks
+                .iter()
+                .map(|check| reported(check.to_health_check()))
+                .collect(),
+        }
+    }
+}
+
+/// A check in the host report's wire form, member for member.
+fn reported(check: schema::HealthCheck) -> HealthCheck {
+    HealthCheck {
+        check: check.check,
+        result: check.result.map(result),
+        detail: check.detail,
+        instances: check.instances.map(|instances| {
+            instances
+                .into_iter()
+                .map(|(key, instance)| {
+                    let instance = CheckInstance {
+                        result: result(instance.result),
+                        label: instance.label,
+                        detail: instance.detail,
+                    };
+                    (key, instance)
+                })
+                .collect()
+        }),
+    }
+}
+
+fn result(result: schema::CheckResult) -> CheckResult {
+    match result {
+        schema::CheckResult::Passed => CheckResult::Passed,
+        schema::CheckResult::Warning => CheckResult::Warning,
+        schema::CheckResult::Failed => CheckResult::Failed,
+        schema::CheckResult::Broken => CheckResult::Broken,
+        schema::CheckResult::Skipped => CheckResult::Skipped,
+    }
 }
 
 /// The host paths of the volumes the runtime holds records of.
@@ -385,7 +436,7 @@ impl Lookups {
             ),
         );
         let mut facts = machine.finished("the machine's facts").unwrap_or_default();
-        facts.take_system_facts(system);
+        take_system_facts(&mut facts, system);
         facts.munin = determined(munin.finished("Munin's node agent"), "Munin's node agent");
         // spec: HOST#local-addresses
         facts.lan_ips = determined(

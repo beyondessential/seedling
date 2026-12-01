@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
+use seedling_protocol::error::OiError;
 use serde_json::json;
 
 use crate::{
@@ -92,11 +93,130 @@ pub(crate) fn get_status(state: &OiState) -> HandlerResult {
     }))
 }
 
+// spec: STS#host-checks
+pub(crate) fn get_host(state: &OiState) -> HandlerResult {
+    serde_json::to_value(state.host.latest().to_result())
+        .map_err(|e| OiError::internal(format!("cannot encode the host checks and facts: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::{
+        net::{IpAddr, Ipv4Addr, Ipv6Addr},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use futures_util::FutureExt as _;
+    use seedling_protocol::host::HostFacts;
     use serde_json::json;
 
-    use crate::oi::test_support::TestOi;
+    use crate::{
+        oi::test_support::TestOi,
+        system::{
+            BoxFuture,
+            host_report::{Check, HostCheck, HostSource, btrfs},
+            stub::StubHostSource,
+        },
+    };
+
+    /// The stub host, counting the checks it is asked to run, with one fact
+    /// determined.
+    #[derive(Default)]
+    struct Counting(AtomicUsize);
+
+    impl HostSource for Counting {
+        fn check(&self, check: HostCheck) -> BoxFuture<'static, Check> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            StubHostSource.check(check)
+        }
+
+        fn btrfs(&self) -> BoxFuture<'static, Result<Vec<btrfs::Filesystem>, Check>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            StubHostSource.btrfs()
+        }
+
+        fn machine_facts(&self) -> BoxFuture<'static, HostFacts> {
+            async {
+                HostFacts {
+                    cpu_cores: Some(8),
+                    ..HostFacts::default()
+                }
+            }
+            .boxed()
+        }
+
+        fn munin(&self) -> BoxFuture<'static, Result<bool, String>> {
+            StubHostSource.munin()
+        }
+
+        fn local_addresses(&self) -> BoxFuture<'static, Result<Vec<IpAddr>, String>> {
+            StubHostSource.local_addresses()
+        }
+
+        fn public_ipv4(&self) -> BoxFuture<'static, Result<Ipv4Addr, String>> {
+            StubHostSource.public_ipv4()
+        }
+
+        fn public_ipv6(&self) -> BoxFuture<'static, Result<Ipv6Addr, String>> {
+            StubHostSource.public_ipv6()
+        }
+    }
+
+    // spec: STS#host-checks
+    #[test]
+    fn the_host_before_its_checks_first_run_has_nothing_to_give() {
+        let oi = TestOi::new();
+        assert_eq!(
+            oi.call("/server/host", json!({})).unwrap(),
+            json!({ "checked_at": null, "facts": {}, "checks": [] })
+        );
+    }
+
+    // spec: STS#host-checks
+    #[test]
+    fn the_host_gives_the_latest_ticks_results_without_running_a_check() {
+        let source = Arc::new(Counting::default());
+        let oi = TestOi::with_host_source(Arc::clone(&source) as _);
+        let state = Arc::clone(&oi.state);
+        oi.block_on(async move { crate::runtime::host::run_tick(&state, false).await });
+        let ran = source.0.load(Ordering::SeqCst);
+
+        let host = oi.call("/server/host", json!({})).unwrap();
+        let again = oi.call("/server/host", json!({})).unwrap();
+        assert_eq!(
+            source.0.load(Ordering::SeqCst),
+            ran,
+            "answering ran a check"
+        );
+        assert_eq!(host, again);
+
+        assert!(host["checked_at"].is_string(), "{host}");
+        assert_eq!(host["facts"], json!({ "cpuCores": 8 }));
+        let names: Vec<_> = host["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|check| check["check"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "disk_free",
+                "inodes",
+                "memory",
+                "load",
+                "btrfs",
+                "time_sync",
+                "distrusted_roots",
+                "tailscale_config",
+            ]
+        );
+        assert_eq!(host["checks"][0]["result"], "skipped");
+        assert!(host["checks"][0]["detail"]["summary"].is_string());
+    }
 
     // spec: STS#server-status
     #[test]

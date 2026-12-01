@@ -6,14 +6,11 @@
 //! to them; grading `btrfs` against the runtime's volume records, bounding
 //! each run, and the facts Seedling determines itself are the runner's.
 
-use std::{
-    collections::BTreeMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use bestool_alertd::server_info::MachineInfo;
 pub use bestool_alertd::{check::Check, host::btrfs};
-use serde::{Deserialize, Serialize};
+use seedling_protocol::host::{HostFacts, HostFilesystem};
 
 use crate::{sysconst::SystemFacts, system::BoxFuture};
 
@@ -94,109 +91,49 @@ pub trait HostSource: Send + Sync + 'static {
     fn public_ipv6(&self) -> BoxFuture<'static, Result<Ipv6Addr, String>>;
 }
 
-/// One filesystem mounted on the host from a storage device.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HostFilesystem {
-    pub mountpoint: String,
-    pub fs_type: String,
-}
-
-/// The host facts, each `None` while it is not determined and then left out
-/// of what is reported, rather than reported as empty, zero or `false`.
+/// The facts bestool determines about the machine as HOST has them.
+///
+/// Its reachability and time zone are left out: the runtime determines those
+/// itself, and bestool's would stand in for them while undetermined. So is its
+/// hostname, which the runtime gives as its server status does.
 // spec: HOST#host-facts
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HostFacts {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hostname: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uptime_secs: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub os_kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub os_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub os_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kernel: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub arch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cpu_cores: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub total_memory_bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub os_timezone: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub virtualised: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub virtualisation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filesystems: Option<Vec<HostFilesystem>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ipv4: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ipv6: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub nat64: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lan_ips: Option<Vec<IpAddr>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wan_ipv4: Option<Ipv4Addr>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wan_ipv6: Option<Ipv6Addr>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instance_tags: Option<BTreeMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub munin: Option<bool>,
+pub fn facts_from_machine(machine: MachineInfo) -> HostFacts {
+    HostFacts {
+        uptime_secs: Some(machine.uptime_secs),
+        os_kind: Some(machine.os_kind.to_owned()),
+        os_name: machine.os_name,
+        os_version: machine.os_version,
+        kernel: machine.kernel,
+        arch: Some(machine.arch),
+        cpu_cores: Some(machine.cpu_cores as u64),
+        total_memory_bytes: Some(machine.total_memory_bytes),
+        virtualised: machine.virtualised,
+        virtualisation: machine.virtualisation,
+        filesystems: Some(
+            machine
+                .filesystems
+                .into_iter()
+                .map(|fs| HostFilesystem {
+                    mountpoint: fs.mountpoint,
+                    fs_type: fs.fs_type,
+                })
+                .collect(),
+        ),
+        instance_tags: machine.instance_tags,
+        ..HostFacts::default()
+    }
 }
 
-impl HostFacts {
-    /// The facts bestool determines about the machine as HOST has them.
-    ///
-    /// Its reachability and time zone are left out: the runtime determines
-    /// those itself, and bestool's would stand in for them while undetermined.
-    /// So is its hostname, which the runtime gives as its server status does.
-    // spec: HOST#host-facts
-    pub fn from_machine(machine: MachineInfo) -> Self {
-        Self {
-            uptime_secs: Some(machine.uptime_secs),
-            os_kind: Some(machine.os_kind.to_owned()),
-            os_name: machine.os_name,
-            os_version: machine.os_version,
-            kernel: machine.kernel,
-            arch: Some(machine.arch),
-            cpu_cores: Some(machine.cpu_cores as u64),
-            total_memory_bytes: Some(machine.total_memory_bytes),
-            virtualised: machine.virtualised,
-            virtualisation: machine.virtualisation,
-            filesystems: Some(
-                machine
-                    .filesystems
-                    .into_iter()
-                    .map(|fs| HostFilesystem {
-                        mountpoint: fs.mountpoint,
-                        fs_type: fs.fs_type,
-                    })
-                    .collect(),
-            ),
-            instance_tags: machine.instance_tags,
-            ..Self::default()
-        }
-    }
-
-    /// Take whether the host has IPv4 and IPv6 egress, its time zone, and
-    /// whether its network provides NAT64, as the runtime determined them,
-    /// each left out while undetermined rather than given the value its host
-    /// constant or NAT64's activation stands in with.
-    // spec: HOST#host-facts
-    pub fn take_system_facts(&mut self, facts: &SystemFacts) {
-        self.ipv4 = facts.ipv4_egress;
-        self.ipv6 = facts.ipv6_egress;
-        self.os_timezone = facts.timezone.clone();
-        self.nat64 = facts.external_nat64;
-    }
+/// Take whether the host has IPv4 and IPv6 egress, its time zone, and whether
+/// its network provides NAT64, as the runtime determined them, each left out
+/// while undetermined rather than given the value its host constant or NAT64's
+/// activation stands in with.
+// spec: HOST#host-facts
+pub fn take_system_facts(facts: &mut HostFacts, system: &SystemFacts) {
+    facts.ipv4 = system.ipv4_egress;
+    facts.ipv6 = system.ipv6_egress;
+    facts.os_timezone = system.timezone.clone();
+    facts.nat64 = system.external_nat64;
 }
 
 #[cfg(test)]
@@ -234,8 +171,8 @@ mod tests {
     // spec: HOST#host-facts
     #[test]
     fn undetermined_reachability_and_time_zone_are_left_out() {
-        let mut facts = HostFacts::from_machine(machine());
-        facts.take_system_facts(&SystemFacts::default());
+        let mut facts = facts_from_machine(machine());
+        take_system_facts(&mut facts, &SystemFacts::default());
 
         let json = serde_json::to_value(&facts).unwrap();
         let members = json.as_object().unwrap();
@@ -256,13 +193,16 @@ mod tests {
     #[test]
     fn determined_reachability_and_time_zone_are_reported() {
         let mut facts = HostFacts::default();
-        facts.take_system_facts(&SystemFacts {
-            ipv4_egress: Some(false),
-            ipv6_egress: Some(true),
-            timezone: Some("Pacific/Auckland".to_owned()),
-            external_nat64: Some(false),
-            ..SystemFacts::default()
-        });
+        take_system_facts(
+            &mut facts,
+            &SystemFacts {
+                ipv4_egress: Some(false),
+                ipv6_egress: Some(true),
+                timezone: Some("Pacific/Auckland".to_owned()),
+                external_nat64: Some(false),
+                ..SystemFacts::default()
+            },
+        );
 
         assert_eq!(
             serde_json::to_value(&facts).unwrap(),
@@ -279,22 +219,16 @@ mod tests {
     #[test]
     fn nat64_is_left_out_while_detection_is_undetermined() {
         let mut facts = HostFacts::default();
-        facts.take_system_facts(&SystemFacts {
-            nat64_active: true,
-            external_nat64: None,
-            ..SystemFacts::default()
-        });
+        take_system_facts(
+            &mut facts,
+            &SystemFacts {
+                nat64_active: true,
+                external_nat64: None,
+                ..SystemFacts::default()
+            },
+        );
         assert_eq!(facts.nat64, None);
         assert_eq!(serde_json::to_value(&facts).unwrap(), serde_json::json!({}));
-    }
-
-    // spec: HOST#host-facts
-    #[test]
-    fn facts_nothing_determined_are_empty() {
-        assert_eq!(
-            serde_json::to_value(HostFacts::default()).unwrap(),
-            serde_json::json!({})
-        );
     }
 
     // spec: HOST#host-checks

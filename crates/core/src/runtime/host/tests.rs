@@ -561,3 +561,43 @@ async fn a_public_address_is_cleared_without_egress() {
         None
     );
 }
+
+// spec: STS#host-checks
+#[test]
+fn the_operator_interface_gives_each_check_as_the_host_report_carries_it() {
+    use bestool_alertd::check::Instance;
+
+    let checks = vec![
+        Check::warning("memory", "91% used", "at least 90% used").with_detail("used_bytes", 91),
+        Check::instanced(
+            "disk_free",
+            "/srv 83% used",
+            vec![
+                Instance::pass("/").with_detail("percent_used", 42),
+                Instance::warning("/srv", "at or above 80% used").with_label("data"),
+            ],
+        ),
+        Check::skip("tailscale_config", "no Tailscale daemon", "not installed"),
+        Check::broken(
+            "btrfs",
+            "did not finish",
+            "its earlier run has not finished",
+        ),
+    ];
+    let snapshot = HostSnapshot {
+        checked_at: Some("2026-11-28T02:33:02Z".parse().unwrap()),
+        facts: HostFacts {
+            cpu_cores: Some(8),
+            ..HostFacts::default()
+        },
+        checks: checks.clone(),
+    };
+    let result = snapshot.to_result();
+
+    assert_eq!(result.checked_at, snapshot.checked_at);
+    assert_eq!(result.facts, snapshot.facts);
+    assert_eq!(result.checks.len(), checks.len());
+    for (given, check) in result.checks.iter().zip(&checks) {
+        assert_eq!(serde_json::to_value(given).unwrap(), wire(check));
+    }
+}

@@ -738,13 +738,14 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use futures_util::FutureExt as _;
+    use seedling_protocol::host::HostFacts;
 
     use super::*;
     use crate::{
         oi::test_support::TestOi,
         system::{
             BoxFuture,
-            host_report::{BTRFS_CHECK, HostCheck, HostFacts, HostSource, btrfs},
+            host_report::{BTRFS_CHECK, HostCheck, HostSource, btrfs},
             stub::StubHostSource,
         },
     };

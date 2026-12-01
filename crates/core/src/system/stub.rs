@@ -22,14 +22,14 @@ use std::{
 use futures_util::FutureExt;
 use ipnet::Ipv4Net;
 use parking_lot::Mutex;
-use seedling_protocol::names::AppName;
+use seedling_protocol::{host::HostFacts, names::AppName};
 
 use super::{
     BoxError, BoxFuture, ContainerFilter, ContainerHealth, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStatus, ContainerSummary, DataPlane, DataPlaneRules, ExecHandle,
     ExecOutput, ImageSummary, NetworkProxy, NetworkSummary, ProcessManager, ProxyConfig,
     ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
-    host_report::{BTRFS_CHECK, Check, HostCheck, HostFacts, HostSource, btrfs},
+    host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
 };

@@ -131,8 +131,8 @@ Each tick runs in this order:
 
 - [x] `crates/protocol/src/canopy.rs`: `last_report` becomes `last_reports { seedling, host }` (CNPM#status).
 - [x] `oi/handler/canopy.rs`: return `last_reports`.
-- [ ] New `crates/protocol/src/host.rs`: the `/server/host` response type, keeping the report's own member names (STS#host-checks).
-- [ ] `oi/handler/status.rs`: a `get_host` handler reading the snapshot, routed as `/server/host` in `oi/handler.rs` at read mode, as `/server/status` is.
+- [x] New `crates/protocol/src/host.rs`: the `/server/host` response type, keeping the report's own member names (STS#host-checks).
+- [x] `oi/handler/status.rs`: a `get_host` handler reading the snapshot, routed as `/server/host` in `oi/handler.rs` at read mode, as `/server/status` is.
 
 ### CLI (crates/ctl)
 

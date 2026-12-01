@@ -18,9 +18,10 @@ use seedling_core::{
     sysconst,
     system::{
         BoxFuture,
-        host_report::{Check, HostCheck, HostFacts, HostSource, btrfs},
+        host_report::{Check, HostCheck, HostSource, btrfs, facts_from_machine},
     },
 };
+use seedling_protocol::host::HostFacts;
 
 use crate::podman::PodmanRuntime;
 
@@ -120,7 +121,7 @@ impl HostSource for HostReportSource {
             })
             .await;
             let mut facts = match machine {
-                Ok(machine) => HostFacts::from_machine(machine),
+                Ok(machine) => facts_from_machine(machine),
                 Err(e) => {
                     tracing::error!(error = %e, "gathering the machine's facts failed");
                     HostFacts::default()
