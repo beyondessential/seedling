@@ -8,8 +8,13 @@ bestool's `bestool-alertd` crate (28.6.2, GPL-3.0-or-later like `bestool-canopy`
 
 - **Depend on it.** One implementation of thresholds, members and parsing. But the crate brings in its daemon, `tokio-postgres`, `bestool-tamanu` and miette. Its checks take its own `MachineCx` and return its own `Check`. Seedling's checks also differ by design: undetermined is `broken`, not `skipped`; btrfs counts unrecorded subvolumes against Seedling's records; workload mounts are excluded. Until #bestool/U4 lands, its `inodes` and `tailscale_config` grade differently too. So most checks would be wrapped or replaced rather than called.
 - **Port now, converge later.** Write the checks in `crates/linux`, following bestool's structure, names and parsers closely, and cite bestool's file in each module doc so the two can be compared. Once U4 lands, ask bestool to split its host checks and facts into a small crate with no daemon or database dependencies, then switch to it.
+- **Ask bestool for feature gates and seams, and depend on it.** Feature gates alone fix the weight but not the fit. bestool's checks choose their own inputs inside `run(MachineCx)`: `disk_free` finds the Tamanu root through `ctx.tamanu`, a missing mount is a `warning`, and its grading functions are private. So the ask to bestool is:
+  - feature-gate the daemon, Postgres and Tamanu parts so the host checks and `server_info` build alone;
+  - split each host check into gather and grade, with the inputs passed in: the paths `disk_free` covers, the mounts `inodes` and `filesystems` leave out, and whether a subvolume is recorded;
+  - grade a check it cannot determine as `broken` with a `reason`, which is what HOST requires and what Canopy reads correctly;
+  - U4's `inodes` and `tailscale_config` corrections.
 
-Recommendation: port now. The design differences sit inside every check except `memory` and `load`, and the dependency cost is the whole daemon.
+Recommendation: feature gates and seams. One implementation of the checks serves both daemons, so Canopy's picture stays consistent without a later convergence. The rest of this plan does not depend on bestool: the runner, the reports, outcome storage, OI, CLI and console build against the `HostSource` trait below, with the bestool-backed implementation added once its release is out.
 
 ## Design notes
 
@@ -75,6 +80,8 @@ Each tick runs in this order:
 ## Checklist
 
 ### Host probes (crates/linux)
+
+On the bestool route, the probes below become a `HostSource` implementation over bestool's gather and grade functions. The inputs only Seedling knows (the data directory, workload mounts, recorded subvolumes, pod networks) still come from here. Build this section last, after the bestool release.
 
 - [ ] `host_report/mounts.rs`: read the mount table. Classify each mount as storage-device-backed, read-only, network or workload. Workload mounts are those under the runtime's data directory that it mounts for workloads; use the existing session-mount records rather than path shape. Pick the key mount point per filesystem: the shortest, ties in byte order (HOST#host-checks).
 - [ ] `disk.rs`: `statvfs` the root and the data directory filesystems, de-duplicated by device. Report `free_bytes` as space available to unprivileged users (`f_bavail`) and `total_bytes` (HOST#disk-space).
