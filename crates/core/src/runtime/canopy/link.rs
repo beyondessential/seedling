@@ -601,15 +601,19 @@ impl CanopyLink {
     /// Export the registration under a passphrase generated for it alone.
     /// Returns the server identifier exported, and the export.
     pub async fn export(&self) -> Result<(String, enrolment::Export), CanopyError> {
-        // In turn with the changes, so an export asked for after one is of
-        // what that change left.
-        let _turn = self.changes.lock().await;
-        let active = match self.standing() {
-            Standing::Enrolled(active) => active,
-            Standing::NotEnrolled => return Err(CanopyError::NotEnrolled),
-            Standing::Unreadable(cause) => return Err(CanopyError::Internal(cause.to_string())),
+        // Read in turn with the changes, so an export asked for after one is
+        // of what that change left. Sealing needs no turn: it stretches the
+        // passphrase, and changes asked for meanwhile need not wait on that.
+        let registration = {
+            let _turn = self.changes.lock().await;
+            match self.standing() {
+                Standing::Enrolled(active) => active.registration().clone(),
+                Standing::NotEnrolled => return Err(CanopyError::NotEnrolled),
+                Standing::Unreadable(cause) => {
+                    return Err(CanopyError::Internal(cause.to_string()));
+                }
+            }
         };
-        let registration = active.registration().clone();
         let server_id = registration.server_id.clone();
         let export = tokio::task::spawn_blocking(move || enrolment::seal_export(&registration))
             .await
