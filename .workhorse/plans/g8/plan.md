@@ -31,8 +31,9 @@ Following the repo's rules (`docs/failure-modes.md`):
 - **Check results.** bestool's gathers return the check's own `broken` or `skipped` outcome when they cannot take readings, and Seedling passes it through. Seedling builds a `broken` check itself only for a check past its time limit or still running from an earlier tick.
 - **Facts.**
   - Seedling's own `HostFacts` holds every fact as an `Option`, serialised with `skip_serializing_if`, so an undetermined fact is never sent as empty, zero or false.
-  - It copies from bestool's `server_info::gather_machine(None, &workload_mounts)` the facts bestool determines the way HOST describes: hostname, uptime, the OS facts, kernel, architecture, CPU count, total memory, virtualisation, `filesystems` and instance tags. `bestoolVersion` is not a HOST fact, so Seedling passes `None`.
-  - `MachineInfo` holds `ipv4`, `ipv6` and `nat64` as plain booleans and reads the time zone itself, so Seedling ignores those four and takes them from its own determinations. Its network probes still run inside `gather_machine`.
+  - It copies from bestool's `server_info::gather_machine(None, &workload_mounts)` the facts bestool determines the way HOST describes: uptime, the OS facts, kernel, architecture, CPU count, total memory, virtualisation, `filesystems` and instance tags. `bestoolVersion` is not a HOST fact, so Seedling passes `None`.
+  - `MachineInfo` holds `ipv4`, `ipv6` and `nat64` as plain booleans and reads the time zone itself, so Seedling ignores those four and takes them from its own determinations. `gather_machine` runs no network probes (U4, c7e4c908).
+  - `hostname` comes from Seedling's own node name, as server status gives it (HOST), not from `gather_machine`.
   - `munin` comes from `host::munin::gather()`.
   - `gather_machine` is one future, so it runs under one fact bound, and its facts are left out together on a tick where it runs past it.
   - `sysconst::SystemFacts` keeps `ipv4_egress`, `ipv6_egress` and `timezone` as their script stand-ins. The facts need to know whether each is determined, so split those fields (e.g. `ipv4_egress: Option<bool>`, with `host_constants` applying the stand-in itself) rather than adding a parallel flag.
@@ -92,7 +93,7 @@ Each tick runs in this order:
   - `inodes`: `inodes::run` leaving out every mount at or below Podman's storage roots (graph root and run root), as Podman reports them (HOST#inodes, LINUX#host-reporting). Seedling mounts nothing for its workloads itself, and Podman's storage roots hold every mount it makes for a container. While Podman cannot report them, `inodes` is `broken` and the `filesystems` fact is left out.
   - `btrfs`: `btrfs::gather` only, graded in core.
   - `memory`, `load`, `time_sync`, `distrusted_roots` and `tailscale_config`: their `run`.
-  - Facts: `gather_machine(None, &storage_roots)`, `munin::gather()`, and the addresses below.
+  - Facts: `gather_machine(None, &storage_roots)`, Seedling's node name for `hostname`, `munin::gather()`, and the addresses below.
 - [x] `host_report/addresses.rs`:
   - Local addresses, leaving out loopback, link-local, the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), container bridges and pod networks.
   - The public address lookup per family, bounded: the services bestool's alertd asks, in its order (`ipv4.icanhazip.com`, `api4.ipify.org`, `ifconfig.me/ip`; `ipv6.icanhazip.com`, `api6.ipify.org`, `ifconfig.me/ip`), each tried after the one before fails, over the family asked about.
@@ -154,7 +155,7 @@ Each tick runs in this order:
 
 ### Tests
 
-- [ ] `crates/linux` unit tests:
+- [x] `crates/linux` unit tests:
   - tailnet, link-local, container bridge and pod-network address exclusion;
   - workload mounts taken from Podman's storage roots, and undetermined while Podman reports neither.
 - [ ] `runtime/host.rs` `btrfs` tests, over fixture filesystems:
