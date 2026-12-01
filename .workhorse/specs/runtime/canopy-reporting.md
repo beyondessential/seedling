@@ -153,11 +153,21 @@ Memory used is the host's total memory less the memory available to start new wo
 | --- | --- | --- |
 | unallocated device space | below 3 GiB | below 1 GiB |
 | metadata used, over metadata allocated | at least 90% | at least 95% |
-| subvolumes | more than 100 | more than 300 |
+| [unrecorded subvolumes](#unrecorded-subvolumes) | more than 100 | more than 300 |
 | a device error counter above zero | any | |
 
-An instance carries `mountpoint`, `device_size`, `device_unallocated`, `metadata_size`, `metadata_used`, `metadata_pct`, `subvolumes`, and `device_errors`, an array of each non-zero error counter as an object with `counter` and `value`.
+An instance carries `mountpoint`, `device_size`, `device_unallocated`, `metadata_size`, `metadata_used`, `metadata_pct`, `subvolumes`, the number of subvolumes on the filesystem, `unrecorded_subvolumes`, the number of them unrecorded, and `device_errors`, an array of each non-zero error counter as an object with `counter` and `value`.
 An instance for a filesystem the runtime cannot inspect MUST be a `warning`, carrying an `error` member saying why.
+
+##### Unrecorded subvolumes
+
+A subvolume is unrecorded when the runtime holds no record of it as a [volume](../overview.md#volume) it created, a [snapshot site volume](site-resources.md#site-volume-snapshots), or a volume a [promotion](site-resources.md#snapshot-promotion) created, records of volumes being created or removed included.
+The runtime MUST match a subvolume against its records by its exact path, and MUST NOT treat a subvolume as recorded because its name resembles a recorded one.
+When the runtime cannot read its volume records, it MUST NOT count any subvolume as unrecorded, MUST leave `unrecorded_subvolumes` out, and MUST make the instance a `warning` carrying an `error` member saying why.
+
+> [!NOTE]
+> Seedling makes a subvolume for every snapshottable volume and snapshot, so the total grows with what operators ask for, which they can see.
+> A subvolume Seedling has no record of was left behind by a failed removal or made outside Seedling, and an accumulation of those is what the finding is for.
 
 #### Time synchronisation
 
