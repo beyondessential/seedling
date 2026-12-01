@@ -106,7 +106,7 @@ The distrusted roots are root certificate authorities no trust store on a host i
 
 When the runtime cannot read the host's trust store, `distrusted_roots` MUST be `broken`, with a `reason` saying why.
 
-`distrusted_roots` carries `stores`, an object with the one member `host trust store`, which is an object with `trusts`, the names of the distrusted roots it trusts, or with `unreadable`, saying why it could not be read.
+`distrusted_roots` carries `stores`, an object with the one member `host trust store`, which is an object with `trusts`, the names of the distrusted roots it trusts, and with `empty` as `true` when it holds no certificates, or with `unreadable`, saying why it could not be read.
 
 ### Tailscale
 
