@@ -408,7 +408,10 @@ seedling-ctl host
 
 The web interface's host page shows them too, along with when the checks last
 ran. Only the public addresses wait for enrolment; once enrolled, Seedling looks
-each one up once an hour.
+each one up once an hour, over HTTPS from `ipv4.icanhazip.com`, `api4.ipify.org`
+or `ifconfig.me` for IPv4 and `ipv6.icanhazip.com`, `api6.ipify.org` or
+`ifconfig.me` for IPv6, so a firewall that should let the lookups through needs
+to allow those.
 
 The web interface's Canopy page shows the same state: the registration, when
 Canopy was last contacted, the latest status reports, and the apps reported.

@@ -184,15 +184,24 @@ pub async fn local_addresses(own: &OwnNetworks) -> Result<Vec<IpAddr>, String> {
     Ok(select(&links, &addresses, own))
 }
 
-/// How long a public address lookup may take, connecting included.
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one request for a public address may take, connecting included.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The service that answers a request over `family` with the address it came
-/// from, as plain text.
+/// The services that answer a request with the address it came from, as plain
+/// text, tried in turn until one answers: the services and order bestool's
+/// alertd uses.
 // spec: HOST#public-addresses
-fn public_address_service(_family: Family) -> reqwest::Url {
-    todo!("choose the service the host's public addresses are looked up from")
-}
+const IPV4_SERVICES: &[&str] = &[
+    "https://ipv4.icanhazip.com",
+    "https://api4.ipify.org",
+    "https://ifconfig.me/ip",
+];
+// spec: HOST#public-addresses
+const IPV6_SERVICES: &[&str] = &[
+    "https://ipv6.icanhazip.com",
+    "https://api6.ipify.org",
+    "https://ifconfig.me/ip",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -212,7 +221,7 @@ impl Family {
 /// The address `service` says a request over `family` came from, taking at
 /// most [`LOOKUP_TIMEOUT`].
 // spec: HOST#public-addresses
-async fn look_up(service: reqwest::Url, family: Family) -> Result<IpAddr, String> {
+async fn look_up(service: &str, family: Family) -> Result<IpAddr, String> {
     // Bound to the family's unspecified address, the client connects over
     // that family alone.
     let client = reqwest::Client::builder()
@@ -222,7 +231,7 @@ async fn look_up(service: reqwest::Url, family: Family) -> Result<IpAddr, String
         .build()
         .map_err(|e| format!("cannot build the lookup's client: {e}"))?;
     let body = client
-        .get(service.clone())
+        .get(service)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
@@ -250,10 +259,24 @@ async fn look_up(service: reqwest::Url, family: Family) -> Result<IpAddr, String
     Ok(addr)
 }
 
+/// The address the first of `services` to answer says a request over
+/// `family` came from.
+// spec: HOST#public-addresses
+async fn look_up_first(services: &[&str], family: Family) -> Result<IpAddr, String> {
+    let mut failures = Vec::new();
+    for service in services {
+        match look_up(service, family).await {
+            Ok(addr) => return Ok(addr),
+            Err(why) => failures.push(why),
+        }
+    }
+    Err(failures.join("; "))
+}
+
 /// The host's public IPv4 address.
 // spec: HOST#public-addresses
 pub async fn public_ipv4() -> Result<Ipv4Addr, String> {
-    match look_up(public_address_service(Family::V4), Family::V4).await? {
+    match look_up_first(IPV4_SERVICES, Family::V4).await? {
         IpAddr::V4(addr) => Ok(addr),
         IpAddr::V6(addr) => Err(format!("{addr} is not an IPv4 address")),
     }
@@ -262,7 +285,7 @@ pub async fn public_ipv4() -> Result<Ipv4Addr, String> {
 /// The host's public IPv6 address.
 // spec: HOST#public-addresses
 pub async fn public_ipv6() -> Result<Ipv6Addr, String> {
-    match look_up(public_address_service(Family::V6), Family::V6).await? {
+    match look_up_first(IPV6_SERVICES, Family::V6).await? {
         IpAddr::V6(addr) => Ok(addr),
         IpAddr::V4(addr) => Err(format!("{addr} is not an IPv6 address")),
     }
@@ -383,7 +406,7 @@ mod tests {
         assert_eq!(address_of(&message), Some((4, addr("2001:db8::1"))));
     }
 
-    async fn serve_once(body: &'static str) -> reqwest::Url {
+    async fn serve_once(body: &'static str) -> String {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .await
             .unwrap();
@@ -402,25 +425,49 @@ mod tests {
             );
             stream.write_all(response.as_bytes()).await.unwrap();
         });
-        format!("http://127.0.0.1:{port}/").parse().unwrap()
+        format!("http://127.0.0.1:{port}/")
     }
 
     // spec: HOST#public-addresses
     #[tokio::test]
     async fn the_public_address_is_the_one_the_service_gives() {
         let service = serve_once("203.0.113.7\n").await;
-        assert_eq!(look_up(service, Family::V4).await, Ok(addr("203.0.113.7")));
+        assert_eq!(look_up(&service, Family::V4).await, Ok(addr("203.0.113.7")));
+    }
+
+    // spec: HOST#public-addresses
+    #[tokio::test]
+    async fn a_failed_service_is_followed_by_the_next() {
+        let unanswered = {
+            let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .unwrap();
+            format!("http://{}/", listener.local_addr().unwrap())
+        };
+        let wrong = serve_once("not an address").await;
+        let right = serve_once("203.0.113.9").await;
+
+        assert_eq!(
+            look_up_first(&[&unanswered, &wrong, &right], Family::V4).await,
+            Ok(addr("203.0.113.9"))
+        );
+
+        let wrong = serve_once("2001:db8::9").await;
+        let err = look_up_first(&[&unanswered, &wrong], Family::V4)
+            .await
+            .unwrap_err();
+        assert!(err.contains(&unanswered) && err.contains(&wrong), "{err}");
     }
 
     // spec: HOST#public-addresses
     #[tokio::test]
     async fn an_answer_that_is_not_an_address_of_the_family_is_a_failed_lookup() {
         let service = serve_once("not an address").await;
-        let err = look_up(service, Family::V4).await.unwrap_err();
+        let err = look_up(&service, Family::V4).await.unwrap_err();
         assert!(err.contains("not an address"), "{err}");
 
         let service = serve_once("2001:db8::7").await;
-        let err = look_up(service, Family::V4).await.unwrap_err();
+        let err = look_up(&service, Family::V4).await.unwrap_err();
         assert!(err.contains("over IPv4"), "{err}");
     }
 }

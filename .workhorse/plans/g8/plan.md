@@ -93,9 +93,9 @@ Each tick runs in this order:
   - `btrfs`: `btrfs::gather` only, graded in core.
   - `memory`, `load`, `time_sync`, `distrusted_roots` and `tailscale_config`: their `run`.
   - Facts: `gather_machine(None, &storage_roots)`, `munin::gather()`, and the addresses below.
-- [ ] `host_report/addresses.rs`:
+- [x] `host_report/addresses.rs`:
   - Local addresses, leaving out loopback, link-local, the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), container bridges and pod networks.
-  - The public address lookup per family, bounded.
+  - The public address lookup per family, bounded: the services bestool's alertd asks, in its order (`ipv4.icanhazip.com`, `api4.ipify.org`, `ifconfig.me/ip`; `ipv6.icanhazip.com`, `api6.ipify.org`, `ifconfig.me/ip`), each tried after the one before fails, over the family asked about.
 - [x] A stub `HostSource` in `crates/core/src/system/stub.rs`.
 
 ### Runner (crates/core)
