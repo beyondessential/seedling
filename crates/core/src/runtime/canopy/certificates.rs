@@ -25,7 +25,10 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     oi::state::OiState,
     runtime::{
-        canopy::{link::Session, store as canopy_store},
+        canopy::{
+            link::{self, Session},
+            store as canopy_store,
+        },
         faults::{self, FaultKey, FaultMeta, FaultScope},
         tls::{
             AttemptTrigger,
@@ -332,13 +335,12 @@ async fn replace_condemned<R: CertificateRelay>(
             None => {
                 let id = c.cert_id;
                 let registration = engine.registration();
-                if let Err(e) = state.db.call(move |db| {
-                    // spec: TCAN#registration-changes
-                    if registration.is_some_and(|r| r.is_cancelled()) {
-                        return Ok(false);
-                    }
+                // spec: TCAN#registration-changes
+                if let Err(e) = link::write_if_current(&state.db, registration, move |db| {
                     store::revoke_canopy_certificate(db, id)
-                }) {
+                })
+                .unwrap_or(Ok(false))
+                {
                     tracing::error!(hostname = %c.hostname, error = %e, "canopy certificates: stopping a revoked certificate failed");
                 }
             }
@@ -522,13 +524,10 @@ fn record_engine_failure(
     let hostname = ask.hostname.clone();
     let (identity, step, since) = (ask.replacing, ask.step, ask.since);
     let now = jiff::Timestamp::now().as_second();
-    if let Err(e) = state.db.call(move |db| {
-        // spec: TCAN#registration-changes
-        // Nothing is recorded once the registration the request was to go out
-        // under is discarded, which discarded what was recorded under it.
-        if registration.is_some_and(|r| r.is_cancelled()) {
-            return Ok(());
-        }
+    // spec: TCAN#registration-changes
+    // Nothing is recorded once the registration the request was to go out
+    // under is discarded, which discarded what was recorded under it.
+    if let Err(e) = link::write_if_current(&state.db, registration, move |db| {
         let open_order_since = store::get_chain_row(db, &hostname)?
             .filter(|row| row.row.identity == identity)
             .and_then(|row| row.row.open_order_since);
@@ -546,7 +545,9 @@ fn record_engine_failure(
             },
             Some(&reason),
         )
-    }) {
+    })
+    .unwrap_or(Ok(()))
+    {
         tracing::error!(hostname = %ask.hostname, error = %e, "canopy certificates: cannot record why the request could not be made");
     }
 }

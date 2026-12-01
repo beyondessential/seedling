@@ -27,7 +27,10 @@ use super::{
     registration::{self, Held, Loaded, Registration, Sealed},
     unreachable::Quiet,
 };
-use crate::runtime::{db::DbHandle, secrets::Cipher};
+use crate::runtime::{
+    db::{Db, DbHandle},
+    secrets::Cipher,
+};
 
 // spec: CNPY#enrolment
 /// The longest an enrolment exchange may take before it is given up as Canopy
@@ -299,6 +302,32 @@ impl Session {
     }
 }
 
+// spec: CNPY#deregistration
+// spec: TCAN#registration-changes
+/// Run `write` on the database thread, unless the registration it is made
+/// under has been discarded by then, and return `None` if it has.
+///
+/// The check is made on the database thread because a change discarding a
+/// registration cancels it first and then commits there: a write that runs
+/// before the change is discarded along with everything else recorded under
+/// the registration, and one that would run after it does not run at all. A
+/// change that then fails to commit leaves what was written before it in
+/// place. `registration` is `None` for writes made under no registration,
+/// which always run.
+pub(crate) fn write_if_current<R: Send + 'static>(
+    db: &DbHandle,
+    registration: impl Into<Option<CancellationToken>>,
+    write: impl FnOnce(&Db) -> R + Send + 'static,
+) -> Option<R> {
+    let registration = registration.into();
+    db.call(move |db| {
+        if registration.is_some_and(|r| r.is_cancelled()) {
+            return None;
+        }
+        Some(write(db))
+    })
+}
+
 #[bestool_canopy::async_trait]
 impl CanopyTransport for Session {
     // spec: CNPY#connection
@@ -480,20 +509,15 @@ impl CanopyLink {
         let id = active.registration_id().to_owned();
         let token = active.token().clone();
         let stored = outcome.clone();
-        match self.db.call(move |db| {
-            // spec: CNPY#deregistration
-            // A report cut short by a change to the registration has no outcome
-            // of its own. Checked on the database thread, which the change
-            // commits on after cancelling, so a change that then fails to
-            // commit leaves the outcome recorded before it in place.
-            if token.is_cancelled() {
-                return Ok(false);
-            }
-            registration::record_report(db, &id, &stored).map(|()| true)
+        // spec: CNPY#deregistration
+        // A report cut short by a change to the registration has no outcome of
+        // its own.
+        match write_if_current(&self.db, token, move |db| {
+            registration::record_report(db, &id, &stored)
         }) {
-            Ok(true) => *active.last_report.lock() = Some(outcome),
-            Ok(false) => {}
-            Err(e) => tracing::error!("cannot record the outcome of the Canopy report: {e}"),
+            Some(Ok(())) => *active.last_report.lock() = Some(outcome),
+            None => {}
+            Some(Err(e)) => tracing::error!("cannot record the outcome of the Canopy report: {e}"),
         }
     }
 

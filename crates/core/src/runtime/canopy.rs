@@ -211,13 +211,9 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
         link::Standing::Enrolled(active) => {
             let quiet = state.canopy.quiet_of(&active);
             let token = active.token().clone();
-            state.db.call(move |db| {
-                // The registration is cancelled before a change discarding it
-                // commits on this thread, which brings these faults into line
-                // itself.
-                if token.is_cancelled() {
-                    return;
-                }
+            // A change discarding the registration brings these faults into
+            // line itself.
+            link::write_if_current(&state.db, token, move |db| {
                 if let Err(e) = not_enrolled::sync(db, true) {
                     log(not_enrolled::FAULT_KIND, e);
                 }
@@ -235,10 +231,7 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
 fn file_report_fault(state: &Arc<OiState>, session: &link::Session, error: &str) {
     let token = session.active().token().clone();
     let message = error.to_owned();
-    state.db.call(move |db| {
-        if token.is_cancelled() {
-            return;
-        }
+    link::write_if_current(&state.db, token, move |db| {
         let key = FaultKey::app_wide(&seedling_app(), REPORT_FAILED_FAULT);
         // Successive failures of the same condition are one fault, carrying
         // the latest failure.
@@ -253,10 +246,7 @@ fn file_report_fault(state: &Arc<OiState>, session: &link::Session, error: &str)
 // spec: CNR#report-failure-fault
 fn clear_report_fault(state: &Arc<OiState>, session: &link::Session) {
     let token = session.active().token().clone();
-    state.db.call(move |db| {
-        if token.is_cancelled() {
-            return;
-        }
+    link::write_if_current(&state.db, token, move |db| {
         let key = FaultKey::app_wide(&seedling_app(), REPORT_FAILED_FAULT);
         if let Err(e) = faults::clear_fault_by_key(db, &key) {
             tracing::error!("cannot clear {REPORT_FAILED_FAULT}: {e}");

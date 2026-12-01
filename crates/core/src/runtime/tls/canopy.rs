@@ -33,7 +33,7 @@ use super::{
 use crate::runtime::{
     canopy::{
         REASON_LIMIT,
-        link::{CanopyError, Session},
+        link::{CanopyError, Session, write_if_current},
         tidy,
     },
     db::{Db, DbHandle},
@@ -385,19 +385,15 @@ impl<R: CertificateRelay> Engine<R> {
         let for_apply = ask.clone();
         let now = jiff::Timestamp::now().as_second();
         let registration = self.relay.registration();
-        self.db
-            .call(move |db| {
-                // spec: TCAN#registration-changes
-                // The revocation was learnt under the relay's registration, and
-                // a discarded registration's answers change nothing.
-                if registration.is_some_and(|r| r.is_cancelled()) {
-                    return Ok(None);
-                }
-                db.atomically(|db| apply_revocation(db, &for_apply, cert_id, &reason, now))
-                    .map(Some)
-            })
-            .context(StorageSnafu)?
-            .ok_or(Error::Discarded)
+        // spec: TCAN#registration-changes
+        // The revocation was learnt under the relay's registration, and a
+        // discarded registration's answers change nothing.
+        write_if_current(&self.db, registration, move |db| {
+            db.atomically(|db| apply_revocation(db, &for_apply, cert_id, &reason, now))
+        })
+        .transpose()
+        .context(StorageSnafu)?
+        .ok_or(Error::Discarded)
     }
 
     /// Open the order for the key that replaced a condemned one.
@@ -439,21 +435,17 @@ impl<R: CertificateRelay> Engine<R> {
         let for_apply = ask.clone();
         let now = jiff::Timestamp::now().as_second();
         let registration = self.relay.registration();
-        self.db
-            .call(move |db| {
-                // spec: TCAN#registration-changes
-                // Checked on the database's own thread, which the change that
-                // discards the registration commits on after cancelling it:
-                // an answer recorded before then is discarded with the rest,
-                // and one that would land after is not recorded at all.
-                if registration.is_some_and(|r| r.is_cancelled()) {
-                    return Ok(ApplyResult::Done(Outcome::Failed(
-                        store::REGISTRATION_DISCARDED.to_owned(),
-                    )));
-                }
-                db.atomically(|db| apply(db, &for_apply, key.id, &key.spki, answer, now))
-            })
-            .context(StorageSnafu)
+        // spec: TCAN#registration-changes
+        // An answer under a discarded registration is not recorded.
+        write_if_current(&self.db, registration, move |db| {
+            db.atomically(|db| apply(db, &for_apply, key.id, &key.spki, answer, now))
+        })
+        .unwrap_or_else(|| {
+            Ok(ApplyResult::Done(Outcome::Failed(
+                store::REGISTRATION_DISCARDED.to_owned(),
+            )))
+        })
+        .context(StorageSnafu)
     }
 
     /// The key for a hostname, generating and storing one when none is held.
