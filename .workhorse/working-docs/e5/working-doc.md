@@ -17,6 +17,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - **Certificates (Canopy CRT).** `POST /certificates/request` with a CSR for exactly one name. The device holds the key; Canopy renews and the device collects.
 - **DNS names (Canopy ADR).** `POST /names/register` with a name and addresses; an empty list withdraws. Authorised per application by `may_manage_dns`. Canopy does not verify the addresses.
 - **Backups (Canopy BAK).** Per machine and type, with no record of which source registered a type. The device declares capabilities, fetches the target and short-lived STS credentials, and reports progress and outcome. Canopy owns schedules, retention and maintenance. `backup_now` on the status response is hard-coded to the `alertd` source.
+- **Postgres WAL archives (bestool L4, Canopy M7, bestool S4).** Designed and under way. A host archives each Postgres cluster's WAL continuously beside its kopia base backups, in barman's layout under a destination Canopy hands down (`barman/<machine id>/`, the cluster's system identifier as the server name), so a backup restores to any point its archive covers. Snapshot base backups need no `backup_label`: L4's spike showed point-in-time recovery from a crash-consistent snapshot holding both the data and its WAL is correct on Postgres 12 to 18. The device reports each archivable cluster on its status push, Canopy names which to archive and issues `archive` credentials, and base backups move to weekly once a cluster archives. In M7 these reach only the `alertd` source, as `backup_now` does. The barman layout code lands in `bestool-kopia` behind a `barman` feature.
 - **Identity tokens (Canopy A5).** `POST /identity-tokens` with an audience and optional `application_type`, returning a short-lived JWT. Grants per relying party, per machine or per application.
 
 ## Behaviour
@@ -47,6 +48,21 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - A `backup_now` that arrives while the app is in a lifecycle operation waits for the operation to finish, then runs. If it is still waiting at a deadline, Seedling reports the run to Canopy as failed.
 - Restores are operator-run on the host (ctl, OI, web) for a backup type and snapshot, within the restore window an operator opens in Canopy. Seedling stops the app, swaps the data in, and keeps the previous data aside.
 
+### Postgres WAL archiving
+
+Seedling takes the part bestool's daemon plays in L4 for the Postgres clusters its apps run.
+
+- A backup declaration can say its data is a Postgres cluster, naming the volume and path of the cluster's data directory. Seedling queries the cluster by running commands in the app's container. A run of that declaration's backup type is the cluster's base backup.
+- A base backup is a snapshot of the one volume holding the data directory, so the data and its WAL are frozen together. A cluster whose WAL is on another volume is reported not ready, with that as the reason.
+- Each base backup records, in its snapshot tags, the timeline it was taken on, the WAL position at the snapshot and the cluster's WAL segment size.
+- Seedling's status push lists every archivable cluster on the host as M7 specifies: system identifier, base backup type, major version, archiving state, and while archiving or waiting on a restart, the timeline, how far WAL is written and the last segment archived with when.
+- The app's Postgres hands each completed segment to Seedling at the endpoint that serves identity tokens, which identifies the app by the pod the request comes from. Seedling answers only once the segment is uploaded, so Postgres keeps its WAL until then and its own archiver statistics stay truthful.
+- While Canopy does not name the cluster to archive, Seedling accepts segments without uploading them, so an app can ship with archiving always configured and Canopy's switch never needs a Postgres restart. The cluster's own settings decide the reported state: archiving off is not ready, and a change awaiting a restart is waiting on restart. Seedling never changes them.
+- Seedling uploads under `archive` credentials to the destination Canopy hands down, through `bestool-kopia`'s barman layer, and never overwrites a segment. A segment whose key already holds different content is a conflict: the upload fails and the app holds a fault until a segment archives again.
+- A segment that cannot be uploaded faults the app until one is. Postgres keeps retrying, and its WAL grows on the app's volume meanwhile.
+- One app per system identifier archives on a host. A second app presenting an identifier another app already archives, such as one running a promoted snapshot of its volume, has its segments accepted without upload and holds a fault saying its WAL is not archived. It is not reported to Canopy as a cluster of its own.
+- A restore of a Postgres declaration takes an optional target time. Seedling picks the newest base backup frozen before that time and refuses a time no base backup reaches. It writes the recovery settings into the restored data directory, so the cluster replays WAL fetched through the same endpoint, from the archive Canopy names (which may be another machine's), and then starts a new timeline. Where there is no WAL to replay it recovers to the snapshot's own end. Either way the restored cluster never archives onto keys the original's later WAL holds.
+
 ### Seedling's own backups
 
 - Seedling backs up two types of its own, which no app declares:
@@ -61,7 +77,8 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - An operator recovers a lost host by installing a blank OS and Seedling, enrolling it in Canopy as the same server, restoring a configuration snapshot, then restoring each app's workload backups, then starting the apps.
 - Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives.
 - Restoring configuration registers each app with its backed-up seed rather than a fresh one, so values derived from the seed, such as generated database passwords, match what the restored volumes hold. With the secret key sealed to the TPM, this is the only way back from a hardware failure: moving the disk to new hardware no longer works.
-- The operator picks the configuration snapshot from the time of the workload snapshots being restored, so each app's definition and parameters match its data.
+- The operator picks the configuration snapshot from the time of the workload snapshots being restored, or of the target time for apps restored to a point in time, so each app's definition and parameters match its data.
+- The recovered host enrols as the same Canopy machine, so each Postgres cluster's archive carries on under the same destination, on the new timeline its restore starts.
 
 ### DNS names
 
@@ -78,6 +95,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 - **Reuse bestool's crates.** `bestool-canopy`'s transport replaces Seedling's relay transport under the same typed client, so the existing reporting and certificate code changes transport and little else. Enrolment and the export format come from the same crate. Its transport takes the device key and API address as values, so the registration can live in Seedling's database rather than bestool's file, and the crate's passphrase functions work on the registration itself. Backups run kopia through `bestool-kopia`, re-signing proxy included.
 - **Token endpoint address.** The node-wide mount endpoint (`<host prefix>:fffe::1`, `localmount`) already shows the pattern: an address no interface holds, intercepted by nftables prerouting and gated on the caller's pod prefix and bridge interface. A sibling address in the `fffe` subnet, translated to a runtime listener, gives the same per-pod source identity: pod to pod instance to app. Y7 also opens a second shape: a listener on each permitted pod's gateway address, bound to that pod's bridge.
+- **WAL hand-off.** Postgres's `archive_command` and `restore_command` reach the endpoint with an HTTP client the app's image carries, posting the segment named by `%p` and `%f` and fetching one back. The barman layout, compression and the never-overwrite check come from `bestool-kopia`'s `barman` feature, which the app backups card already depends on. The endpoint serves identity tokens too, so whichever of the two cards lands first builds it.
 - **Enrolment card first.** Seedling's own identity and connection, with reporting and certificates moved onto it. After that the strands (backups, DNS names, identity tokens) are independent and can run in parallel.
 
 ## Trade-offs
@@ -91,6 +109,8 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - **Audiences gated by Canopy only.** Grants are already per application and per relying party in Canopy, and a second list in the definition would have to be kept in step with them.
 - **Backups wait for a lifecycle operation.** An upgrade is the moment a fresh backup matters most, and skipping would push it to the next schedule tick. Running alongside would snapshot data mid-migration.
 - **Operator-run restores.** This matches how bestool restores work today. Restores queued from Canopy would need a new delivery path, and nothing has asked for that yet.
+- **A Postgres part on the backup declaration.** The facts Canopy needs of a cluster (system identifier, timeline, WAL positions, segment size) and the recovery settings a restore writes are fixed and Postgres-specific, so Seedling gathers them once and every Postgres app gets them by naming its data directory. Postgres is a capability apps opt into, like volumes, not a tie to any one app.
+- **No direct-upload fallback.** bestool's `archive_command` uploads a segment itself when the daemon is down. An app container holds no Canopy credentials, so on Seedling Postgres keeps its WAL until Seedling is back, which its archiver already does.
 - **Token endpoint on the app network.** A file mounted into the container needs Seedling to know the audiences in advance and to keep it refreshed. A token minted by a BSL call goes stale once it expires.
 
 ## Explicitly rejected
@@ -99,6 +119,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - **Finding apps the way the daemon does.** The daemon discovers Tamanu installs on the host; Seedling apps declare their Canopy type in BSL, so there is nothing to discover.
 - **Held captures.** Seedling's volume snapshots already cover keeping a copy of data aside.
 - **A kopia passthrough command.**
+- **Generic closures returning a backup's tags and archive state.** Every Postgres app would reimplement the same Canopy contract in its own script, with nothing checking it.
 - **Backing up Seedling's whole state to restore a host from.** Most of the state describes a running host: restored onto a blank one, every restart path would reconcile against records of containers, units and networks that do not exist. Restoring configuration and reconciling from it is how Seedling brings a host up anyway.
 
 ## Follow-on work
@@ -122,8 +143,9 @@ Each has an entry in the card's breakdown.
 - [x] What happens to the relay and offers? Removed.
 - [x] Which of bestool's other functions Seedling takes on? Host facts, host-level checks, and registration export and import.
 - [x] How the conflict with bestool's daemon is enforced? In Seedling's deb and its systemd units, on the packaging card; Seedling itself does not look for the daemon.
-- [x] What Canopy needs for backups now that Seedling is the only source on the host? Canopy Q5 as it stands: per-type owning source, with operator reassignment for converting an existing bestool host.
+- [x] What Canopy needs for backups now that Seedling is the only source on the host? Canopy Q5: per-type owning source, with operator reassignment for converting an existing bestool host, extended so M7's cluster list, archive naming and `archive` credentials follow the owner of the cluster's base backup type.
 - [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as two types of its own: configuration, and investigation material. Runtime state is not backed up.
 - [x] Where Seedling keeps its registration? In its database, the device key under the secret key, as for its other secrets. It is not backed up.
 - [x] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault? Not enrolled: a fault on each relying app at once. Unreachable: one host fault after 15 minutes, touching no app status and left out of `health/faults`.
 - [x] Can an operator re-issue enrolment for an existing Canopy server record, so a recovered host keeps its application grants? Yes: Canopy mints a fresh ticket for any machine that is not archived, and enrolling a new box replaces the machine's device and deactivates the old keys. Applications and their grants belong to the machine, so they carry over.
+- [x] Does bestool L4's WAL archiving change Seedling's backups? It adds to them: Seedling archives WAL for clusters a backup declaration marks as Postgres, and restores them to a point in time. Snapshot base backups stay as they are.
