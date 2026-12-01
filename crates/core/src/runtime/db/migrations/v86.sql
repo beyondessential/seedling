@@ -27,9 +27,11 @@ DROP TABLE canopy_settings;
 ALTER TABLE canopy_apps DROP COLUMN since;
 
 -- The missing-offer fault went with the relay, and nothing files or clears it
--- any more, so any still active would stay on the fault list for good. Retire
--- them; the rows stay as history.
+-- any more, so any still active would stay on the fault list for good. A
+-- report failure recorded under the relay is in the same position: it clears
+-- on a successful report or on discarding a stored registration, and a host
+-- that has yet to enrol does neither. Retire both; the rows stay as history.
 UPDATE faults
 SET cleared_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 WHERE cleared_at IS NULL
-  AND kind = 'canopy_offer_absent';
+  AND kind IN ('canopy_offer_absent', 'canopy_report_failed');
