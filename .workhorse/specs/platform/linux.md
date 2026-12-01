@@ -27,6 +27,8 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | storage hierarchy | The TPM hierarchy under which keys for protecting data are created, controlled by the TPM's owner, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
+| os-release | The file describing the operating system, `/etc/os-release`, [os-release(5)](https://www.freedesktop.org/software/systemd/man/latest/os-release.html). |
+| virtualisation identifier | The name systemd gives a virtualisation technology, or `none` where there is none, [systemd-detect-virt(1)](https://www.freedesktop.org/software/systemd/man/latest/systemd-detect-virt.html). |
 
 ## Host facilities
 
@@ -47,6 +49,17 @@ Unless the resolver is given its upstreams, the host MUST run systemd-resolved w
 
 > [!NOTE]
 > systemd-resolved accepts queries at `127.0.0.54` that are relayed from a source outside the loopback range.
+
+## Host facts
+
+The [host facts](../runtime/canopy-reporting.md#host-facts) the runtime reports to Canopy are settled on Linux as follows.
+
+| host fact | on Linux |
+| --- | --- |
+| operating system's name | the `NAME` field of os-release |
+| operating system's version | the `VERSION_ID` field of os-release |
+| kernel's release | the `release` field [uname(2)](https://man7.org/linux/man-pages/man2/uname.2.html) gives |
+| virtualisation technology | the virtualisation identifier |
 
 ## Supervised units
 

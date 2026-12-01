@@ -73,21 +73,66 @@ A `broken` check MUST carry a `reason` detail member saying why.
 
 ## Machine detail
 
+The machine's `detail` carries the [host facts](#host-facts) as its members, and the [Seedling detail](#seedling-detail) as its `seedling` member.
+
+The report MUST NOT carry the version of any app.
+
+### Host facts
+
 | member | type | meaning |
 | --- | --- | --- |
-| `seedlingVersion` | string | the running Seedling version |
-| `seedlingUptimeSecs` | integer | seconds since the daemon started |
+| `hostname` | string | the host's name, as [server status](../interface/status.md#server-status) gives it |
+| `uptimeSecs` | integer | whole seconds since the host booted |
+| `osKind` | string | the operating system's family: `linux`, `windows`, `macos` or `other` |
+| `osName` | string | the operating system's name |
+| `osVersion` | string | the operating system's version |
+| `kernel` | string | the kernel's release |
+| `arch` | string | the host's CPU architecture, as [`CPU_ARCHITECTURE`](../language/constants.md#host-constants) names it |
+| `cpuCores` | integer | the number of logical processors on the host |
+| `totalMemoryBytes` | integer | the host's total physical memory, in bytes |
+| `osTimezone` | string | the IANA time zone name of the host's local time zone |
+| `virtualised` | boolean | whether the host is a virtual machine or a container |
+| `virtualisation` | string | the virtualisation technology the host runs under, or `none` |
+| `filesystems` | array | each filesystem mounted on the host from a storage device, as an object with `mountpoint`, where it is mounted, and `fsType`, its filesystem type |
+| `ipv4` | boolean | whether the host has IPv4 egress, as [`HOST_HAS_IPV4`](../language/constants.md#host-constants) determines it |
+| `ipv6` | boolean | whether the host has [IPv6 egress](nat64.md#ipv6-egress) |
+| `nat64` | boolean | whether the host's network provides NAT64, as [NAT64 detection](nat64.md#detection) finds it |
+| `lanIps` | array of strings | the host's [local addresses](#local-addresses) |
+| `wanIpv4` | string | the host's [public](#public-addresses) IPv4 address |
+| `wanIpv6` | string | the host's [public](#public-addresses) IPv6 address |
+| `instanceTags` | object | the tags of the cloud instance the host runs as, where its provider's instance metadata gives them, as strings keyed by tag name |
+| `munin` | boolean | whether Munin's node agent is installed on the host |
+
+The [Linux platform](../platform/linux.md#host-facts) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from.
+
+The runtime MUST leave out a host fact it cannot determine, and MUST NOT report it as empty, as zero or as `false`.
+
+> [!NOTE]
+> These are the facts bestool's daemon reports for its machine, under the names Canopy's figures read, so a host running Seedling presents the same figures as one running bestool.
+> Canopy keeps each figure from the last source that reported it, so a fact left out holds its last reported value rather than reading as absent.
+
+#### Local addresses
+
+The host's local addresses are the addresses its network interfaces hold, other than loopback and link-local addresses, addresses on the host's tailnet, and addresses on the bridges and virtual links of containers, Seedling's pod networks included.
+
+#### Public addresses
+
+A public address is the address of the host as a service outside the host sees it, over the address family it names.
+The runtime MUST look a public address up no more than once an hour while it runs.
+While a lookup fails, the runtime MUST report the address it last found, and MUST leave the address out if it has found none.
+
+### Seedling detail
+
+| member | type | meaning |
+| --- | --- | --- |
+| `version` | string | the running Seedling version |
+| `uptimeSecs` | integer | seconds since the daemon started |
 | `appsTotal` | integer or null | the number of registered apps |
 | `appsByStatus` | object or null | the number of apps in each status, keyed by status name |
 | `activeOperations` | integer or null | the number of [lifecycle operations](../overview.md#lifecycle-operation) in progress |
 | `activeFaults` | integer or null | the number of active [faults](../overview.md#fault) counted in `health/faults` |
 
-The runtime MUST report a member it cannot determine as `null`, and MUST NOT report it as 0.
-
-The report MUST NOT carry the host's name, the host's uptime, or the version of any app.
-
-> [!NOTE]
-> The host's name, its uptime and its apps' versions describe the host, and are reported by the agent that owns them.
+The runtime MUST report a member of the Seedling detail it cannot determine as `null`, and MUST NOT report it as 0.
 
 ## Applications
 
