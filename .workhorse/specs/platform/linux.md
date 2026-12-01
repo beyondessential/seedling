@@ -50,16 +50,19 @@ Unless the resolver is given its upstreams, the host MUST run systemd-resolved w
 > [!NOTE]
 > systemd-resolved accepts queries at `127.0.0.54` that are relayed from a source outside the loopback range.
 
-## Host facts
+## Host reporting
 
-The [host facts](../runtime/canopy-reporting.md#host-facts) the runtime reports to Canopy are settled on Linux as follows.
+The [host facts](../runtime/canopy-reporting.md#host-facts) and [host checks](../runtime/canopy-reporting.md#host-checks) the runtime reports to Canopy read the host as follows on Linux.
 
-| host fact | on Linux |
+| what is read | on Linux |
 | --- | --- |
 | operating system's name | the `NAME` field of os-release |
 | operating system's version | the `VERSION_ID` field of os-release |
 | kernel's release | the `release` field [uname(2)](https://man7.org/linux/man-pages/man2/uname.2.html) gives |
 | virtualisation technology | the virtualisation identifier |
+| whether the clock is synchronised | systemd's NTP synchronisation flag, as `timedatectl` reports it |
+| the Tailscale daemon | the `tailscaled.service` unit, absent when no unit file of that name is installed |
+| whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled` or `enabled-runtime` |
 
 ## Supervised units
 

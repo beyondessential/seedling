@@ -79,7 +79,7 @@ pub(crate) fn seedling_app() -> AppName {
 /// The faults that do not count towards `health/faults` and `activeFaults`.
 ///
 /// Both are still active when the report that ends them is put together.
-// spec: CNR#machine-checks
+// spec: CNR#seedling-checks
 const UNCOUNTED_FAULTS: [&str; 2] = [unreachable::FAULT_KIND, REPORT_FAILED_FAULT];
 
 /// What one turn of the reporting loop did.
@@ -367,8 +367,8 @@ fn check(name: &str, result: Result_, extra: Value) -> Value {
     entry
 }
 
-// spec: CNR#machine-checks
-// spec: CNR#machine-detail
+// spec: CNR#seedling-checks
+// spec: CNR#seedling-detail
 // spec: CNR#applications
 async fn build_payload(state: &Arc<OiState>) -> Result<Value, String> {
     // One sweep serves the health check, the totals and the applications.
@@ -407,7 +407,7 @@ async fn build_payload(state: &Arc<OiState>) -> Result<Value, String> {
         // The `machine` section is what makes Canopy read `applications`.
         "machine": {
             "health": health,
-            // spec: CNR#machine-detail — what describes Seedling, and nothing
+            // spec: CNR#seedling-detail — what describes Seedling, and nothing
             // that describes the host: the hostname, the host's uptime, and any
             // managed application's version belong to the agent that owns them.
             "detail": {
@@ -423,7 +423,7 @@ async fn build_payload(state: &Arc<OiState>) -> Result<Value, String> {
     }))
 }
 
-// spec: CNR#machine-checks
+// spec: CNR#seedling-checks
 /// `health/apps`, plus the app totals the free-form payload also carries.
 fn apps_check(apps: &[(AppName, AppStatus)]) -> (Value, usize, HashMap<&'static str, usize>) {
     let total = apps.len();
@@ -436,8 +436,8 @@ fn apps_check(apps: &[(AppName, AppStatus)]) -> (Value, usize, HashMap<&'static 
     (grade_apps(apps), total, by_status)
 }
 
-// spec: CNR#machine-detail
-// spec: CNR#machine-checks
+// spec: CNR#seedling-detail
+// spec: CNR#seedling-checks
 /// The overall self-reported health, from the per-check results.
 ///
 /// Recorded for display; Canopy grades incidents from the per-check results
@@ -453,7 +453,7 @@ fn overall_healthy(health: &[Value]) -> bool {
     })
 }
 
-// spec: CNR#machine-checks
+// spec: CNR#seedling-checks
 /// Grade the app set into the `health/apps` entry.
 ///
 /// Split out from reading the registry so the rule itself is testable without
@@ -488,12 +488,12 @@ fn grade_apps(apps: &[(AppName, AppStatus)]) -> Value {
     )
 }
 
-// spec: CNR#machine-checks
+// spec: CNR#seedling-checks
 fn faults_check(state: &Arc<OiState>) -> Value {
     // A fault table that cannot be read says nothing about whether a fault
     // is active, so the check is broken rather than passed.
     let active = match state.db.call(|db| faults::list_active_faults(db, None)) {
-        // spec: CNR#machine-checks
+        // spec: CNR#seedling-checks
         Ok(mut active) => {
             active.retain(|f| !UNCOUNTED_FAULTS.contains(&f.kind.as_str()));
             active
@@ -521,7 +521,7 @@ fn faults_check(state: &Arc<OiState>) -> Value {
     )
 }
 
-// spec: CNR#machine-checks
+// spec: CNR#seedling-checks
 /// Whether one of an infrastructure component's container slots is running.
 ///
 /// A slot the runtime could not ask about is distinguished from one it asked
@@ -559,7 +559,7 @@ async fn component_check(state: &Arc<OiState>, name: &str, containers: &[&str]) 
 /// How many lifecycle operations are running. The scheduler runs one at a time,
 /// so this is zero or one; it is reported as a count because that is the shape
 /// the rest of the status surface uses.
-// spec: CNR#machine-detail
+// spec: CNR#seedling-detail
 /// The number of active faults counted in `health/faults`, or `None` where it
 /// cannot be read, which the report carries as null rather than 0.
 fn active_fault_count(state: &Arc<OiState>) -> Option<i64> {
@@ -644,7 +644,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no {name} check in the report"))
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn no_apps_at_all_is_a_pass() {
         let entry = grade_apps(&[]);
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(entry["total"], 0);
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn every_app_running_is_a_pass() {
         let entry = grade_apps(&[
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(entry["total"], 2);
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn a_degraded_app_warns_and_is_named() {
         let entry = grade_apps(&[
@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(entry["faulted"], json!([]));
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn a_faulted_app_fails_and_outranks_a_degraded_one() {
         let entry = grade_apps(&[
@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(entry["faulted"], json!(["postgres"]));
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn transitional_apps_are_not_a_health_signal() {
         // An app mid-install or mid-operation is not yet meant to be running, so
@@ -713,8 +713,8 @@ mod tests {
         assert_eq!(entry["total"], 4);
     }
 
-    // spec: CNR#machine-detail
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-detail
+    // spec: CNR#seedling-checks
     #[test]
     fn unreadable_faults_are_a_null_count_and_a_broken_check() {
         let oi = TestOi::new();
@@ -728,7 +728,7 @@ mod tests {
         assert!(faults["reason"].is_string());
     }
 
-    // spec: CNR#machine-detail
+    // spec: CNR#seedling-detail
     #[test]
     fn the_report_names_seedling_as_its_source_and_describes_only_seedling() {
         let oi = TestOi::new();
@@ -752,7 +752,7 @@ mod tests {
         );
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     // The report graded a status that stops short of the health rollup, so
     // an installed app whose deployment is not running passed.
     #[test]
@@ -766,7 +766,7 @@ mod tests {
         assert_eq!(apps["degraded"], serde_json::json!(["demo"]));
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn the_report_carries_the_fixed_check_set() {
         let oi = TestOi::new();
@@ -819,7 +819,7 @@ mod tests {
         assert_eq!(payload["applications"], json!({}));
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn no_faults_passes_the_faults_check() {
         let oi = TestOi::new();
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(entry["count"], 0);
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn an_active_fault_fails_the_faults_check_and_names_its_kind() {
         let oi = TestOi::new();
@@ -858,7 +858,7 @@ mod tests {
         );
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn the_faults_check_lists_each_kind_once() {
         let oi = TestOi::new();
@@ -894,7 +894,7 @@ mod tests {
         );
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn a_component_the_runtime_cannot_ask_about_is_broken_not_failed() {
         // The stub runtime answers "no such container" rather than erroring, so
@@ -910,7 +910,7 @@ mod tests {
         assert!(entry["reason"].is_string());
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn a_component_asked_about_and_absent_fails() {
         let oi = TestOi::new();
@@ -923,7 +923,7 @@ mod tests {
         assert_eq!(entry["running"], false);
     }
 
-    // spec: CNR#machine-checks
+    // spec: CNR#seedling-checks
     #[test]
     fn a_broken_check_does_not_by_itself_make_the_instance_unhealthy() {
         // "The runtime could not ask" is not "the system is bad".
@@ -947,7 +947,7 @@ mod tests {
         );
     }
 
-    // spec: CNR#machine-detail
+    // spec: CNR#seedling-detail
     #[test]
     fn everything_passing_is_healthy() {
         assert!(overall_healthy(&[
@@ -956,8 +956,8 @@ mod tests {
         ]));
     }
 
-    // spec: CNR#machine-checks
-    // spec: CNR#machine-detail
+    // spec: CNR#seedling-checks
+    // spec: CNR#seedling-detail
     #[test]
     fn the_unreachable_and_report_failed_faults_are_not_counted() {
         let oi = TestOi::new();

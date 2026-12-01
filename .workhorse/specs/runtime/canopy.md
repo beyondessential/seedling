@@ -79,7 +79,7 @@ The runtime MUST commit a change, together with everything it changes in the run
 
 A deregistration discards the registration, device key included, and takes effect at once.
 The runtime MUST cancel every Canopy request in flight under the registration it discards, and MUST NOT act on any answer to one.
-It MUST discard the time of the last [contact](#contact) and the outcome of the latest [status report](canopy-reporting.md#report-outcome) made under that registration.
+It MUST discard the time of the last [contact](#contact) and the outcomes of the latest [status reports](canopy-reporting.md#report-outcome) made under that registration.
 It MUST clear the [`canopy_report_failed`](faults.md#reporting-faults) and `canopy_unreachable` faults.
 
 ### New registration

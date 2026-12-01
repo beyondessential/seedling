@@ -4,7 +4,7 @@ id: STS
 
 # Host status
 
-Applies to the methods that report whether the [server](overview.md#server) is reachable and the overall state of its [host](../overview.md#host).
+Applies to the methods that report whether the [server](overview.md#server) is reachable, the overall state of its [host](../overview.md#host), and the host's facts and checks.
 
 ## Liveness
 
@@ -43,3 +43,16 @@ A member the server cannot determine MUST be `null`, and MUST NOT be reported as
 | `resolver` | string or null | `"running"` if at least one instance of the host's [resolver](../runtime/resolver.md) is running, otherwise `"stopped"` |
 
 A member whose state the server cannot determine MUST be `null`, and MUST NOT be reported as `"stopped"`.
+
+## Host checks
+
+`/server/host` takes no parameters and returns the [host facts](../runtime/canopy-reporting.md#host-facts) and [host checks](../runtime/canopy-reporting.md#host-checks) as the runtime last determined them, whether or not the host is enrolled in Canopy.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `checked_at` | string or null | when the host checks last ran, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp, `null` before they first have |
+| `facts` | object | the host facts, as the host report carries them |
+| `checks` | array | the host checks, each as the host report carries it, empty before they first have run |
+
+The server MUST answer from the results the runtime holds, and MUST NOT run a check to answer.
+

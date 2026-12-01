@@ -234,11 +234,11 @@ A `resolver_failed` or `caddy_failed` fault MUST name the failure.
 
 ## Reporting faults
 
-The runtime MUST file and clear the faults below against `seedling`, with an empty subject.
+The runtime MUST file and clear the faults below against `seedling`, with an empty subject except where this section names one.
 
 | kind | filed when | clears when | shape |
 | --- | --- | --- | --- |
-| `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact | a later report succeeds, or a [deregistration](canopy.md#deregistration) | condition |
+| `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact; the subject is `seedling` or `host`, naming the report | a later report of the same kind succeeds, or a [deregistration](canopy.md#deregistration) | condition |
 | `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable-fault) specifies | the runtime makes contact with Canopy, or a [deregistration](canopy.md#deregistration) | latched |
 | `canopy_registration_unreadable` | the runtime cannot read the [Canopy registration](canopy.md#unreadable-registration) or decrypt its device key | the runtime next reads it, or an enrolment, import or unenrolment replaces or discards it | condition |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |

@@ -44,6 +44,7 @@ It MUST let the operator list, add, remap and remove external volume mappings.
 It MUST list held volumes, and let the operator confirm a held volume's deletion.
 
 The console MUST offer a host page showing the host's name, the running Seedling version, how long the daemon has been up, the server's key fingerprint, and the form the host's [secret key](../runtime/secrets.md#secret-key) is kept in, as the [server status](../interface/status.md#server-status) reports them.
+The host page MUST also show the [host facts and checks](../interface/status.md#host-checks), with when the checks last ran, each check's result, and for a check graded across instances, each instance's key and result.
 
 The console MUST show the operator the error of each request that fails.
 It MUST NOT present a read that failed as an empty result.
@@ -234,7 +235,7 @@ Where the certificate already has a pending renewal, the console MUST lead to th
 
 The console MUST offer a Canopy view at the path `/canopy`.
 It MUST show whether the host is [enrolled](../runtime/canopy.md#enrolled), not enrolled, or holds a registration the runtime [cannot read](../runtime/canopy.md#unreadable-registration), and while it is enrolled, the server identifier, the API address, when it was enrolled, and when Canopy was last contacted.
-It MUST show the outcome and time of the most recent status report, with its error when it failed, and each app relying on Canopy with its type.
+It MUST show the outcome and time of the most recent Seedling report and the most recent host report, each with its error when it failed, and each app relying on Canopy with its type.
 
 The console MUST let the operator [enrol](../interface/canopy.md#enrolling) the host with a ticket and passphrase, and [import](../interface/canopy.md#importing) a registration with an export and passphrase, whether or not the host is enrolled.
 It MUST take each passphrase in a field that does not show what is typed.
