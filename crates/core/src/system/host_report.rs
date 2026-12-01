@@ -186,14 +186,16 @@ impl HostFacts {
         }
     }
 
-    /// Take whether the host has IPv4 and IPv6 egress, and its time zone, as
-    /// the runtime determined them, each left out while undetermined rather
-    /// than given the value its host constant stands in with.
+    /// Take whether the host has IPv4 and IPv6 egress, its time zone, and
+    /// whether its network provides NAT64, as the runtime determined them,
+    /// each left out while undetermined rather than given the value its host
+    /// constant or NAT64's activation stands in with.
     // spec: HOST#host-facts
     pub fn take_system_facts(&mut self, facts: &SystemFacts) {
         self.ipv4 = facts.ipv4_egress;
         self.ipv6 = facts.ipv6_egress;
         self.os_timezone = facts.timezone.clone();
+        self.nat64 = facts.external_nat64;
     }
 }
 
@@ -258,6 +260,7 @@ mod tests {
             ipv4_egress: Some(false),
             ipv6_egress: Some(true),
             timezone: Some("Pacific/Auckland".to_owned()),
+            external_nat64: Some(false),
             ..SystemFacts::default()
         });
 
@@ -267,8 +270,22 @@ mod tests {
                 "osTimezone": "Pacific/Auckland",
                 "ipv4": false,
                 "ipv6": true,
+                "nat64": false,
             })
         );
+    }
+
+    // spec: HOST#host-facts
+    #[test]
+    fn nat64_is_left_out_while_detection_is_undetermined() {
+        let mut facts = HostFacts::default();
+        facts.take_system_facts(&SystemFacts {
+            nat64_active: true,
+            external_nat64: None,
+            ..SystemFacts::default()
+        });
+        assert_eq!(facts.nat64, None);
+        assert_eq!(serde_json::to_value(&facts).unwrap(), serde_json::json!({}));
     }
 
     // spec: HOST#host-facts

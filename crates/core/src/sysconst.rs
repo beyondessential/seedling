@@ -21,6 +21,10 @@ pub struct SystemFacts {
     pub ipv6_egress: Option<bool>,
     /// Seedling has activated its own NAT64 translator on this node.
     pub nat64_active: bool,
+    /// Whether the host's network provides NAT64, as detection found it;
+    /// `None` while detection is undetermined, and when it did not run
+    /// because NAT64 was not decided by detection.
+    pub external_nat64: Option<bool>,
     /// Compute threads available to the app; `None` while undetermined.
     pub available_threads: Option<i64>,
     /// Memory available to the app in bytes, or why it is undetermined.
@@ -123,6 +127,7 @@ impl Default for SystemFacts {
             ipv4_egress: None,
             ipv6_egress: None,
             nat64_active: false,
+            external_nat64: None,
             available_threads: detect_available_threads().ok(),
             available_memory: Err("the host's memory is read only by the daemon".to_owned()),
             has_snapshots: false,
@@ -203,6 +208,7 @@ fn unset() -> SystemFacts {
 /// has not moved.
 #[derive(Debug, Default)]
 pub struct Determined {
+    pub external_nat64: Option<bool>,
     pub ipv4_egress: Option<bool>,
     pub ipv6_egress: Option<bool>,
     pub timezone: Option<String>,
@@ -218,6 +224,9 @@ pub struct Determined {
 pub fn determined(found: Determined) {
     let mut held = FACTS.write();
     let facts = held.get_or_insert_with(unset);
+    if let Some(external) = found.external_nat64 {
+        facts.external_nat64 = Some(external);
+    }
     if let Some(v4) = found.ipv4_egress {
         facts.ipv4_egress = Some(v4);
     }

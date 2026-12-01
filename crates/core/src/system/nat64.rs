@@ -95,6 +95,10 @@ pub async fn detect_external_nat64() -> Result<bool, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activation {
     pub active: bool,
+    /// Whether the network provides NAT64, where detection decided it. `None`
+    /// while detection is undetermined, and when the mode left nothing to
+    /// detect.
+    pub external: Option<bool>,
     /// Why detection was undetermined, when it was. NAT64 is active meanwhile.
     pub undetermined: Option<String>,
 }
@@ -109,10 +113,12 @@ pub async fn should_activate_nat64(mode: Nat64Mode) -> Activation {
     match mode {
         Nat64Mode::Enabled => Activation {
             active: true,
+            external: None,
             undetermined: None,
         },
         Nat64Mode::Disabled => Activation {
             active: false,
+            external: None,
             undetermined: None,
         },
         Nat64Mode::Auto => activation_from_detection(detect_external_nat64().await),
@@ -125,10 +131,12 @@ pub fn activation_from_detection(detection: Result<bool, String>) -> Activation 
     match detection {
         Ok(external) => Activation {
             active: !external,
+            external: Some(external),
             undetermined: None,
         },
         Err(why) => Activation {
             active: true,
+            external: None,
             undetermined: Some(why),
         },
     }
@@ -181,9 +189,11 @@ mod detection_tests {
         let undetermined = activation_from_detection(Err("no answer".to_owned()));
         assert!(undetermined.active);
         assert_eq!(undetermined.undetermined.as_deref(), Some("no answer"));
+        assert_eq!(undetermined.external, None);
 
         assert!(!activation_from_detection(Ok(true)).active);
         let absent = activation_from_detection(Ok(false));
         assert!(absent.active && absent.undetermined.is_none());
+        assert_eq!(absent.external, Some(false));
     }
 }

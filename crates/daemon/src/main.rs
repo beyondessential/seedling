@@ -310,6 +310,7 @@ async fn main() {
     let nat64_decision = if args.stub_backends {
         seedling_core::system::nat64::Activation {
             active: false,
+            external: None,
             undetermined: None,
         }
     } else {
@@ -357,6 +358,7 @@ async fn main() {
         ipv4_egress: ipv4_fact.determined(),
         ipv6_egress: ipv6_fact.determined(),
         nat64_active,
+        external_nat64: nat64_decision.external,
         available_threads: constants.available_threads.determined(),
         available_memory: constants.available_memory.clone().into_result(),
         // Determined at start: the daemon does not run without it.

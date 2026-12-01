@@ -307,6 +307,7 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
         ipv4_egress: Some(false),
         ipv6_egress: Some(false),
         nat64_active: false,
+        external_nat64: None,
         available_threads: sysconst::detect_available_threads().ok(),
         available_memory: Err("a definition check gives it only with --const".to_owned()),
         has_snapshots: false,
