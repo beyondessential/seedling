@@ -136,8 +136,8 @@ Each tick runs in this order:
 
 ### CLI (crates/ctl)
 
-- [ ] `main.rs`: a `Host` command. New `host.rs` renders when the checks last ran, then each check's result, each instance's key and result, and the facts (CLI#host-checks).
-- [ ] `canopy.rs`: render both report outcomes in `canopy status`.
+- [x] `main.rs`: a `Host` command. New `host.rs` renders when the checks last ran, then each check's result, each instance's key and result, and the facts (CLI#host-checks).
+- [x] `canopy.rs`: render both report outcomes in `canopy status`.
 
 ### Console (crates/web/frontend)
 

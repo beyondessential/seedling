@@ -60,7 +60,7 @@ impl ForwardStats {
     }
 }
 
-fn format_bytes(n: u64) -> String {
+pub(crate) fn format_bytes(n: u64) -> String {
     if n < 1024 {
         return format!("{n} B");
     }
