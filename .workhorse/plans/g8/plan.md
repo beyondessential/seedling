@@ -115,11 +115,11 @@ Each tick runs in this order:
 
 ### Reports (crates/core/src/runtime/canopy.rs)
 
-- [ ] Split the tick into the two concurrent branches above. The host checks run whether or not the host is enrolled.
-- [ ] `build_host_payload`: `source: "alertd"`, and `machine: { health, detail }` from the tick's snapshot, each check through `Check::to_health_check`.
-- [ ] Make `report_once`, the outcome recording and the fault filing take a report kind. `file_report_fault` and `clear_report_fault` use `FaultKey::new(seedling_app, REPORT_FAILED_FAULT, kind)` (FLT#reporting-faults).
-- [ ] Discard the host report's response, citing CNR#report-response.
-- [ ] Keep the certificate step on the Seedling report's outcome only.
+- [x] Split the tick into the two concurrent branches above. The host checks run whether or not the host is enrolled.
+- [x] `build_host_payload`: `source: "alertd"`, and `machine: { health, detail }` from the tick's snapshot, each check through `Check::to_health_check`.
+- [x] Make `report_once`, the outcome recording and the fault filing take a report kind. `file_report_fault` and `clear_report_fault` use `FaultKey::new(seedling_app, REPORT_FAILED_FAULT, kind)` (FLT#reporting-faults).
+- [x] Discard the host report's response, citing CNR#report-response.
+- [x] Keep the certificate step on the Seedling report's outcome only.
 
 ### Outcome storage
 
@@ -173,7 +173,7 @@ Each tick runs in this order:
   - undetermined `ipv4`, `ipv6`, `osTimezone` and `nat64` are left out, not false or `UTC`;
   - a fact lookup past its limit is left out;
   - public address held across a failed lookup, cleared without egress, and not looked up while not enrolled.
-- [ ] `canopy.rs` tests:
+- [x] `canopy.rs` tests:
   - both reports sent per tick;
   - one failing to build or send does not stop the other;
   - each outcome recorded under its kind;

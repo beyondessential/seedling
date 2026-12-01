@@ -1,8 +1,10 @@
-//! Reporting Seedling's own health to Canopy.
+//! Reporting Seedling's own health, and the host's, to Canopy.
 //!
-//! Seedling reports as a source of its own, distinct from any other agent on the
-//! host, so its checks and the issues Canopy derives from them are scoped to it
-//! alone and neither source can close the other's issues.
+//! Seedling reports itself as a source of its own, distinct from any other
+//! agent on the host, so its checks and the issues Canopy derives from them are
+//! scoped to it alone and neither source can close the other's issues. It
+//! reports the host under bestool's daemon's source, so a Seedling host's
+//! checks are graded as a host running that daemon is.
 //!
 //! Reports go out over the runtime's own [link](link) to Canopy, under the
 //! registration it holds, and only while it holds one.
@@ -212,12 +214,9 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         // spec: CNR#host-report
         // Built from this tick's own checks, so it waits on every one of them
         // finishing or reaching its limit.
-        let outcome = send_report(
-            state,
-            session.clone(),
-            ReportKind::Host,
-            async { build_host_payload(&snapshot) },
-        )
+        let outcome = send_report(state, session.clone(), ReportKind::Host, async {
+            build_host_payload(&snapshot)
+        })
         .await;
         // spec: CNR#report-response
         // The answer to the host report can list backups to run now. That
@@ -253,8 +252,6 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     }
 }
 
-// spec: CNR#report-outcome
-// spec: CNR#report-failure-fault
 /// Send one report of `kind` under `session`, if there is one, then record
 /// its outcome under its kind and bring its report fault into line.
 async fn send_report(
@@ -268,6 +265,7 @@ async fn send_report(
     match &outcome {
         Outcome::Skipped => {}
         Outcome::Reported(session, _) => {
+            // spec: CNR#report-outcome
             state.canopy.record_report(
                 session,
                 kind,
@@ -284,6 +282,7 @@ async fn send_report(
             error,
             uncontacted,
         } => {
+            // spec: CNR#report-outcome
             state.canopy.record_report(
                 session,
                 kind,
@@ -293,6 +292,7 @@ async fn send_report(
                     error: Some(error.clone()),
                 },
             );
+            // spec: CNR#report-failure-fault
             tracing::error!("the Canopy {} report failed: {error}", kind.subject());
             if !uncontacted {
                 file_report_fault(state, session, kind, error);
@@ -348,12 +348,7 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
 /// File the report fault for `kind` with the latest failure, unless the
 /// registration the report was made under has since been discarded, which
 /// clears it.
-fn file_report_fault(
-    state: &Arc<OiState>,
-    session: &link::Session,
-    kind: ReportKind,
-    error: &str,
-) {
+fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: ReportKind, error: &str) {
     let token = session.active().token().clone();
     let message = error.to_owned();
     link::write_if_current(&state.db, token, move |db| {
@@ -560,11 +555,7 @@ async fn build_payload(state: &Arc<OiState>) -> Result<Value, String> {
 fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<Value, String> {
     // spec: CNR#report-payload
     // Each check in bestool's daemon's own wire form.
-    let health: Vec<_> = snapshot
-        .checks
-        .iter()
-        .map(Check::to_health_check)
-        .collect();
+    let health: Vec<_> = snapshot.checks.iter().map(Check::to_health_check).collect();
     let health = serde_json::to_value(health)
         .map_err(|e| format!("cannot put the host checks into the report: {e}"))?;
     let detail = serde_json::to_value(&snapshot.facts)
@@ -733,7 +724,10 @@ fn active_operations(state: &Arc<OiState>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oi::test_support::TestOi;
+    use crate::{
+        oi::test_support::TestOi,
+        system::host_report::{BTRFS_CHECK, HostCheck},
+    };
 
     /// Answers every request with an empty status response, keeping the one it
     /// was sent.
@@ -1180,43 +1174,240 @@ mod tests {
         (oi, canopy)
     }
 
-    fn tick(oi: &TestOi) -> Result<(), String> {
+    fn tick(oi: &TestOi) -> TickReports {
         let state = Arc::clone(&oi.state);
         oi.block_on(async move { report(&state).await })
     }
 
-    // spec: CNR#report-schedule
-    // spec: CNR#report-failure-fault
-    #[test]
-    fn a_host_that_is_not_enrolled_attempts_no_report_and_files_no_report_fault() {
-        let oi = TestOi::new();
-        tick(&oi).expect("skipping is not an error");
-        assert!(active_kinds(&oi).is_empty());
+    /// The registration as read back from storage, as after a restart.
+    fn stored(oi: &TestOi) -> registration::Held {
+        let cipher = Arc::clone(&oi.state.cipher);
+        oi.state
+            .db
+            .call(move |db| match registration::load(db, &cipher) {
+                registration::Loaded::Enrolled(held) => *held,
+                _ => panic!("enrolled"),
+            })
     }
 
+    fn last_reports(oi: &TestOi) -> registration::LastReports {
+        let Link::Enrolled(active) = oi.state.canopy.standing() else {
+            panic!("enrolled");
+        };
+        active.last_reports()
+    }
+
+    /// The subjects of the active report faults, in order.
+    fn report_fault_subjects(oi: &TestOi) -> Vec<String> {
+        let mut subjects: Vec<String> = oi.state.db.call(|db| {
+            faults::list_active_faults(db, None)
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.kind == REPORT_FAILED_FAULT)
+                .map(|f| f.subject)
+                .collect()
+        });
+        subjects.sort();
+        subjects
+    }
+
+    /// The source a report's body names.
+    fn source_of(body: &[u8]) -> String {
+        let body: Value = serde_json::from_slice(body).expect("a report is JSON");
+        body["source"]
+            .as_str()
+            .expect("a report names its source")
+            .to_owned()
+    }
+
+    /// The bodies of the reports Canopy was sent, keyed by source.
+    fn reports(canopy: &FakeCanopy) -> Vec<(String, Value)> {
+        canopy
+            .requests()
+            .into_iter()
+            .map(|r| {
+                assert_eq!(r.path, format!("/status/{SERVER}"));
+                (source_of(&r.body), serde_json::from_slice(&r.body).unwrap())
+            })
+            .collect()
+    }
+
+    fn sources(canopy: &FakeCanopy) -> Vec<String> {
+        let mut sources: Vec<_> = reports(canopy).into_iter().map(|(s, _)| s).collect();
+        sources.sort();
+        sources
+    }
+
+    /// A host enrolled as [`SERVER`] whose Canopy refuses the reports of the
+    /// sources `refused` names with a 500, and accepts the rest.
+    fn refusing(refused: &'static [&'static str]) -> (TestOi, Arc<FakeCanopy>) {
+        let canopy = FakeCanopy::answering_requests(move |_, body| {
+            if refused.contains(&source_of(body).as_str()) {
+                Ok((500, br#"{"title":"database down"}"#.to_vec()))
+            } else {
+                Ok((200, EMPTY_STATUS.as_bytes().to_vec()))
+            }
+        });
+        let oi = TestOi::with_canopy(Arc::clone(&canopy) as _, FakeEnroller::answering([]));
+        oi.block_on(
+            oi.state
+                .canopy
+                .import_registration_for_tests(registration(SERVER)),
+        );
+        (oi, canopy)
+    }
+
+    // spec: CNR#report-schedule
+    // spec: CNR#report-failure-fault
+    // spec: HOST#host-checks
+    #[test]
+    fn a_host_that_is_not_enrolled_sends_nothing_yet_runs_its_checks() {
+        let oi = TestOi::new();
+        assert_eq!(oi.state.host.latest().checked_at, None);
+
+        let reports = tick(&oi);
+        assert!(
+            reports.seedling.is_ok() && reports.host.is_ok(),
+            "{reports:?}"
+        );
+        assert!(active_kinds(&oi).is_empty());
+
+        let checked = oi.state.host.latest();
+        assert!(checked.checked_at.is_some(), "the checks ran");
+        let mut ran: Vec<&str> = checked.checks.iter().map(|c| c.name).collect();
+        ran.sort_unstable();
+        let mut every: Vec<&str> = HostCheck::ALL.iter().map(|c| c.name()).collect();
+        every.push(BTRFS_CHECK);
+        every.sort_unstable();
+        assert_eq!(ran, every, "every host check ran");
+    }
+
+    // spec: CNR#report-schedule
+    #[test]
+    fn a_host_whose_registration_cannot_be_read_sends_nothing_yet_runs_its_checks() {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        oi.state.db.call(|db| {
+            db.conn
+                .execute(
+                    "UPDATE canopy_registration SET device_key_ciphertext = x'00'",
+                    [],
+                )
+                .unwrap();
+        });
+        oi.block_on(oi.state.canopy.reload_for_tests());
+
+        tick(&oi);
+        assert!(canopy.seen().is_empty());
+        assert!(oi.state.host.latest().checked_at.is_some());
+    }
+
+    // spec: CNR#report-schedule
     // spec: CNR#report-payload
     // spec: CNR#report-outcome
     // spec: CNPY#contact
     #[test]
-    fn a_report_goes_to_the_registrations_server_and_its_outcome_is_kept() {
+    fn each_tick_sends_both_reports_to_the_registrations_server_and_keeps_both_outcomes() {
         let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
-        tick(&oi).expect("the report succeeds");
-        assert_eq!(canopy.seen(), [format!("/status/{SERVER}")]);
+        let reports = tick(&oi);
+        assert!(
+            reports.seedling.is_ok() && reports.host.is_ok(),
+            "{reports:?}"
+        );
+        assert_eq!(sources(&canopy), [HOST_SOURCE, SOURCE]);
 
-        // Read back from storage, as after a restart.
-        let held = oi.state.db.call({
-            let cipher = Arc::clone(&oi.state.cipher);
-            move |db| match registration::load(db, &cipher) {
-                registration::Loaded::Enrolled(held) => *held,
-                _ => panic!("enrolled"),
-            }
-        });
-        let outcome = held.last_report.expect("the outcome is durable");
-        assert!(outcome.ok);
+        let held = stored(&oi);
+        let seedling = held.last_reports.seedling.expect("durable");
+        let host = held.last_reports.host.expect("durable");
+        assert!(seedling.ok && host.ok);
         assert!(
             held.last_contact.is_some(),
             "the tick made its contact durable"
         );
+        assert_eq!(last_reports(&oi), stored(&oi).last_reports);
+
+        tick(&oi);
+        assert_eq!(canopy.seen().len(), 4, "two reports on each tick");
+    }
+
+    // spec: CNR#host-report
+    // spec: CNR#report-payload
+    #[test]
+    fn the_host_report_carries_this_ticks_checks_and_facts_under_bestools_source() {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        tick(&oi);
+
+        let (_, host) = reports(&canopy)
+            .into_iter()
+            .find(|(source, _)| source == HOST_SOURCE)
+            .expect("a host report");
+        let snapshot = oi.state.host.latest();
+        assert!(snapshot.checked_at.is_some());
+        let checks: Vec<Value> = snapshot
+            .checks
+            .iter()
+            .map(|c| serde_json::to_value(c.to_health_check()).unwrap())
+            .collect();
+        assert!(!checks.is_empty());
+        assert_eq!(
+            host,
+            json!({
+                "source": "alertd",
+                "machine": {
+                    "health": checks,
+                    "detail": serde_json::to_value(&snapshot.facts).unwrap(),
+                },
+            })
+        );
+    }
+
+    // spec: CNR#report-schedule
+    // spec: CNR#report-outcome
+    // spec: CNR#report-failure-fault
+    #[test]
+    fn a_seedling_report_that_cannot_be_put_together_leaves_the_host_report_to_go_out() {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        oi.state
+            .db
+            .call(|db| db.conn.execute_batch("DROP TABLE canopy_apps;").unwrap());
+
+        let reports = tick(&oi);
+        assert!(reports.seedling.is_err(), "{reports:?}");
+        assert!(reports.host.is_ok(), "{reports:?}");
+        assert_eq!(sources(&canopy), [HOST_SOURCE]);
+
+        let held = stored(&oi);
+        assert!(!held.last_reports.seedling.unwrap().ok);
+        assert!(held.last_reports.host.unwrap().ok);
+        assert_eq!(report_fault_subjects(&oi), ["seedling"]);
+    }
+
+    // spec: CNR#report-schedule
+    // spec: CNR#report-outcome
+    // spec: CNR#report-failure-fault
+    // spec: FLT#reporting-faults
+    #[test]
+    fn each_report_canopy_refuses_files_its_own_fault_and_records_its_own_outcome() {
+        for (refused, filed) in [
+            (&["seedling"][..], &["seedling"][..]),
+            (&["alertd"], &["host"]),
+            (&["seedling", "alertd"], &["host", "seedling"]),
+        ] {
+            let (oi, canopy) = refusing(refused);
+            let reports = tick(&oi);
+            assert_eq!(sources(&canopy), [HOST_SOURCE, SOURCE], "both went out");
+            assert_eq!(reports.seedling.is_err(), refused.contains(&"seedling"));
+            assert_eq!(reports.host.is_err(), refused.contains(&"alertd"));
+            assert_eq!(report_fault_subjects(&oi), filed);
+
+            let held = stored(&oi);
+            let seedling = held.last_reports.seedling.unwrap();
+            let host = held.last_reports.host.unwrap();
+            assert_eq!(seedling.ok, !refused.contains(&"seedling"));
+            assert_eq!(host.ok, !refused.contains(&"alertd"));
+            for outcome in [seedling, host].iter().filter(|o| !o.ok) {
+                assert!(outcome.error.as_deref().unwrap().contains("500"));
+            }
+        }
     }
 
     // spec: CNR#report-failure-fault
@@ -1225,7 +1416,8 @@ mod tests {
     fn a_report_canopy_answers_with_an_error_files_the_fault_once_with_the_latest_failure() {
         let (oi, _) = enrolled(|_| Ok((500, br#"{"title":"database down"}"#.to_vec())));
         for _ in 0..3 {
-            tick(&oi).expect_err("Canopy refused the report");
+            let reports = tick(&oi);
+            assert!(reports.seedling.is_err() && reports.host.is_err());
         }
         let filed = oi
             .state
@@ -1235,53 +1427,68 @@ mod tests {
             .iter()
             .filter(|f| f.kind == REPORT_FAILED_FAULT)
             .collect();
-        assert_eq!(report_faults.len(), 1, "one condition, one fault");
-        assert!(report_faults[0].description.contains("500"));
+        assert_eq!(report_faults.len(), 2, "one condition per kind, one fault");
+        assert!(report_faults.iter().all(|f| f.description.contains("500")));
 
-        let Link::Enrolled(active) = oi.state.canopy.standing() else {
-            panic!("enrolled");
-        };
-        let last = active.last_report().expect("an attempt was recorded");
-        assert!(!last.ok);
-        assert!(last.error.is_some());
+        let last = last_reports(&oi);
+        for outcome in [last.seedling, last.host] {
+            let outcome = outcome.expect("an attempt was recorded");
+            assert!(!outcome.ok);
+            assert!(outcome.error.is_some());
+        }
 
-        // A deregistration clears it.
+        // A deregistration clears both.
         oi.block_on(oi.state.canopy.unenrol()).unwrap();
-        assert!(!active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT));
+        assert!(report_fault_subjects(&oi).is_empty());
     }
 
     // spec: CNR#report-failure-fault
     #[test]
     fn a_report_that_reaches_no_one_is_left_to_the_unreachable_fault() {
         let (oi, _) = enrolled(|_| Err("connection refused".into()));
-        tick(&oi).expect_err("the report did not get through");
+        let reports = tick(&oi);
+        assert!(reports.seedling.is_err() && reports.host.is_err());
         assert!(
-            !active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT),
+            report_fault_subjects(&oi).is_empty(),
             "no contact is not a report failure"
         );
-        let Link::Enrolled(active) = oi.state.canopy.standing() else {
-            panic!("enrolled");
-        };
-        assert!(!active.last_report().unwrap().ok, "but the outcome says so");
+        let last = last_reports(&oi);
+        assert!(
+            !last.seedling.unwrap().ok && !last.host.unwrap().ok,
+            "but the outcomes say so"
+        );
     }
 
     // spec: CNR#report-failure-fault
+    // spec: FLT#reporting-faults
     #[test]
-    fn a_later_report_that_succeeds_clears_the_fault() {
-        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let answers = Arc::clone(&fail);
-        let (oi, _) = enrolled(move |_| {
-            if answers.load(std::sync::atomic::Ordering::SeqCst) {
+    fn a_later_report_that_succeeds_clears_its_own_kinds_fault_only() {
+        let refused = Arc::new(parking_lot::Mutex::new(vec!["seedling", "alertd"]));
+        let answers = Arc::clone(&refused);
+        let canopy = FakeCanopy::answering_requests(move |_, body| {
+            if answers.lock().contains(&source_of(body).as_str()) {
                 Ok((500, b"{}".to_vec()))
             } else {
                 Ok((200, EMPTY_STATUS.as_bytes().to_vec()))
             }
         });
-        tick(&oi).expect_err("failed");
-        assert!(active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT));
-        fail.store(false, std::sync::atomic::Ordering::SeqCst);
-        tick(&oi).expect("succeeded");
-        assert!(!active_kinds(&oi).iter().any(|k| k == REPORT_FAILED_FAULT));
+        let oi = TestOi::with_canopy(Arc::clone(&canopy) as _, FakeEnroller::answering([]));
+        oi.block_on(
+            oi.state
+                .canopy
+                .import_registration_for_tests(registration(SERVER)),
+        );
+
+        tick(&oi);
+        assert_eq!(report_fault_subjects(&oi), ["host", "seedling"]);
+
+        *refused.lock() = vec!["seedling"];
+        tick(&oi);
+        assert_eq!(report_fault_subjects(&oi), ["seedling"]);
+
+        *refused.lock() = vec![];
+        tick(&oi);
+        assert!(report_fault_subjects(&oi).is_empty());
     }
 
     // spec: CNPY#not-enrolled-fault
@@ -1293,7 +1500,7 @@ mod tests {
             json!({ "app": "central", "script": "app.canopy_type(\"tamanu-central\");" }),
         )
         .unwrap();
-        tick(&oi).unwrap();
+        tick(&oi);
         assert_eq!(active_kinds(&oi), [not_enrolled::FAULT_KIND]);
     }
 
@@ -1323,7 +1530,7 @@ mod tests {
         });
         oi.block_on(oi.state.canopy.reload_for_tests());
 
-        tick(&oi).unwrap();
+        tick(&oi);
         let mut kinds = active_kinds(&oi);
         kinds.sort();
         assert_eq!(

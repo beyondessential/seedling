@@ -2,6 +2,7 @@
 
 use std::{
     collections::VecDeque,
+    io::Read as _,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -26,17 +27,25 @@ pub fn registration(server_id: &str) -> Registration {
     }
 }
 
-/// What the fake Canopy answers a request with, by its path: a status and a
-/// body, or a failure to answer at all.
-pub type Answer = Arc<dyn Fn(&str) -> Result<(u16, Vec<u8>), String> + Send + Sync>;
+/// What the fake Canopy answers a request with, by its path and body: a
+/// status and a body, or a failure to answer at all.
+pub type Answer = Arc<dyn Fn(&str, &[u8]) -> Result<(u16, Vec<u8>), String> + Send + Sync>;
+
+/// A request the fake Canopy was sent, its body as it was before any
+/// compression.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub path: String,
+    pub body: Bytes,
+}
 
 /// A connector whose transport answers as `answer` says, recording each
-/// request's path, and holding each request until released when `held`.
+/// request, and holding each request until released when `held`.
 pub struct FakeCanopy {
     answer: Answer,
     held: bool,
     release: Arc<tokio::sync::Semaphore>,
-    pub seen: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<Seen>>>,
     pub connects: AtomicUsize,
     pub renewals: Arc<AtomicUsize>,
 }
@@ -45,11 +54,18 @@ impl FakeCanopy {
     pub fn answering(
         answer: impl Fn(&str) -> Result<(u16, Vec<u8>), String> + Send + Sync + 'static,
     ) -> Arc<Self> {
+        Self::answering_requests(move |path, _| answer(path))
+    }
+
+    /// One answering by each request's body as well as its path.
+    pub fn answering_requests(
+        answer: impl Fn(&str, &[u8]) -> Result<(u16, Vec<u8>), String> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             answer: Arc::new(answer),
             held: false,
             release: Arc::new(tokio::sync::Semaphore::new(0)),
-            seen: Arc::default(),
+            requests: Arc::default(),
             connects: AtomicUsize::new(0),
             renewals: Arc::default(),
         })
@@ -60,10 +76,10 @@ impl FakeCanopy {
         answer: impl Fn(&str) -> Result<(u16, Vec<u8>), String> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
-            answer: Arc::new(answer),
+            answer: Arc::new(move |path: &str, _: &[u8]| answer(path)),
             held: true,
             release: Arc::new(tokio::sync::Semaphore::new(0)),
-            seen: Arc::default(),
+            requests: Arc::default(),
             connects: AtomicUsize::new(0),
             renewals: Arc::default(),
         })
@@ -73,8 +89,18 @@ impl FakeCanopy {
         self.release.add_permits(1);
     }
 
+    /// The path of each request sent, in order.
     pub fn seen(&self) -> Vec<String> {
-        self.seen.lock().clone()
+        self.requests
+            .lock()
+            .iter()
+            .map(|r| r.path.clone())
+            .collect()
+    }
+
+    /// Each request sent, in order.
+    pub fn requests(&self) -> Vec<Seen> {
+        self.requests.lock().clone()
     }
 }
 
@@ -82,7 +108,7 @@ struct FakeUpstream {
     answer: Answer,
     held: bool,
     release: Arc<tokio::sync::Semaphore>,
-    seen: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<Seen>>>,
     renewals: Arc<AtomicUsize>,
 }
 
@@ -100,12 +126,28 @@ impl std::error::Error for NoAnswer {}
 #[bestool_canopy::async_trait]
 impl Upstream for FakeUpstream {
     async fn call(&self, request: CanopyRequest) -> Result<CanopyResponse, Error> {
-        let path = request.uri().path().to_owned();
-        self.seen.lock().push(path.clone());
+        let (parts, body) = request.into_parts();
+        let path = parts.uri.path().to_owned();
+        let body = if parts.headers.get(http::header::CONTENT_ENCODING)
+            == Some(&http::HeaderValue::from_static("gzip"))
+        {
+            let mut plain = Vec::new();
+            flate2::read::GzDecoder::new(&body[..])
+                .read_to_end(&mut plain)
+                .expect("a gzipped body");
+            Bytes::from(plain)
+        } else {
+            body
+        };
+        self.requests.lock().push(Seen {
+            path: path.clone(),
+            body: body.clone(),
+        });
         if self.held {
             self.release.acquire().await.unwrap().forget();
         }
-        let (status, body) = (self.answer)(&path).map_err(|e| Error::transport(NoAnswer(e)))?;
+        let (status, body) =
+            (self.answer)(&path, &body).map_err(|e| Error::transport(NoAnswer(e)))?;
         Ok(http::Response::builder()
             .status(status)
             .header("content-type", "application/json")
@@ -127,7 +169,7 @@ impl Connector for FakeCanopy {
             answer: Arc::clone(&self.answer),
             held: self.held,
             release: Arc::clone(&self.release),
-            seen: Arc::clone(&self.seen),
+            requests: Arc::clone(&self.requests),
             renewals: Arc::clone(&self.renewals),
         }))
     }
