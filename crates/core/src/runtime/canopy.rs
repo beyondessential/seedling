@@ -484,14 +484,12 @@ impl Result_ {
     }
 }
 
-fn check(name: &str, result: Result_, extra: Value) -> Value {
-    let mut entry = json!({ "check": name, "result": result.as_str() });
-    if let (Some(entry), Some(extra)) = (entry.as_object_mut(), extra.as_object()) {
-        for (k, v) in extra {
-            entry.insert(k.clone(), v.clone());
-        }
-    }
-    entry
+/// A check with a single result, holding its detail members, an object, in
+/// `detail`.
+// spec: CNR#report-payload
+fn check(name: &str, result: Result_, detail: Value) -> Value {
+    debug_assert!(detail.is_object(), "a check's detail is an object");
+    json!({ "check": name, "result": result.as_str(), "detail": detail })
 }
 
 // spec: CNR#seedling-checks
@@ -795,7 +793,7 @@ mod tests {
     fn no_apps_at_all_is_a_pass() {
         let entry = grade_apps(&[]);
         assert_eq!(result_of(&entry), "passed");
-        assert_eq!(entry["total"], 0);
+        assert_eq!(entry["detail"]["total"], 0);
     }
 
     // spec: CNR#seedling-checks
@@ -806,7 +804,7 @@ mod tests {
             app("tamanu", AppStatus::Running),
         ]);
         assert_eq!(result_of(&entry), "passed");
-        assert_eq!(entry["total"], 2);
+        assert_eq!(entry["detail"]["total"], 2);
     }
 
     // spec: CNR#seedling-checks
@@ -817,8 +815,8 @@ mod tests {
             app("tamanu", AppStatus::Degraded),
         ]);
         assert_eq!(result_of(&entry), "warning");
-        assert_eq!(entry["degraded"], json!(["tamanu"]));
-        assert_eq!(entry["faulted"], json!([]));
+        assert_eq!(entry["detail"]["degraded"], json!(["tamanu"]));
+        assert_eq!(entry["detail"]["faulted"], json!([]));
     }
 
     // spec: CNR#seedling-checks
@@ -833,8 +831,8 @@ mod tests {
             "failed",
             "the worse condition decides the result"
         );
-        assert_eq!(entry["degraded"], json!(["tamanu"]));
-        assert_eq!(entry["faulted"], json!(["postgres"]));
+        assert_eq!(entry["detail"]["degraded"], json!(["tamanu"]));
+        assert_eq!(entry["detail"]["faulted"], json!(["postgres"]));
     }
 
     // spec: CNR#seedling-checks
@@ -856,7 +854,7 @@ mod tests {
             ),
         ]);
         assert_eq!(result_of(&entry), "passed");
-        assert_eq!(entry["total"], 4);
+        assert_eq!(entry["detail"]["total"], 4);
     }
 
     // spec: CNR#seedling-detail
@@ -871,7 +869,7 @@ mod tests {
         assert_eq!(active_fault_count(&oi.state), None);
         let faults = faults_check(&oi.state);
         assert_eq!(faults["result"], "broken");
-        assert!(faults["reason"].is_string());
+        assert!(faults["detail"]["reason"].is_string());
     }
 
     // spec: CNR#seedling-detail
@@ -909,7 +907,7 @@ mod tests {
         let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
         let apps = find(&payload, "health/apps");
         assert_eq!(result_of(apps), "warning", "{apps}");
-        assert_eq!(apps["degraded"], serde_json::json!(["demo"]));
+        assert_eq!(apps["detail"]["degraded"], serde_json::json!(["demo"]));
     }
 
     // spec: CNR#seedling-checks
@@ -934,6 +932,35 @@ mod tests {
             ],
             "the set is fixed so Canopy's check catalog does not grow with app names"
         );
+    }
+
+    // spec: CNR#report-payload
+    #[test]
+    fn each_check_holds_its_detail_members_in_detail() {
+        let oi = TestOi::with_app("central");
+        oi.state
+            .db
+            .call(|db| store::sync_app_type(db, "central", Some("tamanu-central")))
+            .unwrap();
+        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+
+        let machine = payload["machine"]["health"].as_array().unwrap();
+        let app = payload["applications"]["central"]["health"]
+            .as_array()
+            .unwrap();
+        for entry in machine.iter().chain(app) {
+            let mut members: Vec<&str> = entry
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            members.sort_unstable();
+            assert_eq!(members, ["check", "detail", "result"], "{entry}");
+            assert!(entry["detail"].is_object(), "{entry}");
+        }
+        assert_eq!(find(&payload, "health/apps")["detail"]["total"], 1);
+        assert_eq!(app[0]["detail"]["status"], "not_installed");
     }
 
     // spec: CNR#applications
@@ -972,7 +999,7 @@ mod tests {
         let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "passed");
-        assert_eq!(entry["count"], 0);
+        assert_eq!(entry["detail"]["count"], 0);
     }
 
     // spec: CNR#seedling-checks
@@ -995,8 +1022,8 @@ mod tests {
         let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "failed");
-        assert_eq!(entry["count"], 1);
-        assert_eq!(entry["kinds"], json!(["image_pull_failed"]));
+        assert_eq!(entry["detail"]["count"], 1);
+        assert_eq!(entry["detail"]["kinds"], json!(["image_pull_failed"]));
         assert_eq!(payload["machine"]["detail"]["activeFaults"], 1);
         assert_eq!(
             payload["healthy"], false,
@@ -1032,9 +1059,9 @@ mod tests {
             "health/faults",
         )
         .clone();
-        assert_eq!(entry["count"], 3);
+        assert_eq!(entry["detail"]["count"], 3);
         assert_eq!(
-            entry["kinds"],
+            entry["detail"]["kinds"],
             json!(["crash_loop", "image_pull_failed"]),
             "kinds are deduplicated so the report reads as conditions, not incidents"
         );
@@ -1053,7 +1080,7 @@ mod tests {
             "broken",
             "no slot was asked about, so the truth is unknown rather than bad"
         );
-        assert!(entry["reason"].is_string());
+        assert!(entry["detail"]["reason"].is_string());
     }
 
     // spec: CNR#seedling-checks
@@ -1066,7 +1093,7 @@ mod tests {
             &["seedling-caddy-blue"],
         ));
         assert_eq!(result_of(&entry), "failed");
-        assert_eq!(entry["running"], false);
+        assert_eq!(entry["detail"]["running"], false);
     }
 
     // spec: CNR#seedling-checks
@@ -1121,7 +1148,7 @@ mod tests {
         let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "passed", "{entry}");
-        assert_eq!(entry["count"], 0);
+        assert_eq!(entry["detail"]["count"], 0);
         assert_eq!(payload["machine"]["detail"]["activeFaults"], 0);
 
         oi.state.db.call(|db| {
@@ -1139,8 +1166,8 @@ mod tests {
         let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "failed");
-        assert_eq!(entry["count"], 1);
-        assert_eq!(entry["kinds"], json!(["image_pull_failed"]));
+        assert_eq!(entry["detail"]["count"], 1);
+        assert_eq!(entry["detail"]["kinds"], json!(["image_pull_failed"]));
         assert_eq!(payload["machine"]["detail"]["activeFaults"], 1);
     }
 

@@ -30,7 +30,8 @@ Reports travel over the runtime's [Canopy connection](canopy.md#connection), and
 A report is a `POST` to `/status/<server_id>`, where `server_id` is the [registration](canopy.md#registration)'s server identifier, with a JSON body.
 
 Each check in a report is an object with the member `check`, its name, and either a single result or instances.
-A check with a single result carries `result`, one of `passed`, `warning`, `failed`, `skipped` or `broken`, and the detail members of that check beside them.
+A check with a single result carries `result`, one of `passed`, `warning`, `failed`, `skipped` or `broken`, and `detail`, an object holding the check's detail members.
+A check with a single result MUST NOT carry any member other than `check`, `result` and `detail`.
 A check graded across instances carries `instances`, an object keyed by instance key, and MAY carry `detail`, an object holding the detail members its instances share.
 Each instance is an object with `result`, one of `passed`, `warning`, `failed` or `skipped`, and `detail`, an object holding the instance's own detail members.
 A check graded across instances MUST NOT carry `result`, and MUST NOT carry any member other than `check`, `instances` and `detail`.

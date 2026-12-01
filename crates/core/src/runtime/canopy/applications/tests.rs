@@ -83,7 +83,7 @@ fn each_status_grades_as_specified() {
         let name_ = status.name();
         let report = report_applications(&db, &[(name("app"), status)]).unwrap();
         assert_eq!(result_of(&report["app"]), expected, "{name_}");
-        assert_eq!(report["app"]["health"][0]["status"], name_);
+        assert_eq!(report["app"]["health"][0]["detail"]["status"], name_);
     }
 }
 
@@ -155,7 +155,9 @@ fn the_check_lists_each_active_fault_with_kind_resource_and_description() {
     faults::file_fault(&db, &name("other"), None, None, None, "elsewhere", "x").unwrap();
 
     let report = report_applications(&db, &[(name("app"), AppStatus::Faulted)]).unwrap();
-    let listed = report["app"]["health"][0]["faults"].as_array().unwrap();
+    let listed = report["app"]["health"][0]["detail"]["faults"]
+        .as_array()
+        .unwrap();
     assert_eq!(listed.len(), 2, "only this app's faults: {listed:?}");
     let pull = listed
         .iter()
@@ -231,6 +233,8 @@ fn a_fault_with_a_type_and_no_name_still_says_what_it_is_against() {
     .unwrap();
 
     let report = report_applications(&db, &[(name("app"), AppStatus::Degraded)]).unwrap();
-    let listed = report["app"]["health"][0]["faults"].as_array().unwrap();
+    let listed = report["app"]["health"][0]["detail"]["faults"]
+        .as_array()
+        .unwrap();
     assert_eq!(listed[0]["resource"], "deployment");
 }
