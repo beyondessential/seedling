@@ -70,7 +70,8 @@ An instance for a filesystem the runtime cannot inspect MUST be a `warning`, car
 
 A subvolume is unrecorded when the runtime holds no record of it as a [volume](../overview.md#volume) it created, a [snapshot site volume](site-resources.md#site-volume-snapshots), or a volume a [promotion](site-resources.md#snapshot-promotion) created, records of volumes being created or removed included.
 The runtime MUST match a subvolume against its records by its exact path, and MUST NOT treat a subvolume as recorded because its name resembles a recorded one.
-When the runtime cannot read its volume records, it MUST NOT count any subvolume as unrecorded, MUST leave `unrecorded_subvolumes` out, and MUST make the instance a `warning` carrying an `error` member saying why.
+When the runtime cannot read its volume records, it MUST NOT count any subvolume as unrecorded, MUST leave `unrecorded_subvolumes` out, and MUST grade the instance at least `warning`, carrying an `error` member saying why.
+An instance whose other findings make it `failed` MUST stay `failed`.
 
 > [!NOTE]
 > Seedling makes a subvolume for every snapshottable volume and snapshot, so the total grows with what operators ask for, which they can see.
