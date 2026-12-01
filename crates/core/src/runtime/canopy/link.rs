@@ -625,17 +625,18 @@ impl CanopyLink {
     /// Export the registration under a passphrase generated for it alone.
     /// Returns the server identifier exported, and the export.
     pub async fn export(&self) -> Result<(String, enrolment::Export), CanopyError> {
-        // Read in turn with the changes, so an export asked for after one is
-        // of what that change left. Sealing needs no turn: it stretches the
-        // passphrase, and changes asked for meanwhile need not wait on that.
-        let registration = {
-            let _turn = self.changes.lock().await;
-            match self.standing() {
-                Standing::Enrolled(active) => active.registration().clone(),
-                Standing::NotEnrolled => return Err(CanopyError::NotEnrolled),
-                Standing::Unreadable(cause) => {
-                    return Err(CanopyError::Internal(cause.to_string()));
-                }
+        // In turn with the changes, and held through the seal: an export is of
+        // the registration the host still holds when it is answered, so an
+        // unenrolment that lands mid-seal cannot leave the operator importing
+        // a registration elsewhere that this host has since replaced. Sealing
+        // stretches a passphrase, so a change asked for meanwhile waits about
+        // a second, which is nothing at the pace an operator works.
+        let _turn = self.changes.lock().await;
+        let registration = match self.standing() {
+            Standing::Enrolled(active) => active.registration().clone(),
+            Standing::NotEnrolled => return Err(CanopyError::NotEnrolled),
+            Standing::Unreadable(cause) => {
+                return Err(CanopyError::Internal(cause.to_string()));
             }
         };
         let server_id = registration.server_id.clone();
