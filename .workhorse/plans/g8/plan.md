@@ -181,4 +181,4 @@ Each tick runs in this order:
   - the host report carries `source: "alertd"` and this tick's checks;
   - nothing is sent while not enrolled, yet the checks still run.
 - [x] Registration tests: both outcomes survive a restart, a half-recorded host outcome is unreadable, and deregistration discards both.
-- [ ] OI handler tests for `/server/host` and `last_reports`. CLI render tests for `host` and `canopy status`. `Host.test.tsx` and `Canopy.test.tsx` for the new tables and outcomes.
+- [x] OI handler tests for `/server/host` and `last_reports`. CLI render tests for `host` and `canopy status`. `Host.test.tsx` and `Canopy.test.tsx` for the new tables and outcomes.
