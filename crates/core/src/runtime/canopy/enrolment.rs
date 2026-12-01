@@ -15,6 +15,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::{
     link::{CanopyError, ENROL_TIMEOUT},
     registration::Registration,
+    tidy,
 };
 
 /// The version of the export format this runtime reads and writes.
@@ -110,18 +111,23 @@ pub(super) fn timed_out() -> CanopyError {
 // spec: CNPM#enrolling
 /// How a failed enrolment is refused.
 fn enrol_error(error: EnrolError) -> CanopyError {
+    // What Canopy says of a refusal, and what anything standing in for it says,
+    // reaches the operator's terminal and the log, so it is tidied first.
     match error {
         EnrolError::Ticket(ticket) => CanopyError::Invalid(ticket.to_string()),
-        EnrolError::Refused(refusal) => CanopyError::Refused(refusal.to_string()),
+        EnrolError::Refused(refusal) => CanopyError::Refused(tidy(refusal.to_string())),
         EnrolError::BadResponse { step, source } => CanopyError::Refused(format!(
-            "Canopy's answer to {step} could not be read: {source}"
+            "Canopy's answer to {step} could not be read: {}",
+            tidy(source.to_string())
         )),
-        EnrolError::Unreachable { step, source } => {
-            CanopyError::Unreachable(format!("Canopy could not be reached for {step}: {source}"))
-        }
-        EnrolError::AnswerLost { step, source } => {
-            CanopyError::Unreachable(format!("Canopy's answer to {step} was cut off: {source}"))
-        }
+        EnrolError::Unreachable { step, source } => CanopyError::Unreachable(format!(
+            "Canopy could not be reached for {step}: {}",
+            tidy(source.to_string())
+        )),
+        EnrolError::AnswerLost { step, source } => CanopyError::Unreachable(format!(
+            "Canopy's answer to {step} was cut off: {}",
+            tidy(source.to_string())
+        )),
         EnrolError::Setup { what, source } => CanopyError::Internal(format!("{what}: {source}")),
         other => CanopyError::Internal(other.to_string()),
     }
