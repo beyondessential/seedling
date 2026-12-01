@@ -1137,11 +1137,17 @@ export interface TlsRetryBlocksResponse {
 // Canopy management
 // ---------------------------------------------------------------------------
 
-/** Outcome of the latest status report; `error` is present when `ok` is false. */
-export interface CanopyLastReport {
+/** Outcome of a status report; `error` is present when `ok` is false. */
+export interface CanopyReportOutcome {
   at: string;
   ok: boolean;
   error?: string;
+}
+
+/** The latest report of each kind, each null until one has been attempted. */
+export interface CanopyLastReports {
+  seedling: CanopyReportOutcome | null;
+  host: CanopyReportOutcome | null;
 }
 
 export interface CanopyApplication {
@@ -1159,7 +1165,7 @@ export interface CanopyStatus {
   api_url: string | null;
   enrolled_at: string | null;
   last_contact: string | null;
-  last_report: CanopyLastReport | null;
+  last_reports: CanopyLastReports | null;
   applications: CanopyApplication[];
 }
 

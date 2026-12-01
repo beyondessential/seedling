@@ -14,7 +14,10 @@ const enrolled: CanopyStatus = {
   api_url: "https://canopy.example.invalid",
   enrolled_at: "2026-11-30T09:42:00Z",
   last_contact: "2026-11-30T10:58:00Z",
-  last_report: { at: "2026-11-30T10:58:00Z", ok: true },
+  last_reports: {
+    seedling: { at: "2026-11-30T10:58:00Z", ok: true },
+    host: { at: "2026-11-30T10:58:01Z", ok: true },
+  },
   applications: [],
 };
 
@@ -25,7 +28,7 @@ const notEnrolled: CanopyStatus = {
   api_url: null,
   enrolled_at: null,
   last_contact: null,
-  last_report: null,
+  last_reports: null,
   applications: [],
 };
 
@@ -75,27 +78,55 @@ describe("Canopy", () => {
   });
 
   // spec: UI#canopy
-  it("shows the outcome and time of the latest report", async () => {
+  it("shows the outcome and time of the latest Seedling and host reports", async () => {
     renderWithSession(<Canopy />, { fixtures: { "/canopy/status": enrolled } });
-    const row = (await screen.findByText("Last report")).closest("tr")!;
-    expect(within(row).getByText("ok")).toBeTruthy();
+    const seedling = (await screen.findByText("Seedling report")).closest("tr")!;
+    expect(within(seedling).getByText("ok")).toBeTruthy();
     expect(
-      within(row).getByText(new Date("2026-11-30T10:58:00Z").toLocaleString()),
+      within(seedling).getByText(new Date("2026-11-30T10:58:00Z").toLocaleString()),
+    ).toBeTruthy();
+    const host = screen.getByText("Host report").closest("tr")!;
+    expect(within(host).getByText("ok")).toBeTruthy();
+    expect(
+      within(host).getByText(new Date("2026-11-30T10:58:01Z").toLocaleString()),
     ).toBeTruthy();
   });
 
   // spec: UI#canopy
-  it("shows the error from a failed report", async () => {
+  it("shows the error from a failed report beside the report it belongs to", async () => {
     renderWithSession(<Canopy />, {
       fixtures: {
         "/canopy/status": {
           ...enrolled,
-          last_report: { at: "2026-11-30T10:58:00Z", ok: false, error: "canopy returned 401" },
+          last_reports: {
+            seedling: { at: "2026-11-30T10:58:00Z", ok: true },
+            host: { at: "2026-11-30T10:58:01Z", ok: false, error: "canopy returned 401" },
+          },
         },
       },
     });
-    expect(await screen.findByText("failed")).toBeTruthy();
-    expect(screen.getByText("canopy returned 401")).toBeTruthy();
+    const host = (await screen.findByText("Host report")).closest("tr")!;
+    expect(within(host).getByText("failed")).toBeTruthy();
+    const error = screen.getByText("canopy returned 401").closest("tr")!;
+    expect(error.previousElementSibling).toBe(host);
+    expect(screen.getAllByText("Error")).toHaveLength(1);
+    const seedling = screen.getByText("Seedling report").closest("tr")!;
+    expect(within(seedling).getByText("ok")).toBeTruthy();
+  });
+
+  // spec: UI#canopy
+  it("shows a report not yet attempted as missing, not as failed", async () => {
+    renderWithSession(<Canopy />, {
+      fixtures: {
+        "/canopy/status": {
+          ...enrolled,
+          last_reports: { seedling: { at: "2026-11-30T10:58:00Z", ok: true }, host: null },
+        },
+      },
+    });
+    const host = (await screen.findByText("Host report")).closest("tr")!;
+    expect(within(host).getByText("—")).toBeTruthy();
+    expect(within(host).queryByText("failed")).toBeNull();
   });
 
   // spec: UI#canopy
