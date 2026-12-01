@@ -72,6 +72,7 @@ Memory used is the host's total memory less the memory available to start new wo
 
 An instance carries `mountpoint`, `device_size`, `device_unallocated`, `metadata_size`, `metadata_used`, `metadata_pct`, `subvolumes`, the number of subvolumes on the filesystem, `unrecorded_subvolumes`, the number of them unrecorded, and `device_errors`, an array of each non-zero error counter as an object with `counter` and `value`.
 An instance for a filesystem the runtime cannot inspect MUST be a `warning`, carrying an `error` member saying why.
+When the runtime can inspect none of the mounted BTRFS filesystems, `btrfs` MUST be `broken`, with a `reason` saying why.
 
 #### Unrecorded subvolumes
 
