@@ -380,7 +380,19 @@ async fn handle_bidi_stream(
 
     let first_obj = serde_json::from_slice::<serde_json::Value>(&line).unwrap_or_default();
 
-    tracing::trace!(line = %String::from_utf8_lossy(&line).trim_end(), "bidi stream dispatch");
+    // Never the line itself: a request's params carry secrets, such as the
+    // passphrase of an enrolment ticket or of a Canopy export.
+    tracing::trace!(
+        method = first_obj
+            .get("method")
+            .and_then(|m| m.as_str())
+            .unwrap_or("-"),
+        forward = first_obj
+            .get("forward")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-"),
+        "bidi stream dispatch"
+    );
 
     let forward_id = first_obj
         .get("forward")
