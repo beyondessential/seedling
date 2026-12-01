@@ -69,7 +69,13 @@ An instance for a filesystem the runtime cannot inspect MUST be a `warning`, car
 #### Unrecorded subvolumes
 
 A subvolume is unrecorded when the runtime holds no record of it as an app's [volume](../overview.md#volume), a [managed site volume](site-resources.md#site-volumes), a [snapshot site volume](site-resources.md#site-volume-snapshots) or a [held volume](actuation.md#held-volumes), records of volumes being created or removed included.
-The runtime MUST match a subvolume against its records by its exact path, and MUST NOT treat a subvolume as recorded because its name resembles a recorded one.
+The runtime MUST match a subvolume against its records by comparing the host path at which the subvolume is reachable with the recorded path, exactly, and MUST NOT treat a subvolume as recorded because its name resembles a recorded one.
+The runtime MUST read its volume records after listing the filesystem's subvolumes, so that a subvolume created between the two is not counted as unrecorded.
+
+> [!NOTE]
+> A subvolume's own path is relative to the filesystem's top level, which need not be where the filesystem is mounted.
+> Where `/` is the subvolume `@`, the subvolume `@/srv/data` is reachable at `/srv/data`, which is the path a record holds.
+
 When the runtime cannot read its volume records, it MUST NOT count any subvolume as unrecorded, MUST leave `unrecorded_subvolumes` out, and MUST grade the instance at least `warning`, carrying an `error` member saying why.
 An instance whose other findings make it `failed` MUST stay `failed`.
 
