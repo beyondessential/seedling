@@ -283,7 +283,10 @@ async fn report_once(state: &Arc<OiState>) -> Outcome {
             let uncontacted = matches!(e, bestool_canopy::Error::Transport(_));
             Outcome::Failed {
                 session,
-                error: e.to_string(),
+                // The failure carries Canopy's own status and body, and it goes
+                // on to a log line, the fault's description and the status, so
+                // it is tidied first.
+                error: tidy(e.to_string()),
                 uncontacted,
             }
         }
