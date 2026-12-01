@@ -1,0 +1,93 @@
+---
+id: DEB
+---
+
+# Debian package
+
+Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [host](../overview.md#host): what it installs, what it does as it is installed, upgraded, removed and purged, and how it keeps bestool's daemon off the host.
+
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| Debian package | A software package in the format the Debian package manager installs, [Debian Policy Manual](https://www.debian.org/doc/debian-policy/). |
+| conffile | A configuration file of a package whose local edits the package manager keeps across upgrades, [Debian Policy Manual, section 10.7](https://www.debian.org/doc/debian-policy/ch-files.html#configuration-files). |
+| purge | Removing a package together with its configuration files, [dpkg(1)](https://manpages.debian.org/dpkg.1). |
+| drop-in | A file that adds settings to a unit without replacing its unit file, [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). |
+| bestool | BES's deployment and host tooling, packaged as `bestool`, whose host daemon runs as the unit `bestool-alertd.service` and is also packaged on its own as `bestool-alertd`, [bestool](https://github.com/beyondessential/bestool). |
+
+## Publication
+
+Each Seedling release MUST be built as a Debian package named `seedling` for the `amd64` and `arm64` architectures.
+Each release MUST publish the package to the BES APT repository at `https://tools.ops.tamanu.io/apt`.
+
+## Package relations
+
+The package MUST depend on what the daemon needs on every host, and MUST only recommend what it needs for an optional facility, such as the [snapshotting volume store](linux.md#volume-storage) or [NAT64](../runtime/nat64.md).
+The package MUST recommend `bestool`, and MUST conflict with `bestool-alertd`.
+
+> [!NOTE]
+> bestool's CLI belongs on a Seedling host, so it is installed by default, but nothing in Seedling needs it.
+
+## Contents
+
+The package MUST install the daemon, the [web interface](../web/serving.md) and the [CLI](../interface/client.md) as `/usr/bin/seedling`, `/usr/bin/seedling-web` and `/usr/bin/seedling-ctl`.
+
+The package MUST install these units:
+
+| unit | runs | state after first install |
+| --- | --- | --- |
+| `seedling.service` | the daemon, with its data directory at `/var/lib/seedling` and its [audit log](../runtime/audit-log.md) at `/var/log/seedling/audit.log` | enabled and started |
+| `seedling-web.service` | the web interface, configured from `/etc/seedling/web.toml` | enabled and started |
+| `seedling-web-tailscale-serve.service` | a Tailscale front for the web interface, which supplies the [Tailscale identity](../web/serving.md#tailscale-identity) the web interface trusts | disabled |
+
+The package MUST create `/var/lib/seedling` and `/var/log/seedling`, owned by root and closed to other users.
+The package MUST install `/etc/seedling/web.toml`, holding the web interface's [configuration](../web/serving.md#configuration) with every setting at its default, and a log rotation policy for the audit log, both as conffiles.
+
+## Web interface bootstrap
+
+On install and on every upgrade, the package MUST ensure the web interface has a client key at `/var/lib/seedling/web.key`, generating one if it is absent and leaving an existing one alone.
+The package MUST add the key's fingerprint to the daemon's [bootstrap file of authorised keys](../interface/transport.md#client-authentication) with the label `seedling-web`, unless the file already holds it.
+`seedling-web.service` MUST use that key, and MUST pin the daemon by the [fingerprint file](../interface/transport.md#server-identity) the daemon publishes in its data directory.
+
+> [!NOTE]
+> Each side learns the other from a file in the data directory, so the web interface reaches the daemon on a new host with no operator step.
+
+## bestool identity
+
+On install and on every upgrade, the package MUST ensure there is a client key at `/etc/bestool/seedling.key`, generating one if it is absent and leaving an existing one alone, whether or not bestool is installed.
+The package MUST add that key's fingerprint to the bootstrap file of authorised keys with the label `bestool`, unless the file already holds it.
+
+> [!NOTE]
+> bestool on a Seedling host reaches the daemon with this key, so `sudo bestool` works on a new host with no operator step.
+> The key is readable by root alone, and root can already authorise any key it likes by writing to the data directory, so the key grants nothing root lacks.
+
+A failure to generate either client key or to authorise it MUST NOT fail the install.
+
+## Upgrade
+
+On upgrade, the package MUST restart `seedling.service` and `seedling-web.service` where they are running, and MUST leave whether each is enabled as the operator set it.
+
+> [!NOTE]
+> Workloads keep running while the daemon restarts, so an upgrade does not interrupt the host's apps.
+
+## Removal
+
+On removal, the package MUST stop and disable each of its units.
+On purge, the package MUST also delete `/var/lib/seedling`, `/var/log/seedling`, `/etc/seedling` and `/etc/bestool/seedling.key`.
+
+> [!NOTE]
+> Removal without purge keeps the data directory, so reinstalling the package brings the host back with its apps, keys and secrets.
+
+## bestool's daemon
+
+While the package is installed, `bestool-alertd.service` MUST NOT start, whether it is enabled or started by hand.
+The package MUST enforce this with a drop-in on `bestool-alertd.service`, so that it holds whichever package installs that unit, and lifts when the package is removed.
+An attempt to start `bestool-alertd.service` while the block holds MUST fail, with a logged reason naming Seedling, rather than be skipped.
+On install, the package MUST stop `bestool-alertd.service` if it is running, and MUST leave whether it is enabled as the operator set it.
+The package MUST NOT stop or hold back `seedling.service` on account of bestool's daemon.
+
+> [!NOTE]
+> Seedling takes on the daemon's responsibilities on its own hosts, and the two would contend for the same work.
+> The block sits on the daemon's unit as well as on a package relation because the `bestool` package carries the daemon alongside its CLI, which belongs on a Seedling host; only the standalone `bestool-alertd` package can be conflicted with outright.
+> A failed start shows up where an operator or deployment tooling looks for failures, where a skipped one would pass unnoticed.
