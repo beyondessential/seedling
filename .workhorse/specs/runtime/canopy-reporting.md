@@ -159,7 +159,7 @@ The runtime MUST record durably the outcome of the latest Seedling report and of
 
 The response to the Seedling report lists the certificates Canopy holds for the server, which the runtime MUST use as [Canopy revocation](tls/canopy.md#revocation) specifies.
 
-A response can also list backups to run now.
+The response to the host report can also list backups to run now, since Canopy sends that list only in answer to the `alertd` source.
 That list is addressed to the agent that owns backups on a host, and the runtime MUST NOT act on it.
 
 ## Report failure fault
