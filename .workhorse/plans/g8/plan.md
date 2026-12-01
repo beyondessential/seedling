@@ -2,47 +2,48 @@
 
 Build the host facts and checks (HOST), run them on every report tick, send them to Canopy as a second report under the `alertd` source (CNR#host-report), and show them through `/server/host`, `seedling-ctl host` and the console's host page. The Seedling report keeps what it sends today; its outcome and failure fault become one of two kinds.
 
-## Decided: use bestool's check code
+## Decided: bestool's host checks, as a library
 
-bestool's `bestool-alertd` crate (28.6.2, GPL-3.0-or-later like `bestool-canopy`, which Seedling already depends on) has every check and fact this card needs, in `src/checks/{disk_free,inodes,memory,load,btrfs,time_sync,distrusted_roots,tailscale_config,munin}.rs` and `src/server_info.rs`.
+Seedling runs `bestool-alertd`'s own host checks and machine facts rather than a port, so Canopy grades a Seedling host and an alertd host by one implementation. bestool card U4 made them a library: the `host` module has a public `gather` and `grade` per check, the consumer passes its own inputs, a check that applies but cannot be determined is `broken`, and the default `daemon` feature gates everything else.
 
-- **Depend on it.** One implementation of thresholds, members and parsing. But the crate brings in its daemon, `tokio-postgres`, `bestool-tamanu` and miette. Its checks take its own `MachineCx` and return its own `Check`. Seedling's checks also differ by design: undetermined is `broken`, not `skipped`; btrfs counts unrecorded subvolumes against Seedling's records; workload mounts are excluded. Until bestool card U4 lands, its `inodes` and `tailscale_config` grade differently too. So most checks would be wrapped or replaced rather than called.
-- **Port now, converge later.** Write the checks in `crates/linux`, following bestool's structure, names and parsers closely, and cite bestool's file in each module doc so the two can be compared. Once U4 lands, ask bestool to split its host checks and facts into a small crate with no daemon or database dependencies, then switch to it.
-- **Ask bestool for feature gates and seams, and depend on it.** Feature gates alone fix the weight but not the fit. bestool's checks choose their own inputs inside `run(MachineCx)`: `disk_free` finds the Tamanu root through `ctx.tamanu`, a missing mount is a `warning`, and its grading functions are private. So the ask to bestool is:
-  - feature-gate the daemon, Postgres and Tamanu parts so the host checks and `server_info` build alone;
-  - split each host check into gather and grade, with the inputs passed in: the paths `disk_free` covers, the mounts `inodes` and `filesystems` leave out, and whether a subvolume is recorded;
-  - grade a check it cannot determine as `broken` with a `reason`, which is what HOST requires and what Canopy reads correctly;
-  - U4's `inodes` and `tailscale_config` corrections.
+- **Dependency.** Until U4's release is out, `bestool-alertd` comes from git, branch `workhorse/u4`, with default features off. `bestool-canopy` moves to the same git source, so the `HealthCheck` that `Check::to_health_check` returns is the type Seedling's payload already uses. Both move to their published versions once the release is out.
+- **bestool owns** each check's thresholds, detail members, parsers, the read-only and network filesystem rules, and each check's wire form (`Check::to_health_check`, which gives a single result or instances with no result).
+- **Seedling owns** the inputs (the paths `disk_free` covers, the workload mounts `inodes` and `filesystems` leave out, the recorded-subvolume predicate), the runner, the facts bestool lacks or determines differently, and grading `btrfs` when its own volume records are unreadable.
+- **A difference from HOST found in bestool's output** (a member name, a threshold, `filesystems` listing a filesystem more than once) is filed on U4 while it is open, or on a new bestool card after, and is not patched over in Seedling.
 
-Decided: feature gates and seams, asked for in bestool card U4. One implementation of the checks serves both daemons, so Canopy's picture stays consistent without a later convergence. The rest of this plan does not depend on bestool: the runner, the reports, outcome storage, OI, CLI and console build against the `HostSource` trait below, with the bestool-backed implementation added once its release is out.
+### Explicitly rejected
+
+- Porting the checks into `crates/linux`: two implementations drift.
+- Depending on the crate with its daemon features: it brings in the daemon, Postgres, Tamanu and miette.
 
 ## Design notes
 
 ### Where things live
 
-- **Platform probes** go in a new `crates/linux/src/host_report/` module, with one file per check and one for the facts: `disk.rs`, `inodes.rs`, `memory.rs`, `load.rs`, `btrfs.rs`, `time_sync.rs`, `trust_store.rs`, `tailscale.rs`, `facts.rs`, `mounts.rs`.
-  - Each returns typed results, not JSON.
-  - `btrfs` uses the `btrfs` command, as `volume_storage.rs` already does.
-- **Core** reaches the probes through a `HostSource` trait in `crates/core/src/system/host_report.rs`. It follows the pattern of `ProbeSource` in `host_probes.rs`, and the stub backends and tests supply their own.
-- **Grading, the runner and the held results** go in `crates/core/src/runtime/host.rs` (spec HOST).
-  - Grading is pure functions from the typed results to Canopy check values, so the thresholds are unit-tested without a host.
+- **Core** reaches the host through a `HostSource` trait in `crates/core/src/system/host_report.rs`. It follows the pattern of `ProbeSource` in `host_probes.rs`, so the stub backend and tests supply their own. Its methods return bestool's `Check` for each check, `btrfs::gather`'s filesystems for `btrfs`, and the facts.
+- **The Linux backend** in `crates/linux/src/host_report.rs` calls bestool with Seedling's inputs, and adds the facts bestool does not give, in `host_report/addresses.rs` (local and public addresses).
+- **The runner, the `btrfs` grade and the held results** go in `crates/core/src/runtime/host.rs` (spec HOST).
 
 ### Undetermined values
 
 Following the repo's rules (`docs/failure-modes.md`):
 
-- **Probe results.** Each probe returns `Result<T, String>`. Grading maps `Err` to `broken` with the error as `reason`. No probe returns a default value in place of an error.
+- **Check results.** bestool's gathers return the check's own `broken` or `skipped` outcome when they cannot take readings, and Seedling passes it through. Seedling builds a `broken` check itself only for a check past its time limit or still running from an earlier tick.
 - **Facts.**
-  - A fact is `Option` in the facts struct and serialised with `skip_serializing_if`, so an undetermined fact is never sent as empty, zero or false.
+  - Seedling's own `HostFacts` holds every fact as an `Option`, serialised with `skip_serializing_if`, so an undetermined fact is never sent as empty, zero or false.
+  - It copies from bestool's `server_info::gather_machine(None, &workload_mounts)` the facts bestool determines the way HOST describes: hostname, uptime, the OS facts, kernel, architecture, CPU count, total memory, virtualisation, `filesystems` and instance tags. `bestoolVersion` is not a HOST fact, so Seedling passes `None`.
+  - `MachineInfo` holds `ipv4`, `ipv6` and `nat64` as plain booleans and reads the time zone itself, so Seedling ignores those four and takes them from its own determinations. Its network probes still run inside `gather_machine`.
+  - `munin` comes from `host::munin::gather()`.
+  - `gather_machine` is one future, so it runs under one fact bound, and its facts are left out together on a tick where it runs past it.
   - `sysconst::SystemFacts` keeps `ipv4_egress`, `ipv6_egress` and `timezone` as their script stand-ins. The facts need to know whether each is determined, so split those fields (e.g. `ipv4_egress: Option<bool>`, with `host_constants` applying the stand-in itself) rather than adding a parallel flag.
   - `nat64` is determined only when NAT64 detection ran and decided (`Activation::undetermined` is `None`, in `auto` mode). Outside `auto` mode it is left out.
 - **Unrecorded subvolumes.**
-  - Unreadable records give `Err`, which leaves `unrecorded_subvolumes` out and grades the instance at least `warning`.
-  - It is a separate type from "zero unrecorded", so the compiler keeps the two apart.
+  - Reading the records gives `Result`, a separate type from "zero unrecorded", so the compiler keeps the two apart.
+  - When the records are unreadable, core grades with a predicate that counts every subvolume as recorded, then on each instance removes `unrecorded_subvolumes`, adds an `error` member, and raises a `passed` instance to `warning` (HOST#unrecorded-subvolumes). A `warning` or `failed` instance keeps its result.
 
 ### Runner (HOST#host-checks)
 
-- **One task per check.** Each check runs in its own spawned task. Probes that touch the filesystem (`statvfs` on a hung network mount) use `spawn_blocking`, and those cannot be cancelled.
+- **One task per check.** Each check runs in its own spawned task. bestool's synchronous gathers (`disk_free`, `memory`, `load`, `distrusted_roots`) run under `spawn_blocking`, since `statvfs` on a hung network mount blocks and cannot be cancelled.
 - **Time limit.** The runner waits on each task's `JoinHandle` with a timeout, not on the future itself, so a probe past its limit keeps running detached.
   - The limit is shorter than the tick: 20 seconds per check, 10 seconds per fact lookup, held as constants beside `REPORT_INTERVAL`.
 - **No overlap.** The runner keeps each check's in-flight handle. On a tick where the previous handle has not finished, the check is not started and grades `broken`, with the reason saying its earlier run has not finished. It is dropped once finished.
@@ -52,7 +53,7 @@ Following the repo's rules (`docs/failure-modes.md`):
 - **Public addresses.** Looked up at most hourly, and only while enrolled. A small state machine holds the last found address per family and when it was looked up.
   - A family with no egress clears its address.
   - A failed lookup keeps the last found address.
-  - The lookup endpoints and the IMDS address follow bestool's `server_info.rs` (`169.254.169.254`, IMDSv2 token first).
+  - The instance tags come from `gather_machine`; bestool has no public address lookup, so that is Seedling's own.
 
 ### The tick (CNR#report-schedule)
 
@@ -79,38 +80,34 @@ Each tick runs in this order:
 
 ## Checklist
 
-### Host probes (crates/linux)
+### Dependency
 
-On the bestool route, the probes below become a `HostSource` implementation over bestool's gather and grade functions. The inputs only Seedling knows (the data directory, workload mounts, recorded subvolumes, pod networks) still come from here. Build this section last, after the bestool release.
+- [ ] `cargo add` `bestool-alertd` to `crates/core` and `crates/linux` from `https://github.com/beyondessential/bestool`, branch `workhorse/u4`, with default features off. Move `crates/core`'s `bestool-canopy` to the same git source, and check `Cargo.lock` holds one `bestool-canopy`.
+- [ ] Build against it and compare bestool's output with HOST: check names, detail members, thresholds, and `filesystems` listing each filesystem once at its key mount point. File each difference on U4.
 
-- [ ] `host_report/mounts.rs`: read the mount table. Classify each mount as storage-device-backed, read-only, network or workload. Workload mounts are those under the runtime's data directory that it mounts for workloads; use the existing session-mount records rather than path shape. Pick the key mount point per filesystem: the shortest, ties in byte order (HOST#host-checks).
-- [ ] `disk.rs`: `statvfs` the root and the data directory filesystems, de-duplicated by device. Report `free_bytes` as space available to unprivileged users (`f_bavail`) and `total_bytes` (HOST#disk-space).
-- [ ] `inodes.rs`: `statvfs` each qualifying filesystem. Exclude BTRFS, zero-inode, read-only, network and workload mounts (HOST#inodes, LINUX#host-reporting).
-- [ ] `memory.rs` and `load.rs`: read `/proc/meminfo` (`MemTotal`, `MemAvailable`), `/proc/loadavg`, and the logical processor count.
-- [ ] `btrfs.rs`: per distinct BTRFS filesystem, read usage (`filesystem usage --raw`), device stats, and the subvolume list with each subvolume's host-reachable path. Port bestool's parsers and their tests.
-- [ ] `time_sync.rs`: read systemd's NTP synchronisation property (LINUX#host-reporting) over D-Bus or `timedatectl show`, whichever the systemd module already uses.
-- [ ] `trust_store.rs`: read the distribution's CA bundle. Fingerprint each certificate with SHA-256, and report the distrusted roots it holds, or why it is unreadable.
-- [ ] `tailscale.rs`: report whether `tailscaled.service` exists, and whether its enablement is exactly `enabled`. `enabled-runtime` is not.
-- [ ] `facts.rs`:
-  - OS name and version from os-release.
-  - Kernel release, architecture, CPU count, total memory and uptime.
-  - Virtualisation identifier.
-  - Local addresses, excluding loopback, link-local, tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), container bridges and pod networks.
-  - Munin detection (`munin-node.service` installed, or `munin-node` on the search path).
-  - Cloud instance tags via IMDSv2, and public address lookups, each bounded.
-- [ ] Implement `HostSource` for the Linux backend, and a stub in `crates/core/src/system/stub.rs`.
+### Host source (crates/linux)
 
-### Grading and runner (crates/core)
+- [ ] `host_report.rs`: `HostSource` for the Linux backend.
+  - `disk_free`: `disk_free::run` over `disk_free::system_root()` and the data directory.
+  - `inodes`: `inodes::run` with the workload mounts, taken from the session-mount records rather than path shape (HOST#inodes).
+  - `btrfs`: `btrfs::gather` only, graded in core.
+  - `memory`, `load`, `time_sync`, `distrusted_roots` and `tailscale_config`: their `run`.
+  - Facts: `gather_machine(None, &workload_mounts)`, `munin::gather()`, and the addresses below.
+- [ ] `host_report/addresses.rs`:
+  - Local addresses, leaving out loopback, link-local, the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), container bridges and pod networks.
+  - The public address lookup per family, bounded.
+- [ ] A stub `HostSource` in `crates/core/src/system/stub.rs`.
 
-- [ ] `system/host_report.rs`: the `HostSource` trait and the typed probe results.
-- [ ] `runtime/host.rs`: grading functions per check, producing single-result or instance values in the CNR#report-payload shape. A check that is `broken` overall is sent as a single result with no instances. Add `summary` on single-result checks, and `reason` on every non-`passed` result and instance.
-- [ ] `runtime/host.rs`: unrecorded subvolume counting. List the subvolumes first, then read the records, matching paths exactly (HOST#unrecorded-subvolumes). The record set is:
+### Runner (crates/core)
+
+- [ ] `system/host_report.rs`: the `HostSource` trait and `HostFacts`.
+- [ ] `runtime/host.rs`: grade `btrfs`. Gather the filesystems first, then read the records, then call `btrfs::grade` with a predicate matching host paths exactly (HOST#unrecorded-subvolumes). The record set is:
   - app volume paths from the volume store;
   - `site_volumes` rows, managed, snapshot and promoted;
   - held volumes (`VolumeStore::list_held`);
   - paths under creation or removal (the store's creation holds).
 
-  Confirm during the build that this covers every subvolume the runtime makes.
+  Confirm during the build that this covers every subvolume the runtime makes. Grade unreadable records as set out under undetermined values.
 - [ ] `runtime/host.rs`: the runner, with per-check tasks, time limits, in-flight handles and the `HostSnapshot` swap.
 - [ ] `sysconst.rs`: split `ipv4_egress`, `ipv6_egress` and `timezone` into determined-or-not. `host_constants` keeps the stand-ins. Update `determined()` and the daemon's start-up in `crates/daemon/src/main.rs`.
 - [ ] `OiState`: hold the `HostSource`, the runner and the latest `HostSnapshot`. Wire them up in the daemon and in `oi/test_support.rs`.
@@ -118,7 +115,7 @@ On the bestool route, the probes below become a `HostSource` implementation over
 ### Reports (crates/core/src/runtime/canopy.rs)
 
 - [ ] Split the tick into the two concurrent branches above. The host checks run whether or not the host is enrolled.
-- [ ] `build_host_payload`: `source: "alertd"`, and `machine: { health, detail }` from the tick's snapshot.
+- [ ] `build_host_payload`: `source: "alertd"`, and `machine: { health, detail }` from the tick's snapshot, each check through `Check::to_health_check`.
 - [ ] Make `report_once`, the outcome recording and the fault filing take a report kind. `file_report_fault` and `clear_report_fault` use `FaultKey::new(seedling_app, REPORT_FAILED_FAULT, kind)` (FLT#reporting-faults).
 - [ ] Discard the host report's response, citing CNR#report-response.
 - [ ] Keep the certificate step on the Seedling report's outcome only.
@@ -147,28 +144,26 @@ On the bestool route, the probes below become a `HostSource` implementation over
 - [ ] `routes/Host.tsx`: add the Checks and Facts tables from the host page mockup, with when the checks last ran (UI host page).
 - [ ] `routes/Canopy.tsx`: show the latest Seedling and host report outcomes.
 
+### Release
+
+- [ ] Once bestool publishes U4, move `bestool-alertd` and `bestool-canopy` to the published versions with `cargo add`, pinned.
+
 ### Docs
 
 - [ ] `docs/`: add `seedling-ctl host` wherever the CLI's commands are listed. Check that `docs/deploying.md` matches the built behaviour (its spec-level text was updated with the specs).
 
 ### Tests
 
-- [ ] `crates/linux` unit tests, each against fixture text:
-  - the ported btrfs parsers;
-  - meminfo and loadavg parsing;
-  - mount classification (read-only, network, workload, key mount point choice);
-  - os-release parsing;
-  - tailnet and pod-network address exclusion;
-  - the trust store fingerprint match against a fixture bundle holding the emSign root.
-- [ ] `runtime/host.rs` grading tests:
-  - each check's thresholds at and around their edges;
-  - instance shape, with no `result` beside `instances`;
-  - broken-overall sent as a single result;
-  - `reason` on every non-`passed` result;
-  - btrfs unreadable records keep `failed` and otherwise give `warning`;
-  - `distrusted_roots` unreadable is `broken`.
+- [ ] `crates/linux` unit tests:
+  - tailnet, link-local, container bridge and pod-network address exclusion;
+  - workload mounts taken from the session-mount records.
+- [ ] `runtime/host.rs` `btrfs` tests, over fixture filesystems:
+  - records read after gathering;
+  - exact path match, and a subvolume under a `@` root matched by its host path;
+  - held and site volumes counted as recorded;
+  - unreadable records: `unrecorded_subvolumes` left out, `error` added, `passed` raised to `warning`, `failed` kept.
 - [ ] Runner tests with a stub source:
-  - a probe past its limit grades `broken` that tick;
+  - a check past its limit grades `broken` that tick, as a single result with a `reason`;
   - the next tick does not restart it and grades it `broken` with the earlier-run reason;
   - once it finishes, it runs again;
   - the snapshot swaps whole;
@@ -177,11 +172,6 @@ On the bestool route, the probes below become a `HostSource` implementation over
   - undetermined `ipv4`, `ipv6`, `osTimezone` and `nat64` are left out, not false or `UTC`;
   - a fact lookup past its limit is left out;
   - public address held across a failed lookup, cleared without egress, and not looked up while not enrolled.
-- [ ] Unrecorded subvolume tests:
-  - records read after listing;
-  - exact path match;
-  - a subvolume under a `@` root matched by its host path;
-  - held and site volumes counted as recorded.
 - [ ] `canopy.rs` tests:
   - both reports sent per tick;
   - one failing to build or send does not stop the other;
