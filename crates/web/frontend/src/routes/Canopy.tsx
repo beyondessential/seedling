@@ -413,7 +413,11 @@ export default function Canopy() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setReplacing(false)}>Cancel</Button>
-          <SolidActionButton safety="dangerous" onClick={() => void submitForm()}>
+          <SolidActionButton
+            safety="dangerous"
+            onClick={() => void submitForm()}
+            disabled={form.loading}
+          >
             {formSpec?.verb}
           </SolidActionButton>
         </DialogActions>
