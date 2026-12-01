@@ -36,7 +36,11 @@ Seedling's report carries the host facts bestool's daemon reported, the host's n
 
 Seedling samples the host (CPU, memory, swap, load, filesystem use and inodes, disk I/O, network), each app's containers (CPU, memory, I/O, network) and volumes, and its ingress (requests per hostname by status class, latency) every minute, in place of Munin. Samples go in a store of Seedling's own, kept at full detail for a day and rolled up for longer as Munin keeps its data, with minimum, maximum and average per point. Metric names and kinds follow bestool's MET conventions, so they match the daemon's when metrics reach Canopy.
 
-The operator interface answers range queries with a CLI command to match, and the console graphs the host on its host page and each app on its app page. Seedling reports where its console is reached on the tailnet with its host facts, for Canopy to link to; Canopy's side of that link needs a card of its own. Follows the host report card.
+The operator interface answers range queries with a CLI command to match, and the console graphs the host on its host page and each app on its app page. Seedling reports where its console is reached on the tailnet with its host facts, for Canopy to link to. Follows the host report card.
+
+## Link Canopy machines to Seedling's metrics
+
+Canopy links a machine to where its metrics are viewed, as it links to Munin today. The machine reports the address with its host facts, from Seedling its console's address on the tailnet, and Canopy holds it as one of the machine's reported figures like the Munin flag, offering the link in the machine's detail view beside Munin's for hosts that still run Munin. A Canopy card, moved to that workspace when created; pairs with the metrics card.
 
 ## Graph Postgres clusters
 
