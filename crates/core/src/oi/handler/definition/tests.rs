@@ -813,12 +813,7 @@ fn an_unsupported_stored_definition_faults_until_replaced() {
     // As if the runtime had restarted as the next minor release.
     let (a, b) = (app.clone(), std::sync::Arc::clone(&bundle));
     oi.state.db.call(move |db| {
-        crate::runtime::definition::faults::sync_unsupported(
-            db,
-            &a,
-            &b,
-            &next,
-        );
+        crate::runtime::definition::faults::sync_unsupported(db, &a, &b, &next);
     });
     assert_eq!(faults_of(&oi, "web"), vec!["definition_unsupported"]);
     // The app still runs its definition.
@@ -826,23 +821,13 @@ fn an_unsupported_stored_definition_faults_until_replaced() {
     // Restarting as a supported version clears it.
     let (a, b) = (app.clone(), std::sync::Arc::clone(&bundle));
     oi.state.db.call(move |db| {
-        crate::runtime::definition::faults::sync_unsupported(
-            db,
-            &a,
-            &b,
-            &running,
-        );
+        crate::runtime::definition::faults::sync_unsupported(db, &a, &b, &running);
     });
     assert!(faults_of(&oi, "web").is_empty());
     // So does replacing the definition with a supported one.
     let (a, b) = (app.clone(), bundle);
     oi.state.db.call(move |db| {
-        crate::runtime::definition::faults::sync_unsupported(
-            db,
-            &a,
-            &b,
-            &next,
-        );
+        crate::runtime::definition::faults::sync_unsupported(db, &a, &b, &next);
     });
     assert_eq!(faults_of(&oi, "web"), vec!["definition_unsupported"]);
     oi.call(
