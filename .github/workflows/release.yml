@@ -159,15 +159,16 @@ jobs:
             chmod 600 "$DATA_DIR/authorized_keys"
           }
 
-          # Generate a client key at $1 and authorize it under the label $2, so
+          # Ensure there is a client key at $1 authorized under the label $2, so
           # the client it belongs to needs no manual fingerprint exchange.
-          # seedling-ctl generates the key, keeping its format and its
-          # owner-only mode in one place. Idempotent: an existing key is left
-          # alone, and a failure here is never fatal to the install.
+          # seedling-ctl generates a missing key and prints the fingerprint of
+          # whichever key is then there, keeping the key's format and its
+          # owner-only mode in one place; authorize is idempotent. So this
+          # re-authorizes a surviving key whose entry went with a wiped or
+          # restored data directory, rather than leaving its client locked out.
+          # Idempotent throughout, and a failure here is never fatal to the
+          # install.
           bootstrap_identity() {
-            if [ -f "$1" ]; then
-              return 0
-            fi
             mkdir -p "$(dirname "$1")"
             fp="$(seedling-ctl --key-file "$1" client fingerprint 2>/dev/null)" || return 0
             if [ -n "$fp" ]; then
