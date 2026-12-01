@@ -151,7 +151,7 @@ Each tick runs in this order:
 
 ### Docs
 
-- [ ] `docs/`: add `seedling-ctl host` wherever the CLI's commands are listed. Check that `docs/deploying.md` matches the built behaviour (its spec-level text was updated with the specs).
+- [x] `docs/`: add `seedling-ctl host` wherever the CLI's commands are listed. Check that `docs/deploying.md` matches the built behaviour (its spec-level text was updated with the specs).
 
 ### Tests
 
