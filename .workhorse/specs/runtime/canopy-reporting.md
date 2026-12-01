@@ -90,145 +90,18 @@ The runtime MUST report a member of the Seedling detail it cannot determine as `
 
 ## Host report
 
-The host report describes the host itself, in the shape and under the source bestool's daemon reports a host with.
+The host report describes the host itself, carrying its [host facts and checks](host.md), in the shape and under the source bestool's daemon reports a host with.
 
 | member | type | meaning |
 | --- | --- | --- |
 | `source` | string | `alertd` |
-| `machine` | object | `health`, an array of the [host checks](#host-checks), and `detail`, the [host facts](#host-facts) |
+| `machine` | object | `health`, an array of the [host checks](host.md#host-checks), and `detail`, the [host facts](host.md#host-facts) |
+
+The host report MUST carry each host check as it last ran.
 
 > [!NOTE]
 > Canopy identifies a check by the source that reports it as well as its name, and keeps each figure from the last source to report it.
 > Reporting the host under bestool's source gives a Seedling host the same checks, check policies and figures as a host running bestool's daemon, which never runs beside Seedling.
-
-### Host checks
-
-The [Linux platform](../platform/linux.md#host-reporting) settles how the clock's synchronisation and the Tailscale daemon are read.
-
-The runtime MUST run the host checks on each report tick, whether or not the host is enrolled, and MUST report each as it last ran.
-It MUST bound how long a host check takes, and MUST report one that runs past that bound as `broken`.
-
-| check | `passed` | `warning` | `failed` | `skipped` |
-| --- | --- | --- | --- | --- |
-| `disk_free` | each instance below 80% used | an instance at least 80% used | an instance at least 95% used | |
-| `inodes` | each instance below 85% of its inodes used | an instance at least 85% used | an instance at least 95% used | no filesystem qualifies |
-| `memory` | below 90% of memory used | at least 90% used | at least 98% used | |
-| `load` | the five-minute load average at most 1.5 times the logical processors | above 1.5 times | above 4 times | |
-| `btrfs` | each instance has no finding | an instance has a warning finding and no failing one | an instance has a failing finding | no BTRFS filesystem is mounted |
-| `time_sync` | the system clock is synchronised to a time source | it is not | | |
-| `distrusted_roots` | the host's trust store trusts no [distrusted root](#distrusted-roots) | the trust store cannot be read, or holds no certificates | it trusts a distrusted root | |
-| `tailscale_config` | the Tailscale daemon is set to start when the host boots | | it is not | the host has no Tailscale daemon |
-
-Each host check with a single result MUST carry a `summary` detail member, a short line describing its result for an operator.
-A check whose result is graded across instances carries them as Canopy's [instances](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/statuses.md#instances), each keyed by the mount point it describes, and has no result of its own.
-
-> [!NOTE]
-> These are bestool's daemon's checks for a host, with its names, thresholds and detail members, so that Canopy grades a Seedling host's checks by the policies operators already set for them.
-
-#### Disk space
-
-`disk_free` has one instance for each distinct filesystem holding the root directory, the runtime's data directory or its [volume storage](../platform/linux.md#volume-storage).
-An instance's percentage used is the filesystem's size less the space available to unprivileged users, over its size, rounded to the nearest whole percent.
-An instance carries `mountpoint`, `free_bytes`, `total_bytes` and `percent_used`.
-
-#### Inodes
-
-`inodes` has one instance for each mounted filesystem that has a fixed inode count, other than those the runtime mounts for its workloads.
-An instance carries `mountpoint`, `fstype`, `inodes_total`, `inodes_used` and `percent_used`.
-
-> [!NOTE]
-> BTRFS allocates inodes as it needs them, so it has no fixed count and never qualifies.
-
-#### Memory and load
-
-Memory used is the host's total memory less the memory available to start new work without swapping.
-`memory` carries `used_bytes`, `total_bytes` and `percent_used`.
-`load` carries the one-, five- and fifteen-minute load averages as `one_min`, `five_min` and `fifteen_min`, and the number of logical processors as `cores`.
-
-#### BTRFS
-
-`btrfs` has one instance for each distinct mounted BTRFS filesystem.
-
-| finding | warning | failing |
-| --- | --- | --- |
-| unallocated device space | below 3 GiB | below 1 GiB |
-| metadata used, over metadata allocated | at least 90% | at least 95% |
-| [unrecorded subvolumes](#unrecorded-subvolumes) | more than 100 | more than 300 |
-| a device error counter above zero | any | |
-
-An instance carries `mountpoint`, `device_size`, `device_unallocated`, `metadata_size`, `metadata_used`, `metadata_pct`, `subvolumes`, the number of subvolumes on the filesystem, `unrecorded_subvolumes`, the number of them unrecorded, and `device_errors`, an array of each non-zero error counter as an object with `counter` and `value`.
-An instance for a filesystem the runtime cannot inspect MUST be a `warning`, carrying an `error` member saying why.
-
-##### Unrecorded subvolumes
-
-A subvolume is unrecorded when the runtime holds no record of it as a [volume](../overview.md#volume) it created, a [snapshot site volume](site-resources.md#site-volume-snapshots), or a volume a [promotion](site-resources.md#snapshot-promotion) created, records of volumes being created or removed included.
-The runtime MUST match a subvolume against its records by its exact path, and MUST NOT treat a subvolume as recorded because its name resembles a recorded one.
-When the runtime cannot read its volume records, it MUST NOT count any subvolume as unrecorded, MUST leave `unrecorded_subvolumes` out, and MUST make the instance a `warning` carrying an `error` member saying why.
-
-> [!NOTE]
-> Seedling makes a subvolume for every snapshottable volume and snapshot, so the total grows with what operators ask for, which they can see.
-> A subvolume Seedling has no record of was left behind by a failed removal or made outside Seedling, and an accumulation of those is what the finding is for.
-
-#### Time synchronisation
-
-`time_sync` carries `synchronized`, a boolean saying whether the clock is synchronised.
-
-#### Distrusted roots
-
-The distrusted roots are root certificate authorities no trust store on a host is to carry.
-
-| name | SHA-256 fingerprint of the certificate |
-| --- | --- |
-| emSign ECC Root CA - G3 | `86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B` |
-
-`distrusted_roots` carries `stores`, an object with the one member `host trust store`, which is an object with `trusts`, the names of the distrusted roots it trusts, or with `unreadable`, saying why it could not be read.
-
-#### Tailscale
-
-`tailscale_config` carries `enabled`, a boolean saying whether the Tailscale daemon is set to start when the host boots.
-
-### Host facts
-
-| member | type | meaning |
-| --- | --- | --- |
-| `hostname` | string | the host's name, as [server status](../interface/status.md#server-status) gives it |
-| `uptimeSecs` | integer | whole seconds since the host booted |
-| `osKind` | string | the operating system's family: `linux`, `windows`, `macos` or `other` |
-| `osName` | string | the operating system's name |
-| `osVersion` | string | the operating system's version |
-| `kernel` | string | the kernel's release |
-| `arch` | string | the host's CPU architecture, as [`CPU_ARCHITECTURE`](../language/constants.md#host-constants) names it |
-| `cpuCores` | integer | the number of logical processors on the host |
-| `totalMemoryBytes` | integer | the host's total physical memory, in bytes |
-| `osTimezone` | string | the IANA time zone name of the host's local time zone |
-| `virtualised` | boolean | whether the host is a virtual machine or a container |
-| `virtualisation` | string | the virtualisation technology the host runs under, or `none` |
-| `filesystems` | array | each filesystem mounted on the host from a storage device, other than those the runtime mounts for its workloads, as an object with `mountpoint`, where it is mounted, and `fsType`, its filesystem type |
-| `ipv4` | boolean | whether the host has IPv4 egress, as [`HOST_HAS_IPV4`](../language/constants.md#host-constants) determines it |
-| `ipv6` | boolean | whether the host has [IPv6 egress](nat64.md#ipv6-egress) |
-| `nat64` | boolean | whether the host's network provides NAT64, as [NAT64 detection](nat64.md#detection) finds it |
-| `lanIps` | array of strings | the host's [local addresses](#local-addresses) |
-| `wanIpv4` | string | the host's [public](#public-addresses) IPv4 address |
-| `wanIpv6` | string | the host's [public](#public-addresses) IPv6 address |
-| `instanceTags` | object | the tags of the cloud instance the host runs as, where its provider's instance metadata gives them, as strings keyed by tag name |
-| `munin` | boolean | whether Munin's node agent is installed on the host |
-
-The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from.
-
-The runtime MUST leave out a host fact it cannot determine, and MUST NOT report it as empty, as zero or as `false`.
-
-> [!NOTE]
-> A fact left out holds the value last reported for it in Canopy, rather than reading as absent.
-
-#### Local addresses
-
-The host's local addresses are the addresses its network interfaces hold, other than loopback and link-local addresses, addresses on the host's tailnet, and addresses on the bridges and virtual links of containers, Seedling's pod networks included.
-
-#### Public addresses
-
-A public address is the address of the host as a service outside the host sees it, over the address family it names.
-The runtime MUST look a public address up no more than once an hour while it runs.
-While a lookup fails, the runtime MUST report the address it last found, and MUST leave the address out if it has found none.
 
 ## Applications
 

@@ -46,7 +46,7 @@ A member whose state the server cannot determine MUST be `null`, and MUST NOT be
 
 ## Host checks
 
-`/server/host` takes no parameters and returns the [host facts](../runtime/canopy-reporting.md#host-facts) and [host checks](../runtime/canopy-reporting.md#host-checks) as the runtime last determined them, whether or not the host is enrolled in Canopy.
+`/server/host` takes no parameters and returns the [host facts](../runtime/host.md#host-facts) and [host checks](../runtime/host.md#host-checks) as the runtime last determined them, whether or not the host is enrolled in Canopy.
 
 | member | type | meaning |
 | --- | --- | --- |

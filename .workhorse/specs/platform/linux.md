@@ -52,7 +52,7 @@ Unless the resolver is given its upstreams, the host MUST run systemd-resolved w
 
 ## Host reporting
 
-The [host facts](../runtime/canopy-reporting.md#host-facts) and [host checks](../runtime/canopy-reporting.md#host-checks) the runtime reports to Canopy read the host as follows on Linux.
+The runtime determines the [host facts](../runtime/host.md#host-facts) and runs the [host checks](../runtime/host.md#host-checks) as follows on Linux.
 
 | what is read | on Linux |
 | --- | --- |
