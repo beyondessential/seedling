@@ -8,7 +8,7 @@ Applies to the facts the [runtime](../overview.md#runtime) determines about its 
 
 ## Host checks
 
-The [Linux platform](../platform/linux.md#host-reporting) settles how the clock's synchronisation and the Tailscale daemon are read.
+The [Linux platform](../platform/linux.md#host-reporting) settles how the clock's synchronisation, the host's trust store and the Tailscale daemon are read.
 
 The runtime MUST run the host checks on each [report tick](canopy-reporting.md#report-tick), whether or not the host is [enrolled](canopy.md#enrolled) in Canopy.
 It MUST bound each run of a host check to a time shorter than the interval between report ticks, and MUST grade a check whose run passes that bound as `broken` for that tick.
@@ -140,7 +140,7 @@ The runtime MUST determine the host facts on each [report tick](canopy-reporting
 
 The `filesystems` fact MUST list each filesystem once, at the mount point that would key its instance.
 
-The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from.
+The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from, how the addresses on the host's tailnet are recognised, and how Munin's node agent is detected.
 
 The runtime MUST leave out a host fact it cannot determine, and MUST NOT report it as empty, as zero or as `false`.
 While whether the host has IPv4 egress, whether it has IPv6 egress, the host's local time zone, or whether its network provides NAT64 is undetermined, the runtime MUST leave out `ipv4`, `ipv6`, `osTimezone` or `nat64` respectively, and MUST NOT report the value the host constants or NAT64 detection take meanwhile.

@@ -58,9 +58,12 @@ The runtime determines the [host facts](../runtime/host.md#host-facts) and runs 
 | --- | --- |
 | operating system's name | the `NAME` field of os-release |
 | operating system's version | the `VERSION_ID` field of os-release |
-| kernel's release | the `release` field [uname(2)](https://man7.org/linux/man-pages/man2/uname.2.html) gives |
+| kernel's release | the release the running kernel reports |
 | virtualisation technology | the virtualisation identifier |
-| whether the clock is synchronised | systemd's NTP synchronisation flag, as `timedatectl` reports it |
+| addresses on the host's tailnet | addresses within Tailscale's ranges, `100.64.0.0/10` and `fd7a:115c:a1e0::/48` |
+| whether Munin's node agent is installed | whether a `munin-node.service` unit file is installed, or a program named `munin-node` is on the daemon's search path |
+| whether the clock is synchronised | systemd's NTP synchronisation property |
+| the host's trust store | the system CA bundle the distribution maintains |
 | the Tailscale daemon | the `tailscaled.service` unit, absent when no unit file of that name is installed |
 | whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled` or `enabled-runtime` |
 
