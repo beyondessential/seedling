@@ -794,25 +794,30 @@ fn the_plan_reports_validator_rejections_for_a_proposed_definition() {
 // spec: FLT#app-faults
 #[test]
 fn an_unsupported_stored_definition_faults_until_replaced() {
+    // Derive the versions from the running one so the test survives a
+    // release bump: the definition supports this release but not the next.
+    let running = crate::runtime::definition::version::running();
+    let next = semver::Version::new(running.major, running.minor + 1, 0);
+    let manifest = format!("seedling = \"<{next}\"");
     let oi = TestOi::new();
     oi.call(
         "/apps/create",
         json!({ "app": "web", "bundle": wire(&[
-            ("seedling.toml", b"seedling = \"<0.13\""),
+            ("seedling.toml", manifest.as_bytes()),
             ("app.seed.rhai", MINIMAL_SCRIPT.as_bytes()),
         ]) }),
     )
     .unwrap();
     let app = seedling_protocol::names::AppName::new("web").unwrap();
     let bundle = std::sync::Arc::clone(&oi.state.registry.read().get("web").unwrap().bundle);
-    // As if the runtime had restarted as 0.13.
+    // As if the runtime had restarted as the next minor release.
     let (a, b) = (app.clone(), std::sync::Arc::clone(&bundle));
     oi.state.db.call(move |db| {
         crate::runtime::definition::faults::sync_unsupported(
             db,
             &a,
             &b,
-            &semver::Version::new(0, 13, 0),
+            &next,
         );
     });
     assert_eq!(faults_of(&oi, "web"), vec!["definition_unsupported"]);
@@ -825,7 +830,7 @@ fn an_unsupported_stored_definition_faults_until_replaced() {
             db,
             &a,
             &b,
-            &semver::Version::new(0, 12, 5),
+            &running,
         );
     });
     assert!(faults_of(&oi, "web").is_empty());
@@ -836,7 +841,7 @@ fn an_unsupported_stored_definition_faults_until_replaced() {
             db,
             &a,
             &b,
-            &semver::Version::new(0, 13, 0),
+            &next,
         );
     });
     assert_eq!(faults_of(&oi, "web"), vec!["definition_unsupported"]);
