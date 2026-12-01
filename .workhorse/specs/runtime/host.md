@@ -27,7 +27,7 @@ A host check that cannot start on a tick for that reason MUST be graded `broken`
 | `tailscale_config` | the Tailscale daemon is set to start when the host boots | | it is not | the host has no Tailscale daemon |
 
 Each host check with a single result MUST carry a `summary` detail member, a short line describing its result for an operator.
-A check whose result is graded across instances carries them as Canopy's [instances](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/statuses.md#instances), each keyed by the mount point it describes, and has no result of its own.
+A check whose result is graded across instances carries them as Canopy's [instances](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/statuses.md#instances), in the [shape a report gives them](canopy-reporting.md#report-payload), each keyed by the mount point it describes, and has no result of its own.
 
 > [!NOTE]
 > These are bestool's daemon's checks for a host, with its names, thresholds and detail members, so that Canopy grades a Seedling host's checks by the policies operators already set for them.
