@@ -185,6 +185,12 @@ impl VolumeStore {
         hold
     }
 
+    /// The storage paths being created and seeded now.
+    // spec: HOST#unrecorded-subvolumes
+    pub fn creating(&self) -> Vec<PathBuf> {
+        self.creating.lock().keys().cloned().collect()
+    }
+
     /// Claim the right to decide whether a site volume name is free.
     ///
     /// Taking a site volume name is check-then-act: the name is found free,

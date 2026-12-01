@@ -70,6 +70,10 @@ pub struct OiState {
     /// the reconciler.
     // spec: GRUN#checks
     pub gate_runtime: Arc<crate::runtime::gates::GateRuntime>,
+    /// The host checks and facts, and the latest report tick's results.
+    // spec: HOST#host-checks
+    // spec: STS#host-checks
+    pub host: crate::runtime::host::HostReporting,
     /// What operations and gates run with. The handles it shares with the
     /// fields above are the same ones, taken from it when the state is built.
     pub engine: Arc<crate::runtime::operations::Engine>,

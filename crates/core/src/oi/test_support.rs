@@ -219,6 +219,13 @@ impl TestOi {
             site_resolver: None,
             definition_registry: Arc::clone(&registry) as _,
             gate_runtime: Arc::clone(&engine.gate_runtime),
+            host: crate::runtime::host::HostReporting::new(
+                Arc::new(crate::system::stub::StubHostSource),
+                Arc::new(crate::runtime::host::RuntimeVolumeRecords::new(
+                    engine.db.clone(),
+                    Arc::clone(&engine.driver),
+                )),
+            ),
             engine,
         });
 

@@ -783,6 +783,16 @@ async fn main() {
         cipher,
         gate_runtime,
     });
+    // spec: HOST#host-checks
+    let host_source: Arc<dyn seedling_core::system::host_report::HostSource> = if args.stub_backends
+    {
+        Arc::new(seedling_core::system::stub::StubHostSource)
+    } else {
+        Arc::new(seedling_linux::host_report::HostReportSource::new(
+            data_dir.clone(),
+            node_prefix,
+        ))
+    };
     let oi_state = Arc::new(OiState {
         registry: Arc::clone(&engine.registry),
         spki_fingerprint: std::sync::OnceLock::new(),
@@ -810,6 +820,13 @@ async fn main() {
         site_resolver: Some(Arc::clone(&site_resolver)),
         definition_registry: Arc::new(seedling_core::runtime::definition::fetch::OciRegistry::new()),
         gate_runtime: Arc::clone(&engine.gate_runtime),
+        host: seedling_core::runtime::host::HostReporting::new(
+            host_source,
+            Arc::new(seedling_core::runtime::host::RuntimeVolumeRecords::new(
+                engine.db.clone(),
+                Arc::clone(&engine.driver),
+            )),
+        ),
         engine,
     });
     // The coordinator and the cert endpoint were built before the state they

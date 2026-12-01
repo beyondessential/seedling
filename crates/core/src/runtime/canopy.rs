@@ -19,6 +19,7 @@ use crate::{
     runtime::{
         apps::{AppStatus, status},
         faults::{self, FaultKey, FaultMeta},
+        host,
     },
     system::types::ContainerStatus,
 };
@@ -38,6 +39,22 @@ pub mod unreachable;
 /// Matches the cadence Canopy already receives from the other agent on a host,
 /// so nothing about its staleness detection has to accommodate a new rate.
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+// spec: HOST#host-checks
+/// How long one run of a host check may take before it is graded `broken` for
+/// the tick.
+pub const HOST_CHECK_LIMIT: Duration = Duration::from_secs(20);
+
+// spec: HOST#host-facts
+/// How long determining one host fact may take before it is left out of the
+/// tick.
+pub const HOST_FACT_LIMIT: Duration = Duration::from_secs(10);
+
+// spec: HOST#host-facts
+/// How long looking up a public address may take before it is left to the
+/// address last found. The lookup tries three services in turn, each bounded
+/// at five seconds.
+pub const PUBLIC_ADDRESS_LIMIT: Duration = Duration::from_secs(16);
 
 /// The source name Seedling reports under.
 const SOURCE: &str = "seedling";
@@ -126,7 +143,9 @@ pub(crate) async fn report(state: &Arc<OiState>) -> Result<(), String> {
     link.renew_if_due().await;
 
     let attempted = Timestamp::now();
-    let outcome = report_once(state).await;
+    // spec: HOST#host-checks
+    // spec: HOST#host-facts
+    let (outcome, _) = tokio::join!(report_once(state), host::run_tick(state));
     let result = match &outcome {
         Outcome::Skipped => Ok(()),
         Outcome::Reported(session, _) => {

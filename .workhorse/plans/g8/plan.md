@@ -37,7 +37,7 @@ Following the repo's rules (`docs/failure-modes.md`):
   - `munin` comes from `host::munin::gather()`.
   - `gather_machine` is one future, so it runs under one fact bound, and its facts are left out together on a tick where it runs past it.
   - `sysconst::SystemFacts` keeps `ipv4_egress`, `ipv6_egress` and `timezone` as their script stand-ins. The facts need to know whether each is determined, so split those fields (e.g. `ipv4_egress: Option<bool>`, with `host_constants` applying the stand-in itself) rather than adding a parallel flag.
-  - `nat64` is determined only when NAT64 detection ran and decided (`Activation::undetermined` is `None`, in `auto` mode). Outside `auto` mode it is left out.
+  - `nat64` is determined only when NAT64 detection ran and decided, in `auto` mode. `SystemFacts::external_nat64` holds it: start-up sets it from `Activation::external`, and the reconciler's retry sets it once a detection undetermined at start succeeds. Outside `auto` mode it is left out.
 - **Unrecorded subvolumes.**
   - Reading the records gives `Result`, a separate type from "zero unrecorded", so the compiler keeps the two apart.
   - When the records are unreadable, core grades with a predicate that counts every subvolume as recorded, then on each instance removes `unrecorded_subvolumes`, adds an `error` member, and raises a `passed` instance to `warning` (HOST#unrecorded-subvolumes). A `warning` or `failed` instance keeps its result.
@@ -102,16 +102,16 @@ Each tick runs in this order:
 ### Runner (crates/core)
 
 - [x] `system/host_report.rs`: the `HostSource` trait and `HostFacts`.
-- [ ] `runtime/host.rs`: grade `btrfs`. Gather the filesystems first, then read the records, then call `btrfs::grade` with a predicate matching host paths exactly (HOST#unrecorded-subvolumes). The record set is:
+- [x] `runtime/host.rs`: grade `btrfs`. Gather the filesystems first, then read the records, then call `btrfs::grade` with a predicate matching host paths exactly (HOST#unrecorded-subvolumes). The record set is:
   - app volume paths from the volume store;
   - `site_volumes` rows, managed, snapshot and promoted;
   - held volumes (`VolumeStore::list_held`);
   - paths under creation or removal (the store's creation holds).
 
   Confirm during the build that this covers every subvolume the runtime makes. Grade unreadable records as set out under undetermined values.
-- [ ] `runtime/host.rs`: the runner, with per-check tasks, time limits, in-flight handles and the `HostSnapshot` swap.
+- [x] `runtime/host.rs`: the runner, with per-check tasks, time limits, in-flight handles and the `HostSnapshot` swap.
 - [x] `sysconst.rs`: split `ipv4_egress`, `ipv6_egress` and `timezone` into determined-or-not. `host_constants` keeps the stand-ins. Update `determined()` and the daemon's start-up in `crates/daemon/src/main.rs`.
-- [ ] `OiState`: hold the `HostSource`, the runner and the latest `HostSnapshot`. Wire them up in the daemon and in `oi/test_support.rs`.
+- [x] `OiState`: hold the `HostSource`, the runner and the latest `HostSnapshot`. Wire them up in the daemon and in `oi/test_support.rs`.
 
 ### Reports (crates/core/src/runtime/canopy.rs)
 
@@ -158,18 +158,18 @@ Each tick runs in this order:
 - [x] `crates/linux` unit tests:
   - tailnet, link-local, container bridge and pod-network address exclusion;
   - workload mounts taken from Podman's storage roots, and undetermined while Podman reports neither.
-- [ ] `runtime/host.rs` `btrfs` tests, over fixture filesystems:
+- [x] `runtime/host.rs` `btrfs` tests, over fixture filesystems:
   - records read after gathering;
   - exact path match, and a subvolume under a `@` root matched by its host path;
   - held and site volumes counted as recorded;
   - unreadable records: `unrecorded_subvolumes` left out, `error` added, `passed` raised to `warning`, `failed` kept.
-- [ ] Runner tests with a stub source:
+- [x] Runner tests with a stub source:
   - a check past its limit grades `broken` that tick, as a single result with a `reason`;
   - the next tick does not restart it and grades it `broken` with the earlier-run reason;
   - once it finishes, it runs again;
   - the snapshot swaps whole;
   - `/server/host` before the first tick.
-- [ ] Facts tests:
+- [x] Facts tests:
   - undetermined `ipv4`, `ipv6`, `osTimezone` and `nat64` are left out, not false or `UTC`;
   - a fact lookup past its limit is left out;
   - public address held across a failed lookup, cleared without egress, and not looked up while not enrolled.
