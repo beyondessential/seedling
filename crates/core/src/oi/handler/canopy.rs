@@ -79,9 +79,11 @@ pub(crate) fn unenrol(state: &Arc<OiState>, ctx: &RequestCtx) -> HandlerResult {
             tracing::info!(%server_id, "the host is unenrolled from Canopy");
             ctx.events.canopy_unenrolled(&server_id);
         }
-        // A registration that could not be read, discarded without its server
-        // identifier: there is none to name.
-        None => tracing::info!("the unreadable Canopy registration was discarded"),
+        // The server identifier is read on its own so that even a registration
+        // that cannot be read is named, so nothing was stored to discard: the
+        // runtime held a registration the database no longer had. The host is
+        // not enrolled either way, which is what was asked for.
+        None => tracing::warn!("unenrolled from Canopy, but no registration was stored to discard"),
     }
     Ok(serde_json::json!({}))
 }
