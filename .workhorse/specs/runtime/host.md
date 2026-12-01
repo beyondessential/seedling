@@ -36,9 +36,13 @@ Where a filesystem is mounted at several points, the runtime MUST key its instan
 
 ### Disk space
 
-`disk_free` has one instance for each distinct filesystem holding the root directory, the runtime's data directory or its [volume storage](../platform/linux.md#volume-storage).
-An instance's percentage used is the filesystem's size less the space available to unprivileged users, over its size, rounded to the nearest whole percent.
-An instance carries `mountpoint`, `free_bytes`, `total_bytes` and `percent_used`.
+`disk_free` has one instance for each distinct filesystem holding the root directory or the runtime's [data directory](actuation.md#data-directory).
+An instance carries `mountpoint`, `free_bytes`, the space on the filesystem available to unprivileged users, in bytes, `total_bytes`, the filesystem's size, in bytes, and `percent_used`.
+An instance's percentage used is `total_bytes` less `free_bytes`, over `total_bytes`.
+The runtime MUST grade an instance by its percentage used unrounded, and MUST report `percent_used` rounded to the nearest whole percent.
+
+> [!NOTE]
+> The runtime [stores](actuation.md#volume-storage) named volumes other than tmpfs ones in the data directory, so its filesystem holds them.
 
 ### Inodes
 
