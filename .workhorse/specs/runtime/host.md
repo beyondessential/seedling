@@ -11,7 +11,9 @@ Applies to the facts the [runtime](../overview.md#runtime) determines about its 
 The [Linux platform](../platform/linux.md#host-reporting) settles how the clock's synchronisation and the Tailscale daemon are read.
 
 The runtime MUST run the host checks on each [report tick](canopy-reporting.md#report-tick), whether or not the host is [enrolled](canopy.md#enrolled) in Canopy.
-It MUST bound how long a host check takes, and MUST grade one that runs past that bound as `broken`.
+It MUST bound each run of a host check to a time shorter than the interval between report ticks, and MUST grade a check whose run passes that bound as `broken` for that tick.
+The runtime MUST NOT start a host check while an earlier run of it is still in progress.
+A host check that cannot start on a tick for that reason MUST be graded `broken` for that tick, with a `reason` saying its earlier run has not finished.
 
 | check | `passed` | `warning` | `failed` | `skipped` |
 | --- | --- | --- | --- | --- |

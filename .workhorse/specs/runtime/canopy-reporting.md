@@ -97,7 +97,11 @@ The host report describes the host itself, carrying its [host facts and checks](
 | `source` | string | `alertd` |
 | `machine` | object | `health`, an array of the [host checks](host.md#host-checks), and `detail`, the [host facts](host.md#host-facts) |
 
-The host report MUST carry each host check as it last ran.
+The host report MUST carry the results of the host checks run on its own tick.
+It MUST NOT be sent before each of those checks has finished or reached its bound.
+
+> [!NOTE]
+> Canopy reads a check left out of a report as recovered, so a host report sent with no checks would close every issue open against the host's checks.
 
 > [!NOTE]
 > Canopy identifies a check by the source that reports it as well as its name, and keeps each figure from the last source to report it.
