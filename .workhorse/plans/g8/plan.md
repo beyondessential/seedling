@@ -6,7 +6,7 @@ Build the host facts and checks (HOST), run them on every report tick, send them
 
 Seedling runs `bestool-alertd`'s own host checks and machine facts rather than a port, so Canopy grades a Seedling host and an alertd host by one implementation. bestool card U4 made them a library: the `host` module has a public `gather` and `grade` per check, the consumer passes its own inputs, a check that applies but cannot be determined is `broken`, and the default `daemon` feature gates everything else.
 
-- **Dependency.** Until U4's release is out, `bestool-alertd` comes from git, branch `workhorse/u4`, with default features off. `bestool-canopy` moves to the same git source, so the `HealthCheck` that `Check::to_health_check` returns is the type Seedling's payload already uses. Both move to their published versions once the release is out.
+- **Dependency.** Until a release carrying U4 is out, `bestool-alertd` comes from git, pinned to U4's merge commit on main (`1e4bc752`), with default features off. `bestool-canopy` moves to the same git source, so the `HealthCheck` that `Check::to_health_check` returns is the type Seedling's payload already uses. Both move to their published versions once the release is out.
 - **bestool owns** each check's thresholds, detail members, parsers, the read-only and network filesystem rules, and each check's wire form (`Check::to_health_check`, which gives a single result or instances with no result).
 - **Seedling owns** the inputs (the paths `disk_free` covers, the workload mounts `inodes` and `filesystems` leave out, the recorded-subvolume predicate), the runner, the facts bestool lacks or determines differently, and grading `btrfs` when its own volume records are unreadable.
 - **A difference from HOST found in bestool's output** (a member name, a threshold, `filesystems` listing a filesystem more than once) is filed on U4 while it is open, or on a new bestool card after, and is not patched over in Seedling.
@@ -84,7 +84,9 @@ Each tick runs in this order:
 ### Dependency
 
 - [x] `cargo add` `bestool-alertd` to `crates/core` and `crates/linux` from `https://github.com/beyondessential/bestool`, branch `workhorse/u4`, with default features off. Move `crates/core`'s `bestool-canopy` to the same git source, and check `Cargo.lock` holds one `bestool-canopy`.
-- [ ] Build against it and compare bestool's output with HOST: check names, detail members, thresholds, and `filesystems` listing each filesystem once at its key mount point. File each difference on U4.
+- [x] Build against it and compare bestool's output with HOST: check names, detail members, thresholds, and `filesystems` listing each filesystem once at its key mount point. File each difference on U4.
+  - Six differences filed on U4 and fixed there; HOST aligned to bestool on btrfs with no inspectable filesystem, and on the `empty` member of an empty trust store.
+- [x] Move to U4's merge commit on main once the branch was deleted, and adapt to its fixes: uptime, cores and memory undetermined rather than zero, and Munin's lookup a `Result`.
 
 ### Host source (crates/linux)
 
@@ -148,6 +150,7 @@ Each tick runs in this order:
 ### Release
 
 - [ ] Once bestool publishes U4, move `bestool-alertd` and `bestool-canopy` to the published versions with `cargo add`, pinned.
+  - bestool-alertd 29.0.0 and bestool-canopy 0.7.23 predate U4's merge. The release after it failed: `bestool-systemd` is a new crate, and crates.io's trusted publishing cannot create one, so it has to be published by hand first.
 
 ### Docs
 
