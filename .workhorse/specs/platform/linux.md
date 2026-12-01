@@ -66,6 +66,7 @@ The runtime determines the [host facts](../runtime/host.md#host-facts) and runs 
 | the host's trust store | the system CA bundle the distribution maintains |
 | a read-only filesystem | one mounted read-only, or of a type that cannot be written, such as `squashfs`, `iso9660` or `erofs` |
 | a network filesystem | one of a type served over the network, such as `nfs`, `nfs4`, `cifs`, `smb3`, `ceph`, `glusterfs` or `fuse.sshfs` |
+| the filesystems the runtime mounts for its workloads | those mounted at or below the directories the container runtime reports keeping its storage in |
 | the Tailscale daemon | the `tailscaled.service` unit, absent when no unit file of that name is installed |
 | whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled`; no other state, `enabled-runtime` included, counts |
 

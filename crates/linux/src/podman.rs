@@ -3,6 +3,7 @@ use std::{
     io,
     net::Ipv6Addr,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    path::PathBuf,
     pin::Pin,
     task::{Context, Poll},
     time::SystemTime,
@@ -12,7 +13,7 @@ use ipnet::Ipv6Net;
 use podman_rest_client::{
     Config, PodmanRestClient,
     v5::{
-        models::{NetworkCreateLibpod, Subnet, VolumeCreateOptions},
+        models::{NetworkCreateLibpod, StoreInfo, Subnet, VolumeCreateOptions},
         params::{
             ContainerDeleteLibpod, ContainerListLibpod, ImageDeleteLibpod, ImagePullLibpod,
             NetworkDeleteLibpod, VolumeDeleteLibpod,
@@ -94,6 +95,21 @@ impl PodmanRuntime {
         })?;
 
         Ok(Self { client })
+    }
+
+    /// The directories Podman keeps its containers' storage under, its
+    /// persistent and its runtime root, as Podman reports them. Every mount
+    /// it makes for a container is at or below one of them.
+    // spec: LINUX#host-reporting
+    pub async fn storage_roots(&self) -> Result<Vec<PathBuf>, PodmanError> {
+        let info = self
+            .client
+            .v5()
+            .system()
+            .system_info_libpod()
+            .await
+            .map_err(map_api_err)?;
+        storage_roots(info.store.as_ref())
     }
 
     async fn inspect_impl(&self, name: &str) -> Result<Option<ContainerState>, PodmanError> {
@@ -816,6 +832,32 @@ impl AsyncWrite for AsyncPtyHalf {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Podman's storage roots from what it reports of its store. Either root
+/// missing, or not an absolute path, leaves them undetermined.
+// spec: LINUX#host-reporting
+fn storage_roots(store: Option<&StoreInfo>) -> Result<Vec<PathBuf>, PodmanError> {
+    let root = |name: &str, root: Option<&String>| {
+        root.map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| {
+                ProtocolSnafu {
+                    message: format!("podman reports no absolute {name}: {root:?}"),
+                }
+                .build()
+            })
+    };
+    let store = store.ok_or_else(|| {
+        ProtocolSnafu {
+            message: "podman reports no storage configuration".to_owned(),
+        }
+        .build()
+    })?;
+    Ok(vec![
+        root("graph root", store.graph_root.as_ref())?,
+        root("run root", store.run_root.as_ref())?,
+    ])
+}
+
 fn map_api_err(e: podman_rest_client::Error) -> PodmanError {
     ApiSnafu.into_error(Box::new(e))
 }
@@ -1118,6 +1160,71 @@ impl ContainerRuntime for PodmanRuntime {
                 stderr: output.stderr,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod storage_root_tests {
+    use std::path::Path;
+
+    use bestool_alertd::host::is_excluded_mount;
+
+    use super::*;
+
+    fn store(graph_root: Option<&str>, run_root: Option<&str>) -> StoreInfo {
+        StoreInfo {
+            graph_root: graph_root.map(str::to_owned),
+            run_root: run_root.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    // spec: HOST#inodes
+    // spec: LINUX#host-reporting
+    #[test]
+    fn the_workload_mounts_are_those_under_podmans_storage_roots() {
+        let roots = storage_roots(Some(&store(
+            Some("/srv/containers/storage"),
+            Some("/run/containers/storage"),
+        )))
+        .unwrap();
+        assert_eq!(
+            roots,
+            [
+                PathBuf::from("/srv/containers/storage"),
+                PathBuf::from("/run/containers/storage")
+            ]
+        );
+
+        for workload in [
+            "/srv/containers/storage/overlay/0123abcd/merged",
+            "/run/containers/storage/overlay-containers/0123abcd/userdata/shm",
+        ] {
+            assert!(is_excluded_mount(Path::new(workload), &roots), "{workload}");
+        }
+        for host in [
+            "/",
+            "/srv",
+            "/var/lib/containers/storage",
+            "/srv/containers",
+        ] {
+            assert!(!is_excluded_mount(Path::new(host), &roots), "{host}");
+        }
+    }
+
+    // spec: HOST#inodes
+    #[test]
+    fn a_root_podman_does_not_report_leaves_the_workload_mounts_undetermined() {
+        assert!(storage_roots(None).is_err());
+        assert!(storage_roots(Some(&store(Some("/var/lib/containers/storage"), None))).is_err());
+        assert!(storage_roots(Some(&store(None, Some("/run/containers/storage")))).is_err());
+        assert!(
+            storage_roots(Some(&store(
+                Some("relative/storage"),
+                Some("/run/containers/storage")
+            )))
+            .is_err()
+        );
     }
 }
 

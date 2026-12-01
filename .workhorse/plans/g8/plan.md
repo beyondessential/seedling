@@ -87,12 +87,12 @@ Each tick runs in this order:
 
 ### Host source (crates/linux)
 
-- [ ] `host_report.rs`: `HostSource` for the Linux backend.
+- [x] `host_report.rs`: `HostSource` for the Linux backend.
   - `disk_free`: `disk_free::run` over `disk_free::system_root()` and the data directory.
-  - `inodes`: `inodes::run` with the workload mounts, taken from the session-mount records rather than path shape (HOST#inodes).
+  - `inodes`: `inodes::run` leaving out every mount at or below Podman's storage roots (graph root and run root), as Podman reports them (HOST#inodes, LINUX#host-reporting). Seedling mounts nothing for its workloads itself, and Podman's storage roots hold every mount it makes for a container. While Podman cannot report them, `inodes` is `broken` and the `filesystems` fact is left out.
   - `btrfs`: `btrfs::gather` only, graded in core.
   - `memory`, `load`, `time_sync`, `distrusted_roots` and `tailscale_config`: their `run`.
-  - Facts: `gather_machine(None, &workload_mounts)`, `munin::gather()`, and the addresses below.
+  - Facts: `gather_machine(None, &storage_roots)`, `munin::gather()`, and the addresses below.
 - [ ] `host_report/addresses.rs`:
   - Local addresses, leaving out loopback, link-local, the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), container bridges and pod networks.
   - The public address lookup per family, bounded.
@@ -156,7 +156,7 @@ Each tick runs in this order:
 
 - [ ] `crates/linux` unit tests:
   - tailnet, link-local, container bridge and pod-network address exclusion;
-  - workload mounts taken from the session-mount records.
+  - workload mounts taken from Podman's storage roots, and undetermined while Podman reports neither.
 - [ ] `runtime/host.rs` `btrfs` tests, over fixture filesystems:
   - records read after gathering;
   - exact path match, and a subvolume under a `@` root matched by its host path;

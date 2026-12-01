@@ -22,6 +22,8 @@ use seedling_core::{
     },
 };
 
+use crate::podman::PodmanRuntime;
+
 pub mod addresses;
 
 /// The host, as the runtime running on it sees it.
@@ -41,11 +43,19 @@ impl HostReportSource {
     }
 }
 
-/// The mount points of the filesystems the runtime mounts for its workloads.
+/// The directories at or below which every filesystem mounted for the
+/// runtime's workloads is: the container runtime's storage roots. The runtime
+/// mounts nothing for its workloads itself.
 // spec: HOST#inodes
-// spec: HOST#host-facts
+// spec: LINUX#host-reporting
 async fn workload_mounts() -> Result<Vec<PathBuf>, String> {
-    todo!("read the mounts the runtime makes for its workloads from a record of them")
+    let podman = PodmanRuntime::new()
+        .await
+        .map_err(|e| format!("cannot reach podman: {e}"))?;
+    podman
+        .storage_roots()
+        .await
+        .map_err(|e| format!("cannot read podman's storage roots: {e}"))
 }
 
 /// Run `check` on a thread that may block, as a read of a hung mount does.
