@@ -19,6 +19,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 - **Backups (Canopy BAK).** Per machine and type, with no record of which source registered a type. The device declares capabilities, fetches the target and short-lived STS credentials, and reports progress and outcome. Canopy owns schedules, retention and maintenance. `backup_now` on the status response is hard-coded to the `alertd` source.
 - **Postgres WAL archives (bestool L4, Canopy M7, bestool S4).** Designed and under way. A host archives each Postgres cluster's WAL continuously beside its kopia base backups, in barman's layout under a destination Canopy hands down (`barman/<machine id>/`, the cluster's system identifier as the server name), so a backup restores to any point its archive covers. Snapshot base backups need no `backup_label`: L4's spike showed point-in-time recovery from a crash-consistent snapshot holding both the data and its WAL is correct on Postgres 12 to 18. The device reports each archivable cluster on its status push, Canopy names which to archive and issues `archive` credentials, and base backups move to weekly once a cluster archives. In M7 these reach only the `alertd` source, as `backup_now` does. The barman layout code lands in `bestool-kopia` behind a `barman` feature.
 - **Identity tokens (Canopy A5).** `POST /identity-tokens` with an audience and optional `application_type`, returning a short-lived JWT. Grants per relying party, per machine or per application.
+- **Munin.** Hosts installed by infra run Munin and its node agent, with Caddy serving the rendered graphs on the tailnet at port 4950. Graphs come from Munin's stock host plugins, its Postgres plugins over the host's socket, a Caddy plugin, and the daemon's `/metrics` in Munin format (bestool MET). The daemon reports whether Munin's node agent is installed, and Canopy links to port 4950 on the machine's tailnet name when it is (Canopy SVC). Seedling has no metrics; its console is reached over the tailnet through `tailscale serve`.
 
 ## Behaviour
 
@@ -80,6 +81,21 @@ Seedling takes the part bestool's daemon plays in L4 for the Postgres clusters i
 - The operator picks the configuration snapshot from the time of the workload snapshots being restored, or of the target time for apps restored to a point in time, so each app's definition and parameters match its data.
 - The recovered host enrols as the same Canopy machine, so each Postgres cluster's archive carries on under the same destination, on the new timeline its restore starts.
 
+### Metrics
+
+Seedling keeps its own metrics in place of Munin, graphs them in the console, and Canopy links to them.
+
+- Seedling samples every minute:
+  - **The host:** CPU by mode, memory, swap, load, use and inodes per filesystem, I/O per disk, traffic per network interface.
+  - **Each app:** CPU, memory, I/O and network traffic of its containers, read from their resource-control groups, and the space each of its volumes uses.
+  - **Ingress:** requests per hostname by status class, and response latency.
+  - **Each Postgres cluster** a backup declaration names: connections, database sizes, transactions, cache hit ratio, locks, WAL written, and archiving lag where it archives.
+- Metrics follow the conventions of bestool's MET: `snake_case` names carrying their unit, gauges or counters named `_total`, and labels for dimensions such as a mount point or an interface. A counter is graphed as a rate, and a decrease reads as the reset it is.
+- Seedling keeps samples at full detail for a day, then rolls them up into coarser tiers for a week, a couple of months and a year and more, as Munin keeps its data. Each rolled-up point keeps the minimum, maximum and average, so a spike survives the roll-up.
+- Samples are kept on the host only and are not backed up. A rebuilt host starts its graphs afresh.
+- The operator interface answers a query for metrics over a time range at a resolution, with a CLI command for it. The console graphs host metrics on the host page and an app's metrics on its app page.
+- Seedling reports, with its host facts, where its console is reached on the tailnet, and Canopy links a machine to its metrics there, beside the Munin link for hosts that still run Munin.
+- The store doubles as the backlog for sending metrics to Canopy later: a host that was offline sends what it kept once it reconnects.
 ### DNS names
 
 - The operator sets the host's public address or addresses once. Registration is off until the operator turns it on.
@@ -96,6 +112,7 @@ Seedling takes the part bestool's daemon plays in L4 for the Postgres clusters i
 - **Reuse bestool's crates.** `bestool-canopy`'s transport replaces Seedling's relay transport under the same typed client, so the existing reporting and certificate code changes transport and little else. Enrolment and the export format come from the same crate. Its transport takes the device key and API address as values, so the registration can live in Seedling's database rather than bestool's file, and the crate's passphrase functions work on the registration itself. Backups run kopia through `bestool-kopia`, re-signing proxy included.
 - **Token endpoint address.** The node-wide mount endpoint (`<host prefix>:fffe::1`, `localmount`) already shows the pattern: an address no interface holds, intercepted by nftables prerouting and gated on the caller's pod prefix and bridge interface. A sibling address in the `fffe` subnet, translated to a runtime listener, gives the same per-pod source identity: pod to pod instance to app. Y7 also opens a second shape: a listener on each permitted pod's gateway address, bound to that pod's bridge.
 - **WAL hand-off.** Postgres's `archive_command` and `restore_command` reach the endpoint with an HTTP client the app's image carries, posting the segment named by `%p` and `%f` and fetching one back. The barman layout, compression and the never-overwrite check come from `bestool-kopia`'s `barman` feature, which the app backups card already depends on. The endpoint serves identity tokens too, so whichever of the two cards lands first builds it.
+- **Metrics store.** A database file of its own beside Seedling's, so sampling writes never contend with the runtime's and the main database stays small. Container figures come from each pod's resource-control group; volume use from btrfs quota groups where the store has quotas on, otherwise from a periodic walk at a slower interval. Ingress figures come from Seedling's own proxy. The console's charts render from the query method, so the CLI and console read the same figures.
 - **Enrolment card first.** Seedling's own identity and connection, with reporting and certificates moved onto it. After that the strands (backups, DNS names, identity tokens) are independent and can run in parallel.
 
 ## Trade-offs
@@ -113,6 +130,7 @@ Seedling takes the part bestool's daemon plays in L4 for the Postgres clusters i
 - **No direct-upload fallback.** bestool's `archive_command` uploads a segment itself when the daemon is down. An app container holds no Canopy credentials, so on Seedling Postgres keeps its WAL until Seedling is back, which its archiver already does.
 - **Token endpoint on the app network.** A file mounted into the container needs Seedling to know the audiences in advance and to keep it refreshed. A token minted by a BSL call goes stale once it expires.
 
+- **Seedling's own metrics rather than Munin.** Seedling already knows which apps, containers, volumes and clusters exist, so per-app graphs come with no configuration and leave nothing behind when an app goes. Munin's Postgres plugins cannot reach clusters inside containers, its graphs have no labels, and serving them keeps a web server on the host that Seedling otherwise replaces. A local store is also what a later push to Canopy sends from.
 ## Explicitly rejected
 
 - **Keeping the relay as a fallback.** It only serves a host that also runs bestool's daemon, which conflicts with Seedling.
@@ -122,12 +140,14 @@ Seedling takes the part bestool's daemon plays in L4 for the Postgres clusters i
 - **Generic closures returning a backup's tags and archive state.** Every Postgres app would reimplement the same Canopy contract in its own script, with nothing checking it.
 - **Backing up Seedling's whole state to restore a host from.** Most of the state describes a running host: restored onto a blank one, every restart path would reconcile against records of containers, units and networks that do not exist. Restoring configuration and reconciling from it is how Seedling brings a host up anyway.
 
+- **Integrating Munin**, including serving `/metrics` in Munin format for the node agent to scrape during the changeover.
 ## Follow-on work
 
 Each has an entry in the card's breakdown.
 
 - Tamanu-specific health (the daemon's sync, FHIR, reporting and Postgres tuning checks) for Tamanu running on Seedling, settled on a Tamanu integration card.
 - bestool's CLI acting on a Seedling host through Seedling's operator interface, or Seedling exposing some of the daemon's API to it.
+- Sending metrics to Canopy, from the store Seedling keeps, once Canopy accepts them.
 
 ## Open questions
 
@@ -149,3 +169,4 @@ Each has an entry in the card's breakdown.
 - [x] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault? Not enrolled: a fault on each relying app at once. Unreachable: one host fault after 15 minutes, touching no app status and left out of `health/faults`.
 - [x] Can an operator re-issue enrolment for an existing Canopy server record, so a recovered host keeps its application grants? Yes: Canopy mints a fresh ticket for any machine that is not archived, and enrolling a new box replaces the machine's device and deactivates the old keys. Applications and their grants belong to the machine, so they carry over.
 - [x] Does bestool L4's WAL archiving change Seedling's backups? It adds to them: Seedling archives WAL for clusters a backup declaration marks as Postgres, and restores them to a point in time. Snapshot base backups stay as they are.
+- [x] Munin or Seedling's own metrics? Seedling's own, graphed in its console, which Canopy links to.

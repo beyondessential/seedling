@@ -4,7 +4,7 @@ base: default
 
 # Integrate Canopy
 
-Seedling becomes its host's Canopy agent, enrolling itself and reusing bestool's library crates, with bestool's daemon kept off its hosts. It adopts Canopy for host reporting, certificates, backups, DNS names and workload identity tokens. Application reporting and certificates landed over the relay; the enrolment card moves them onto Seedling's own connection and comes before every other Canopy card. After it, the strands are independent of each other except where an entry says otherwise. This card is for tracking and never merges: its working doc, `.workhorse/working-docs/e5/working-doc.md` on the `workhorse/e5` branch, holds the decisions and their reasons, and each card specs its own part.
+Seedling becomes its host's Canopy agent, enrolling itself and reusing bestool's library crates, with bestool's daemon kept off its hosts. It adopts Canopy for host reporting, certificates, backups, DNS names and workload identity tokens, and keeps metrics of its own in place of Munin, which Canopy links to. Application reporting and certificates landed over the relay; the enrolment card moves them onto Seedling's own connection and comes before every other Canopy card. After it, the strands are independent of each other except where an entry says otherwise. This card is for tracking and never merges: its working doc, `.workhorse/working-docs/e5/working-doc.md` on the `workhorse/e5` branch, holds the decisions and their reasons, and each card specs its own part.
 
 ## Report apps to Canopy as applications · H5
 
@@ -31,6 +31,20 @@ Where the host has a TPM, Seedling seals its secret key to it by default, so the
 ## Report the host to Canopy · G8
 
 Seedling's report carries the host facts bestool's daemon reported, the host's name and uptime. Its machine checks gain the daemon's host-level checks: disk space, inodes, memory, load, btrfs, time sync, distrusted trust roots and Tailscale.
+
+## Record and graph metrics
+
+Seedling samples the host (CPU, memory, swap, load, filesystem use and inodes, disk I/O, network), each app's containers (CPU, memory, I/O, network) and volumes, and its ingress (requests per hostname by status class, latency) every minute, in place of Munin. Samples go in a store of Seedling's own, kept at full detail for a day and rolled up for longer as Munin keeps its data, with minimum, maximum and average per point. Metric names and kinds follow bestool's MET conventions, so they match the daemon's when metrics reach Canopy.
+
+The operator interface answers range queries with a CLI command to match, and the console graphs the host on its host page and each app on its app page. Seedling reports where its console is reached on the tailnet with its host facts, for Canopy to link to; Canopy's side of that link needs a card of its own. Follows the host report card.
+
+## Graph Postgres clusters
+
+For each Postgres cluster a backup declaration names, Seedling samples connections, database sizes, transactions, cache hit ratio, locks, WAL written and archiving lag, and the console graphs them on the app's page. Follows the metrics and WAL archiving cards.
+
+## Send metrics to Canopy
+
+Seedling sends the metrics it keeps to Canopy, from its own store, so a host that was offline sends what it kept once it reconnects. Waits on Canopy accepting metrics, which nothing in Canopy does yet. Follows the metrics card.
 
 ## Back up apps through Canopy
 
