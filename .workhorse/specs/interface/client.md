@@ -320,6 +320,14 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 `host` MUST show the [host facts and checks](status.md#host-checks), with when the checks last ran, each check's result, and each instance's key and result for a check graded across instances.
 
+## Metrics
+
+`metrics list` MUST list the metrics the runtime samples, as [metric listing](metrics.md#metric-listing) reports them.
+`metrics query <metric>` MUST show a metric's series over a range, as a [range query](metrics.md#range-queries) returns them.
+It MUST take the range as `--since <duration>`, ending at the time of the query, or as `--from <time>` with an optional `--to <time>`, and MUST refuse to run when given both forms.
+It MUST take a label value as `--label <key>=<value>`, repeatable, and the interval between points as `--step <duration>`.
+It MUST show each series apart, headed by its labels, with each point's time, minimum, maximum and average.
+
 ## Registry tags
 
 `registries tags <repository>` MUST list a repository's tags as [repository tags](definitions.md#repository-tags) does.

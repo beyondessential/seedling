@@ -46,8 +46,18 @@ It MUST list held volumes, and let the operator confirm a held volume's deletion
 The console MUST offer a host page showing the host's name, the running Seedling version, how long the daemon has been up, the server's key fingerprint, and the form the host's [secret key](../runtime/secrets.md#secret-key) is kept in, as the [server status](../interface/status.md#server-status) reports them.
 The host page MUST also show the [host facts and checks](../interface/status.md#host-checks), with when the checks last ran, each check's result, and for a check graded across instances, each instance's key and result.
 
+The host page MUST graph the [host metrics](../runtime/metrics.md#host-metrics), and the app detail view MUST graph the app's [metrics](../runtime/metrics.md#app-metrics) and the [ingress metrics](../runtime/metrics.md#ingress-metrics) of its hostnames, each as [graphs](#metric-graphs) specifies.
+
 The console MUST show the operator the error of each request that fails.
 It MUST NOT present a read that failed as an empty result.
+
+## Metric graphs
+
+The console MUST draw each graph from [range queries](../interface/metrics.md#range-queries), so that it shows the figures the CLI shows.
+A graph MUST show a gauge in its unit and a counter as a rate per second.
+A graph MUST show the band between each point's minimum and maximum behind its average.
+A graph MUST show an interval with no point as a gap, and MUST NOT join the points either side of it.
+A graph MUST NOT place metrics of different units on one axis.
 
 ## Signing in
 
