@@ -507,24 +507,27 @@ impl Result_ {
     }
 }
 
+/// The detail members a check or a report section carries, as the map they go
+/// in.
+///
+/// Members are written as they would be in a `json!` object, and each goes
+/// into the map on its own, so a detail is an object by construction.
+macro_rules! detail {
+    ($($name:literal: $value:expr),* $(,)?) => {
+        ::serde_json::Map::from_iter([$(($name.to_owned(), ::serde_json::json!($value))),*])
+    };
+}
+pub(super) use detail;
+
 /// A check with a single result, holding its detail members, an object, in
 /// `detail`.
 // spec: CNR#report-payload
-fn check(name: &str, result: Result_, detail: Value) -> HealthCheck {
+fn check(name: &str, result: Result_, detail: Map<String, Value>) -> HealthCheck {
     HealthCheck::builder()
         .check(name.to_owned())
         .result(result.into())
-        .detail(object(detail))
+        .detail(detail)
         .build()
-}
-
-/// Detail members written as a `json!` object literal, as the map a report
-/// carries them in.
-fn object(members: Value) -> Map<String, Value> {
-    let Value::Object(members) = members else {
-        unreachable!("a detail is an object, not {members}");
-    };
-    members
 }
 
 // spec: CNR#seedling-checks
@@ -565,14 +568,14 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
     // What describes Seedling, and nothing that describes the host: the
     // hostname, the host's uptime, and any managed application's version
     // belong to the agent that owns them.
-    let detail = object(json!({
+    let detail = detail!(
         "seedlingVersion": env!("CARGO_PKG_VERSION"),
         "seedlingUptimeSecs": state.start_time.elapsed().as_secs(),
         "appsTotal": apps_total,
         "appsByStatus": apps_by_status,
         "activeOperations": active_operations(state),
         "activeFaults": active_faults,
-    }));
+    );
     Ok(StatusPayload::builder()
         .health(Vec::new())
         .healthy(healthy)
@@ -672,7 +675,7 @@ fn grade_apps(apps: &[(AppName, AppStatus)]) -> HealthCheck {
     check(
         "health/apps",
         result,
-        json!({ "degraded": degraded, "faulted": faulted, "total": apps.len() }),
+        detail!("degraded": degraded, "faulted": faulted, "total": apps.len()),
     )
 }
 
@@ -691,12 +694,12 @@ fn faults_check(state: &Arc<OiState>) -> HealthCheck {
             return check(
                 "health/faults",
                 Result_::Broken,
-                json!({ "reason": format!("the active faults cannot be read: {e}") }),
+                detail!("reason": format!("the active faults cannot be read: {e}")),
             );
         }
     };
     if active.is_empty() {
-        return check("health/faults", Result_::Passed, json!({ "count": 0 }));
+        return check("health/faults", Result_::Passed, detail!("count": 0));
     }
 
     let mut kinds: Vec<String> = active.iter().map(|f| f.kind.clone()).collect();
@@ -705,7 +708,7 @@ fn faults_check(state: &Arc<OiState>) -> HealthCheck {
     check(
         "health/faults",
         Result_::Failed,
-        json!({ "count": active.len(), "kinds": kinds }),
+        detail!("count": active.len(), "kinds": kinds),
     )
 }
 
@@ -723,7 +726,7 @@ async fn component_check(state: &Arc<OiState>, name: &str, containers: &[&str]) 
             Ok(Some(s)) => {
                 asked = true;
                 if matches!(s.status, ContainerStatus::Running) {
-                    return check(name, Result_::Passed, json!({ "container": container }));
+                    return check(name, Result_::Passed, detail!("container": container));
                 }
             }
             Ok(None) => asked = true,
@@ -734,12 +737,12 @@ async fn component_check(state: &Arc<OiState>, name: &str, containers: &[&str]) 
     }
 
     if asked {
-        check(name, Result_::Failed, json!({ "running": false }))
+        check(name, Result_::Failed, detail!("running": false))
     } else {
         check(
             name,
             Result_::Broken,
-            json!({ "reason": "the container runtime could not be queried" }),
+            detail!("reason": "the container runtime could not be queried"),
         )
     }
 }
@@ -1175,22 +1178,22 @@ mod tests {
     #[test]
     fn a_broken_check_does_not_by_itself_make_the_instance_unhealthy() {
         // "The runtime could not ask" is not "the system is bad".
-        let broken = check("health/x", Result_::Broken, json!({}));
+        let broken = check("health/x", Result_::Broken, detail!());
         assert!(overall_healthy(std::slice::from_ref(&broken)));
 
         // A failure or a warning does, though.
         assert!(!overall_healthy(&[check(
             "health/y",
             Result_::Failed,
-            json!({})
+            detail!()
         )]));
         assert!(!overall_healthy(&[check(
             "health/z",
             Result_::Warning,
-            json!({})
+            detail!()
         )]));
         assert!(
-            !overall_healthy(&[broken, check("health/y", Result_::Failed, json!({}))]),
+            !overall_healthy(&[broken, check("health/y", Result_::Failed, detail!())]),
             "a broken check does not mask a real failure alongside it"
         );
     }
@@ -1199,8 +1202,8 @@ mod tests {
     #[test]
     fn everything_passing_is_healthy() {
         assert!(overall_healthy(&[
-            check("health/a", Result_::Passed, json!({})),
-            check("health/b", Result_::Passed, json!({})),
+            check("health/a", Result_::Passed, detail!()),
+            check("health/b", Result_::Passed, detail!()),
         ]));
     }
 

@@ -6,7 +6,7 @@ use bestool_canopy::schema::ApplicationReport;
 use seedling_protocol::names::AppName;
 use serde_json::{Value, json};
 
-use super::{Result_, check, store};
+use super::{Result_, check, detail, store};
 use crate::runtime::{apps::AppStatus, db::Db, faults};
 
 /// What grading an app's status gave.
@@ -135,10 +135,10 @@ pub(super) fn report_applications(
         let health = check(
             "health/app",
             graded.result,
-            json!({
+            detail!(
                 "status": status.name(),
                 "faults": faults_by_app.remove(app.app.as_str()).unwrap_or_default(),
-            }),
+            ),
         );
         applications.insert(
             app.app,
