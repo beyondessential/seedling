@@ -32,7 +32,7 @@ Where the host has a TPM, Seedling seals its secret key to it by default, so the
 
 Seedling's report carries the host facts bestool's daemon reported, the host's name and uptime. Its machine checks gain the daemon's host-level checks: disk space, inodes, memory, load, btrfs, time sync, distrusted trust roots and Tailscale.
 
-## Record and graph metrics
+## Record and graph metrics · J8
 
 Seedling samples the host (CPU, memory, swap, load, filesystem use and inodes, disk I/O, network), each app's containers (CPU, memory, I/O, network) and volumes, and its ingress (requests per hostname by status class, latency) every minute, in place of Munin. Samples go in a store of Seedling's own, kept at full detail for a day and rolled up for longer as Munin keeps its data, with minimum, maximum and average per point. Metric names and kinds follow bestool's MET conventions, so they match the daemon's when metrics reach Canopy.
 
