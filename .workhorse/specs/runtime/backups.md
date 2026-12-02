@@ -143,7 +143,8 @@ The runtime MUST fetch the backup target afresh for each run, and MUST NOT keep 
 It MUST fetch fresh credentials before those it holds expire, for as long as the run needs them.
 It MUST NOT give storage credentials to anything other than the run they were issued for.
 
-When Canopy refuses the target or credentials because a rotation of the group's passphrase is in progress, the runtime MUST retry the request without failing the run, until the run's other requirements give it up.
+When Canopy refuses the target or credentials because a rotation of the group's passphrase is in progress, the runtime MUST retry the request without failing the run, waiting longer between attempts each time.
+It MUST fail the run once Canopy has refused it this way for an hour.
 
 ### Snapshot identity
 
