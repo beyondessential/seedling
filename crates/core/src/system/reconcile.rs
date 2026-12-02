@@ -5251,6 +5251,55 @@ mod tests {
     }
 
     // spec: TRD#teardown
+    // spec: OBS#recording
+    // A volume is observed missing on the tick that first creates it, which
+    // records it cleaned up. The reconciler that created it then took the
+    // same observation after its removal for one already written, so the
+    // volume stayed `Terminating` and the uninstall never completed.
+    #[test]
+    fn an_uninstall_completes_for_a_volume_the_same_reconciler_created() {
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"app.volume("data");"# }),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        for _ in 0..2 {
+            let (apps, _) = reconciler.snapshot_all_apps();
+            let updates = oi.block_on(phases::run_volumes_phase(
+                &reconciler.observer,
+                &reconciler.actuator,
+                &reconciler.db,
+                &apps,
+            ));
+            reconciler.ingest_volume_results(&apps, updates);
+        }
+        let data = record(
+            &oi,
+            "app",
+            crate::defs::resource::ResourceKind::Volume,
+            Some("data"),
+        );
+        let lifecycle = |oi: &crate::oi::test_support::TestOi| {
+            let data = data.clone();
+            oi.state.db.call(move |db| {
+                crate::runtime::history::read_lifecycle(db, &data)
+                    .unwrap()
+                    .0
+            })
+        };
+        assert_eq!(lifecycle(&oi), LifecycleState::Ready);
+
+        oi.call("/apps/uninstall", serde_json::json!({ "app": "app" }))
+            .unwrap();
+        tear_down(&oi, &mut reconciler, "app");
+
+        assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
+    }
+
+    // spec: TRD#teardown
     // spec: RCN#desired-state
     // An instance an operation created is anonymous, so no definition ever
     // declares it. One left standing when its operation ended is stopped by

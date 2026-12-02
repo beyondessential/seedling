@@ -583,6 +583,11 @@ impl Reconciler {
             "unit_failed" | "unit_start_limit_hit" | "unit_inactive" => {
                 &["unit_failed", "unit_start_limit_hit", "unit_inactive"]
             }
+            // A volume is present (created and ready), missing (cleaned up)
+            // or on the wrong backend, one at a time.
+            "volume_created" | "volume_ready" => &["volume_cleaned_up", "volume_backend_mismatch"],
+            "volume_cleaned_up" => &["volume_created", "volume_ready", "volume_backend_mismatch"],
+            "volume_backend_mismatch" => &["volume_created", "volume_ready", "volume_cleaned_up"],
             _ => &[],
         }
     }
