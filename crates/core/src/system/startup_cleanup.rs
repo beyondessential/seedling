@@ -33,13 +33,20 @@ use super::{
     types::{APP_LABEL, SESSION_LABEL},
 };
 
-/// Remove each network that is not [fit](NetworkSummary::unfit) to keep, with the containers
-/// on it, so that it is created again as the runtime creates it now.
+/// Replace each network that is not [fit](NetworkSummary::unfit) to keep:
+/// remove it, with the containers on it, and create a pod network again at
+/// once on its recorded prefix.
+///
+/// A pod network is created again here rather than when its instance is next
+/// started, as the instance's supervisor restarts it onto the network on its
+/// own. The proxy and resolver networks are created again by their own
+/// subsystems, with the addressing those give them.
 ///
 /// `recorded` is the prefix recorded for each pod network, `None` when the
 /// records could not be read. What the bridge of a pod network with no
 /// readable record should be named cannot be told, so its bridge is judged
-/// only by whether it is within the pod bridge namespace.
+/// only by whether it is within the pod bridge namespace, and it is not
+/// created again here, as its prefix cannot be told either.
 ///
 /// Returns whether every network was checked and each unfit one replaced:
 /// `false` when the networks could not be listed, when the records could not
@@ -57,10 +64,13 @@ pub async fn replace_unfit_networks(
     };
     let mut complete = recorded.is_some();
     for net in nets {
-        let chosen = match net.name.as_str() {
-            PROXY_NETWORK => Some(PROXY_BRIDGE.to_owned()),
-            RESOLVER_NETWORK => Some(RESOLVER_BRIDGE.to_owned()),
-            name => recorded.and_then(|r| r.get(name)).map(pod_bridge_name),
+        let (chosen, pod_prefix) = match net.name.as_str() {
+            PROXY_NETWORK => (Some(PROXY_BRIDGE.to_owned()), None),
+            RESOLVER_NETWORK => (Some(RESOLVER_BRIDGE.to_owned()), None),
+            name => {
+                let prefix = recorded.and_then(|r| r.get(name)).copied();
+                (prefix.as_ref().map(pod_bridge_name), prefix)
+            }
         };
         let Some(reason) = net.unfit(chosen.as_deref()) else {
             continue;
@@ -71,7 +81,19 @@ pub async fn replace_unfit_networks(
             %reason,
             "network is not fit to keep; replacing it"
         );
-        complete &= remove_network_with_containers(container, &net.name).await;
+        if !remove_network_with_containers(container, &net.name).await {
+            complete = false;
+            continue;
+        }
+        // spec: INFRA#pod-networks
+        if let (Some(prefix), Some(bridge)) = (pod_prefix, &chosen)
+            && let Err(e) = container
+                .create_network(&net.name, bridge, prefix, None)
+                .await
+        {
+            tracing::warn!(network = %net.name, error = %e, "failed to create the pod network again");
+            complete = false;
+        }
     }
     complete
 }
@@ -391,8 +413,21 @@ mod tests {
             .collect()
     }
 
+    async fn bridges(rt: &StubContainerRuntime) -> Vec<(String, String, bool)> {
+        let mut nets: Vec<_> = rt
+            .list_networks("seedling-")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|n| (n.name, n.bridge_name, n.runtime_isolated))
+            .collect();
+        nets.sort();
+        nets
+    }
+
+    // spec: INFRA#pod-networks
     #[tokio::test]
-    async fn a_pod_network_with_another_bridge_name_goes_with_its_containers() {
+    async fn a_pod_network_with_another_bridge_name_is_created_again_without_its_containers() {
         let rt = runtime();
         rt.seed_network("seedling-old-web", "podman3");
         rt.seed_container_on("old-web", "seedling-old-web", &[(APP_LABEL, "old")]);
@@ -405,7 +440,13 @@ mod tests {
 
         assert!(replace_unfit_networks(&rt, Some(&recorded)).await);
 
-        assert_eq!(network_names(&rt).await, ["seedling-new-web"]);
+        assert_eq!(
+            bridges(&rt).await,
+            [
+                ("seedling-new-web".to_owned(), "sdp-0401".to_owned(), false),
+                ("seedling-old-web".to_owned(), "sdp-0400".to_owned(), false),
+            ]
+        );
         assert_eq!(containers(&rt).await, ["new-web"]);
     }
 
@@ -478,9 +519,12 @@ mod tests {
 
     // The container runtime's own isolation drops traffic between its
     // networks that the forwarding policy admits, however the bridge is named.
+    // A pod network with a recorded prefix is created again at once, as its
+    // instance's supervisor restarts the instance onto it on its own.
     // spec: INFRA#forwarding-policy
+    // spec: INFRA#pod-networks
     #[tokio::test]
-    async fn networks_the_container_runtime_isolates_go_with_their_containers() {
+    async fn networks_the_container_runtime_isolates_are_replaced_without_their_containers() {
         for records in [
             Some(recorded(&[("seedling-web", "fd5e:ed00:0:0401::/64")])),
             None,
@@ -498,7 +542,14 @@ mod tests {
                 records.is_some()
             );
 
-            assert_eq!(network_names(&rt).await, ["seedling-kept"], "{records:?}");
+            let kept = ("seedling-kept".to_owned(), "sdp-0402".to_owned(), false);
+            let web = ("seedling-web".to_owned(), "sdp-0401".to_owned(), false);
+            let expected = if records.is_some() {
+                vec![kept, web]
+            } else {
+                vec![kept]
+            };
+            assert_eq!(bridges(&rt).await, expected, "{records:?}");
             assert!(containers(&rt).await.is_empty(), "{records:?}");
         }
     }
