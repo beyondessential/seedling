@@ -195,12 +195,19 @@ If a path in the bundle is absolute, or has an empty or `..` segment, the CLI MU
 
 ## Definition packing
 
-`definitions pack <source> <file>` MUST write the bundle that `source` yields, read and assembled as a definition source sent as `bundle` is, to `file` as the layer of a [definition artefact](definitions.md#fetching): a gzip-compressed tar archive whose root is the bundle root, holding only regular files and the directories containing them.
+`definitions pack <source> [file]` MUST write the bundle that `source` yields, read and assembled as a definition source sent as `bundle` is, to `file` as the layer of a [definition artefact](definitions.md#fetching): a gzip-compressed tar archive whose root is the bundle root, holding only regular files and the directories containing them.
 `source` MUST be a path to a file, a path to a folder, or a GitHub URL, as [definition sources](#definition-sources) give them.
-If `file` exists, the CLI MUST report an error and write nothing.
+When `file` is not given, the CLI MUST write to `bundle.seed.tgz` in the current directory.
+The CLI MUST write `file` under the name given, whatever its extension.
+The CLI's help for the command MUST name `.seed.tgz` as the conventional extension for a packed bundle.
+If the file to write exists, the CLI MUST report an error and write nothing.
 The CLI MUST apply every [bundle rule](definitions.md#bundle-rules) to the bundle, and MUST report an error naming the offending path or field and write nothing when one is broken.
 Once it has written `file`, the CLI MUST report the bundle's declared [Seedling version requirement](../language/bundle.md#seedling-version-requirement), where it declares one, as the text to give the `vnd.bes.seedling.versions` annotation.
 Packing the same bundle twice with the same CLI MUST write the same bytes.
+
+> [!NOTE]
+> `.seed.tgz` is the conventional extension for a packed bundle, as `.seed.rhai` is for a standalone script: it tells a packed bundle apart from other gzipped tar archives, and from a script, by name alone.
+> The default name uses it, so packing needs no name for a single bundle.
 
 > [!NOTE]
 > A packed bundle is pushed to a registry with a general-purpose OCI tool, so the CLI holds no registry credentials of its own.
