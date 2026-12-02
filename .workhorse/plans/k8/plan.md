@@ -7,32 +7,33 @@ Builds the backup path Seedling's later backup cards run on: two own types regis
 - **Reuse bestool's library crates wherever they already do the job.** `bestool-canopy` for the backup endpoints' typed client and target handling, over the connection Seedling already holds. `bestool-kopia` for building kopia commands, the S3 environment, the loopback re-signing proxy that refreshes short-lived credentials, progress-line parsing, cache limits and cache sweeping, and snapshot output parsing.
 - **The run driver comes from bestool card C5.** It lifts the driver into `bestool-kopia` behind a `canopy` feature as `bestool_kopia::canopy::BackupRun`: `start(client, RunIdentity { backup_type, server_id, device_id, run_id })` fetches the target and starts the proxy and a progress reporter (a sample every 30 s), `set_taken_at` records the snapshot moment, `snapshot(Source { path, tags, ignore }, lines)` connects and snapshots, and `finish(outcome)` reports. `start` returns `None` when Canopy answers the target with 409 or 412. It pulls bestool-canopy 0.8.1; Seedling is on 0.7.24.
 - **C5 has to take Seedling's transport.** C5 takes `Arc<CanopyClient>`, which defaults to `CanopyClient<ReqwestTransport>`. Seedling's requests go through `link::Session`, which carries deregistration cancellation and contact recording, so the driver has to be generic over `CanopyTransport`. That's filed on C5.
-- **kopia may run as the `kopia` account.** C5 drops to the `kopia` account with `setpriv` when that account exists and the caller is root, with `HOME=/var/lib/kopia`, so the cache lives at `/var/lib/kopia/.cache/kopia`. Whatever kopia snapshots has to be readable by that account (see open decisions).
+- **kopia's account.** As C5 stands, it drops to the `kopia` account with `setpriv` when that account exists and the caller is root, with `HOME=/var/lib/kopia`, so the cache lives at `/var/lib/kopia/.cache/kopia`. Seedling asks C5 to run kopia as itself instead (see below).
 - **Configuration changes are tracked by SQLite triggers.** A new migration adds `AFTER INSERT/UPDATE/DELETE` triggers on each configuration table, setting a changed-at mark in a backup state row. This catches every writer without touching every call site, and it commits in the writer's own transaction, so a change is never recorded without being made, or the reverse. Tables that mix configuration and runtime columns use `UPDATE OF <columns>` so runtime writes don't count.
 - **No Canopy change needed.** Seedling's host report goes out under the `alertd` source, which is the source Canopy returns `backup_now` to, and capability registration carries no source. Canopy Q5 (per-source backup ownership) was cancelled.
 - **kopia on the host:** backups only run while enrolled, an optional facility, so the deb recommends kopia under the existing package-relations rule in the Debian packaging spec rather than depending on it. A missing binary fails the run with `backup_failed`.
 - **Rotated audit logs:** `etc/logrotate.d/seedling` rotates daily, keeps 90, and compresses beside the live file, so the log snapshot carries the `.gz` files, which kopia deduplicates between runs.
 - **Web:** the backups page G5 removed comes back at `/backups`, rewritten around the own backup types and the new status method.
 
-### Open decisions
+### Asked of C5
 
-Asked on the card's interview conversation, not yet answered. The steps below follow the recommended option and are marked where they depend on one.
+Issues filed on bestool card C5, which this card builds on once they land.
 
-- **(9) Who kopia reads files as.** Recommended: stage both types into fixed per-type folders the `kopia` account owns, copying the audit log directory, and leave C5 as it is. The other option: C5 lets the caller run kopia as itself.
-- **(10) Unsent reports.** Recommended: C5's `finish` hands back the built report when sending fails, so Seedling stores and resends it. The other option: drop that requirement from BKP.
-- **(11) Passphrase rotation.** Recommended: drop BKP's retry clause; a rotation-refused run fails and the normal back-off retries it. The other option: C5 retries rotation 503s itself.
-- **(12) Dormant target.** Proposed: a run whose target is 409 or 412 ends with no report and no fault, shows as `last_run.outcome: skipped` with the reason, keeps a pending change pending, and is retried on the back-off.
+- **Generic transport:** the driver takes `CanopyClient<T: CanopyTransport>`, so Seedling passes its session.
+- **Who runs kopia:** the caller chooses the `RunAs`; Seedling runs kopia as itself (root), so it reads the root-only staging folder and `/var/log/seedling` in place, whether or not the host has a `kopia` account.
+- **Unsent reports:** `finish` hands back the built report when sending fails, or building is split from sending, so Seedling stores and resends it.
+- **Passphrase rotation:** `start` and the credential provider retry 503 `backup-rotation-in-progress` with a growing wait, up to an hour, before failing.
+- **Dormant reason:** `start` says why the target was withheld (Canopy's problem details), which Seedling shows on a skipped run.
 
 ## Checklist
 
 ### Dependencies
 
-- [ ] Wait for C5 to merge and release, with the driver generic over `CanopyTransport` (and the report handed back on a failed send, if decision 10 goes that way)
+- [ ] Wait for C5 to merge and release with the five changes asked of it above
 - [ ] `cargo add bestool-canopy@<0.8.x> -p seedling-core` and `cargo add bestool-kopia@<release> -p seedling-core -F canopy`, overriding the publish age for these internal crates; fix whatever the bestool-canopy bump breaks in `runtime/canopy`, `tls/canopy` and their tests
 
 ### Specs settled
 
-- [ ] Fold decisions 9 to 12 into BKP and BKPM (staging ownership wording, unsent reports, the rotation clause, the `skipped` outcome) and the test cases, then re-run the spec checks
+- [x] Fold the decisions taken against C5 into BKP, BKPM, the events spec and the test cases (skipped runs; staging stays readable by root only; the rotation retry and unsent reports stay as specced)
 
 ### Database
 
@@ -46,15 +47,15 @@ Asked on the card's interview conversation, not yet answered. The steps below fo
 - [ ] Registration: post both types to `/backup-capabilities` after each new registration and at start while enrolled, retrying with the crate's back-off helper until accepted (`runtime/retry.rs`)
 - [ ] Scheduler task, spawned beside the Canopy report loop: one in-flight run per type, starts from `backup_now`, operator requests and settled configuration changes, a back-off of 1 minute doubling to 1 hour from consecutive failures kept in the store, and the operator path ignoring the back-off
 - [ ] Configuration settling: watch changed-at, start a `seedling-config` run 5 minutes after the last change, queue exactly one follow-up when a change lands mid-run, keep a change pending while not enrolled or unreachable, and count configuration as changed until a run succeeds under the current registration
-- [ ] Run driver glue: mint a v4 run id, `BackupRun::start` over `CanopyClient<Session>`, stage, `set_taken_at`, `snapshot` from the type's fixed source path, `finish`, record the outcome, emit the events; the dormant path per decision 12
-- [ ] Unsent reports: store a report `finish` could not send, resend it after the next contact, and drop it on deregistration (decision 10)
+- [ ] Run driver glue: mint a v4 run id, `BackupRun::start` over `CanopyClient<Session>`, stage, `set_taken_at`, `snapshot` from the type's fixed source path with kopia run as the daemon, `finish`, record the outcome, emit the events; a dormant start ends the run skipped with Canopy's reason, no report and no fault, and counts towards the back-off
+- [ ] Unsent reports: store the report `finish` hands back when it could not send it, resend it after the next contact, and drop it on deregistration
 - [ ] Deregistration: cancel runs through the session's cancellation token, discard unsent reports and per-registration state, clear `backup_failed`, and reset configuration to changed; hook into the existing deregistration commit in `canopy/registration.rs`
 
 ### Staging
 
 - [ ] Configuration export in `backups/config.rs`: one read transaction over the listed tables, writing `FORMAT`, `apps/<app>/definition/`, `apps/<app>/seed` (raw bytes), and the per-app and `host/` JSON and PEM files; secret values, seeds, DNS provider credentials and certificate keys decrypted through `runtime/secrets`; any unreadable or undecryptable part fails the run naming it
-- [ ] Log staging in `backups/logs.rs`: copy the audit log's directory (from the daemon's `--audit-log` path) into the staging folder and record the copy's moment as the snapshot moment
-- [ ] Staging folders at fixed per-type paths, owned by the account kopia runs as and closed to everyone else (decision 9); removed at the end of every run, and left-overs removed at start
+- [ ] Log source in `backups/logs.rs`: snapshot the audit log's directory (the parent of the daemon's `--audit-log` path) in place, recording the moment the snapshot starts as the snapshot moment
+- [ ] The configuration staging folder at a fixed path under the data directory, readable by root only, removed at the end of every run, and left-overs removed at start
 
 ### Canopy reporting and faults
 

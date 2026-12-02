@@ -51,6 +51,8 @@ Most cases run against a fake Canopy that records requests and can be told to re
 - [ ] Each run fetches `/backup-target` afresh and sends its own new run identifier with every credentials, progress and report request (verifies spec: BKP)
 - [ ] The repository passphrase is not found in the database, on disk, or in the runtime's logs after a run ends (verifies spec: BKP)
 - [ ] With Canopy issuing credentials that expire in a few minutes, a run longer than that fetches fresh credentials and completes (verifies spec: BKP)
+- [ ] With the machine in no group, or its group's backup configuration not ready, a run ends skipped: no credentials are fetched, nothing is reported to Canopy, `backup_failed` is neither filed nor cleared, and the status shows `skipped` with Canopy's reason (verifies spec: BKP, BKPM)
+- [ ] A skipped run backs off like a failure, and a skipped `seedling-config` run leaves `change_pending` set (verifies spec: BKP, BKPM)
 - [ ] A 503 `backup-rotation-in-progress` on the target or credentials is retried with growing waits and the run then completes; refused for an hour, the run fails (verifies spec: BKP)
 - [ ] Every snapshot is filed as user `canopy` on host `<server_id>`, under a source path that is the same on every run of its type, and carries `canopy-type`, `canopy-run` and `canopy-device` (verifies spec: BKP)
 - [ ] Progress reports arrive no more than once every 10 seconds, and a run whose progress reports are refused with 429 or fail to send still completes and reports (verifies spec: BKP)
@@ -90,4 +92,5 @@ Most cases run against a fake Canopy that records requests and can be told to re
 - [ ] Queuing a one-off `seedling-logs` backup in Canopy for a machine whose type is disabled makes the host run it, and the queued request clears (verifies spec: BKP)
 - [ ] "Back up now" for a type that is disabled and not queued in Canopy fails the run, with an error saying Canopy refused the credentials (verifies spec: BKPM)
 - [ ] Restoring a `seedling-config` snapshot with kopia by hand, using the group's passphrase, gives a tree a person can read: an app's parameters, seed and definition are where the layout says (verifies spec: BKP)
+- [ ] On a host with a `kopia` account, both types snapshot successfully: kopia reads the root-only staging folder and `/var/log/seedling` (verifies spec: BKP)
 - [ ] Canopy's repository inspection sees the host's snapshots under its machine and each type, raising neither report-gap nor snapshot-recency after successful runs

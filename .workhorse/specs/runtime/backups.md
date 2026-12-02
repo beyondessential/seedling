@@ -143,6 +143,16 @@ The runtime MUST fetch the backup target afresh for each run, and MUST NOT keep 
 It MUST fetch fresh credentials before those it holds expire, for as long as the run needs them.
 It MUST NOT give storage credentials to anything other than the run they were issued for.
 
+### Skipped runs
+
+When Canopy refuses the backup target because the machine belongs to no group, or its group has no backup configuration or one that is not ready, the run is skipped.
+A skipped run MUST end without fetching credentials or reporting to Canopy, and MUST NOT file or clear `backup_failed`.
+A skipped run MUST record Canopy's reason as its outcome, and MUST count as a failure for the type's back-off.
+A skipped `seedling-config` run MUST leave a configuration change pending.
+
+> [!NOTE]
+> Canopy has nowhere to put a backup until an operator sets the group up, which is not a fault on the host.
+
 When Canopy refuses the target or credentials because a rotation of the group's passphrase is in progress, the runtime MUST retry the request without failing the run, waiting longer between attempts each time.
 It MUST fail the run once Canopy has refused it this way for an hour.
 
@@ -162,7 +172,7 @@ The runtime MUST NOT fail or abandon a run because a progress report was refused
 
 ### Outcome
 
-The runtime MUST report the outcome of every run it started, successful or failed, once.
+The runtime MUST report the outcome of every run it started, successful or failed, once, other than a [skipped run](#skipped-runs).
 A successful run's report MUST carry the snapshot identifier, the snapshot moment, and the bytes the run uploaded.
 A failed run's report MUST carry the failure.
 

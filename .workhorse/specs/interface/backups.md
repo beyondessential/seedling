@@ -23,9 +23,9 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 `trigger` is `canopy`, `change` or `operator`, naming what started the run.
 `progress` carries `bytes_uploaded` and `bytes_estimated`, each `null` until the run has measured it.
 
-`last_run` carries `run_id`, `started_at`, `ended_at`, `trigger`, and `outcome`, `success` or `failure`.
+`last_run` carries `run_id`, `started_at`, `ended_at`, `trigger`, and `outcome`, `success`, `failure` or `skipped`.
 A successful run also carries `snapshot_id` and `snapshot_taken_at`, the [snapshot moment](../runtime/backups.md#borrowed-terms).
-A failed run also carries `error`, a string describing the failure.
+A failed run also carries `error`, a string describing the failure, and a [skipped run](../runtime/backups.md#skipped-runs) carries `error`, Canopy's reason for withholding the target.
 
 Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 
