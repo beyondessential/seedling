@@ -6,7 +6,7 @@ Build the host facts and checks (HOST), run them on every report tick, send them
 
 Seedling runs `bestool-alertd`'s own host checks and machine facts rather than a port, so Canopy grades a Seedling host and an alertd host by one implementation. bestool card U4 made them a library: the `host` module has a public `gather` and `grade` per check, the consumer passes its own inputs, a check that applies but cannot be determined is `broken`, and the default `daemon` feature gates everything else.
 
-- **Dependency.** Until a release carrying U4 is out, `bestool-alertd` comes from git, pinned to U4's merge commit on main (`1e4bc752`), with default features off. `bestool-canopy` moves to the same git source, so the `HealthCheck` that `Check::to_health_check` returns is the type Seedling's payload already uses. Both move to their published versions once the release is out.
+- **Dependency.** `bestool-alertd` 30.0.0, the first release carrying U4, with default features off, and `bestool-canopy` 0.7.24 from the same release, so the `HealthCheck` that `Check::to_health_check` returns is the type Seedling's payload already uses.
 - **bestool owns** each check's thresholds, detail members, parsers, the read-only and network filesystem rules, and each check's wire form (`Check::to_health_check`, which gives a single result or instances with no result).
 - **Seedling owns** the inputs (the paths `disk_free` covers, the workload mounts `inodes` and `filesystems` leave out, the recorded-subvolume predicate), the runner, the facts bestool lacks or determines differently, and grading `btrfs` when its own volume records are unreadable.
 - **A difference from HOST found in bestool's output** (a member name, a threshold, `filesystems` listing a filesystem more than once) is filed on U4 while it is open, or on a new bestool card after, and is not patched over in Seedling.
@@ -149,8 +149,7 @@ Each tick runs in this order:
 
 ### Release
 
-- [ ] Once bestool publishes U4, move `bestool-alertd` and `bestool-canopy` to the published versions with `cargo add`, pinned.
-  - bestool-alertd 29.0.0 and bestool-canopy 0.7.23 predate U4's merge. The release after it failed: `bestool-systemd` is a new crate, and crates.io's trusted publishing cannot create one, so it has to be published by hand first.
+- [x] Once bestool publishes U4, move `bestool-alertd` and `bestool-canopy` to the published versions with `cargo add`, pinned: alertd 30.0.0 and canopy 0.7.24.
 
 ### Docs
 
