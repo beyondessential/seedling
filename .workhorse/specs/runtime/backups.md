@@ -31,6 +31,62 @@ A backup type the runtime registers for its own state, which no app declares.
 
 What an operator asked of the host and would have to recreate by hand without it.
 
+## Configuration contents
+
+A `seedling-config` snapshot MUST hold, for each registered [app](../overview.md#app):
+
+- its [definition bundle](../overview.md#definition-bundle) and the [provenance](../interface/definitions.md#provenance-reporting) recorded with it;
+- the value of each of its parameters, the values of [secret parameters](secrets.md#secret-parameter) included;
+- its [app seed](secrets.md#app-seeds);
+- its [app priority](priority.md#app-priority), the scale an operator set for each of its deployments, the resources an operator [stopped](../interface/app-control.md#resource-stop), and its [action schedules](scheduled-actions.md#schedule-records);
+- the images [pinned](images.md#pins) to it.
+
+It MUST also hold, for the host:
+
+- its [templates](../interface/templates.md#template);
+- its [site volumes](site-resources.md#site-volume), [site services](site-resources.md#site-service) and [site ingresses](site-resources.md#site-ingress), with their [attachments](site-resources.md#attachment) and the mappings of apps' external volumes and services onto them;
+- its TLS [policies](tls/certificates.md#policies), [DNS providers](tls/certificates.md#dns-providers) with their credentials, and [ACME settings](tls/certificates.md#acme-accounts-and-settings);
+- its [operator-supplied certificates](tls/certificates.md#operator-supplied-certificates) with their keys, and its pending [certificate signing requests](tls/certificates.md#certificate-signing-requests) with their keys;
+- its allowed image registries;
+- its authorised and revoked [keys](../interface/keys.md).
+
+A `seedling-config` snapshot MUST NOT hold the Canopy registration, the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
+
+> [!NOTE]
+> A rebuilt host derives its running state again from its configuration, and enrols afresh rather than restoring a registration.
+
+### Configuration secrets
+
+A snapshot MUST hold secret parameter values, seeds, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
+The runtime MUST NOT put the [secret key](secrets.md#secret-key) in a snapshot, or anything protected under it.
+Where the runtime stages a snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
+
+> [!NOTE]
+> A host whose secret key is sealed to hardware that has failed can only be recovered from a snapshot that does not depend on that key.
+
+### Configuration consistency
+
+The runtime MUST read a snapshot's configuration from one consistent view of its records, and the snapshot moment is the moment of that view.
+When any part of the configuration cannot be read or decrypted, the run MUST fail, naming the part, and MUST NOT snapshot the rest without it.
+
+### Configuration layout
+
+A `seedling-config` snapshot is a directory tree.
+
+| path | holds |
+| --- | --- |
+| `FORMAT` | the layout's version, as the text `seedling-config 1` |
+| `apps/<app>/definition/` | the app's definition bundle, file for file |
+| `apps/<app>/seed` | the app's seed, as its raw bytes |
+| `apps/<app>/` other files | the app's provenance, parameter values and operator settings |
+| `host/` | the host's configuration |
+
+Each file other than the definition bundle and the seed MUST be a JSON document, or the format the thing it holds is conventionally kept in, such as PEM for a certificate or a key.
+The runtime MUST change the version in `FORMAT` whenever it changes the layout or the shape of a file in a way an earlier version of the runtime could not read.
+
+> [!NOTE]
+> One file per thing lets the repository store only what changed between snapshots, and lets a person find an app's parameters in a restored snapshot by hand.
+
 ## Registration
 
 While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every own backup type with Canopy.
@@ -106,3 +162,8 @@ A failed run's report MUST carry the failure.
 When a report cannot be sent, the runtime MUST keep it durably and send it once Canopy can be contacted.
 
 A [deregistration](canopy.md#deregistration) MUST cancel any run in progress, and the runtime MUST discard the reports it holds for runs under the discarded registration.
+
+## Failure fault
+
+When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, and MUST log the failure.
+The fault MUST carry the latest failure of that type, and MUST clear when a run of that type succeeds, or on a [deregistration](canopy.md#deregistration).
