@@ -573,7 +573,7 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
         "activeOperations": active_operations(state),
         "activeFaults": active_faults,
     }));
-    let mut payload = StatusPayload::builder()
+    Ok(StatusPayload::builder()
         .health(Vec::new())
         .healthy(healthy)
         // The `machine` section is what makes Canopy read `applications`.
@@ -583,10 +583,9 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
                 .detail(detail)
                 .build(),
         )
+        .applications(applications)
         .source(SOURCE.to_owned())
-        .build();
-    payload.applications = Some(applications);
-    Ok(payload)
+        .build())
 }
 
 // spec: CNR#host-report
