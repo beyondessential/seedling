@@ -51,6 +51,24 @@ const clients: ConnectedClients = {
 };
 
 describe("Apps", () => {
+  // spec: ACI#cancellation
+  // An installing app often has no operation running, and a cancel then has
+  // nothing to cancel.
+  it("offers to cancel an operation only while one runs", async () => {
+    renderWithSession(<Apps />, {
+      fixtures: {
+        "/apps/list": [
+          { name: "shop", status: "operating" },
+          { name: "blog", status: "installing" },
+        ],
+        "/connected-clients/list": noClients,
+      },
+      safetyMode: "dangerous",
+    });
+    expect(await screen.findByText("blog")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Cancel operation" })).toHaveLength(1);
+  });
+
   // spec: UI#operator-capabilities
   it("renders the empty state", async () => {
     renderWithSession(<Apps />, {

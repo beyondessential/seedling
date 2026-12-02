@@ -432,6 +432,60 @@ fn the_refusal_names_a_queued_action_as_well_as_a_running_one() {
     assert!(message.contains("queued"), "says it is waiting: {message}");
 }
 
+// spec: TRD#uninstall-admission
+// The runtime queues gate runs of its own accord, so an uninstall refused
+// while one waited could be refused for as long as the app failed to set up.
+#[test]
+fn an_uninstall_withdraws_a_queued_gate_run() {
+    use seedling_protocol::events::OperationTarget;
+    use seedling_protocol::names::{ActionName, AppName, GateName};
+
+    let oi = TestOi::with_app("demo");
+    oi.install("demo");
+
+    let installed = || parking_lot::Mutex::new(crate::runtime::apps::AppPhase::Installed);
+    let demo = AppName::new("demo").expect("app name");
+    let other = AppName::new("other").expect("app name");
+
+    let mut sched = oi.state.scheduler.lock();
+    sched.admit(
+        &other,
+        &OperationTarget::Action(ActionName::new("backup").expect("action name")),
+        crate::runtime::param_map::ParamMap::default(),
+        1,
+        "test",
+        &installed(),
+        None,
+    );
+    let queued = sched.admit(
+        &demo,
+        &OperationTarget::Gate(GateName::new("migrate").expect("gate name")),
+        crate::runtime::param_map::ParamMap::default(),
+        1,
+        "gate",
+        &installed(),
+        None,
+    );
+    assert_eq!(queued, crate::runtime::scheduler::ScheduleResult::Queued);
+    drop(sched);
+
+    oi.call("/apps/uninstall", json!({ "app": "demo" }))
+        .expect("a queued gate run does not hold the app");
+    let desc = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(desc["status"], "uninstalling");
+    let sched = oi.state.scheduler.lock();
+    assert!(
+        sched.queue_iter().all(|q| q.app != demo),
+        "the gate run is withdrawn"
+    );
+    assert!(
+        sched
+            .active()
+            .is_some_and(|a| a.app == other && !a.cancel_token.is_cancelled()),
+        "another app's operation is left alone"
+    );
+}
+
 // spec: CTL#scaling
 #[test]
 fn uninstall_transitions_phase_and_resets_scaling() {

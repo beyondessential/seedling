@@ -2829,8 +2829,9 @@ export default function AppDetail() {
             Deregister
           </OutlinedActionButton>
         )}
+        {/* An installing app may never finish setting up, so it can always
+            be uninstalled. */}
         {data?.status !== "not_installed" &&
-          data?.status !== "installing" &&
           data?.status !== "uninstalling" && (
             <OutlinedActionButton
               safety="dangerous"

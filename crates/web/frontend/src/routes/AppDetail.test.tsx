@@ -218,6 +218,24 @@ describe("AppDetail page", () => {
     );
   });
 
+  // An installing app is installed but not yet set up, which a gate that
+  // keeps failing can leave it in indefinitely.
+  it("offers Uninstall while the app is installing", async () => {
+    const { request } = mount(
+      baseFixtures(makeDetail({ status: "installing" })),
+      "dangerous",
+    );
+    expect(await screen.findByText("gen 4")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Uninstall" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Uninstall" }));
+    await waitFor(() =>
+      expect(callsTo(request, "/apps/uninstall")).toEqual([
+        ["/apps/uninstall", { app: "myapp" }],
+      ]),
+    );
+  });
+
   describe("not-installed app", () => {
     const notInstalled = () =>
       makeDetail({

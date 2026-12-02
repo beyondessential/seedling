@@ -1819,7 +1819,9 @@ pub(crate) fn uninstall_app(state: &OiState, params: AppParams) -> HandlerResult
     // app sits in while an action closure runs: the phase does not distinguish
     // an idle app from one mid-action. Ask the scheduler, which holds the
     // operations. Without this the reconciler starts tearing down the very
-    // resources the closure is still driving.
+    // resources the closure is still driving. A gate run does not hold the
+    // app: the runtime starts those itself, so waiting for none could wait
+    // forever, and it is cancelled below instead.
     //
     // The lock is held across the phase transition below, not just the check,
     // because the transition is what the scheduler reads when it admits an
@@ -1827,8 +1829,8 @@ pub(crate) fn uninstall_app(state: &OiState, params: AppParams) -> HandlerResult
     // transition is inside — every admission for every app waits behind this
     // lock, so the cleanup that follows, which admission never looks at, is
     // left outside it.
-    let scheduled = state.scheduler.lock();
-    if let Some(blocker) = scheduled.blocker_for(&params.app) {
+    let mut scheduled = state.scheduler.lock();
+    if let Some(blocker) = scheduled.uninstall_blocker(&params.app) {
         // Named, because an operator told only that "an action is queued"
         // cannot tell what to cancel.
         return Err(app_blocked(name, "uninstall", &blocker));
@@ -1850,6 +1852,12 @@ pub(crate) fn uninstall_app(state: &OiState, params: AppParams) -> HandlerResult
         .db
         .call(move |db| transition_phase(&phase_arc, AppPhase::Uninstalling, db, &name_owned))
         .map_err(|e| OiError::internal(format!("recording the uninstall: {e}")))?;
+    // spec: TRD#uninstall-admission
+    // Only once the transition is recorded, so a refused uninstall leaves the
+    // runs as they were. The cancel is not persisted as an operator's is: an
+    // interrupted operation of an app that is not `Installed` is never
+    // replayed. The reconciler holds the teardown until the run has ended.
+    let withdrawn = scheduled.clear_gate_runs(&params.app);
     // spec: FWD#forward-lifetime
     // spec: SHL#session-end
     // The app has left `Installed`.
@@ -1857,6 +1865,15 @@ pub(crate) fn uninstall_app(state: &OiState, params: AppParams) -> HandlerResult
     // The app now reads `Uninstalling`, so an operation waiting on this lock
     // is refused by the scheduler's own gate.
     drop(scheduled);
+    if let Some(withdrawn) = withdrawn {
+        tracing::info!(app = %name, operation_id = %withdrawn.operation_id.0, "withdrawing the queued gate run of an app being uninstalled");
+        let id = withdrawn.operation_id;
+        state.db.call(move |db| {
+            if let Err(e) = crate::runtime::history::clear_queued_operation(db, &id) {
+                tracing::error!("cannot clear the withdrawn queued run: {e}");
+            }
+        });
+    }
 
     // Keyed cleanup, outside the lock: none of it bears on what may be
     // admitted, and holding a node-wide lock across it stalls every app.

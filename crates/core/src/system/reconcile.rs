@@ -32,6 +32,7 @@ use crate::{
         lifecycle::LifecycleState,
         priority::AppPriority,
         scaling,
+        scheduler::Scheduler,
         secrets::Cipher,
         site_services::{resolve::ResolveCtx, resolver::SiteServiceResolver},
         stopped,
@@ -448,6 +449,10 @@ pub struct Reconciler {
     /// What the runtime remembers of its gates' checks.
     // spec: GRUN#checks
     gate_runtime: Arc<GateRuntime>,
+    /// Which operation is running, so an app's teardown waits out the gate
+    /// run its uninstall cancelled.
+    // spec: TRD#uninstall-admission
+    scheduler: Arc<Mutex<Scheduler>>,
     registry: Arc<dyn InstanceRegistry>,
     app_registry: Arc<RwLock<AppRegistry>>,
     written_obs: HashSet<(InstanceId, &'static str)>,
@@ -821,6 +826,7 @@ impl Reconciler {
         site_resolver: Option<Arc<SiteServiceResolver>>,
         instance_gc: InstanceGcConfig,
         gate_runtime: Arc<GateRuntime>,
+        scheduler: Arc<Mutex<Scheduler>>,
     ) -> Self {
         let observer = Observer::new(Arc::clone(&driver));
         let written_obs = seed_written_obs(&db);
@@ -843,6 +849,7 @@ impl Reconciler {
             db,
             cipher,
             gate_runtime,
+            scheduler,
             registry,
             app_registry,
             written_obs,
@@ -2894,6 +2901,14 @@ impl Reconciler {
     ) {
         for app in apps {
             if app.phase != AppPhase::Uninstalling {
+                continue;
+            }
+            // spec: TRD#uninstall-admission
+            // spec: GRUN#uninstall
+            // A gate run the uninstall cancelled records its outcome as it
+            // ends; deleting the gate records first would let that outcome
+            // outlive them into the next install.
+            if self.scheduler.lock().is_running_for(&app.name) {
                 continue;
             }
             let running = running_pods_by_app
@@ -5236,6 +5251,55 @@ mod tests {
     }
 
     // spec: TRD#teardown
+    // spec: OBS#recording
+    // A volume is observed missing on the tick that first creates it, which
+    // records it cleaned up. The reconciler that created it then took the
+    // same observation after its removal for one already written, so the
+    // volume stayed `Terminating` and the uninstall never completed.
+    #[test]
+    fn an_uninstall_completes_for_a_volume_the_same_reconciler_created() {
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"app.volume("data");"# }),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        for _ in 0..2 {
+            let (apps, _) = reconciler.snapshot_all_apps();
+            let updates = oi.block_on(phases::run_volumes_phase(
+                &reconciler.observer,
+                &reconciler.actuator,
+                &reconciler.db,
+                &apps,
+            ));
+            reconciler.ingest_volume_results(&apps, updates);
+        }
+        let data = record(
+            &oi,
+            "app",
+            crate::defs::resource::ResourceKind::Volume,
+            Some("data"),
+        );
+        let lifecycle = |oi: &crate::oi::test_support::TestOi| {
+            let data = data.clone();
+            oi.state.db.call(move |db| {
+                crate::runtime::history::read_lifecycle(db, &data)
+                    .unwrap()
+                    .0
+            })
+        };
+        assert_eq!(lifecycle(&oi), LifecycleState::Ready);
+
+        oi.call("/apps/uninstall", serde_json::json!({ "app": "app" }))
+            .unwrap();
+        tear_down(&oi, &mut reconciler, "app");
+
+        assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
+    }
+
+    // spec: TRD#teardown
     // spec: RCN#desired-state
     // An instance an operation created is anonymous, so no definition ever
     // declares it. One left standing when its operation ended is stopped by
@@ -5892,6 +5956,84 @@ mod tests {
         tear_down(&oi, &mut reconciler, "app");
         assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
         assert_eq!(state(&oi), (0, 0, false));
+    }
+
+    // spec: TRD#uninstall-admission
+    // spec: GRUN#uninstall
+    // An uninstall cancels the gate run in progress rather than waiting for
+    // the app to have none, and the cancelled run records its outcome as it
+    // ends: the gate records outlasting it would carry a paused gate into the
+    // next install.
+    #[test]
+    fn an_uninstall_cancels_a_gate_run_and_tears_down_once_it_has_ended() {
+        use seedling_protocol::{events::OperationTarget, names::GateName};
+
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "app",
+                "script": r#"
+                    let api = app.deployment("api").image("docker.io/library/nginx:1");
+                    app.gate("migrate").key(1).exclusive(api);
+                "#,
+            }),
+        )
+        .unwrap();
+        oi.install("app");
+        let app = AppName::new("app").unwrap();
+        let gate = GateName::new("migrate").unwrap();
+        {
+            let (app, gate) = (app.clone(), gate.clone());
+            oi.state.db.call(move |db| {
+                crate::runtime::gates::store::begin_run(db, &app, &gate).unwrap();
+            });
+        }
+        let admitted = oi.state.scheduler.lock().admit(
+            &app,
+            &OperationTarget::Gate(gate),
+            crate::runtime::param_map::ParamMap::default(),
+            1,
+            "gate",
+            &parking_lot::Mutex::new(AppPhase::Installed),
+            None,
+        );
+        assert_eq!(
+            admitted,
+            crate::runtime::scheduler::ScheduleResult::Accepted
+        );
+
+        oi.call("/apps/uninstall", serde_json::json!({ "app": "app" }))
+            .expect("a gate run does not hold the app against an uninstall");
+        let cancelled = oi
+            .state
+            .scheduler
+            .lock()
+            .active()
+            .is_some_and(|active| active.cancel_token.is_cancelled());
+        assert!(cancelled, "the uninstall cancels the gate run");
+
+        let records = |oi: &crate::oi::test_support::TestOi| {
+            let app = app.clone();
+            oi.state.db.call(move |db| {
+                crate::runtime::gates::store::load_records(db, &app)
+                    .unwrap()
+                    .len()
+            })
+        };
+        let mut reconciler = test_reconciler(&oi);
+        tear_down(&oi, &mut reconciler, "app");
+        assert_eq!(
+            phase_of(&oi, "app"),
+            AppPhase::Uninstalling,
+            "the teardown waits for the cancelled run to end"
+        );
+        assert_eq!(records(&oi), 1, "the gate records outlast the run");
+
+        oi.state.scheduler.lock().complete_current(|_| None);
+        tear_down(&oi, &mut reconciler, "app");
+        assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
+        assert_eq!(records(&oi), 0);
     }
 
     /// How many `stop_failed` faults are active for `instance`.
@@ -7046,6 +7188,7 @@ mod tests {
                 retain_restart_records: 50,
             },
             Arc::clone(&oi.state.gate_runtime),
+            Arc::clone(&oi.state.scheduler),
         )
     }
 

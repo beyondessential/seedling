@@ -734,6 +734,7 @@ async fn main() {
         Some(Arc::clone(&site_resolver)),
         instance_gc,
         Arc::clone(&gate_runtime),
+        Arc::clone(&scheduler),
     );
     let reconciler = reconciler.with_host_probes(host_probes);
 
