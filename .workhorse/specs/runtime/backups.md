@@ -24,8 +24,8 @@ A backup type the runtime registers for its own state, which no app declares.
 
 | type | holds | started by |
 | --- | --- | --- |
-| `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), or Canopy |
-| `seedling-logs` | the [audit log](audit-log.md) | Canopy |
+| `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), Canopy, or an operator |
+| `seedling-logs` | the [audit log](audit-log.md) | Canopy, or an operator |
 
 ### Configuration
 
@@ -87,6 +87,10 @@ The runtime MUST change the version in `FORMAT` whenever it changes the layout o
 > [!NOTE]
 > One file per thing lets the repository store only what changed between snapshots, and lets a person find an app's parameters in a restored snapshot by hand.
 
+## Log contents
+
+A `seedling-logs` snapshot MUST hold the directory the [audit log](audit-log.md#storage)'s configured path is in, so that it holds the files an external tool has rotated the audit log into as well as the live one.
+
 ## Registration
 
 While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every own backup type with Canopy.
@@ -99,6 +103,7 @@ It MUST register them after each [new registration](canopy.md#new-registration),
 
 The runtime MUST start a run of a type when the response to the [host report](canopy-reporting.md#report-response) lists that type to back up now.
 It MUST ignore a type the response lists that is not an own backup type.
+It MUST start a run of a type when an operator [asks for one](../interface/backups.md#running-a-backup), whatever back-off is in force for the type.
 
 The runtime MUST run at most one run of each type at a time.
 A start of a type while a run of it is in progress MUST NOT start a second run.
@@ -115,6 +120,7 @@ A restart MUST NOT reset a back-off.
 The runtime MUST start a run of `seedling-config` once the configuration has changed and then gone 5 minutes without changing again.
 A change while a run of `seedling-config` is in progress MUST start one further run once that run ends and the change has settled.
 The runtime MUST record durably that the configuration has changed since the last successful run of `seedling-config`, and MUST start a run for a change recorded before a restart.
+Until a run of `seedling-config` has succeeded under the registration the runtime holds, the configuration counts as changed.
 
 While the host is not enrolled, or Canopy cannot be contacted, the runtime MUST keep a change pending and start the run once it can.
 
@@ -158,6 +164,8 @@ The runtime MUST NOT fail or abandon a run because a progress report was refused
 The runtime MUST report the outcome of every run it started, successful or failed, once.
 A successful run's report MUST carry the snapshot identifier, the snapshot moment, and the bytes the run uploaded.
 A failed run's report MUST carry the failure.
+
+The runtime MUST record durably the outcome of the latest run of each type, and when the latest successful run of each type ended.
 
 When a report cannot be sent, the runtime MUST keep it durably and send it once Canopy can be contacted.
 

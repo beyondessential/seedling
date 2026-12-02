@@ -175,11 +175,14 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 | `CanopyUnenrolled` | `server_id` | as [unenrolling](canopy.md#unenrolling) specifies |
 | `CanopyExported` | `server_id` | as [exporting](canopy.md#exporting) specifies |
 | `CanopyDnsChanged` | `enabled` (boolean), `addresses` (array of string) | as [changing DNS settings](canopy.md#changing-dns-settings) specifies |
+| `BackupStarted` | `backup_type`, `run_id`, `trigger` (strings) | as [run events](backups.md#run-events) specifies |
+| `BackupEnded` | `backup_type`, `run_id`, `outcome` (strings) | as [run events](backups.md#run-events) specifies |
 
 `reason` in `ServerBusy` is `"stream concurrency limit reached"`.
 `via` in `CanopyEnrolled` is `"enrol"` or `"import"`, naming how the registration was made.
 `server_id` in `CanopyUnenrolled` is that of the registration discarded.
 `enabled` and `addresses` in `CanopyDnsChanged` are DNS publishing and the DNS addresses after the change.
+`trigger` in `BackupStarted` is as `running` carries it in the [backup status](backups.md#status), and `outcome` in `BackupEnded` is `"success"` or `"failure"`.
 
 ## Ordering
 
