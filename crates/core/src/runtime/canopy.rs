@@ -1403,6 +1403,7 @@ mod tests {
             host,
             json!({
                 "source": "alertd",
+                "health": [],
                 "machine": {
                     "health": checks,
                     "detail": serde_json::to_value(&snapshot.facts).unwrap(),
