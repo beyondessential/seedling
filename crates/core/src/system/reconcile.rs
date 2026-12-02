@@ -4103,7 +4103,7 @@ mod tests {
         system.set_networks_checked(false);
         let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
         let node_prefix = oi.state.node_prefix;
-        oi.state.db.call(move |db| {
+        let prefix = oi.state.db.call(move |db| {
             crate::runtime::pod_networks::allocated_prefix(
                 db,
                 &node_prefix,
@@ -4117,9 +4117,11 @@ mod tests {
         oi.block_on(reconciler.tick());
 
         let networks = oi.block_on(container.list_networks("seedling-")).unwrap();
-        assert!(
-            networks.iter().all(|n| n.name != "seedling-old-web"),
-            "the misnamed network is replaced: {networks:?}"
+        let replaced = networks.iter().find(|n| n.name == "seedling-old-web");
+        assert_eq!(
+            replaced.map(|n| n.bridge_name.as_str()),
+            Some(crate::system::pod_bridge_name(&prefix).as_str()),
+            "the misnamed network is replaced on the bridge its prefix names: {networks:?}"
         );
         assert!(system.networks_checked());
     }
@@ -7376,6 +7378,91 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "and nothing started it again"
+        );
+    }
+
+    // spec: INFRA#pod-networks
+    #[test]
+    fn a_pod_network_gone_while_the_supervisor_restarts_its_unit_is_created_again() {
+        use crate::system::{
+            ContainerRuntime, ProcessManager,
+            stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager},
+            types::ActiveState,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = dir.path().join("stub-volumes");
+        std::fs::create_dir_all(&volumes).unwrap();
+        let container = Arc::new(StubContainerRuntime::new(volumes));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let backends = crate::system::backends::Backends::working(
+            Arc::clone(&container) as Arc<dyn ContainerRuntime>,
+            Arc::clone(&process) as Arc<dyn ProcessManager>,
+        );
+        let system = Arc::new(System::for_tests(
+            backends,
+            Arc::new(StubNetworkProxy),
+            dir.path(),
+        ));
+        let oi = crate::oi::test_support::TestOi::with_driver(system);
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "demo",
+                "script": r#"app.deployment("web").image("docker.io/library/nginx:1.30");"#,
+            }),
+        )
+        .unwrap();
+        oi.install("demo");
+        let reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let app = apps.iter().find(|a| a.name.as_str() == "demo").unwrap();
+        let actuate = || {
+            oi.block_on(pods::observe_and_actuate(
+                &reconciler.observer,
+                &reconciler.actuator,
+                &reconciler.driver,
+                &reconciler.db,
+                &app.desired,
+                app.app_priority,
+                &app.gate_keys,
+                &app.gates,
+                &HashSet::new(),
+                &HashSet::new(),
+                &HashSet::new(),
+                &HashSet::new(),
+            ))
+        };
+        oi.block_on(container.pull_image("docker.io/library/nginx:1.30"))
+            .unwrap();
+        let _ = actuate();
+        let instance = app.desired.resources[0].instance.clone();
+        let unit = crate::system::actuator::unit_name(&instance);
+        let network = format!("seedling-{}", instance.display_name);
+        let bridge = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(container.list_networks(&network))
+                .unwrap()
+                .into_iter()
+                .find(|n| n.name == network)
+                .map(|n| n.bridge_name)
+        };
+        let started_on = bridge(&oi).expect("the start created the pod network");
+
+        process.simulate_auto_restart_pause(&unit);
+        oi.block_on(container.remove_network(&network)).unwrap();
+        let _ = actuate();
+
+        assert_eq!(
+            bridge(&oi),
+            Some(started_on),
+            "the network is created again as it was"
+        );
+        assert_eq!(
+            oi.block_on(process.unit_state(&unit))
+                .unwrap()
+                .map(|s| s.active),
+            Some(ActiveState::Activating),
+            "and the restart is left to the supervisor"
         );
     }
 

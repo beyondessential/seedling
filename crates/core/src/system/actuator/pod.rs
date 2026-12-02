@@ -467,6 +467,18 @@ impl Actuator {
         Ok(bridge_name)
     }
 
+    /// Create the instance's pod network again where it is missing, on the
+    /// prefix recorded for it, for a unit the supervisor is restarting onto
+    /// it. Returns the bridge of a network it created.
+    // spec: INFRA#pod-networks
+    pub(crate) async fn restore_pod_network(
+        &self,
+        instance: &ResourceInstance,
+    ) -> Result<Option<String>, ActuateError> {
+        let net_prefix = self.allocate_pod_prefix(instance)?;
+        ensure_network(&self.driver, &pod_network_name(instance), net_prefix).await
+    }
+
     // spec: RCN#reconciliation-loop
     /// Stop a pod instance and remove what it was set up with: its unit, its
     /// container, the anonymous volumes created for it, and its network.

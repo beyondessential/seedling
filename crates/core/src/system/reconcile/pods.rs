@@ -722,6 +722,33 @@ async fn actuate_one_pod(
             // supervisor. A stale spec is the exception — replacing the unit
             // is the whole point, and the supervisor cannot see the AppDef.
             if obs.unit_activating && !obs.spec_stale {
+                // spec: INFRA#pod-networks
+                // The supervisor restarts the unit onto the pod network it
+                // was started on, so one that has gone is created again
+                // rather than left to fail every restart.
+                if !obs.network_exists {
+                    let rule = "supervisor is restarting the unit but its pod network is missing; \
+                                INFRA#pod-networks requires the network be created again";
+                    let Some(op) =
+                        autonomous_ops::record(db, &dr.instance, "restore_pod_network", rule)
+                    else {
+                        return Some(obs.result);
+                    };
+                    let outcome = match actuator.restore_pod_network(&dr.instance).await {
+                        Ok(_) => autonomous_ops::OK.to_owned(),
+                        Err(e) => {
+                            error!(
+                                instance = %dr.instance.display_name,
+                                error = %e,
+                                "pods: creating a missing pod network again failed"
+                            );
+                            let msg = e.to_string();
+                            result.start_failure = Some((dr.instance.clone(), msg.clone()));
+                            format!("error: {msg}")
+                        }
+                    };
+                    op.complete(&outcome);
+                }
                 return Some(obs.result);
             }
 
