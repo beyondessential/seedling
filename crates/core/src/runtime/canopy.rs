@@ -12,8 +12,8 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use bestool_canopy::{
-    CanopyClient,
-    schema::{CheckResult, HealthCheck, StatusPayload, TargetReport},
+    CanopyClient, CanopyTransport,
+    schema::{CheckResult, HealthCheck, StatusPayload, StatusResponse, TargetReport},
 };
 use jiff::Timestamp;
 use seedling_protocol::{
@@ -157,7 +157,7 @@ enum Outcome {
     /// failure: there is nothing to report under.
     Skipped,
     /// Reported, with Canopy's answer.
-    Reported(link::Session, Box<bestool_canopy::schema::StatusResponse>),
+    Reported(link::Session, Box<StatusResponse>),
     Failed {
         session: link::Session,
         error: String,
@@ -420,22 +420,40 @@ async fn report_once(
         }
     };
     let client = CanopyClient::new(session.clone());
-    // spec: CNR#report-payload
-    let sent = client.status(session.server_id(), &payload).await;
-    match sent {
+    match send(&client, session.server_id(), &payload).await {
         Ok(response) => Outcome::Reported(session, Box::new(response)),
-        Err(e) => {
-            let uncontacted = matches!(e, bestool_canopy::Error::Transport(_));
-            Outcome::Failed {
-                session,
-                // The failure carries Canopy's own status and body, and it goes
-                // on to a log line, the fault's description and the status, so
-                // it is tidied first.
-                error: tidy(e.to_string()),
-                uncontacted,
-            }
-        }
+        Err(SendFailure { error, uncontacted }) => Outcome::Failed {
+            session,
+            error,
+            uncontacted,
+        },
     }
+}
+
+/// Why a report was not answered.
+#[derive(Debug)]
+struct SendFailure {
+    error: String,
+    /// Whether Canopy was not contacted at all.
+    uncontacted: bool,
+}
+
+async fn send<T: CanopyTransport>(
+    client: &CanopyClient<T>,
+    server_id: &str,
+    payload: &StatusPayload,
+) -> Result<StatusResponse, SendFailure> {
+    // spec: CNR#report-payload
+    client
+        .status(server_id, payload)
+        .await
+        .map_err(|e| SendFailure {
+            uncontacted: matches!(e, bestool_canopy::Error::Transport(_)),
+            // The failure carries Canopy's own status and body, and it goes on
+            // to a log line, the fault's description and the status, so it is
+            // tidied first.
+            error: tidy(e.to_string()),
+        })
 }
 
 /// A check result as Canopy grades it.
@@ -771,7 +789,7 @@ mod tests {
     struct Capture(std::sync::Mutex<Option<(String, Vec<u8>)>>);
 
     #[bestool_canopy::async_trait]
-    impl bestool_canopy::CanopyTransport for Capture {
+    impl CanopyTransport for Capture {
         async fn call(
             &self,
             request: bestool_canopy::CanopyRequest,
@@ -792,6 +810,40 @@ mod tests {
     /// A report or a check as it goes on the wire.
     fn wire(value: impl serde::Serialize) -> Value {
         serde_json::to_value(value).expect("a report serialises")
+    }
+
+    fn minimal_report() -> StatusPayload {
+        StatusPayload::builder()
+            .health(Vec::new())
+            .source(SOURCE.to_owned())
+            .build()
+    }
+
+    // spec: CNR#report-payload
+    #[tokio::test]
+    async fn the_report_is_posted_to_the_servers_status_path_as_built() {
+        let client = CanopyClient::new(Capture(Default::default()));
+        let payload = minimal_report();
+        send(&client, "srv-1", &payload).await.unwrap();
+        let (path, body) = client.transport().0.lock().unwrap().take().unwrap();
+        assert_eq!(path, "/status/srv-1");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            wire(&payload)
+        );
+    }
+
+    // spec: CNR#report-failure-fault
+    #[tokio::test]
+    async fn a_server_id_that_is_not_one_path_segment_is_a_report_failure_and_sends_nothing() {
+        let client = CanopyClient::new(Capture(Default::default()));
+        for server_id in ["../x", "a/b", "a?b", "a#b", "a%2fb", "..", ""] {
+            let failure = send(&client, server_id, &minimal_report())
+                .await
+                .expect_err(server_id);
+            assert!(!failure.uncontacted, "{server_id} files the report fault");
+        }
+        assert!(client.transport().0.lock().unwrap().is_none());
     }
 
     fn app(name: &str, status: AppStatus) -> (AppName, AppStatus) {
