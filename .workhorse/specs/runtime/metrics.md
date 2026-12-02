@@ -117,8 +117,34 @@ A resource with no container running at a tick MUST have no sample for that tick
 | metric | kind | labels | meaning |
 | --- | --- | --- | --- |
 | `ingress_requests_total` | counter | `app`, `hostname`, `class` | requests the proxy has answered for a hostname, by the class of the status it answered with: `1xx`, `2xx`, `3xx`, `4xx` or `5xx` |
+| `ingress_latency_seconds` | gauge | `app`, `hostname`, `quantile` | the 50th, 95th and 99th percentiles, as `0.5`, `0.95` and `0.99`, of the time the proxy took to answer the hostname's requests over the sampling interval |
 
 The ingress metrics are read from the runtime's own [proxy](proxy.md).
+A hostname that received no request over a sampling interval MUST have no latency sample for it.
+
+> [!NOTE]
+> A rolled-up percentile is an approximation: the greatest 99th percentile over an hour is the worst minute's, but the mean of the 50th percentiles is not the hour's median.
+
+
+## Retention
+
+The runtime MUST keep each series at these resolutions, each for its own period.
+
+| resolution | kept for |
+| --- | --- |
+| 1 minute | 1 day |
+| 5 minutes | 9 days |
+| 1 hour | 45 days |
+| 1 day | 450 days |
+
+A point of a resolution coarser than a minute covers an interval of that length aligned to UTC, and is rolled up once that interval has ended.
+It MUST hold the least, the greatest and the mean of the samples it covers, the mean weighted by the number of samples, and for a counter, those of the rates per second of the intervals it covers.
+An interval with no sample MUST have no point.
+The runtime MUST remove each point once it is older than its resolution's period.
+
+> [!NOTE]
+> Keeping the minimum and maximum lets a spike survive the roll-up, where an average alone would flatten it.
+> The coarser tiers follow how Munin keeps its data, with full detail for the first day.
 
 ## Removed apps
 

@@ -41,6 +41,11 @@ The result has these members.
 | `step` | integer | the interval between points, in seconds |
 | `series` | array | each series, as an object with `labels`, its label values keyed by label key, and `points`, its points in time order |
 
+The server MUST answer from the finest [resolution](../runtime/metrics.md#retention) still kept for the start of the range.
+Where `step` is given and is longer than that resolution, the server MUST combine that resolution's points into intervals of the smallest multiple of it no shorter than `step`.
+Where a series would then have more than 2000 points, the server MUST combine them into intervals of the smallest multiple that gives no more than 2000.
+A combined point's minimum is the least of its points' minimums, its maximum the greatest of their maximums, and its mean the mean of their means, weighted by the samples each covers.
+
 Each point is an object with `at`, the start of the interval it covers as an RFC 3339 timestamp, and `min`, `max` and `avg`.
 For a gauge these are the least, greatest and mean of the samples in the interval.
 For a counter they are the least, greatest and mean rate per second over the sampled intervals within it.
