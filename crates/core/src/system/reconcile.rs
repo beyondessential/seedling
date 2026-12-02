@@ -4088,7 +4088,7 @@ mod tests {
         system.set_networks_checked(false);
         let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
         let node_prefix = oi.state.node_prefix;
-        oi.state.db.call(move |db| {
+        let prefix = oi.state.db.call(move |db| {
             crate::runtime::pod_networks::allocated_prefix(
                 db,
                 &node_prefix,
@@ -4102,9 +4102,11 @@ mod tests {
         oi.block_on(reconciler.tick());
 
         let networks = oi.block_on(container.list_networks("seedling-")).unwrap();
-        assert!(
-            networks.iter().all(|n| n.name != "seedling-old-web"),
-            "the misnamed network is replaced: {networks:?}"
+        let replaced = networks.iter().find(|n| n.name == "seedling-old-web");
+        assert_eq!(
+            replaced.map(|n| n.bridge_name.as_str()),
+            Some(crate::system::pod_bridge_name(&prefix).as_str()),
+            "the misnamed network is replaced on the bridge its prefix names: {networks:?}"
         );
         assert!(system.networks_checked());
     }
