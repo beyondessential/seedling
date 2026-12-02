@@ -50,19 +50,21 @@ For each Postgres cluster a backup declaration names, Seedling samples connectio
 
 Seedling sends the metrics it keeps to Canopy, from its own store, so a host that was offline sends what it kept once it reconnects. Waits on Canopy accepting metrics, which nothing in Canopy does yet. Follows the metrics card.
 
+## Back up Seedling's own state
+
+Builds the backup path every later backup card runs on, proving it against Canopy with types that need no app. Seedling registers backup types to Canopy as its own, takes their `backup_now`, fetches the target and refreshed credentials Canopy hands out, runs kopia through `bestool-kopia` and reports progress and outcome. A type refused because another source owns it holds a host fault. Needs Canopy card Q5, the change that records an owning source per backup type and routes `backup_now` and credentials to it.
+
+Its own two types, which no app declares: configuration (app definitions with their provenance, parameter values including secrets, each app's seed, operator settings, and certificates an operator supplied), backed up whenever it changes; and logs with the audit log, backed up frequently. Secret values and app seeds travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Runtime state and the Canopy registration are not backed up.
+
 ## Back up apps through Canopy
 
-An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types as its own, runs kopia through `bestool-kopia` against the target and refreshed credentials Canopy hands out, and reports progress and outcome. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. A type refused because another source owns it faults the app. Needs Canopy card Q5, the change that records an owning source per backup type and routes `backup_now` and credentials to it.
+An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types alongside its own and runs them on the state backups card's path, snapshotting the declared volumes through operation-scoped bindings. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. A type refused because another source owns it faults the app. Follows the state backups card.
 
 ## Archive Postgres WAL through Canopy
 
 A backup declaration can mark its data as a Postgres cluster by naming the volume and path of its data directory, and Seedling then archives the cluster's WAL continuously beside its base backups, as bestool card L4 designs for bestool's hosts. The app's Postgres hands each completed segment to Seedling at the per-container endpoint that also serves identity tokens, and Seedling uploads it in barman's layout through `bestool-kopia`'s `barman` feature, answering only once it is offsite. Segments are accepted without upload while Canopy does not name the cluster, so an app ships with archiving always configured.
 
 Seedling reports each archivable cluster on its status push, records the timeline, WAL position and segment size in each base backup's tags, and faults the app when a segment cannot be archived or conflicts with one already there. A second app on the host presenting a system identifier another already archives is not archived and holds a fault. Needs the app backups card, Canopy card M7, bestool card S4's `barman` feature and Canopy card Q5 routing archives to Seedling; builds the token endpoint if the identity tokens card has not.
-
-## Back up Seedling's own state
-
-Seedling backs up two types of its own, which no app declares. Its configuration: app definitions with their provenance, parameter values including secrets, each app's seed, operator settings, and certificates an operator supplied, backed up whenever it changes. Secret values and app seeds travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Its logs and audit log, backed up frequently. Runtime state and the Canopy registration are not backed up. Builds on the app backups card's kopia path.
 
 ## Restore apps from Canopy backups
 
@@ -74,7 +76,7 @@ A restore of a Postgres backup declaration takes an optional target time. Seedli
 
 ## Recover a host from its backups
 
-An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives, and registers each with its backed-up seed, so values derived from it match the restored data. The operator picks the configuration snapshot from the time of the workload snapshots, or the target time where Postgres apps are restored to a point in time, so each app's definition and parameters match its data. Being the same machine, the host carries on each cluster's WAL archive on the new timeline its restore starts. Follows the state backup and restore cards.
+An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives, and registers each with its backed-up seed, so values derived from it match the restored data. The operator picks the configuration snapshot from the time of the workload snapshots, or the target time where Postgres apps are restored to a point in time, so each app's definition and parameters match its data. Being the same machine, the host carries on each cluster's WAL archive on the new timeline its restore starts. Follows the restore card, and the state backups card for the configuration snapshot.
 
 ## Publish DNS names through Canopy
 
