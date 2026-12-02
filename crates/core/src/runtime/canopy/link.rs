@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bes_errors::one_line;
 use bestool_canopy::{CanopyRequest, CanopyResponse, CanopyTransport, Error};
 use jiff::Timestamp;
 use parking_lot::{Mutex, RwLock};
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     ReportKind,
-    enrolment::{self, Enroller, report_text},
+    enrolment::{self, Enroller},
     registration::{self, Held, Loaded, Registration, Sealed},
     unreachable::Quiet,
 };
@@ -111,7 +112,7 @@ impl Connector for ReqwestConnector {
         .map_err(|e| {
             format!(
                 "cannot prepare the connection to Canopy: {}",
-                report_text!(e)
+                one_line(&e).without_locations()
             )
         })?
         .ok_or_else(|| "no way to reach Canopy is available".to_owned())?;
@@ -128,7 +129,7 @@ impl Upstream for bestool_canopy::ReqwestTransport {
     async fn renew(&self) -> Result<(), String> {
         bestool_canopy::ReqwestTransport::renew(self)
             .await
-            .map_err(|e| report_text!(e))
+            .map_err(|e| one_line(&e).without_locations().to_string())
     }
 }
 

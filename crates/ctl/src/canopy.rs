@@ -6,6 +6,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 
 use algae_cli::passphrases::{ExposeSecret, PassphraseArgs};
+use bes_errors::one_line;
 use clap::Subcommand;
 use seedling_protocol::{
     canopy::{EnrolParams, ExportResult, ImportParams, RegistrationState, StatusResult},
@@ -241,12 +242,7 @@ async fn passphrase_from(
             .require_phrase()
             .await
             .map(|phrase| phrase.expose_secret().to_owned())
-            .map_err(|e| {
-                e.chain()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(": ")
-            });
+            .map_err(|e| one_line(&e).without_locations().to_string());
     }
     tokio::task::spawn_blocking(|| {
         prompt().map_err(|e| {

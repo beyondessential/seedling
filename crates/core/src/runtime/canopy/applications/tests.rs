@@ -19,6 +19,11 @@ fn operating() -> AppStatus {
     }
 }
 
+/// The applications section as it goes on the wire.
+fn wire(report: HashMap<String, ApplicationReport>) -> Value {
+    serde_json::to_value(report).expect("a report serialises")
+}
+
 fn result_of(entry: &Value) -> &str {
     entry["health"][0]["result"].as_str().unwrap()
 }
@@ -34,7 +39,7 @@ fn several_apps_of_one_type_are_each_an_application_keyed_by_name() {
         (name("tamanu-b"), AppStatus::Running),
     ];
 
-    let report = report_applications(&db, &statuses).unwrap();
+    let report = wire(report_applications(&db, &statuses).unwrap());
     let entries = report.as_object().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(report["tamanu-a"]["type"], "tamanu-central");
@@ -51,7 +56,7 @@ fn an_untyped_app_is_not_reported() {
         (name("typed"), AppStatus::Running),
         (name("plain"), AppStatus::Running),
     ];
-    let report = report_applications(&db, &statuses).unwrap();
+    let report = wire(report_applications(&db, &statuses).unwrap());
     assert!(report.get("plain").is_none());
     assert!(report.get("typed").is_some());
 }
@@ -61,7 +66,7 @@ fn an_untyped_app_is_not_reported() {
 fn a_type_with_no_registered_app_is_not_reported() {
     let db = db();
     store::sync_app_type(&db, "gone", Some("tamanu-central")).unwrap();
-    let report = report_applications(&db, &[]).unwrap();
+    let report = wire(report_applications(&db, &[]).unwrap());
     assert!(report.as_object().unwrap().is_empty());
 }
 
@@ -81,7 +86,7 @@ fn each_status_grades_as_specified() {
         let db = db();
         store::sync_app_type(&db, "app", Some("t")).unwrap();
         let name_ = status.name();
-        let report = report_applications(&db, &[(name("app"), status)]).unwrap();
+        let report = wire(report_applications(&db, &[(name("app"), status)]).unwrap());
         assert_eq!(result_of(&report["app"]), expected, "{name_}");
         assert_eq!(report["app"]["health"][0]["detail"]["status"], name_);
     }
@@ -99,9 +104,9 @@ fn an_operating_app_resends_the_grade_from_before_the_operation() {
         store::sync_app_type(&db, "app", Some("t")).unwrap();
         report_applications(&db, &[(name("app"), before)]).unwrap();
 
-        let during = report_applications(&db, &[(name("app"), operating())]).unwrap();
+        let during = wire(report_applications(&db, &[(name("app"), operating())]).unwrap());
         assert_eq!(result_of(&during["app"]), expected);
-        let again = report_applications(&db, &[(name("app"), operating())]).unwrap();
+        let again = wire(report_applications(&db, &[(name("app"), operating())]).unwrap());
         assert_eq!(
             result_of(&again["app"]),
             expected,
@@ -123,7 +128,7 @@ fn the_grade_before_an_operation_is_in_the_database_not_in_memory() {
     let stored = store::list_apps(&db).unwrap();
     assert_eq!(stored[0].last_grade.as_deref(), Some("failed"));
 
-    let after_restart = report_applications(&db, &[(name("app"), operating())]).unwrap();
+    let after_restart = wire(report_applications(&db, &[(name("app"), operating())]).unwrap());
     assert_eq!(result_of(&after_restart["app"]), "failed");
 }
 
@@ -132,7 +137,7 @@ fn the_grade_before_an_operation_is_in_the_database_not_in_memory() {
 fn an_operating_app_with_no_earlier_grade_is_skipped() {
     let db = db();
     store::sync_app_type(&db, "app", Some("t")).unwrap();
-    let report = report_applications(&db, &[(name("app"), operating())]).unwrap();
+    let report = wire(report_applications(&db, &[(name("app"), operating())]).unwrap());
     assert_eq!(result_of(&report["app"]), "skipped");
 }
 
@@ -154,7 +159,7 @@ fn the_check_lists_each_active_fault_with_kind_resource_and_description() {
     faults::file_fault(&db, &name("app"), None, None, None, "script_error", "bad").unwrap();
     faults::file_fault(&db, &name("other"), None, None, None, "elsewhere", "x").unwrap();
 
-    let report = report_applications(&db, &[(name("app"), AppStatus::Faulted)]).unwrap();
+    let report = wire(report_applications(&db, &[(name("app"), AppStatus::Faulted)]).unwrap());
     let listed = report["app"]["health"][0]["detail"]["faults"]
         .as_array()
         .unwrap();
@@ -193,7 +198,7 @@ fn an_uninstalled_app_does_not_carry_its_grade_into_the_next_install() {
 
     // The next install is a lifetime of its own, and has not been graded.
     report_applications(&db, &[(name("app"), AppStatus::Installing)]).unwrap();
-    let during = report_applications(&db, &[(name("app"), operating())]).unwrap();
+    let during = wire(report_applications(&db, &[(name("app"), operating())]).unwrap());
     assert_eq!(result_of(&during["app"]), "skipped");
 }
 
@@ -232,7 +237,7 @@ fn a_fault_with_a_type_and_no_name_still_says_what_it_is_against() {
     )
     .unwrap();
 
-    let report = report_applications(&db, &[(name("app"), AppStatus::Degraded)]).unwrap();
+    let report = wire(report_applications(&db, &[(name("app"), AppStatus::Degraded)]).unwrap());
     let listed = report["app"]["health"][0]["detail"]["faults"]
         .as_array()
         .unwrap();

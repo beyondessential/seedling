@@ -28,6 +28,11 @@ Reports travel over the runtime's [Canopy connection](canopy.md#connection), and
 ## Report payload
 
 A report is a `POST` to `/status/<server_id>`, where `server_id` is the [registration](canopy.md#registration)'s server identifier, with a JSON body.
+Every report carries `health`, an empty array, at the top level of its body, and its checks in `machine` and `applications`.
+
+> [!NOTE]
+> The top-level `health` is part of Canopy's status schema, which predates the `machine` and `applications` sections.
+> Canopy reads a report carrying `machine` by its sections, as it reads bestool's daemon's reports, so the empty array closes no check.
 
 Each check in a report is an object with the member `check`, its name, and either a single result or instances.
 A check with a single result carries `result`, one of `passed`, `warning`, `failed`, `skipped` or `broken`, and `detail`, an object holding the check's detail members.

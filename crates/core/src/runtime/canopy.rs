@@ -11,13 +11,16 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use bestool_canopy::CanopyClient;
+use bestool_canopy::{
+    CanopyClient, CanopyTransport,
+    schema::{CheckResult, HealthCheck, StatusPayload, StatusResponse, TargetReport},
+};
 use jiff::Timestamp;
 use seedling_protocol::{
     canopy::{LastReports, ReportOutcome},
     names::AppName,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     oi::state::OiState,
@@ -154,7 +157,7 @@ enum Outcome {
     /// failure: there is nothing to report under.
     Skipped,
     /// Reported, with Canopy's answer.
-    Reported(link::Session, Box<bestool_canopy::schema::StatusResponse>),
+    Reported(link::Session, Box<StatusResponse>),
     Failed {
         session: link::Session,
         error: String,
@@ -272,7 +275,7 @@ async fn send_report(
     state: &Arc<OiState>,
     session: Option<link::Session>,
     kind: ReportKind,
-    build: impl Future<Output = Result<Value, String>>,
+    build: impl Future<Output = Result<StatusPayload, String>>,
 ) -> Outcome {
     let attempted = Timestamp::now();
     let outcome = report_once(session, build).await;
@@ -401,7 +404,7 @@ fn clear_report_fault(state: &Arc<OiState>, session: &link::Session, kind: Repor
 /// is built or sent without a session.
 async fn report_once(
     session: Option<link::Session>,
-    build: impl Future<Output = Result<Value, String>>,
+    build: impl Future<Output = Result<StatusPayload, String>>,
 ) -> Outcome {
     let Some(session) = session else {
         return Outcome::Skipped;
@@ -417,46 +420,40 @@ async fn report_once(
         }
     };
     let client = CanopyClient::new(session.clone());
-    let sent = send_status(&client, session.server_id(), &payload).await;
-    match sent {
+    match send(&client, session.server_id(), &payload).await {
         Ok(response) => Outcome::Reported(session, Box::new(response)),
-        Err(e) => {
-            let uncontacted = matches!(e, bestool_canopy::Error::Transport(_));
-            Outcome::Failed {
-                session,
-                // The failure carries Canopy's own status and body, and it goes
-                // on to a log line, the fault's description and the status, so
-                // it is tidied first.
-                error: tidy(e.to_string()),
-                uncontacted,
-            }
-        }
+        Err(SendFailure { error, uncontacted }) => Outcome::Failed {
+            session,
+            error,
+            uncontacted,
+        },
     }
 }
 
-/// `POST /status/<server_id>` with the document as built.
-///
-/// The typed status payload the client offers requires a top-level `health`
-/// array, which this report does not carry, and filling one in would put a
-/// member on the wire the spec does not give it.
-// spec: CNR#report-payload
-async fn send_status<T: bestool_canopy::CanopyTransport>(
+/// Why a report was not answered.
+#[derive(Debug)]
+struct SendFailure {
+    error: String,
+    /// Whether Canopy was not contacted at all.
+    uncontacted: bool,
+}
+
+async fn send<T: CanopyTransport>(
     client: &CanopyClient<T>,
     server_id: &str,
-    payload: &Value,
-) -> Result<bestool_canopy::schema::StatusResponse, bestool_canopy::Error> {
-    if server_id.is_empty() || server_id.contains(['/', '?', '#', '%']) {
-        return Err(bestool_canopy::Error::transport(std::io::Error::other(
-            format!("the server identifier {server_id:?} is not a path segment"),
-        )));
-    }
+    payload: &StatusPayload,
+) -> Result<StatusResponse, SendFailure> {
+    // spec: CNR#report-payload
     client
-        .call_json(
-            http::Method::POST,
-            &format!("/status/{server_id}"),
-            Some(payload),
-        )
+        .status(server_id, payload)
         .await
+        .map_err(|e| SendFailure {
+            uncontacted: matches!(e, bestool_canopy::Error::Transport(_)),
+            // The failure carries Canopy's own status and body, and it goes on
+            // to a log line, the fault's description and the status, so it is
+            // tidied first.
+            error: tidy(e.to_string()),
+        })
 }
 
 /// A check result as Canopy grades it.
@@ -471,6 +468,18 @@ enum Result_ {
     Skipped,
     /// The check itself could not be evaluated.
     Broken,
+}
+
+impl From<Result_> for CheckResult {
+    fn from(result: Result_) -> Self {
+        match result {
+            Result_::Passed => Self::Passed,
+            Result_::Warning => Self::Warning,
+            Result_::Failed => Self::Failed,
+            Result_::Skipped => Self::Skipped,
+            Result_::Broken => Self::Broken,
+        }
+    }
 }
 
 impl Result_ {
@@ -498,18 +507,33 @@ impl Result_ {
     }
 }
 
+/// The detail members a check or a report section carries, as the map they go
+/// in.
+///
+/// Members are written as they would be in a `json!` object, and each goes
+/// into the map on its own, so a detail is an object by construction.
+macro_rules! detail {
+    ($($name:literal: $value:expr),* $(,)?) => {
+        ::serde_json::Map::from_iter([$(($name.to_owned(), ::serde_json::json!($value))),*])
+    };
+}
+pub(super) use detail;
+
 /// A check with a single result, holding its detail members, an object, in
 /// `detail`.
 // spec: CNR#report-payload
-fn check(name: &str, result: Result_, detail: Value) -> Value {
-    debug_assert!(detail.is_object(), "a check's detail is an object");
-    json!({ "check": name, "result": result.as_str(), "detail": detail })
+fn check(name: &str, result: Result_, detail: Map<String, Value>) -> HealthCheck {
+    HealthCheck::builder()
+        .check(name.to_owned())
+        .result(result.into())
+        .detail(detail)
+        .build()
 }
 
 // spec: CNR#seedling-checks
 // spec: CNR#seedling-detail
 // spec: CNR#applications
-async fn build_payload(state: &Arc<OiState>) -> Result<Value, String> {
+async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
     // One sweep serves the health check, the totals and the applications.
     let statuses = status::all(&state.registry, &state.scheduler, &state.db)
         .map_err(|e| format!("could not read the apps' status: {e}"))?;
@@ -540,47 +564,59 @@ async fn build_payload(state: &Arc<OiState>) -> Result<Value, String> {
         .call(move |db| applications::report_applications(db, &statuses))
         .map_err(|e| format!("cannot read the apps to report: {e}"))?;
 
-    Ok(json!({
-        "source": SOURCE,
-        "healthy": healthy,
+    // spec: CNR#seedling-detail
+    // What describes Seedling, and nothing that describes the host: the
+    // hostname, the host's uptime, and any managed application's version
+    // belong to the agent that owns them.
+    let detail = detail!(
+        "seedlingVersion": env!("CARGO_PKG_VERSION"),
+        "seedlingUptimeSecs": state.start_time.elapsed().as_secs(),
+        "appsTotal": apps_total,
+        "appsByStatus": apps_by_status,
+        "activeOperations": active_operations(state),
+        "activeFaults": active_faults,
+    );
+    Ok(StatusPayload::builder()
+        .health(Vec::new())
+        .healthy(healthy)
         // The `machine` section is what makes Canopy read `applications`.
-        "machine": {
-            "health": health,
-            // spec: CNR#seedling-detail — what describes Seedling, and nothing
-            // that describes the host: the hostname, the host's uptime, and any
-            // managed application's version belong to the agent that owns them.
-            "detail": {
-                "seedlingVersion": env!("CARGO_PKG_VERSION"),
-                "seedlingUptimeSecs": state.start_time.elapsed().as_secs(),
-                "appsTotal": apps_total,
-                "appsByStatus": apps_by_status,
-                "activeOperations": active_operations(state),
-                "activeFaults": active_faults,
-            },
-        },
-        "applications": applications,
-    }))
+        .machine(
+            TargetReport::builder()
+                .health(health)
+                .detail(detail)
+                .build(),
+        )
+        .applications(applications)
+        .source(SOURCE.to_owned())
+        .build())
 }
 
 // spec: CNR#host-report
 /// The host report, from one tick's host checks and facts.
-fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<Value, String> {
+fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<StatusPayload, String> {
     // spec: CNR#report-payload
     // Each check in bestool's daemon's own wire form.
-    let health: Vec<_> = snapshot.checks.iter().map(Check::to_health_check).collect();
-    let health = serde_json::to_value(health)
-        .map_err(|e| format!("cannot put the host checks into the report: {e}"))?;
-    let detail = serde_json::to_value(&snapshot.facts)
-        .map_err(|e| format!("cannot put the host facts into the report: {e}"))?;
-    Ok(json!({
-        "source": HOST_SOURCE,
-        "machine": { "health": health, "detail": detail },
-    }))
+    let health = snapshot.checks.iter().map(Check::to_health_check).collect();
+    let Value::Object(detail) = serde_json::to_value(&snapshot.facts)
+        .map_err(|e| format!("cannot put the host facts into the report: {e}"))?
+    else {
+        return Err("the host facts are not an object".to_owned());
+    };
+    Ok(StatusPayload::builder()
+        .health(Vec::new())
+        .machine(
+            TargetReport::builder()
+                .health(health)
+                .detail(detail)
+                .build(),
+        )
+        .source(HOST_SOURCE.to_owned())
+        .build())
 }
 
 // spec: CNR#seedling-checks
 /// `health/apps`, plus the app totals the free-form payload also carries.
-fn apps_check(apps: &[(AppName, AppStatus)]) -> (Value, usize, HashMap<&'static str, usize>) {
+fn apps_check(apps: &[(AppName, AppStatus)]) -> (HealthCheck, usize, HashMap<&'static str, usize>) {
     let total = apps.len();
 
     let mut by_status: HashMap<&'static str, usize> = HashMap::new();
@@ -599,11 +635,11 @@ fn apps_check(apps: &[(AppName, AppStatus)]) -> (Value, usize, HashMap<&'static 
 /// rather than from this. A broken check is not itself unhealthy — it says the
 /// truth is unknown, not that it is bad — so it does not drag the whole instance
 /// down with it.
-fn overall_healthy(health: &[Value]) -> bool {
+fn overall_healthy(health: &[HealthCheck]) -> bool {
     health.iter().all(|c| {
         !matches!(
-            c.get("result").and_then(Value::as_str),
-            Some("failed") | Some("warning")
+            c.result,
+            Some(CheckResult::Failed) | Some(CheckResult::Warning)
         )
     })
 }
@@ -613,7 +649,7 @@ fn overall_healthy(health: &[Value]) -> bool {
 ///
 /// Split out from reading the registry so the rule itself is testable without
 /// having to drive an app into a derived state through the reconciler.
-fn grade_apps(apps: &[(AppName, AppStatus)]) -> Value {
+fn grade_apps(apps: &[(AppName, AppStatus)]) -> HealthCheck {
     let mut degraded = Vec::new();
     let mut faulted = Vec::new();
     for (name, status) in apps {
@@ -639,12 +675,12 @@ fn grade_apps(apps: &[(AppName, AppStatus)]) -> Value {
     check(
         "health/apps",
         result,
-        json!({ "degraded": degraded, "faulted": faulted, "total": apps.len() }),
+        detail!("degraded": degraded, "faulted": faulted, "total": apps.len()),
     )
 }
 
 // spec: CNR#seedling-checks
-fn faults_check(state: &Arc<OiState>) -> Value {
+fn faults_check(state: &Arc<OiState>) -> HealthCheck {
     // A fault table that cannot be read says nothing about whether a fault
     // is active, so the check is broken rather than passed.
     let active = match state.db.call(|db| faults::list_active_faults(db, None)) {
@@ -658,12 +694,12 @@ fn faults_check(state: &Arc<OiState>) -> Value {
             return check(
                 "health/faults",
                 Result_::Broken,
-                json!({ "reason": format!("the active faults cannot be read: {e}") }),
+                detail!("reason": format!("the active faults cannot be read: {e}")),
             );
         }
     };
     if active.is_empty() {
-        return check("health/faults", Result_::Passed, json!({ "count": 0 }));
+        return check("health/faults", Result_::Passed, detail!("count": 0));
     }
 
     let mut kinds: Vec<String> = active.iter().map(|f| f.kind.clone()).collect();
@@ -672,7 +708,7 @@ fn faults_check(state: &Arc<OiState>) -> Value {
     check(
         "health/faults",
         Result_::Failed,
-        json!({ "count": active.len(), "kinds": kinds }),
+        detail!("count": active.len(), "kinds": kinds),
     )
 }
 
@@ -683,14 +719,14 @@ fn faults_check(state: &Arc<OiState>) -> Value {
 /// about and found absent: reporting the proxy as stopped when the truth is that
 /// the container runtime is unreachable would open an incident against a
 /// component that may be perfectly healthy.
-async fn component_check(state: &Arc<OiState>, name: &str, containers: &[&str]) -> Value {
+async fn component_check(state: &Arc<OiState>, name: &str, containers: &[&str]) -> HealthCheck {
     let mut asked = false;
     for container in containers {
         match state.container_runtime.inspect(container).await {
             Ok(Some(s)) => {
                 asked = true;
                 if matches!(s.status, ContainerStatus::Running) {
-                    return check(name, Result_::Passed, json!({ "container": container }));
+                    return check(name, Result_::Passed, detail!("container": container));
                 }
             }
             Ok(None) => asked = true,
@@ -701,12 +737,12 @@ async fn component_check(state: &Arc<OiState>, name: &str, containers: &[&str]) 
     }
 
     if asked {
-        check(name, Result_::Failed, json!({ "running": false }))
+        check(name, Result_::Failed, detail!("running": false))
     } else {
         check(
             name,
             Result_::Broken,
-            json!({ "reason": "the container runtime could not be queried" }),
+            detail!("reason": "the container runtime could not be queried"),
         )
     }
 }
@@ -755,7 +791,7 @@ mod tests {
     struct Capture(std::sync::Mutex<Option<(String, Vec<u8>)>>);
 
     #[bestool_canopy::async_trait]
-    impl bestool_canopy::CanopyTransport for Capture {
+    impl CanopyTransport for Capture {
         async fn call(
             &self,
             request: bestool_canopy::CanopyRequest,
@@ -773,25 +809,43 @@ mod tests {
         }
     }
 
+    /// A report or a check as it goes on the wire.
+    fn wire(value: impl serde::Serialize) -> Value {
+        serde_json::to_value(value).expect("a report serialises")
+    }
+
+    fn minimal_report() -> StatusPayload {
+        StatusPayload::builder()
+            .health(Vec::new())
+            .source(SOURCE.to_owned())
+            .build()
+    }
+
     // spec: CNR#report-payload
-    // The document is sent as the spec gives it, with no `health` member at the
-    // top level.
     #[tokio::test]
-    async fn the_report_is_sent_as_built() {
+    async fn the_report_is_posted_to_the_servers_status_path_as_built() {
         let client = CanopyClient::new(Capture(Default::default()));
-        let payload = json!({
-            "source": "seedling",
-            "healthy": true,
-            "machine": { "health": [], "detail": {} },
-            "applications": {},
-        });
-        send_status(&client, "srv-1", &payload).await.unwrap();
+        let payload = minimal_report();
+        send(&client, "srv-1", &payload).await.unwrap();
         let (path, body) = client.transport().0.lock().unwrap().take().unwrap();
         assert_eq!(path, "/status/srv-1");
-        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), payload);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            wire(&payload)
+        );
+    }
 
-        let refused = send_status(&client, "../x", &payload).await;
-        assert!(refused.is_err(), "an identifier that is not a path segment");
+    // spec: CNR#report-failure-fault
+    #[tokio::test]
+    async fn a_server_id_that_is_not_one_path_segment_is_a_report_failure_and_sends_nothing() {
+        let client = CanopyClient::new(Capture(Default::default()));
+        for server_id in ["../x", "a/b", "a?b", "a#b", "a%2fb", "..", ""] {
+            let failure = send(&client, server_id, &minimal_report())
+                .await
+                .expect_err(server_id);
+            assert!(!failure.uncontacted, "{server_id} files the report fault");
+        }
+        assert!(client.transport().0.lock().unwrap().is_none());
     }
 
     fn app(name: &str, status: AppStatus) -> (AppName, AppStatus) {
@@ -814,7 +868,7 @@ mod tests {
     // spec: CNR#seedling-checks
     #[test]
     fn no_apps_at_all_is_a_pass() {
-        let entry = grade_apps(&[]);
+        let entry = wire(grade_apps(&[]));
         assert_eq!(result_of(&entry), "passed");
         assert_eq!(entry["detail"]["total"], 0);
     }
@@ -822,10 +876,10 @@ mod tests {
     // spec: CNR#seedling-checks
     #[test]
     fn every_app_running_is_a_pass() {
-        let entry = grade_apps(&[
+        let entry = wire(grade_apps(&[
             app("postgres", AppStatus::Running),
             app("tamanu", AppStatus::Running),
-        ]);
+        ]));
         assert_eq!(result_of(&entry), "passed");
         assert_eq!(entry["detail"]["total"], 2);
     }
@@ -833,10 +887,10 @@ mod tests {
     // spec: CNR#seedling-checks
     #[test]
     fn a_degraded_app_warns_and_is_named() {
-        let entry = grade_apps(&[
+        let entry = wire(grade_apps(&[
             app("postgres", AppStatus::Running),
             app("tamanu", AppStatus::Degraded),
-        ]);
+        ]));
         assert_eq!(result_of(&entry), "warning");
         assert_eq!(entry["detail"]["degraded"], json!(["tamanu"]));
         assert_eq!(entry["detail"]["faulted"], json!([]));
@@ -845,10 +899,10 @@ mod tests {
     // spec: CNR#seedling-checks
     #[test]
     fn a_faulted_app_fails_and_outranks_a_degraded_one() {
-        let entry = grade_apps(&[
+        let entry = wire(grade_apps(&[
             app("tamanu", AppStatus::Degraded),
             app("postgres", AppStatus::Faulted),
-        ]);
+        ]));
         assert_eq!(
             result_of(&entry),
             "failed",
@@ -863,7 +917,7 @@ mod tests {
     fn transitional_apps_are_not_a_health_signal() {
         // An app mid-install or mid-operation is not yet meant to be running, so
         // reporting it as unhealthy would open an incident for normal progress.
-        let entry = grade_apps(&[
+        let entry = wire(grade_apps(&[
             app("a", AppStatus::NotInstalled),
             app("b", AppStatus::Installing),
             app("c", AppStatus::Uninstalling),
@@ -875,7 +929,7 @@ mod tests {
                     ),
                 },
             ),
-        ]);
+        ]));
         assert_eq!(result_of(&entry), "passed");
         assert_eq!(entry["detail"]["total"], 4);
     }
@@ -890,7 +944,7 @@ mod tests {
             .call(|db| db.conn.execute_batch("DROP TABLE faults;").unwrap());
 
         assert_eq!(active_fault_count(&oi.state), None);
-        let faults = faults_check(&oi.state);
+        let faults = wire(faults_check(&oi.state));
         assert_eq!(faults["result"], "broken");
         assert!(faults["detail"]["reason"].is_string());
     }
@@ -899,7 +953,7 @@ mod tests {
     #[test]
     fn the_report_names_seedling_as_its_source_and_describes_only_seedling() {
         let oi = TestOi::new();
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
 
         assert_eq!(payload["source"], SOURCE);
         let detail = &payload["machine"]["detail"];
@@ -927,7 +981,7 @@ mod tests {
         let oi = TestOi::with_app("demo");
         oi.install("demo");
 
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
         let apps = find(&payload, "health/apps");
         assert_eq!(result_of(apps), "warning", "{apps}");
         assert_eq!(apps["detail"]["degraded"], serde_json::json!(["demo"]));
@@ -937,7 +991,7 @@ mod tests {
     #[test]
     fn the_report_carries_the_fixed_check_set() {
         let oi = TestOi::new();
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
 
         let names: Vec<&str> = payload["machine"]["health"]
             .as_array()
@@ -965,7 +1019,7 @@ mod tests {
             .db
             .call(|db| store::sync_app_type(db, "central", Some("tamanu-central")))
             .unwrap();
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
 
         let machine = payload["machine"]["health"].as_array().unwrap();
         let app = payload["applications"]["central"]["health"]
@@ -994,15 +1048,16 @@ mod tests {
             .db
             .call(|db| store::sync_app_type(db, "central", Some("tamanu-central")))
             .unwrap();
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
 
         assert!(
             payload["machine"].is_object(),
             "without it Canopy does not read the applications"
         );
         assert_eq!(payload["applications"]["central"]["type"], "tamanu-central");
-        assert!(
-            payload.get("health").is_none(),
+        assert_eq!(
+            payload["health"],
+            json!([]),
             "the machine's checks are in the machine section"
         );
     }
@@ -1011,7 +1066,7 @@ mod tests {
     #[test]
     fn a_host_with_no_typed_apps_reports_an_empty_applications_section() {
         let oi = TestOi::with_app("plain");
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
         assert_eq!(payload["applications"], json!({}));
     }
 
@@ -1019,7 +1074,7 @@ mod tests {
     #[test]
     fn no_faults_passes_the_faults_check() {
         let oi = TestOi::new();
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "passed");
         assert_eq!(entry["detail"]["count"], 0);
@@ -1042,7 +1097,7 @@ mod tests {
             .expect("file a fault");
         });
 
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "failed");
         assert_eq!(entry["detail"]["count"], 1);
@@ -1078,7 +1133,7 @@ mod tests {
         });
 
         let entry = find(
-            &oi.block_on(build_payload(&oi.state)).expect("a payload"),
+            &wire(oi.block_on(build_payload(&oi.state)).expect("a payload")),
             "health/faults",
         )
         .clone();
@@ -1097,7 +1152,7 @@ mod tests {
         // drive the undeterminable case through a container name it is asked
         // about and refuses.
         let oi = TestOi::new();
-        let entry = oi.block_on(component_check(&oi.state, "health/x", &[]));
+        let entry = wire(oi.block_on(component_check(&oi.state, "health/x", &[])));
         assert_eq!(
             result_of(&entry),
             "broken",
@@ -1110,11 +1165,11 @@ mod tests {
     #[test]
     fn a_component_asked_about_and_absent_fails() {
         let oi = TestOi::new();
-        let entry = oi.block_on(component_check(
+        let entry = wire(oi.block_on(component_check(
             &oi.state,
             "health/proxy",
             &["seedling-caddy-blue"],
-        ));
+        )));
         assert_eq!(result_of(&entry), "failed");
         assert_eq!(entry["detail"]["running"], false);
     }
@@ -1123,22 +1178,22 @@ mod tests {
     #[test]
     fn a_broken_check_does_not_by_itself_make_the_instance_unhealthy() {
         // "The runtime could not ask" is not "the system is bad".
-        let broken = check("health/x", Result_::Broken, json!({}));
+        let broken = check("health/x", Result_::Broken, detail!());
         assert!(overall_healthy(std::slice::from_ref(&broken)));
 
         // A failure or a warning does, though.
         assert!(!overall_healthy(&[check(
             "health/y",
             Result_::Failed,
-            json!({})
+            detail!()
         )]));
         assert!(!overall_healthy(&[check(
             "health/z",
             Result_::Warning,
-            json!({})
+            detail!()
         )]));
         assert!(
-            !overall_healthy(&[broken, check("health/y", Result_::Failed, json!({}))]),
+            !overall_healthy(&[broken, check("health/y", Result_::Failed, detail!())]),
             "a broken check does not mask a real failure alongside it"
         );
     }
@@ -1147,8 +1202,8 @@ mod tests {
     #[test]
     fn everything_passing_is_healthy() {
         assert!(overall_healthy(&[
-            check("health/a", Result_::Passed, json!({})),
-            check("health/b", Result_::Passed, json!({})),
+            check("health/a", Result_::Passed, detail!()),
+            check("health/b", Result_::Passed, detail!()),
         ]));
     }
 
@@ -1168,7 +1223,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "passed", "{entry}");
         assert_eq!(entry["detail"]["count"], 0);
@@ -1186,7 +1241,7 @@ mod tests {
             )
             .unwrap();
         });
-        let payload = oi.block_on(build_payload(&oi.state)).expect("a payload");
+        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "failed");
         assert_eq!(entry["detail"]["count"], 1);
@@ -1402,6 +1457,7 @@ mod tests {
             host,
             json!({
                 "source": "alertd",
+                "health": [],
                 "machine": {
                     "health": checks,
                     "detail": serde_json::to_value(&snapshot.facts).unwrap(),

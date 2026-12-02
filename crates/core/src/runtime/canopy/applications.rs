@@ -1,11 +1,12 @@
 //! The apps reported to Canopy as applications.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
+use bestool_canopy::schema::ApplicationReport;
 use seedling_protocol::names::AppName;
 use serde_json::{Value, json};
 
-use super::{Result_, check, store};
+use super::{Result_, check, detail, store};
 use crate::runtime::{apps::AppStatus, db::Db, faults};
 
 /// What grading an app's status gave.
@@ -85,7 +86,7 @@ fn fault_detail(fault: &faults::FaultRecord) -> Value {
 pub(super) fn report_applications(
     db: &Db,
     statuses: &[(AppName, AppStatus)],
-) -> rusqlite::Result<Value> {
+) -> rusqlite::Result<HashMap<String, ApplicationReport>> {
     // The report runs every minute. Looking each app's status up by scanning
     // the list, or asking for its faults in a query of its own, would grow the
     // tick's cost with the app count on top of the work itself, so both are
@@ -116,7 +117,7 @@ pub(super) fn report_applications(
         }
     }
 
-    let mut applications = BTreeMap::new();
+    let mut applications = HashMap::new();
     for (app, status) in reported {
         let held = app.last_grade.as_deref();
         let graded = grade(status, held.and_then(Result_::from_stored));
@@ -134,17 +135,21 @@ pub(super) fn report_applications(
         let health = check(
             "health/app",
             graded.result,
-            json!({
+            detail!(
                 "status": status.name(),
                 "faults": faults_by_app.remove(app.app.as_str()).unwrap_or_default(),
-            }),
+            ),
         );
         applications.insert(
             app.app,
-            json!({ "type": app.canopy_type, "health": [health], "detail": {} }),
+            ApplicationReport::builder()
+                .type_(app.canopy_type)
+                .health(vec![health])
+                .detail(Default::default())
+                .build(),
         );
     }
-    Ok(json!(applications))
+    Ok(applications)
 }
 
 #[cfg(test)]
