@@ -69,9 +69,21 @@ The runtime determines the [host facts](../runtime/host.md#host-facts) and runs 
 | the filesystems the runtime mounts for its workloads | those mounted at or below the directories the container runtime reports keeping its storage in |
 | the Tailscale daemon | the `tailscaled.service` unit, absent when no unit file of that name is installed |
 | whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled`; no other state, `enabled-runtime` included, counts |
+| Tailscale Serve's configuration, and the host's name on the tailnet | the serve configuration and the node's DNS name, as the Tailscale daemon's local API reports them |
 
 > [!NOTE]
 > A unit enabled for the running system only is enabled until the host next boots, so it does not start at boot.
+
+## Metrics
+
+The runtime samples the [host metrics](../runtime/metrics.md#host-metrics) as follows on Linux.
+
+| what is read | on Linux |
+| --- | --- |
+| processor modes | `user`, `nice`, `system`, `idle`, `iowait`, `irq`, `softirq` and `steal`, as the kernel accounts them |
+| disks | whole block devices, other than loop, RAM-backed, optical and device-mapper devices |
+| a resource's containers' processor time, memory and storage I/O | the resource-control groups of its instances' containers |
+| a resource's pods' network traffic | the host side of each instance's pod network link |
 
 ## Supervised units
 

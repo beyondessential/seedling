@@ -59,3 +59,13 @@ The server MUST answer from the results the runtime holds, and MUST NOT run a ch
 > [!NOTE]
 > `facts` and `checks` keep the host report's own member names, camelCase for the facts and snake_case for the checks' detail members, rather than this interface's.
 > They are the members Canopy receives, so one reading of them serves both.
+
+## Web interface listeners
+
+`/server/web-listeners` takes `addresses`, an array of the socket addresses the [web interface](../overview.md#web-interface)'s HTTP listener binds, each as a string, and returns `{}`.
+The server MUST hold the addresses for as long as the connection that carried them stays open, replacing any it carried before, and MUST drop them when it closes.
+The server MUST refuse the method from a client whose actor `kind` is not `web`, and MUST refuse an `addresses` member holding a value that is not a socket address.
+
+> [!NOTE]
+> The runtime finds the [console address](../runtime/host.md#console-address) from these, so a web interface that stops, or loses its connection, stops being linked to.
+

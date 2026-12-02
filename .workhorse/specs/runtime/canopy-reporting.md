@@ -96,8 +96,10 @@ An app that is `not_installed`, `installing`, `uninstalling` or `operating` MUST
 | `appsByStatus` | object or null | the number of apps in each status, keyed by status name |
 | `activeOperations` | integer or null | the number of [lifecycle operations](../overview.md#lifecycle-operation) in progress |
 | `activeFaults` | integer or null | the number of active [faults](../overview.md#fault) counted in `health/faults` |
+| `consoleUrl` | string | the [console address](host.md#console-address), the root of the console on the host's tailnet |
 
 The runtime MUST report a member of the Seedling detail it cannot determine as `null`, and MUST NOT report it as 0.
+The runtime MUST leave `consoleUrl` out while there is no console address.
 
 ## Host report
 

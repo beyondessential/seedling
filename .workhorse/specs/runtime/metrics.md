@@ -1,0 +1,129 @@
+---
+id: MTR
+---
+
+# Metrics
+
+Applies to the figures the [runtime](../overview.md#runtime) samples about its [host](../overview.md#host), the workloads of its [apps](../overview.md#app) and their [ingress](../overview.md#ingress) traffic, and how it keeps them.
+
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| MET | bestool's [doctor metrics](https://github.com/beyondessential/bestool/blob/main/.workhorse/specs/tamanu/metrics.md), whose naming and kinds the metrics here follow |
+
+## Terminology
+
+### Metric
+
+A named figure the runtime samples, of one [kind](#metric-kinds), with a fixed set of label keys.
+
+### Series
+
+One metric with one value for each of its label keys, such as the free space of the filesystem mounted at `/`.
+
+### Sample
+
+The value of one series at one sampling tick.
+
+## Metric naming
+
+Each metric MUST have a name in `snake_case` that is valid as a Prometheus metric name.
+A metric that measures a duration or a size MUST name its unit in its name, as `_seconds` or `_bytes`.
+A metric's dimensions, such as a mount point or a network interface, MUST be labels, not parts of its name.
+Each metric MUST carry a short description for an operator.
+
+> [!NOTE]
+> These are MET's conventions, so that the figures a Seedling host keeps read the same as those of a host running bestool's daemon when both reach Canopy.
+
+### Metric kinds
+
+A metric is a gauge, a value that rises and falls, or a counter, a cumulative total that only rises until whatever produces it restarts.
+A counter's name MUST end in `_total`, and no gauge's name does.
+
+Where the source of a figure keeps a cumulative total, the runtime MUST publish it as a counter rather than as a count over the sampling interval.
+The runtime MUST record a counter as its increase over each interval between consecutive samples.
+A counter whose value is lower than at the previous sample has been reset, and the runtime MUST record no increase for that interval rather than a negative one or the value itself.
+The runtime MUST record no increase for the interval ending at the first sample of a counter after the runtime starts.
+
+> [!NOTE]
+> A reset reads as the gap in knowledge it is, rather than as a spike that would wreck the scale of every graph covering it.
+
+## Sampling
+
+The runtime MUST sample its metrics every 60 seconds for as long as it runs, whether or not the host is [enrolled](canopy.md#enrolled) in Canopy.
+It MUST bound each sampling run to a time shorter than the interval between runs.
+The runtime MUST NOT start a sampling run while an earlier one is still in progress.
+
+A series whose value the runtime cannot read on a tick, because the read failed or passed its bound, MUST have no sample for that tick.
+The runtime MUST NOT record a value it could not read as zero, or as the value of an earlier sample.
+
+> [!NOTE]
+> A missing sample shows as a gap in a graph, which is what an operator needs to see: a zero would claim the host was idle when Seedling could not tell.
+
+## Host metrics
+
+| metric | kind | labels | meaning |
+| --- | --- | --- | --- |
+| `host_cpu_seconds_total` | counter | `mode` | time the host's logical processors have spent in each mode, summed across them |
+| `host_memory_total_bytes` | gauge | | the host's total memory |
+| `host_memory_used_bytes` | gauge | | memory used, as the [memory check](host.md#memory-and-load) reckons it |
+| `host_memory_cached_bytes` | gauge | | memory holding the page cache |
+| `host_swap_total_bytes` | gauge | | the host's swap space |
+| `host_swap_used_bytes` | gauge | | swap space in use |
+| `host_load` | gauge | `period` | the load average over `1m`, `5m` and `15m` |
+| `host_filesystem_size_bytes` | gauge | `mountpoint` | a filesystem's size |
+| `host_filesystem_free_bytes` | gauge | `mountpoint` | a filesystem's space available to unprivileged users |
+| `host_filesystem_inodes` | gauge | `mountpoint` | a filesystem's inode count |
+| `host_filesystem_inodes_used` | gauge | `mountpoint` | a filesystem's inodes in use |
+| `host_disk_read_bytes_total` | counter | `device` | bytes read from a disk |
+| `host_disk_written_bytes_total` | counter | `device` | bytes written to a disk |
+| `host_disk_reads_total` | counter | `device` | read operations completed on a disk |
+| `host_disk_writes_total` | counter | `device` | write operations completed on a disk |
+| `host_disk_busy_seconds_total` | counter | `device` | time a disk has spent with operations in progress |
+| `host_network_received_bytes_total` | counter | `interface` | bytes received on a network interface |
+| `host_network_sent_bytes_total` | counter | `interface` | bytes sent on a network interface |
+
+The [Linux platform](../platform/linux.md#metrics) settles the processor modes, and which block devices count as disks.
+
+The filesystem metrics MUST have a series for each filesystem the [`filesystems` fact](host.md#host-facts) lists, labelled with the mount point that fact gives it.
+The inode metrics MUST have no series for a filesystem without a fixed inode count.
+The network metrics MUST have a series for each network interface on the host other than loopback interfaces and the bridges and virtual links of containers, Seedling's pod networks included.
+
+## App metrics
+
+The app metrics have a series for each Deployment and Job of an app, labelled `app` with the app's name and `resource` with the resource as a fault's [`resource`](canopy-reporting.md#application-health) names it.
+A resource's series carries the figures of all its instances' containers together, so that it continues across replicas, restarts and upgrades.
+
+| metric | kind | labels | meaning |
+| --- | --- | --- | --- |
+| `app_cpu_seconds_total` | counter | `app`, `resource` | processor time the resource's containers have used |
+| `app_memory_bytes` | gauge | `app`, `resource` | memory the resource's containers use, page cache included |
+| `app_io_read_bytes_total` | counter | `app`, `resource` | bytes the resource's containers have read from storage |
+| `app_io_written_bytes_total` | counter | `app`, `resource` | bytes the resource's containers have written to storage |
+| `app_network_received_bytes_total` | counter | `app`, `resource` | bytes the resource's pods have received |
+| `app_network_sent_bytes_total` | counter | `app`, `resource` | bytes the resource's pods have sent |
+| `app_volume_used_bytes` | gauge | `app`, `volume` | space an app's [volume](../overview.md#volume) uses, labelled with the volume's name |
+
+A gauge's sample for a resource MUST be the sum of the values of its containers running at the tick.
+A counter's increase for a resource over an interval MUST be the sum of the increases of the containers running at both ends of it.
+A resource with no container running at a tick MUST have no sample for that tick.
+
+> [!NOTE]
+> Summing increases rather than raw totals keeps an upgrade, which replaces every container, from reading as a reset of the resource's counters.
+
+## Ingress metrics
+
+| metric | kind | labels | meaning |
+| --- | --- | --- | --- |
+| `ingress_requests_total` | counter | `app`, `hostname`, `class` | requests the proxy has answered for a hostname, by the class of the status it answered with: `1xx`, `2xx`, `3xx`, `4xx` or `5xx` |
+
+The ingress metrics are read from the runtime's own [proxy](proxy.md).
+
+## Removed apps
+
+The samples of an app that is deregistered MUST be kept for as long as samples of their age are kept, and MUST then be removed as any other samples are.
+
+> [!NOTE]
+> Metrics are not sensitive, so an app's history outlives it for as long as the host's does.
+> An app registered again under the same name continues the same series.
