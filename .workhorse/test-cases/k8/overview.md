@@ -1,6 +1,6 @@
 # Back up Seedling's own state: test cases
 
-Most cases run against a fake Canopy that records requests and can be told to refuse them, with kopia pointed at a local repository. The section at the end needs an enrolled host, a real Canopy group with a ready backup configuration, and its bucket.
+Most cases run against a fake Canopy that records requests and can be told to refuse them, with the kopia run itself faked. The section at the end needs an enrolled host, a real Canopy group with a ready backup configuration, and its bucket.
 
 ## Registration
 
