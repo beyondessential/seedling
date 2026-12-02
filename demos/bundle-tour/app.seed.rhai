@@ -10,7 +10,7 @@
 // copy of the whole bundle as the host received it.
 //
 // Try on a dev VM:
-//   seedling-ctl definitions pack demos/bundle-tour /tmp/bundle-tour.tar.gz
+//   seedling-ctl definitions pack demos/bundle-tour /tmp/bundle-tour.seed.tgz
 //     # assembles the bundle as a push would, and reports the version requirement
 //   seedling-ctl apps create bundle-tour demos/bundle-tour
 //   seedling-ctl apps install bundle-tour

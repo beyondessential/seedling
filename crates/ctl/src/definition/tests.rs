@@ -193,6 +193,48 @@ async fn packing_writes_nothing_for_a_broken_bundle_or_over_an_existing_file() {
     assert_eq!(std::fs::read(&out).unwrap(), b"keep");
 }
 
+#[derive(clap::Parser)]
+struct PackCli {
+    #[command(subcommand)]
+    cmd: DefinitionsCommand,
+}
+
+// spec: CLI#definition-packing
+#[test]
+fn packing_without_a_file_names_the_conventional_one() {
+    use clap::Parser as _;
+
+    let Ok(PackCli {
+        cmd: DefinitionsCommand::Pack { file, .. },
+    }) = PackCli::try_parse_from(["t", "pack", "./def"])
+    else {
+        panic!("pack takes a source alone");
+    };
+    assert_eq!(file, Path::new("bundle.seed.tgz"));
+
+    let Ok(PackCli {
+        cmd: DefinitionsCommand::Pack { file, .. },
+    }) = PackCli::try_parse_from(["t", "pack", "./def", "out.tar.gz"])
+    else {
+        panic!("pack takes a source and a file");
+    };
+    assert_eq!(file, Path::new("out.tar.gz"));
+}
+
+// spec: CLI#definition-packing
+#[test]
+fn the_pack_help_names_the_conventional_extension() {
+    use clap::CommandFactory as _;
+
+    let mut cmd = PackCli::command();
+    let help = cmd
+        .find_subcommand_mut("pack")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    assert!(help.contains(".seed.tgz"), "{help}");
+}
+
 // spec: CLI#definition-packing
 #[tokio::test]
 async fn a_packed_lone_file_keeps_its_name() {
