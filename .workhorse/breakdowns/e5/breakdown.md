@@ -50,7 +50,7 @@ For each Postgres cluster a backup declaration names, Seedling samples connectio
 
 Seedling sends the metrics it keeps to Canopy, from its own store, so a host that was offline sends what it kept once it reconnects. Waits on Canopy accepting metrics, which nothing in Canopy does yet. Follows the metrics card.
 
-## Back up Seedling's own state
+## Back up Seedling's own state · K8
 
 Builds the backup path every later backup card runs on, proving it against Canopy with types that need no app. Seedling registers backup types to Canopy as its own, takes their `backup_now`, fetches the target and refreshed credentials Canopy hands out, runs kopia through `bestool-kopia` and reports progress and outcome. A type refused because another source owns it holds a host fault. Needs Canopy card Q5, the change that records an owning source per backup type and routes `backup_now` and credentials to it.
 
