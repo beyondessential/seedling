@@ -107,6 +107,46 @@ pub fn display_names_of_other_apps(db: &Db, app: &AppName) -> rusqlite::Result<V
     rows.collect()
 }
 
+/// Every named volume instance recorded for any app: the volumes whose
+/// storage the volume store holds under their display names.
+// spec: HOST#unrecorded-subvolumes
+pub fn named_volume_instances(db: &Db) -> rusqlite::Result<Vec<ResourceInstance>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT id, app, name, is_scaled, display_name
+         FROM resource_instances
+         WHERE kind = ?1 AND name IS NOT NULL",
+    )?;
+    let rows = stmt.query_map(params![resource_kind_str(ResourceKind::Volume)], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, AppName>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut instances = Vec::new();
+    for row in rows {
+        let (id_hex, app, name, is_scaled, display_name) = row?;
+        let id = InstanceId::from_hex(&id_hex).ok_or_else(|| {
+            rusqlite::Error::InvalidColumnType(0, "id".to_string(), rusqlite::types::Type::Text)
+        })?;
+        instances.push(ResourceInstance {
+            id,
+            app,
+            kind: ResourceKind::Volume,
+            name,
+            variant: if is_scaled != 0 {
+                InstanceVariant::Scaled
+            } else {
+                InstanceVariant::Singleton
+            },
+            display_name,
+        });
+    }
+    Ok(instances)
+}
+
 /// Every resource instance recorded for `app`.
 // spec: TRD#teardown
 pub fn instances_for_app(db: &Db, app: &AppName) -> rusqlite::Result<Vec<ResourceInstance>> {

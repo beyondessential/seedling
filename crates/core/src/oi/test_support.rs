@@ -68,12 +68,12 @@ pub(crate) struct TestOi {
 
 impl TestOi {
     pub fn new() -> Self {
-        Self::build(None, None, None, ScriptLimits::default(), None)
+        Self::build(None, None, None, ScriptLimits::default(), None, None)
     }
 
     /// A harness whose evaluations run under `script_limits`.
     pub fn with_script_limits(script_limits: ScriptLimits) -> Self {
-        Self::build(None, None, None, script_limits, None)
+        Self::build(None, None, None, script_limits, None, None)
     }
 
     /// A harness whose daemon runs the Tailscale discovery provider, which has
@@ -84,12 +84,26 @@ impl TestOi {
             crate::runtime::tailscale::TailscaleConfig::default(),
             new_event_channel(),
         );
-        Self::build(None, None, Some(provider), ScriptLimits::default(), None)
+        Self::build(
+            None,
+            None,
+            Some(provider),
+            ScriptLimits::default(),
+            None,
+            None,
+        )
     }
 
     /// A harness running over `driver` rather than the stub system.
     pub fn with_driver(driver: Arc<System>) -> Self {
-        Self::build(Some(driver), None, None, ScriptLimits::default(), None)
+        Self::build(
+            Some(driver),
+            None,
+            None,
+            ScriptLimits::default(),
+            None,
+            None,
+        )
     }
 
     /// A harness whose container runtime fails every call, as when podman
@@ -102,6 +116,7 @@ impl TestOi {
             )),
             None,
             ScriptLimits::default(),
+            None,
             None,
         )
     }
@@ -118,6 +133,20 @@ impl TestOi {
             None,
             ScriptLimits::default(),
             Some((connector, enroller)),
+            None,
+        )
+    }
+
+    /// A harness whose host checks and facts come from `source` rather than
+    /// the stub system's.
+    pub fn with_host_source(source: Arc<dyn crate::system::host_report::HostSource>) -> Self {
+        Self::build(
+            None,
+            None,
+            None,
+            ScriptLimits::default(),
+            None,
+            Some(source),
         )
     }
 
@@ -132,6 +161,7 @@ impl TestOi {
             None,
             ScriptLimits::default(),
             None,
+            None,
         )
     }
 
@@ -144,6 +174,7 @@ impl TestOi {
             Arc<dyn crate::runtime::canopy::link::Connector>,
             Arc<dyn crate::runtime::canopy::enrolment::Enroller>,
         )>,
+        host_source: Option<Arc<dyn crate::system::host_report::HostSource>>,
     ) -> Self {
         let data_dir = tempfile::tempdir().expect("create temp data dir");
         let driver = driver.unwrap_or_else(|| {
@@ -219,6 +250,13 @@ impl TestOi {
             site_resolver: None,
             definition_registry: Arc::clone(&registry) as _,
             gate_runtime: Arc::clone(&engine.gate_runtime),
+            host: crate::runtime::host::HostReporting::new(
+                host_source.unwrap_or_else(|| Arc::new(crate::system::stub::StubHostSource)),
+                Arc::new(crate::runtime::host::RuntimeVolumeRecords::new(
+                    engine.db.clone(),
+                    Arc::clone(&engine.driver),
+                )),
+            ),
             engine,
         });
 

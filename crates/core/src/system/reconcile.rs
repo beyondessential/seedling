@@ -682,8 +682,15 @@ impl Reconciler {
                 .timezone
                 .determined()
                 .filter(|_| moved.timezone);
+            let external_nat64 = self
+                .host_probes
+                .nat64_detection
+                .as_ref()
+                .and_then(crate::system::host_probes::Fact::determined)
+                .filter(|_| moved.nat64_detection);
             let constants = &self.host_probes.constants;
             let found = crate::sysconst::Determined {
+                external_nat64,
                 ipv4_egress: ipv4,
                 ipv6_egress: ipv6,
                 timezone,
@@ -697,14 +704,18 @@ impl Reconciler {
                     .filter(|_| moved.available_memory),
                 node_name: constants.node_name.determined().filter(|_| moved.node_name),
             };
-            let any_found = found.ipv4_egress.is_some()
+            // No script reads whether the network provides NAT64, so finding
+            // it out is no reason to evaluate the definitions again.
+            let constant_found = found.ipv4_egress.is_some()
                 || found.ipv6_egress.is_some()
                 || found.timezone.is_some()
                 || found.available_threads.is_some()
                 || found.available_memory.is_some()
                 || found.node_name.is_some();
-            if any_found {
+            if constant_found || found.external_nat64.is_some() {
                 crate::sysconst::determined(found);
+            }
+            if constant_found {
                 self.host_facts_changed = true;
             }
             self.force_dns64_translation = self.force_dns64_for(&self.host_probes);

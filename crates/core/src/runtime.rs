@@ -23,6 +23,7 @@ pub mod gc;
 pub mod generations;
 pub mod health;
 pub mod history;
+pub mod host;
 pub mod identity;
 pub mod images;
 pub mod lifecycle;

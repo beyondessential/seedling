@@ -309,6 +309,10 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 > Reading the memory a runtime would see is part of the Linux runtime, which the CLI does not carry, so a check of a definition that reads `AVAILABLE_MEMORY` gives it with `--const` on every platform.
 > Failing at the read, where the runtime fails the whole evaluation, lets a definition that never reads it be checked with no options, and points at the line that needs the value.
 
+## Host checks
+
+`host` MUST show the [host facts and checks](status.md#host-checks), with when the checks last ran, each check's result, and each instance's key and result for a check graded across instances.
+
 ## Registry tags
 
 `registries tags <repository>` MUST list a repository's tags as [repository tags](definitions.md#repository-tags) does.

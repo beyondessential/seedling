@@ -242,6 +242,23 @@ egress. Operators are responsible for permitting the necessary egress
 or supplying an alternative directory via
 [TLSM#operator-driven-issuance](../.workhorse/specs/interface/tls.md#operator-driven-issuance).
 
+The daemon also reaches out for two of the host's facts
+([HOST#host-facts](../.workhorse/specs/runtime/host.md#host-facts)). While
+the host is enrolled in Canopy, it looks up the host's public address in
+each address family once an hour, from a service outside the host
+([HOST#public-addresses](../.workhorse/specs/runtime/host.md#public-addresses)).
+It asks, over HTTPS and in turn
+until one answers, `ipv4.icanhazip.com`, `api4.ipify.org` and
+`ifconfig.me` for the IPv4 address, and `ipv6.icanhazip.com`,
+`api6.ipify.org` and `ifconfig.me` for the IPv6 address, the services
+`bestool`'s alertd asks. Each request is made over the family it asks
+about, and each service sees the host's public address in that family.
+On every report tick, enrolled or not, it asks the cloud provider's
+instance metadata service for the tags of the instance the host runs as.
+Both lookups are bounded in time. A blocked or failed one leaves the
+instance tags out of what the host reports, or keeps reporting the public
+address last found.
+
 ### N10. A rogue BSL author running code on the host directly
 
 The script engine sandbox is only meaningful while it holds. If the

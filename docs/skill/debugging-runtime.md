@@ -23,11 +23,12 @@ Key commands:
 | `seedling-ctl apps show <app>` | Full detail: resources, instances, lifecycle states, faults, params, scale |
 | `seedling-ctl apps logs <app>` | Stream container logs |
 | `seedling-ctl apps scale <app> <deployment> <n>` | Adjust deployment scale |
-| `seedling-ctl op status` | Instance-level status across all apps |
-| `seedling-ctl op faults` | List all active faults |
-| `seedling-ctl op faults --app <app>` | Faults scoped to one app |
-| `seedling-ctl op events` | Stream the live event feed (JSON) |
-| `seedling-ctl op logs` | Stream infrastructure logs |
+| `seedling-ctl status` | Server status: version, uptime, app counts by status, active faults |
+| `seedling-ctl host` | Host facts and checks, with when the checks last ran |
+| `seedling-ctl faults` | List all active faults |
+| `seedling-ctl faults --app <app>` | Faults scoped to one app |
+| `seedling-ctl events` | Stream the live event feed (JSON) |
+| `seedling-ctl proxy logs`, `seedling-ctl dns logs` | Stream infrastructure logs |
 
 Run any command with `--help` for full usage.
 
@@ -124,7 +125,7 @@ state they are stuck in.
 
 ### 2. Check faults
 
-Run `seedling-ctl op faults --app <app>`. If empty, also query the DB
+Run `seedling-ctl faults --app <app>`. If empty, also query the DB
 directly — the CLI and DB should agree but it rules out display bugs.
 
 ### 3. Inspect instance observations

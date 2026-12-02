@@ -67,7 +67,7 @@ fn a_fresh_host_is_not_enrolled() {
             "api_url": null,
             "enrolled_at": null,
             "last_contact": null,
-            "last_report": null,
+            "last_reports": null,
             "applications": [],
         })
     );
@@ -118,7 +118,11 @@ fn enrolling_answers_the_server_and_the_status_describes_the_registration() {
         status["last_contact"].is_string(),
         "the enrolment's answer is contact"
     );
-    assert_eq!(status["last_report"], Value::Null);
+    assert_eq!(
+        status["last_reports"],
+        json!({ "seedling": null, "host": null }),
+        "no report has been attempted"
+    );
     assert!(
         !status.to_string().contains("PRIVATE KEY"),
         "the device key is never in the status"
@@ -288,15 +292,30 @@ fn an_unreadable_registration_is_its_own_state_answers_export_with_internal_and_
 
 // spec: CNPM#status
 #[test]
-fn the_status_carries_the_latest_report() {
-    let oi = oi_enrolling([Ok(registration(SERVER))]);
+fn the_status_carries_the_latest_report_of_each_kind() {
+    let oi = TestOi::with_canopy(
+        FakeCanopy::answering_requests(|_, body| {
+            let source = serde_json::from_slice::<Value>(body).unwrap()["source"].clone();
+            if source == "alertd" {
+                Ok((500, br#"{"title":"database down"}"#.to_vec()))
+            } else {
+                Ok((200, EMPTY_STATUS.as_bytes().to_vec()))
+            }
+        }),
+        FakeEnroller::answering([Ok(registration(SERVER))]),
+    );
     enrol(&oi).unwrap();
     let state = Arc::clone(&oi.state);
     oi.block_on(async move {
         let _ = crate::runtime::canopy::report(&state).await;
     });
     let status = oi.call("/canopy/status", json!({})).unwrap();
-    assert_eq!(status["last_report"]["ok"], true, "{status}");
-    assert!(status["last_report"]["at"].is_string());
-    assert!(status["last_report"].get("error").is_none());
+    let seedling = &status["last_reports"]["seedling"];
+    assert_eq!(seedling["ok"], true, "{status}");
+    assert!(seedling["at"].is_string());
+    assert!(seedling.get("error").is_none());
+    let host = &status["last_reports"]["host"];
+    assert_eq!(host["ok"], false, "{status}");
+    assert!(host["at"].is_string());
+    assert!(host["error"].as_str().unwrap().contains("500"), "{status}");
 }

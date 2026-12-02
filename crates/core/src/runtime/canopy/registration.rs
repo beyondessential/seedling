@@ -6,8 +6,9 @@
 //!
 //! - **Who writes the row?** [`commit_change`], from the link's serial change
 //!   queue alone; and the link's contact flush and the reporting loop's
-//!   outcome, each of which names the registration it writes for, so a write
-//!   for a registration that has since been replaced lands nowhere.
+//!   outcome of each kind of report, each of which names the registration it
+//!   writes for and only its own columns, so a write for a registration that
+//!   has since been replaced lands nowhere.
 //! - **Which restart path reads it?** [`load`], once at daemon start, and again
 //!   on each report tick while it could not be read.
 //! - **What does an abort leave?** Nothing: a change is one transaction, and a
@@ -19,9 +20,9 @@
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension as _, params};
 use secrecy::SecretString;
-use seedling_protocol::canopy::ReportOutcome;
+use seedling_protocol::canopy::{LastReports, ReportOutcome};
 
-use super::{not_enrolled, seedling_app, unreachable};
+use super::{ReportKind, not_enrolled, seedling_app, unreachable};
 use crate::runtime::{
     db::Db,
     faults::{self, FaultKey, FaultMeta},
@@ -67,8 +68,8 @@ pub struct Held {
     pub registered_at: Timestamp,
     /// When Canopy last answered a request made under the registration.
     pub last_contact: Option<Timestamp>,
-    /// The outcome of the latest status report made under it.
-    pub last_report: Option<ReportOutcome>,
+    /// The outcomes of the latest status reports made under it.
+    pub last_reports: LastReports,
 }
 
 /// What reading the registration found.
@@ -117,9 +118,48 @@ struct Row {
     device_key_ciphertext: Vec<u8>,
     registered_at: String,
     last_contact_at: Option<String>,
-    report_at: Option<String>,
-    report_ok: Option<bool>,
-    report_error: Option<String>,
+    seedling_report: StoredOutcome,
+    host_report: StoredOutcome,
+}
+
+/// A report outcome's columns as stored.
+struct StoredOutcome {
+    at: Option<String>,
+    ok: Option<bool>,
+    error: Option<String>,
+}
+
+impl StoredOutcome {
+    /// The outcome, `None` where no report of its kind was recorded, and an
+    /// error where it is only half recorded, which is not read as no outcome.
+    fn read(self, kind: ReportKind) -> Result<Option<ReportOutcome>, String> {
+        let what = kind.subject();
+        match (self.at, self.ok) {
+            (Some(at), Some(ok)) => Ok(Some(ReportOutcome {
+                at: timestamp(&format!("latest {what} report time"), &at)?,
+                ok,
+                error: if ok {
+                    None
+                } else {
+                    // A failure recorded without its reason still failed, and
+                    // the status must carry a reason for it.
+                    Some(
+                        self.error
+                            .unwrap_or_else(|| "the failure was not recorded".to_owned()),
+                    )
+                },
+            })),
+            (None, None) => Ok(None),
+            _ => Err(format!(
+                "the Canopy registration's latest {what} report outcome is half recorded"
+            )),
+        }
+    }
+}
+
+fn timestamp(what: &str, text: &str) -> Result<Timestamp, String> {
+    text.parse()
+        .map_err(|e| format!("the Canopy registration's {what} {text:?} cannot be read: {e}"))
 }
 
 fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
@@ -127,7 +167,8 @@ fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
         .conn
         .query_row(
             "SELECT registration_id, server_id, device_id, api_url, device_key_ciphertext,
-                    registered_at, last_contact_at, report_at, report_ok, report_error
+                    registered_at, last_contact_at, report_at, report_ok, report_error,
+                    host_report_at, host_report_ok, host_report_error
              FROM canopy_registration WHERE singleton = 1",
             [],
             |r| {
@@ -139,9 +180,16 @@ fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
                     device_key_ciphertext: r.get(4)?,
                     registered_at: r.get(5)?,
                     last_contact_at: r.get(6)?,
-                    report_at: r.get(7)?,
-                    report_ok: r.get(8)?,
-                    report_error: r.get(9)?,
+                    seedling_report: StoredOutcome {
+                        at: r.get(7)?,
+                        ok: r.get(8)?,
+                        error: r.get(9)?,
+                    },
+                    host_report: StoredOutcome {
+                        at: r.get(10)?,
+                        ok: r.get(11)?,
+                        error: r.get(12)?,
+                    },
                 })
             },
         )
@@ -154,37 +202,15 @@ fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
     let device_key = cipher.decrypt(&row.device_key_ciphertext).map_err(|e| {
         format!("the Canopy registration's device key cannot be decrypted with the secret key: {e}")
     })?;
-    let timestamp = |what: &str, text: &str| {
-        text.parse::<Timestamp>()
-            .map_err(|e| format!("the Canopy registration's {what} {text:?} cannot be read: {e}"))
-    };
     let registered_at = timestamp("registration time", &row.registered_at)?;
     let last_contact = row
         .last_contact_at
         .as_deref()
         .map(|t| timestamp("last contact time", t))
         .transpose()?;
-    let last_report = match (row.report_at, row.report_ok) {
-        (Some(at), Some(ok)) => Some(ReportOutcome {
-            at: timestamp("latest report time", &at)?,
-            ok,
-            error: if ok {
-                None
-            } else {
-                // A failure recorded without its reason still failed, and the
-                // status must carry a reason for it.
-                Some(
-                    row.report_error
-                        .unwrap_or_else(|| "the failure was not recorded".to_owned()),
-                )
-            },
-        }),
-        (None, None) => None,
-        _ => {
-            return Err(
-                "the Canopy registration's latest report outcome is half recorded".to_owned(),
-            );
-        }
+    let last_reports = LastReports {
+        seedling: row.seedling_report.read(ReportKind::Seedling)?,
+        host: row.host_report.read(ReportKind::Host)?,
     };
 
     Ok(Some(Held {
@@ -197,7 +223,7 @@ fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
         },
         registered_at,
         last_contact,
-        last_report,
+        last_reports,
     }))
 }
 
@@ -281,12 +307,16 @@ fn deregister(db: &Db) -> rusqlite::Result<Option<Discarded>> {
     let Some(server_id) = server_id else {
         return Ok(None);
     };
-    // The row carries the last contact and the report outcome, so they go
-    // with it.
+    // The row carries the last contact and both reports' outcomes, so they
+    // go with it.
     db.conn.execute("DELETE FROM canopy_registration", [])?;
-    for kind in [super::REPORT_FAILED_FAULT, unreachable::FAULT_KIND] {
-        faults::clear_fault_by_key(db, &FaultKey::app_wide(&seedling_app(), kind))?;
+    for kind in ReportKind::ALL {
+        faults::clear_fault_by_key(db, &kind.fault_key())?;
     }
+    faults::clear_fault_by_key(
+        db,
+        &FaultKey::app_wide(&seedling_app(), unreachable::FAULT_KIND),
+    )?;
     // spec: TCAN#registration-changes
     tls::store::discard_canopy_orders(db)?;
     Ok(Some(Discarded { server_id }))
@@ -324,16 +354,28 @@ pub fn record_contact(db: &Db, registration_id: &str, at: Timestamp) -> rusqlite
 }
 
 // spec: CNR#report-outcome
-/// Record the outcome of the latest report made under the registration
-/// `registration_id`. Nothing is written once that registration is gone.
+/// Record the outcome of the latest report of `kind` made under the
+/// registration `registration_id`, leaving the other kind's as it was.
+/// Nothing is written once that registration is gone.
 pub fn record_report(
     db: &Db,
     registration_id: &str,
+    kind: ReportKind,
     outcome: &ReportOutcome,
 ) -> rusqlite::Result<()> {
+    let sql = match kind {
+        ReportKind::Seedling => {
+            "UPDATE canopy_registration SET report_at = ?2, report_ok = ?3, report_error = ?4
+             WHERE registration_id = ?1"
+        }
+        ReportKind::Host => {
+            "UPDATE canopy_registration
+             SET host_report_at = ?2, host_report_ok = ?3, host_report_error = ?4
+             WHERE registration_id = ?1"
+        }
+    };
     db.conn.execute(
-        "UPDATE canopy_registration SET report_at = ?2, report_ok = ?3, report_error = ?4
-         WHERE registration_id = ?1",
+        sql,
         params![
             registration_id,
             outcome.at.to_string(),

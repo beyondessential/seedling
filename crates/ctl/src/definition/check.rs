@@ -304,15 +304,16 @@ pub(super) fn sample_values(set: &[String]) -> Result<BTreeMap<String, String>, 
 // spec: CLI#check-host-constants
 pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
     let mut facts = SystemFacts {
-        ipv4_egress: false,
-        ipv6_egress: false,
+        ipv4_egress: Some(false),
+        ipv6_egress: Some(false),
         nat64_active: false,
+        external_nat64: None,
         available_threads: sysconst::detect_available_threads().ok(),
         available_memory: Err("a definition check gives it only with --const".to_owned()),
         has_snapshots: false,
         node_name: Ok(String::new()),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
-        timezone: "UTC".to_owned(),
+        timezone: Some("UTC".to_owned()),
         undetermined: Undetermined::FailsRead,
     };
     let mut seen = Vec::new();
@@ -339,15 +340,15 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
             "AVAILABLE_MEMORY" => facts.available_memory = Ok(positive()?),
             "CPU_ARCHITECTURE" if value.is_empty() => return Err(wrong("a name")),
             "CPU_ARCHITECTURE" => facts.cpu_architecture = value.to_owned(),
-            "HOST_HAS_IPV4" => facts.ipv4_egress = boolean()?,
-            "HOST_HAS_IPV6" => facts.ipv6_egress = boolean()?,
+            "HOST_HAS_IPV4" => facts.ipv4_egress = Some(boolean()?),
+            "HOST_HAS_IPV6" => facts.ipv6_egress = Some(boolean()?),
             "NAT64_ACTIVE" => facts.nat64_active = boolean()?,
             "HAS_SNAPSHOTS" => facts.has_snapshots = boolean()?,
             "NODE_NAME" => facts.node_name = Ok(value.to_owned()),
             "TIMEZONE" if jiff::tz::db().get(value).is_err() => {
                 return Err(wrong("an IANA time zone name"));
             }
-            "TIMEZONE" => facts.timezone = value.to_owned(),
+            "TIMEZONE" => facts.timezone = Some(value.to_owned()),
             _ => return Err(format!("{name} is not a host constant")),
         }
     }

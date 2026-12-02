@@ -27,6 +27,8 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | storage hierarchy | The TPM hierarchy under which keys for protecting data are created, controlled by the TPM's owner, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
+| os-release | The file describing the operating system, `/etc/os-release`, [os-release(5)](https://www.freedesktop.org/software/systemd/man/latest/os-release.html). |
+| virtualisation identifier | The name systemd gives a virtualisation technology, or `none` where there is none, [systemd-detect-virt(1)](https://www.freedesktop.org/software/systemd/man/latest/systemd-detect-virt.html). |
 
 ## Host facilities
 
@@ -47,6 +49,29 @@ Unless the resolver is given its upstreams, the host MUST run systemd-resolved w
 
 > [!NOTE]
 > systemd-resolved accepts queries at `127.0.0.54` that are relayed from a source outside the loopback range.
+
+## Host reporting
+
+The runtime determines the [host facts](../runtime/host.md#host-facts) and runs the [host checks](../runtime/host.md#host-checks) as follows on Linux.
+
+| what is read | on Linux |
+| --- | --- |
+| operating system's name | the `NAME` field of os-release |
+| operating system's version | the `VERSION_ID` field of os-release |
+| kernel's release | the release the running kernel reports |
+| virtualisation technology | the virtualisation identifier |
+| addresses on the host's tailnet | addresses within Tailscale's ranges, `100.64.0.0/10` and `fd7a:115c:a1e0::/48` |
+| whether Munin's node agent is installed | whether a `munin-node.service` unit file is installed, or a program named `munin-node` is on the daemon's search path |
+| whether the clock is synchronised | systemd's NTP synchronisation property |
+| the host's trust store | the system CA bundle the distribution maintains |
+| a read-only filesystem | one mounted read-only, or of a type that cannot be written, such as `squashfs`, `iso9660` or `erofs` |
+| a network filesystem | one of a type served over the network, such as `nfs`, `nfs4`, `cifs`, `smb3`, `ceph`, `glusterfs` or `fuse.sshfs` |
+| the filesystems the runtime mounts for its workloads | those mounted at or below the directories the container runtime reports keeping its storage in |
+| the Tailscale daemon | the `tailscaled.service` unit, absent when no unit file of that name is installed |
+| whether the Tailscale daemon is set to start when the host boots | whether that unit's enablement state is `enabled`; no other state, `enabled-runtime` included, counts |
+
+> [!NOTE]
+> A unit enabled for the running system only is enabled until the host next boots, so it does not start at boot.
 
 ## Supervised units
 

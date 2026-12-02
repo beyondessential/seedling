@@ -12,7 +12,7 @@ fn open_in_memory_succeeds() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 86);
+    assert_eq!(version, 87);
 }
 
 // spec: HIST#durability
@@ -44,7 +44,7 @@ fn params_table_exists() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 86);
+    assert_eq!(version, 87);
 }
 
 // spec: APPS#persistence
@@ -953,4 +953,65 @@ fn the_canopy_access_setting_goes_and_the_apps_keep_their_type_and_grade() {
         .query_row("SELECT COUNT(*) FROM canopy_registration", [], |r| r.get(0))
         .unwrap();
     assert_eq!(registrations, 0, "a host starts out not enrolled");
+}
+
+// spec: FLT#reporting-faults
+// spec: CNR#report-outcome
+// A report failure was filed with no subject while there was one kind of
+// report. Left there, nothing would clear it: a report succeeding clears its
+// own kind's subject, and so does a deregistration.
+#[test]
+fn an_active_report_failure_carries_on_as_the_seedling_reports_and_the_host_outcome_starts_empty() {
+    let db = Db::open_in_memory_through(86).expect("open at v86");
+    db.conn
+        .execute_batch(
+            "INSERT INTO faults (id, app, kind, timestamp, description, subject)
+                 VALUES ('active', 'seedling', 'canopy_report_failed',
+                         '2026-01-01T00:00:00Z', 'canopy answered 500', ''),
+                        ('other', 'demo', 'canopy_report_failed',
+                         '2026-01-01T00:00:00Z', 'not the daemon''s', '');
+             INSERT INTO faults (id, app, kind, timestamp, description, subject, cleared_at)
+                 VALUES ('cleared', 'seedling', 'canopy_report_failed',
+                         '2025-12-01T00:00:00Z', 'canopy answered 502', '',
+                         '2025-12-01T00:01:00Z');
+             INSERT INTO canopy_registration
+                 (singleton, registration_id, server_id, device_id, api_url,
+                  device_key_ciphertext, registered_at, report_at, report_ok, report_error)
+                 VALUES (1, 'reg', 'srv', 'dev', 'https://canopy.invalid/', x'00',
+                         '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 0,
+                         'canopy answered 500');",
+        )
+        .expect("seed v86 data");
+
+    db.finish_migrations().expect("migrate to the latest");
+
+    let subject = |id: &str| -> String {
+        db.conn
+            .query_row("SELECT subject FROM faults WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(subject("active"), "seedling");
+    assert_eq!(subject("other"), "", "only the daemon's own report fault");
+    assert_eq!(subject("cleared"), "", "history stays as it was filed");
+
+    let outcomes: (Option<String>, Option<bool>, Option<String>, Option<bool>) = db
+        .conn
+        .query_row(
+            "SELECT report_at, report_ok, host_report_at, host_report_ok
+             FROM canopy_registration",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        outcomes,
+        (
+            Some("2026-01-01T00:00:00Z".to_owned()),
+            Some(false),
+            None,
+            None
+        )
+    );
 }

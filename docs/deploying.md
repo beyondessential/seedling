@@ -389,8 +389,33 @@ API address over HTTPS, presenting a client certificate for the device key that
 Seedling issues and renews itself. Either way the host needs outbound access to
 Canopy; nothing connects in.
 
+Every minute, Seedling sends Canopy two status reports. The Seedling report
+describes Seedling itself and the apps it runs, under the `seedling` source. The
+host report describes the host, under `alertd`, the source `bestool`'s daemon
+reports a host with, carrying the same checks by the same names, thresholds and
+fields: `disk_free`, `inodes`, `memory`, `load`, `btrfs`, `time_sync`,
+`distrusted_roots` and `tailscale_config`, along with facts such as the
+hostname, uptime, operating system and addresses. Canopy grades a Seedling
+host's checks by the policies already set for them. `bestool`'s daemon never
+runs beside Seedling on one host.
+
+Seedling works out the host's facts and runs its checks every minute whether or
+not the host is enrolled, so they can be read before enrolling:
+
+```bash
+seedling-ctl host
+```
+
+The web interface's host page shows them too, along with when the checks last
+ran. A fact Seedling cannot determine is left out of the host report, and shown
+as missing rather than as `no` or `0`. Only the public addresses wait for
+enrolment; once enrolled, Seedling looks each one up once an hour, over HTTPS
+from `ipv4.icanhazip.com`, `api4.ipify.org` or `ifconfig.me` for IPv4 and
+`ipv6.icanhazip.com`, `api6.ipify.org` or `ifconfig.me` for IPv6, so a firewall
+that should let the lookups through needs to allow those.
+
 The web interface's Canopy page shows the same state: the registration, when
-Canopy was last contacted, the latest status report, and the apps reported.
+Canopy was last contacted, the latest status reports, and the apps reported.
 Enrolling there needs the `write` safety mode on a host that is not enrolled,
 and the `dangerous` mode, after a confirmation naming the registration it
 replaces, on one that is enrolled or whose registration cannot be read.
@@ -456,8 +481,11 @@ When moving a server, unenrol the old host once the new one is reporting.
   Check that the host's network reaches Canopy. A short outage files nothing,
   the fault touches no app, and it survives a restart; it clears at the next
   answer.
-- `canopy_report_failed`, on the host: Canopy answered a status report with an
-  error. The fault carries the error, and clears at the next successful report.
+- `canopy_report_failed`, on the host, with the subject `seedling` or `host`
+  naming the report: Canopy answered that report with an error. The fault
+  carries the error, and clears at the next successful report of the same kind,
+  so a failing host report and a failing Seedling report are each faulted and
+  cleared on their own.
 - `canopy_registration_unreadable`, on the host: Seedling cannot read the stored
   registration or decrypt its device key, for instance in a database restored
   beside a different `seedling.db.key`. The fault carries the failure. Seedling

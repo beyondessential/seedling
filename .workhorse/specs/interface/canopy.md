@@ -66,13 +66,14 @@ The server MUST refuse an export the runtime refuses with `requirements_invalid`
 | `api_url` | string or null | the address of Canopy's API the registration names, `null` unless enrolled |
 | `enrolled_at` | string or null | when the registration was [made](../runtime/canopy.md#new-registration), `null` unless enrolled |
 | `last_contact` | string or null | when the runtime last made [contact](../runtime/canopy.md#contact) with Canopy under the registration, `null` unless enrolled or when it has made none |
-| `last_report` | object or null | the [outcome](../runtime/canopy-reporting.md#report-outcome) of the latest status report under the registration, `null` unless enrolled or when none has been attempted |
+| `last_reports` | object or null | the [outcomes](../runtime/canopy-reporting.md#report-outcome) of the latest status reports under the registration, `null` unless enrolled |
 | `applications` | array | one object per app [relying on Canopy](../runtime/canopy-reporting.md#relying-on-canopy), ordered by app name |
 
 Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 The result MUST NOT carry the device key.
 
-`last_report` carries `at`, when the report was attempted, and `ok`, a boolean saying whether it succeeded.
+`last_reports` carries `seedling`, the outcome of the latest Seedling report, and `host`, that of the latest host report, each `null` when none has been attempted.
+An outcome carries `at`, when the report was attempted, and `ok`, a boolean saying whether it succeeded.
 When `ok` is `false`, it MUST also carry `error`, a string describing the failure.
 
 An `applications` entry carries `app`, the app's name, and `type`, its Canopy application type.

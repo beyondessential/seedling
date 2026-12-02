@@ -125,7 +125,7 @@ pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {
             api_url: None,
             enrolled_at: None,
             last_contact: None,
-            last_report: None,
+            last_reports: None,
             applications,
         },
         Standing::Enrolled(active) => {
@@ -137,7 +137,7 @@ pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {
                 api_url: Some(registration.api_url.clone()),
                 enrolled_at: Some(active.registered_at()),
                 last_contact: active.last_contact(),
-                last_report: active.last_report(),
+                last_reports: Some(active.last_reports()),
                 applications,
             }
         }

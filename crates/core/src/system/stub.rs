@@ -10,6 +10,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::PathBuf,
     sync::{
         Arc,
@@ -21,13 +22,14 @@ use std::{
 use futures_util::FutureExt;
 use ipnet::Ipv4Net;
 use parking_lot::Mutex;
-use seedling_protocol::names::AppName;
+use seedling_protocol::{host::HostFacts, names::AppName};
 
 use super::{
     BoxError, BoxFuture, ContainerFilter, ContainerHealth, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStatus, ContainerSummary, DataPlane, DataPlaneRules, ExecHandle,
     ExecOutput, ImageSummary, NetworkProxy, NetworkSummary, ProcessManager, ProxyConfig,
     ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
+    host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
 };
@@ -1152,6 +1154,42 @@ impl super::journal::JournalSource for StubJournal {
     ) -> Result<tokio::sync::mpsc::Receiver<super::journal::LogEntry>, BoxError> {
         let (_, rx) = tokio::sync::mpsc::channel(1);
         Ok(rx)
+    }
+}
+
+/// Stub host: there is no host to check, so every check skips and no fact is
+/// determined.
+pub struct StubHostSource;
+
+const NO_HOST: &str = "the stub backend has no host";
+
+impl HostSource for StubHostSource {
+    fn check(&self, check: HostCheck) -> BoxFuture<'static, Check> {
+        async move { Check::skip(check.name(), NO_HOST, NO_HOST) }.boxed()
+    }
+
+    fn btrfs(&self) -> BoxFuture<'static, Result<Vec<btrfs::Filesystem>, Check>> {
+        async { Err(Check::skip(BTRFS_CHECK, NO_HOST, NO_HOST)) }.boxed()
+    }
+
+    fn machine_facts(&self) -> BoxFuture<'static, HostFacts> {
+        async { HostFacts::default() }.boxed()
+    }
+
+    fn munin(&self) -> BoxFuture<'static, Result<bool, String>> {
+        async { Err(NO_HOST.to_owned()) }.boxed()
+    }
+
+    fn local_addresses(&self) -> BoxFuture<'static, Result<Vec<IpAddr>, String>> {
+        async { Err(NO_HOST.to_owned()) }.boxed()
+    }
+
+    fn public_ipv4(&self) -> BoxFuture<'static, Result<Ipv4Addr, String>> {
+        async { Err(NO_HOST.to_owned()) }.boxed()
+    }
+
+    fn public_ipv6(&self) -> BoxFuture<'static, Result<Ipv6Addr, String>> {
+        async { Err(NO_HOST.to_owned()) }.boxed()
     }
 }
 

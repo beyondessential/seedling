@@ -4,7 +4,7 @@ id: CNR
 
 # Canopy reporting
 
-Applies to the status reports the [runtime](../overview.md#runtime) sends [Canopy](../overview.md#canopy) about the Seedling daemon on a [host](../overview.md#host) and the [apps](../overview.md#app) it runs.
+Applies to the status reports the [runtime](../overview.md#runtime) sends [Canopy](../overview.md#canopy) about its [host](../overview.md#host), the Seedling daemon on it, and the [apps](../overview.md#app) it runs.
 
 ## Terminology
 
@@ -19,35 +19,52 @@ An app relies on Canopy while its current definition declares a [Canopy applicat
 ## Report schedule
 
 The runtime MUST run a report tick every 60 seconds for as long as it runs.
-On each tick, while the host is [enrolled](canopy.md#enrolled), the runtime MUST send one report.
+On each tick, while the host is [enrolled](canopy.md#enrolled), the runtime MUST send one [Seedling report](#seedling-report) and one [host report](#host-report).
+A failure to put together or send one of them MUST NOT keep the runtime from sending the other.
 While the host is not enrolled, the runtime MUST NOT attempt a report.
 
 Reports travel over the runtime's [Canopy connection](canopy.md#connection), and the paths below are relative to the registration's API address.
 
 ## Report payload
 
-A report is a `POST` to `/status/<server_id>`, where `server_id` is the [registration](canopy.md#registration)'s server identifier, with a JSON body:
+A report is a `POST` to `/status/<server_id>`, where `server_id` is the [registration](canopy.md#registration)'s server identifier, with a JSON body.
+
+Each check in a report is an object with the member `check`, its name, and either a single result or instances.
+A check with a single result carries `result`, one of `passed`, `warning`, `failed`, `skipped` or `broken`, and `detail`, an object holding the check's detail members.
+A check with a single result MUST NOT carry any member other than `check`, `result` and `detail`.
+A check graded across instances carries `instances`, an object keyed by instance key, and MAY carry `detail`, an object holding the detail members its instances share.
+Each instance is an object with `result`, one of `passed`, `warning`, `failed` or `skipped`, and `detail`, an object holding the instance's own detail members.
+A check graded across instances MUST NOT carry `result`, and MUST NOT carry any member other than `check`, `instances` and `detail`.
+A check graded across instances whose result is `broken` MUST be reported with a single result, and without instances.
+
+If the runtime cannot determine a check's result, it MUST report the check as `broken`, and MUST NOT report it as `failed`.
+A `broken` check MUST carry a `reason` detail member saying why.
+
+> [!NOTE]
+> Canopy neither opens nor closes a check's issue on `broken`, so a known failure keeps its standing while the inability to check is itself visible.
+> Reporting the proxy as stopped when the runtime could not ask would open an incident against a component that may be healthy, across every host at once.
+
+A report MUST NOT carry the version of any app.
+
+## Seedling report
+
+The Seedling report describes the Seedling daemon and the apps it runs.
 
 | member | type | meaning |
 | --- | --- | --- |
 | `source` | string | `seedling` |
-| `healthy` | boolean | false when any machine check's result is `failed` or `warning`, otherwise true |
-| `machine` | object | `health`, an array of the [machine checks](#machine-checks), and `detail`, the [machine detail](#machine-detail) |
+| `healthy` | boolean | false when any Seedling check's result is `failed` or `warning`, otherwise true |
+| `machine` | object | `health`, an array of the [Seedling checks](#seedling-checks), and `detail`, the [Seedling detail](#seedling-detail) |
 | `applications` | object | the [applications](#applications), keyed by app name |
 
-> [!NOTE]
-> The source `seedling` sets the runtime's checks, and the issues Canopy derives from them, apart from those of any other agent on the host.
-
-Each check is an object with members `check`, its name, `result`, one of `passed`, `warning`, `failed`, `skipped` or `broken`, and the detail members of that check.
-
-If the runtime cannot read the apps to report, the report MUST fail, and MUST NOT be sent without them.
+If the runtime cannot read the apps to report, the Seedling report MUST fail, and MUST NOT be sent without them.
 
 > [!NOTE]
 > Canopy reads an application missing from a report as unreachable.
 
-## Machine checks
+### Seedling checks
 
-The machine checks are a fixed set describing Seedling itself, so that Canopy's check catalogue does not grow with the apps an operator installs.
+The Seedling checks are a fixed set describing Seedling itself, so that Canopy's check catalogue does not grow with the apps an operator installs.
 
 | check | `passed` | `warning` | `failed` | detail members |
 | --- | --- | --- | --- | --- |
@@ -64,14 +81,7 @@ Every active fault is counted in `health/faults` except [`canopy_unreachable`](c
 App statuses, and their names in a report, are those of [app status](../interface/apps.md#status-derivation).
 An app that is `not_installed`, `installing`, `uninstalling` or `operating` MUST NOT affect the result of `health/apps`.
 
-If the runtime cannot determine a check's result, it MUST report the check as `broken`, and MUST NOT report it as `failed`.
-A `broken` check MUST carry a `reason` detail member saying why.
-
-> [!NOTE]
-> Canopy neither opens nor closes a check's issue on `broken`, so a known failure keeps its standing while the inability to check is itself visible.
-> Reporting the proxy as stopped when the runtime could not ask would open an incident against a component that may be healthy, across every host at once.
-
-## Machine detail
+### Seedling detail
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -82,12 +92,26 @@ A `broken` check MUST carry a `reason` detail member saying why.
 | `activeOperations` | integer or null | the number of [lifecycle operations](../overview.md#lifecycle-operation) in progress |
 | `activeFaults` | integer or null | the number of active [faults](../overview.md#fault) counted in `health/faults` |
 
-The runtime MUST report a member it cannot determine as `null`, and MUST NOT report it as 0.
+The runtime MUST report a member of the Seedling detail it cannot determine as `null`, and MUST NOT report it as 0.
 
-The report MUST NOT carry the host's name, the host's uptime, or the version of any app.
+## Host report
+
+The host report describes the host itself, carrying its [host facts and checks](host.md), in the shape and under the source bestool's daemon reports a host with.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `source` | string | `alertd` |
+| `machine` | object | `health`, an array of the [host checks](host.md#host-checks), and `detail`, the [host facts](host.md#host-facts) |
+
+The host report MUST carry the results of the host checks run on its own tick.
+It MUST NOT be sent before each of those checks has finished or reached its bound.
 
 > [!NOTE]
-> The host's name, its uptime and its apps' versions describe the host, and are reported by the agent that owns them.
+> Canopy reads a check left out of a report as recovered, so a host report sent with no checks would close every issue open against the host's checks.
+
+> [!NOTE]
+> Canopy identifies a check by the source that reports it as well as its name, and keeps each figure from the last source to report it.
+> Reporting the host under bestool's source gives a Seedling host the same checks, check policies and figures as a host running bestool's daemon, which never runs beside Seedling.
 
 ## Applications
 
@@ -130,18 +154,18 @@ Each fault is an object with members `kind` and `description`, and `resource` wh
 
 ## Report outcome
 
-The runtime MUST record durably the outcome of the latest report: when it was attempted, whether it succeeded, and the failure when it did not.
+The runtime MUST record durably the outcome of the latest Seedling report and of the latest host report: when each was attempted, whether it succeeded, and the failure when it did not.
 
 ## Report response
 
-The response to a report lists the certificates Canopy holds for the server, which the runtime MUST use as [Canopy revocation](tls/canopy.md#revocation) specifies.
+The response to the Seedling report lists the certificates Canopy holds for the server, which the runtime MUST use as [Canopy revocation](tls/canopy.md#revocation) specifies.
 
-The response also lists backups to run now.
+The response to the host report can also list backups to run now, since Canopy sends that list only in answer to the `alertd` source.
 That list is addressed to the agent that owns backups on a host, and the runtime MUST NOT act on it.
 
 ## Report failure fault
 
-If a report fails for any reason other than a failure to make [contact](canopy.md#contact) with Canopy, the runtime MUST file a [`canopy_report_failed`](faults.md#reporting-faults) fault, and MUST log the failure.
+If a report fails for any reason other than a failure to make [contact](canopy.md#contact) with Canopy, the runtime MUST file a [`canopy_report_failed`](faults.md#reporting-faults) fault whose subject is `seedling` for the Seedling report and `host` for the host report, and MUST log the failure.
 
 > [!NOTE]
 > Canopy answering a report with an error points to a defect on one side or the other, so it is filed at once.

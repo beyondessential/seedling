@@ -310,6 +310,7 @@ async fn main() {
     let nat64_decision = if args.stub_backends {
         seedling_core::system::nat64::Activation {
             active: false,
+            external: None,
             undetermined: None,
         }
     } else {
@@ -354,18 +355,17 @@ async fn main() {
 
     // spec: CONST#host-constants
     seedling_core::sysconst::set(seedling_core::sysconst::SystemFacts {
-        ipv4_egress: ipv4_fact.determined().unwrap_or(false),
-        ipv6_egress: ipv6_fact.determined().unwrap_or(false),
+        ipv4_egress: ipv4_fact.determined(),
+        ipv6_egress: ipv6_fact.determined(),
         nat64_active,
+        external_nat64: nat64_decision.external,
         available_threads: constants.available_threads.determined(),
         available_memory: constants.available_memory.clone().into_result(),
         // Determined at start: the daemon does not run without it.
         has_snapshots: use_btrfs,
         node_name: constants.node_name.clone().into_result(),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
-        timezone: timezone_fact
-            .determined()
-            .unwrap_or_else(|| "UTC".to_owned()),
+        timezone: timezone_fact.determined(),
         undetermined: seedling_core::sysconst::Undetermined::FailsEvaluation,
     });
 
@@ -783,6 +783,16 @@ async fn main() {
         cipher,
         gate_runtime,
     });
+    // spec: HOST#host-checks
+    let host_source: Arc<dyn seedling_core::system::host_report::HostSource> = if args.stub_backends
+    {
+        Arc::new(seedling_core::system::stub::StubHostSource)
+    } else {
+        Arc::new(seedling_linux::host_report::HostReportSource::new(
+            data_dir.clone(),
+            node_prefix,
+        ))
+    };
     let oi_state = Arc::new(OiState {
         registry: Arc::clone(&engine.registry),
         spki_fingerprint: std::sync::OnceLock::new(),
@@ -810,6 +820,13 @@ async fn main() {
         site_resolver: Some(Arc::clone(&site_resolver)),
         definition_registry: Arc::new(seedling_core::runtime::definition::fetch::OciRegistry::new()),
         gate_runtime: Arc::clone(&engine.gate_runtime),
+        host: seedling_core::runtime::host::HostReporting::new(
+            host_source,
+            Arc::new(seedling_core::runtime::host::RuntimeVolumeRecords::new(
+                engine.db.clone(),
+                Arc::clone(&engine.driver),
+            )),
+        ),
         engine,
     });
     // The coordinator and the cert endpoint were built before the state they

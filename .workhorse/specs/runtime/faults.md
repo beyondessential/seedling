@@ -234,16 +234,17 @@ A `resolver_failed` or `caddy_failed` fault MUST name the failure.
 
 ## Reporting faults
 
-The runtime MUST file and clear the faults below against `seedling`, with an empty subject.
+The runtime MUST file and clear the faults below against `seedling`, with an empty subject except where this section names one.
 
 | kind | filed when | clears when | shape |
 | --- | --- | --- | --- |
-| `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact | a later report succeeds, or a [deregistration](canopy.md#deregistration) | condition |
+| `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact | a later report of the same kind succeeds, or a [deregistration](canopy.md#deregistration) | condition |
 | `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable-fault) specifies | the runtime makes contact with Canopy, or a [deregistration](canopy.md#deregistration) | latched |
 | `canopy_registration_unreadable` | the runtime cannot read the [Canopy registration](canopy.md#unreadable-registration) or decrypt its device key | the runtime next reads it, or an enrolment, import or unenrolment replaces or discards it | condition |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
 | `audit_log_unavailable` | the runtime cannot open the [audit log](audit-log.md#write-failures), or cannot write an entry to it | the runtime next writes an entry | condition |
 
+The runtime MUST file `canopy_report_failed` with the subject `seedling` for the Seedling report and `host` for the host report.
 A `canopy_report_failed` fault MUST carry the latest failure.
 A `canopy_registration_unreadable` fault MUST carry the failure.
 A `canopy_unreachable` fault MUST say what [unreachable](canopy.md#unreachable-fault) requires.

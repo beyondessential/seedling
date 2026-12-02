@@ -89,9 +89,8 @@ pub struct StatusResult {
     /// When the runtime last made contact with Canopy under the registration,
     /// or `None` when it has made none.
     pub last_contact: Option<Timestamp>,
-    /// The outcome of the latest status report under the registration, or
-    /// `None` when none has been attempted.
-    pub last_report: Option<ReportOutcome>,
+    /// The outcomes of the latest status reports under the registration.
+    pub last_reports: Option<LastReports>,
     /// The apps relying on Canopy, ordered by app name.
     pub applications: Vec<Application>,
 }
@@ -106,6 +105,15 @@ pub enum RegistrationState {
     /// The runtime holds a registration it cannot read, so the host is neither
     /// enrolled nor not.
     Unreadable,
+}
+
+// spec: CNPM#status
+/// The outcome of the latest report of each kind, each `None` when none has
+/// been attempted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastReports {
+    pub seedling: Option<ReportOutcome>,
+    pub host: Option<ReportOutcome>,
 }
 
 // spec: CNPM#status
@@ -144,7 +152,7 @@ mod tests {
             api_url: None,
             enrolled_at: None,
             last_contact: None,
-            last_report: None,
+            last_reports: None,
             applications: vec![],
         };
         assert_eq!(
@@ -156,7 +164,7 @@ mod tests {
                 "api_url": null,
                 "enrolled_at": null,
                 "last_contact": null,
-                "last_report": null,
+                "last_reports": null,
                 "applications": [],
             })
         );
@@ -183,6 +191,27 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&failed).unwrap()["error"],
             "canopy answered 500"
+        );
+    }
+
+    // spec: CNPM#status
+    #[test]
+    fn last_reports_carries_each_kind_null_until_attempted() {
+        let at: Timestamp = "2026-01-02T03:04:05Z".parse().unwrap();
+        let reports = LastReports {
+            seedling: Some(ReportOutcome {
+                at,
+                ok: true,
+                error: None,
+            }),
+            host: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&reports).unwrap(),
+            json!({
+                "seedling": { "at": "2026-01-02T03:04:05Z", "ok": true },
+                "host": null,
+            })
         );
     }
 

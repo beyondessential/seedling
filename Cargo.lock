@@ -898,10 +898,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "bestool-canopy"
-version = "0.7.23"
+name = "bestool-alertd"
+version = "30.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "428c6cbe6b42027ec45a2098ad499c0a857f873665691d9c71b61593db378770"
+checksum = "0688e0c8a0b852a87069552c72a1d0e677372b7badf345384f64ae0ed592d689"
+dependencies = [
+ "bestool-canopy",
+ "futures",
+ "hickory-resolver",
+ "jiff 0.2.46",
+ "reqwest",
+ "rustix",
+ "rustls-native-certs",
+ "schannel",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "bestool-canopy"
+version = "0.7.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56f42506f98b4806ab78cbff07b538c58bad3afc0ee323d0efade37ecb4e5afc"
 dependencies = [
  "algae-cli",
  "async-trait",
@@ -5433,6 +5456,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bcrypt",
+ "bestool-alertd",
  "bestool-canopy",
  "blake2 0.11.0",
  "blake3",
@@ -5537,6 +5561,7 @@ dependencies = [
 name = "seedling-linux"
 version = "0.13.0"
 dependencies = [
+ "bestool-alertd",
  "bytes",
  "futures-util",
  "http",
@@ -5546,6 +5571,7 @@ dependencies = [
  "nftables",
  "nix 0.32.0",
  "podman-rest-client",
+ "reqwest",
  "rtnetlink",
  "rustix",
  "secrecy",
@@ -6764,6 +6790,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

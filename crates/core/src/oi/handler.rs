@@ -187,6 +187,8 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/server/ping" => status::ping(),
         // spec: STS#server-status
         "/server/status" => status::get_status(state),
+        // spec: STS#host-checks
+        "/server/host" => status::get_host(state),
         // spec: APPS#listing
         "/apps/list" => apps::list_apps(state),
         // spec: APPS#description

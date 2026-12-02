@@ -30,7 +30,12 @@ import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
-import type { CanopyExport, CanopyStatus, SeedlingEvent } from "../lib/types";
+import type {
+  CanopyExport,
+  CanopyReportOutcome,
+  CanopyStatus,
+  SeedlingEvent,
+} from "../lib/types";
 
 const STATE_CHIPS: Record<
   CanopyStatus["state"],
@@ -71,6 +76,43 @@ const monoSx = { fontFamily: "monospace" };
 
 function formatTime(at: string | null): string {
   return at ? new Date(at).toLocaleString() : "—";
+}
+
+// spec: UI#canopy
+function ReportRows({
+  label,
+  outcome,
+}: {
+  label: string;
+  outcome: CanopyReportOutcome | null | undefined;
+}) {
+  return (
+    <>
+      <TableRow>
+        <TableCell sx={keyCellSx}>{label}</TableCell>
+        <TableCell>
+          {outcome ? (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+              <Chip
+                size="small"
+                label={outcome.ok ? "ok" : "failed"}
+                color={outcome.ok ? "success" : "error"}
+              />
+              <span>{formatTime(outcome.at)}</span>
+            </Box>
+          ) : (
+            "—"
+          )}
+        </TableCell>
+      </TableRow>
+      {outcome?.error && (
+        <TableRow>
+          <TableCell>Error</TableCell>
+          <TableCell sx={monoSx}>{outcome.error}</TableCell>
+        </TableRow>
+      )}
+    </>
+  );
 }
 
 function SectionHeading({ children }: { children: ReactNode }) {
@@ -284,29 +326,8 @@ export default function Canopy() {
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Table size="small" sx={tableSx}>
                 <TableBody>
-                  <TableRow>
-                    <TableCell sx={keyCellSx}>Last report</TableCell>
-                    <TableCell>
-                      {data.last_report ? (
-                        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                          <Chip
-                            size="small"
-                            label={data.last_report.ok ? "ok" : "failed"}
-                            color={data.last_report.ok ? "success" : "error"}
-                          />
-                          <span>{formatTime(data.last_report.at)}</span>
-                        </Box>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                  </TableRow>
-                  {data.last_report?.error && (
-                    <TableRow>
-                      <TableCell>Error</TableCell>
-                      <TableCell sx={monoSx}>{data.last_report.error}</TableCell>
-                    </TableRow>
-                  )}
+                  <ReportRows label="Seedling report" outcome={data.last_reports?.seedling} />
+                  <ReportRows label="Host report" outcome={data.last_reports?.host} />
                 </TableBody>
               </Table>
             </Paper>

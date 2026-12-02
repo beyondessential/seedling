@@ -13,6 +13,7 @@ mod canopy;
 mod client;
 mod definition;
 mod forward;
+mod host;
 mod ingresses;
 mod known_hosts;
 mod logs;
@@ -148,6 +149,8 @@ enum Command {
     },
     /// Show server status
     Status,
+    /// Show the host facts and checks, as the server last determined them
+    Host,
     /// List faults
     Faults {
         #[arg(long)]
@@ -427,6 +430,8 @@ async fn main() {
                     .await,
             );
         }
+        // spec: CLI#host-checks
+        Command::Host => host::show(&client).await,
         Command::Faults { app } => {
             print_result(
                 client

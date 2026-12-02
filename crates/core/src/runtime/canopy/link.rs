@@ -19,10 +19,11 @@ use bestool_canopy::{CanopyRequest, CanopyResponse, CanopyTransport, Error};
 use jiff::Timestamp;
 use parking_lot::{Mutex, RwLock};
 use secrecy::{ExposeSecret as _, SecretString};
-use seedling_protocol::canopy::ReportOutcome;
+use seedling_protocol::canopy::{LastReports, ReportOutcome};
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    ReportKind,
     enrolment::{self, Enroller, report_text},
     registration::{self, Held, Loaded, Registration, Sealed},
     unreachable::Quiet,
@@ -147,7 +148,7 @@ pub struct Active {
     /// When the transport's device certificate was last issued.
     renewed: Mutex<Option<Instant>>,
     contact: Mutex<Contact>,
-    last_report: Mutex<Option<ReportOutcome>>,
+    last_reports: Mutex<LastReports>,
 }
 
 /// The latest contact under a registration, and the latest made durable.
@@ -167,7 +168,7 @@ impl Active {
             flushed: held.last_contact,
             at: None,
         };
-        let last_report = held.last_report.clone();
+        let last_reports = held.last_reports.clone();
         Self {
             held,
             registered,
@@ -176,7 +177,7 @@ impl Active {
             upstream: tokio::sync::OnceCell::new(),
             renewed: Mutex::new(None),
             contact: Mutex::new(contact),
-            last_report: Mutex::new(last_report),
+            last_reports: Mutex::new(last_reports),
         }
     }
 
@@ -185,7 +186,7 @@ impl Active {
     fn revived(&self) -> Self {
         let mut held = self.held.clone();
         held.last_contact = self.contact.lock().latest;
-        held.last_report = self.last_report.lock().clone();
+        held.last_reports = self.last_reports.lock().clone();
         let mut revived = Self::new(held, self.registered, Arc::clone(&self.connector));
         let held_contact = *self.contact.lock();
         revived.contact.get_mut().flushed = held_contact.flushed;
@@ -210,8 +211,9 @@ impl Active {
         self.contact.lock().latest
     }
 
-    pub fn last_report(&self) -> Option<ReportOutcome> {
-        self.last_report.lock().clone()
+    // spec: CNR#report-outcome
+    pub fn last_reports(&self) -> LastReports {
+        self.last_reports.lock().clone()
     }
 
     /// Whether this registration is still the one held.
@@ -513,9 +515,9 @@ impl CanopyLink {
     }
 
     // spec: CNR#report-outcome
-    /// Record the outcome of a report made under `session`'s registration.
-    /// Nothing is recorded once that registration is gone.
-    pub fn record_report(&self, session: &Session, outcome: ReportOutcome) {
+    /// Record the outcome of a report of `kind` made under `session`'s
+    /// registration. Nothing is recorded once that registration is gone.
+    pub fn record_report(&self, session: &Session, kind: ReportKind, outcome: ReportOutcome) {
         let active = Arc::clone(&session.active);
         let id = active.registration_id().to_owned();
         let token = active.token().clone();
@@ -524,11 +526,15 @@ impl CanopyLink {
         // A report cut short by a change to the registration has no outcome of
         // its own.
         match write_if_current(&self.db, token, move |db| {
-            registration::record_report(db, &id, &stored)
+            registration::record_report(db, &id, kind, &stored)
         }) {
-            Some(Ok(())) => *active.last_report.lock() = Some(outcome),
+            // Durable before it is observable.
+            Some(Ok(())) => *kind.latest_in(&mut active.last_reports.lock()) = Some(outcome),
             None => {}
-            Some(Err(e)) => tracing::error!("cannot record the outcome of the Canopy report: {e}"),
+            Some(Err(e)) => tracing::error!(
+                "cannot record the outcome of the Canopy {} report: {e}",
+                kind.subject()
+            ),
         }
     }
 
@@ -731,7 +737,7 @@ impl CanopyLink {
                         registration,
                         registered_at,
                         last_contact: first_contact,
-                        last_report: None,
+                        last_reports: LastReports::default(),
                     },
                     Some(Instant::now()),
                     Arc::clone(&self.connector),
