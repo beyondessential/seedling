@@ -19,6 +19,10 @@ use serde_json::{Map, Value, json};
 
 mod check;
 
+/// The file `definitions pack` writes when none is named.
+// spec: CLI#definition-packing
+const DEFAULT_PACK_FILE: &str = "bundle.seed.tgz";
+
 /// Where a definition comes from.
 // spec: CLI#definition-sources
 #[derive(clap::Args, Debug, Clone, Default)]
@@ -151,12 +155,16 @@ pub(super) fn github() -> Result<Github, String> {
 pub(super) enum DefinitionsCommand {
     /// Write a definition as the layer of a definition artefact, for pushing
     /// to a registry with an OCI tool. Prints the version annotation to give
-    /// the artefact, where the definition declares one
+    /// the artefact, where the definition declares one.
+    ///
+    /// `.seed.tgz` is the conventional extension for a packed definition, as
+    /// `.seed.rhai` is for a lone script
     Pack {
         /// A script file, a definition folder, or a GitHub URL naming a folder
         /// at a branch, tag, or commit
         source: String,
         /// The gzipped tar to write, which must not exist yet
+        #[arg(default_value = DEFAULT_PACK_FILE)]
         file: PathBuf,
     },
     /// Check a definition without a server: its Seedling version

@@ -266,11 +266,11 @@ host would refuse, writes the same bytes for the same bundle, and prints the
 annotation to give the manifest, if any. With [ORAS](https://oras.land):
 
 ```bash
-annotation=$(seedling-ctl definitions pack demos/bundle-tour definition.tar.gz)
+annotation=$(seedling-ctl definitions pack demos/bundle-tour definition.seed.tgz)
 oras push ghcr.io/<org>/bundle-tour:1.4.0 \
     --artifact-type application/vnd.bes.seedling.definition.v1 \
     ${annotation:+--annotation "$annotation"} \
-    definition.tar.gz:application/vnd.bes.seedling.definition.v1.tar+gzip
+    definition.seed.tgz:application/vnd.bes.seedling.definition.v1.tar+gzip
 ```
 
 The artefact can instead be an entry in the app image's index, beside the
