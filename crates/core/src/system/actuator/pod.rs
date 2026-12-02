@@ -267,7 +267,7 @@ async fn ensure_anonymous_volume(
 
 /// Make sure the pod network `net_name` exists on the bridge the runtime names
 /// for `net_prefix`, and return the bridge name if the network was created,
-/// `None` if it already existed on that bridge and was [fit](startup_cleanup::unfit)
+/// `None` if it already existed on that bridge and was [fit](crate::system::types::NetworkSummary::unfit)
 /// to keep.
 ///
 /// An existing network on any other bridge is one the isolation rules may not
@@ -293,7 +293,7 @@ async fn ensure_network(
         .into_iter()
         .find(|n| n.name == net_name);
     if let Some(net) = existing {
-        let Some(reason) = startup_cleanup::unfit(&net, Some(&chosen)) else {
+        let Some(reason) = net.unfit(Some(&chosen)) else {
             return Ok(None);
         };
         tracing::warn!(

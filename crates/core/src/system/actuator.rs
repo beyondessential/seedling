@@ -76,7 +76,7 @@ pub enum ActuateError {
     ))]
     UnfitPodNetwork {
         network: String,
-        reason: super::startup_cleanup::Unfit,
+        reason: super::types::Unfit,
         backtrace: snafu::Backtrace,
     },
     #[snafu(display("{source}"))]

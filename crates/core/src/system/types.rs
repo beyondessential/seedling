@@ -96,8 +96,8 @@ pub struct ContainerFilter<'a> {
     pub network: Option<&'a str>,
 }
 
-/// Returned by `ContainerRuntime::list_networks`; carries what the startup
-/// check of existing networks needs to tell whether one is fit to keep.
+/// Returned by `ContainerRuntime::list_networks`; carries what a check of the
+/// existing networks needs to tell whether one is fit to keep.
 #[derive(Debug, Clone)]
 pub struct NetworkSummary {
     pub name: String,
@@ -106,6 +106,57 @@ pub struct NetworkSummary {
     /// bridge networks by rules of its own, which drop traffic the isolation
     /// rules admit.
     pub runtime_isolated: bool,
+}
+
+/// Why an existing network is not fit to keep, and is replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfit {
+    /// Its bridge is not named as the runtime names it, so the isolation
+    /// rules may not match it. `chosen` is the name, or the pattern of names,
+    /// it should have.
+    Misnamed { bridge: String, chosen: String },
+    /// The container runtime isolates it from its other networks by rules of
+    /// its own, which drop traffic the isolation rules admit.
+    RuntimeIsolated,
+}
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Misnamed { bridge, chosen } => {
+                write!(f, "it is on bridge {bridge}, not {chosen}")
+            }
+            Self::RuntimeIsolated => {
+                f.write_str("the container runtime isolates it from its other networks")
+            }
+        }
+    }
+}
+
+impl NetworkSummary {
+    /// Why this network is not fit to keep, or `None` when it is.
+    ///
+    /// `chosen` is the bridge name it should have, or `None` when that cannot
+    /// be told, in which case any bridge within the pod bridge namespace,
+    /// which the isolation rules cover, is fit.
+    pub fn unfit(&self, chosen: Option<&str>) -> Option<Unfit> {
+        let pod_bridges = crate::system::POD_BRIDGE_PREFIX;
+        // spec: INFRA#pod-network-sources
+        // spec: INFRA#forwarding-policy
+        // spec: INFRA#pod-traffic-to-the-host
+        let misnamed = match chosen {
+            Some(chosen) => self.bridge_name != chosen,
+            None => !self.bridge_name.starts_with(pod_bridges),
+        };
+        if misnamed {
+            return Some(Unfit::Misnamed {
+                bridge: self.bridge_name.clone(),
+                chosen: chosen.map_or_else(|| format!("{pod_bridges}*"), str::to_owned),
+            });
+        }
+        // spec: INFRA#forwarding-policy
+        self.runtime_isolated.then_some(Unfit::RuntimeIsolated)
+    }
 }
 
 /// Returned by `ContainerRuntime::list_images`. Drives the `/images/list`
@@ -1039,5 +1090,46 @@ mod observation_fact_tests {
         let kinds = ObservationFact::ContainerHealthy.to_obs_kinds();
         assert_eq!(kinds.len(), 1);
         assert_eq!(kinds[0].0, "health_check_pass");
+    }
+}
+
+#[cfg(test)]
+mod network_summary_tests {
+    use super::{NetworkSummary, Unfit};
+    use crate::system::POD_BRIDGE_PREFIX;
+
+    // spec: INFRA#forwarding-policy
+    #[test]
+    fn a_misnamed_network_is_unfit_for_its_bridge_before_its_isolation() {
+        let net = NetworkSummary {
+            name: "seedling-web".to_owned(),
+            bridge_name: "podman3".to_owned(),
+            runtime_isolated: true,
+        };
+
+        assert_eq!(
+            net.unfit(None),
+            Some(Unfit::Misnamed {
+                bridge: "podman3".to_owned(),
+                chosen: format!("{POD_BRIDGE_PREFIX}*"),
+            })
+        );
+        assert_eq!(
+            NetworkSummary {
+                bridge_name: "sdp-0401".to_owned(),
+                ..net.clone()
+            }
+            .unfit(Some("sdp-0401")),
+            Some(Unfit::RuntimeIsolated)
+        );
+        assert_eq!(
+            NetworkSummary {
+                bridge_name: "sdp-0401".to_owned(),
+                runtime_isolated: false,
+                ..net
+            }
+            .unfit(Some("sdp-0401")),
+            None
+        );
     }
 }

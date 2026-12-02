@@ -20,71 +20,20 @@
 //! created before the runtime turned that isolation off is, since the
 //! runtime's own rules drop traffic the isolation rules admit.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-};
+use std::collections::{HashMap, HashSet};
 
 use ipnet::Ipv6Net;
 use seedling_protocol::names::AppName;
 
 use super::{
-    ContainerFilter, ContainerRuntime, POD_BRIDGE_PREFIX, PROXY_BRIDGE, RESOLVER_BRIDGE,
+    ContainerFilter, ContainerRuntime, PROXY_BRIDGE, RESOLVER_BRIDGE,
     caddy::PROXY_NETWORK,
     is_infra_network, pod_bridge_name,
     resolver::RESOLVER_NETWORK,
-    types::{APP_LABEL, NetworkSummary, SESSION_LABEL},
+    types::{APP_LABEL, SESSION_LABEL},
 };
 
-/// Why an existing network is not fit to keep, and is replaced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unfit {
-    /// Its bridge is not named as the runtime names it, so the isolation
-    /// rules may not match it. `chosen` is the name, or the pattern of names,
-    /// it should have.
-    Misnamed { bridge: String, chosen: String },
-    /// The container runtime isolates it from its other networks by rules of
-    /// its own, which drop traffic the isolation rules admit.
-    RuntimeIsolated,
-}
-
-impl fmt::Display for Unfit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Misnamed { bridge, chosen } => {
-                write!(f, "it is on bridge {bridge}, not {chosen}")
-            }
-            Self::RuntimeIsolated => {
-                f.write_str("the container runtime isolates it from its other networks")
-            }
-        }
-    }
-}
-
-/// Why `net` is not fit to keep, or `None` when it is.
-///
-/// `chosen` is the bridge name it should have, or `None` when that cannot be
-/// told, in which case any bridge within the pod bridge namespace, which the
-/// isolation rules cover, is fit.
-pub(crate) fn unfit(net: &NetworkSummary, chosen: Option<&str>) -> Option<Unfit> {
-    // spec: INFRA#pod-network-sources
-    // spec: INFRA#forwarding-policy
-    // spec: INFRA#pod-traffic-to-the-host
-    let misnamed = match chosen {
-        Some(chosen) => net.bridge_name != chosen,
-        None => !net.bridge_name.starts_with(POD_BRIDGE_PREFIX),
-    };
-    if misnamed {
-        return Some(Unfit::Misnamed {
-            bridge: net.bridge_name.clone(),
-            chosen: chosen.map_or_else(|| format!("{POD_BRIDGE_PREFIX}*"), str::to_owned),
-        });
-    }
-    // spec: INFRA#forwarding-policy
-    net.runtime_isolated.then_some(Unfit::RuntimeIsolated)
-}
-
-/// Remove each network that is not [fit](unfit) to keep, with the containers
+/// Remove each network that is not [fit](NetworkSummary::unfit) to keep, with the containers
 /// on it, so that it is created again as the runtime creates it now.
 ///
 /// `recorded` is the prefix recorded for each pod network, `None` when the
@@ -113,7 +62,7 @@ pub async fn replace_unfit_networks(
             RESOLVER_NETWORK => Some(RESOLVER_BRIDGE.to_owned()),
             name => recorded.and_then(|r| r.get(name)).map(pod_bridge_name),
         };
-        let Some(reason) = unfit(&net, chosen.as_deref()) else {
+        let Some(reason) = net.unfit(chosen.as_deref()) else {
             continue;
         };
         tracing::warn!(
@@ -552,44 +501,6 @@ mod tests {
             assert_eq!(network_names(&rt).await, ["seedling-kept"], "{records:?}");
             assert!(containers(&rt).await.is_empty(), "{records:?}");
         }
-    }
-
-    #[test]
-    fn a_misnamed_network_is_unfit_for_its_bridge_before_its_isolation() {
-        let net = NetworkSummary {
-            name: "seedling-web".to_owned(),
-            bridge_name: "podman3".to_owned(),
-            runtime_isolated: true,
-        };
-
-        assert_eq!(
-            unfit(&net, None),
-            Some(Unfit::Misnamed {
-                bridge: "podman3".to_owned(),
-                chosen: format!("{POD_BRIDGE_PREFIX}*"),
-            })
-        );
-        assert_eq!(
-            unfit(
-                &NetworkSummary {
-                    bridge_name: "sdp-0401".to_owned(),
-                    ..net.clone()
-                },
-                Some("sdp-0401")
-            ),
-            Some(Unfit::RuntimeIsolated)
-        );
-        assert_eq!(
-            unfit(
-                &NetworkSummary {
-                    bridge_name: "sdp-0401".to_owned(),
-                    runtime_isolated: false,
-                    ..net
-                },
-                Some("sdp-0401")
-            ),
-            None
-        );
     }
 
     #[tokio::test]
