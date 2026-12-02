@@ -23,8 +23,8 @@ use crate::{
 };
 
 use super::{
-    ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, MisnamedPodNetworkSnafu,
-    ProcessSnafu, RegistrySnafu,
+    ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, ProcessSnafu,
+    RegistrySnafu, UnfitPodNetworkSnafu,
 };
 
 fn pod_network_name(instance: &ResourceInstance) -> String {
@@ -267,11 +267,14 @@ async fn ensure_anonymous_volume(
 
 /// Make sure the pod network `net_name` exists on the bridge the runtime names
 /// for `net_prefix`, and return the bridge name if the network was created,
-/// `None` if it already existed on that bridge.
+/// `None` if it already existed on that bridge and was [fit](crate::system::types::NetworkSummary::unfit)
+/// to keep.
 ///
 /// An existing network on any other bridge is one the isolation rules may not
-/// match, so it is removed with the containers on it and created again; if it
-/// cannot be removed, the start fails rather than putting a pod on it.
+/// match, and one the container runtime isolates from its other networks drops
+/// traffic they admit, so either is removed with the containers on it and
+/// created again; if it cannot be removed, the start fails rather than putting
+/// a pod on it.
 ///
 /// The check-then-create TOCTOU gap is benign because the reconciler is the sole actor managing
 /// networks on this node. If concurrent reconciliation is ever introduced, call create
@@ -290,23 +293,19 @@ async fn ensure_network(
         .into_iter()
         .find(|n| n.name == net_name);
     if let Some(net) = existing {
-        if net.bridge_name == chosen {
+        let Some(reason) = net.unfit(Some(&chosen)) else {
             return Ok(None);
-        }
-        // spec: INFRA#pod-network-sources
-        // spec: INFRA#forwarding-policy
-        // spec: INFRA#pod-traffic-to-the-host
+        };
         tracing::warn!(
             network = %net_name,
             bridge = %net.bridge_name,
-            %chosen,
-            "pod network's bridge is not named as the runtime names it; replacing the network"
+            %reason,
+            "pod network is not fit to keep; replacing it"
         );
         if !startup_cleanup::remove_network_with_containers(&*driver.container, net_name).await {
-            return MisnamedPodNetworkSnafu {
+            return UnfitPodNetworkSnafu {
                 network: net_name,
-                bridge: net.bridge_name,
-                chosen,
+                reason,
             }
             .fail();
         }
@@ -708,6 +707,40 @@ mod tests {
             bridge_of(&system, "seedling-web").await.as_deref(),
             Some("sdp-0401")
         );
+    }
+
+    // spec: INFRA#forwarding-policy
+    #[tokio::test]
+    async fn an_existing_pod_network_the_container_runtime_isolates_is_replaced() {
+        let data = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            data.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let system = System::for_tests(
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            data.path(),
+        );
+        let prefix: Ipv6Net = "fd5e:ed00:0:0401::/64".parse().unwrap();
+        container.seed_isolated_network("seedling-web", "sdp-0401");
+
+        let created = ensure_network(&system, "seedling-web", prefix)
+            .await
+            .unwrap();
+
+        assert_eq!(created.as_deref(), Some("sdp-0401"));
+        let net = system
+            .container
+            .list_networks("seedling-web")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "seedling-web")
+            .unwrap();
+        assert!(!net.runtime_isolated);
     }
 
     #[tokio::test]

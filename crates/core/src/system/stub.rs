@@ -117,6 +117,7 @@ struct StubContainer {
 
 struct StubNetwork {
     bridge_name: String,
+    runtime_isolated: bool,
 }
 
 #[derive(Clone)]
@@ -167,10 +168,23 @@ impl StubContainerRuntime {
     /// by a previous daemon would be found.
     #[cfg(test)]
     pub(crate) fn seed_network(&self, name: &str, bridge_name: &str) {
+        self.insert_network(name, bridge_name, false);
+    }
+
+    /// Add a network as [`Self::seed_network`] does, which the container
+    /// runtime isolates from its other networks, as one created without
+    /// turning that isolation off is.
+    #[cfg(test)]
+    pub(crate) fn seed_isolated_network(&self, name: &str, bridge_name: &str) {
+        self.insert_network(name, bridge_name, true);
+    }
+
+    fn insert_network(&self, name: &str, bridge_name: &str, runtime_isolated: bool) {
         self.state.lock().networks.insert(
             name.to_owned(),
             StubNetwork {
                 bridge_name: bridge_name.to_owned(),
+                runtime_isolated,
             },
         );
     }
@@ -451,12 +465,7 @@ impl ContainerRuntime for StubContainerRuntime {
         _ipv4: Option<Ipv4Net>,
     ) -> BoxFuture<'a, Result<String, BoxError>> {
         async move {
-            self.state.lock().networks.insert(
-                name.to_owned(),
-                StubNetwork {
-                    bridge_name: bridge_name.to_owned(),
-                },
-            );
+            self.insert_network(name, bridge_name, false);
             Ok(bridge_name.to_owned())
         }
         .boxed()
@@ -492,6 +501,7 @@ impl ContainerRuntime for StubContainerRuntime {
                 .map(|(name, net)| NetworkSummary {
                     name: name.clone(),
                     bridge_name: net.bridge_name.clone(),
+                    runtime_isolated: net.runtime_isolated,
                 })
                 .collect())
         }

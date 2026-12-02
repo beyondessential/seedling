@@ -1461,10 +1461,10 @@ impl Reconciler {
         more
     }
 
-    /// Replace each network whose bridge is not named as the runtime names it
-    /// now, when that could not be done at startup.
+    /// Replace each network unfit to keep, when that could not be done at
+    /// startup; see [`crate::system::startup_cleanup::replace_unfit_networks`].
     // spec: INFRA#pod-networks
-    async fn check_pod_bridges(&self) {
+    async fn check_networks(&self) {
         let node_prefix = self.node_prefix;
         let recorded = match self
             .db
@@ -1472,16 +1472,16 @@ impl Reconciler {
         {
             Ok(recorded) => recorded,
             Err(e) => {
-                warn!(error = %e, "could not read the pod network records; checking bridge names later");
+                warn!(error = %e, "could not read the pod network records; checking the networks later");
                 return;
             }
         };
-        let checked = crate::system::startup_cleanup::replace_misnamed_networks(
+        let checked = crate::system::startup_cleanup::replace_unfit_networks(
             &*self.driver.container,
             Some(&recorded),
         )
         .await;
-        self.driver.set_pod_bridges_checked(checked);
+        self.driver.set_networks_checked(checked);
     }
 
     async fn iterate(&mut self) -> bool {
@@ -1556,8 +1556,8 @@ impl Reconciler {
             return true;
         }
 
-        if !self.driver.pod_bridges_checked() {
-            self.check_pod_bridges().await;
+        if !self.driver.networks_checked() {
+            self.check_networks().await;
         }
 
         self.retry_host_probes().await;
@@ -4085,7 +4085,7 @@ mod tests {
             Arc::new(crate::system::stub::StubNetworkProxy),
             dir.path(),
         ));
-        system.set_pod_bridges_checked(false);
+        system.set_networks_checked(false);
         let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
         let node_prefix = oi.state.node_prefix;
         oi.state.db.call(move |db| {
@@ -4106,7 +4106,7 @@ mod tests {
             networks.iter().all(|n| n.name != "seedling-old-web"),
             "the misnamed network is replaced: {networks:?}"
         );
-        assert!(system.pod_bridges_checked());
+        assert!(system.networks_checked());
     }
 
     // spec: INFRA#pod-traffic-to-the-host

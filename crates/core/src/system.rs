@@ -377,24 +377,24 @@ pub struct System {
     pub isolation: isolation::Isolation,
     /// The mount translations of live shell sessions.
     pub session_mounts: session_mounts::SessionMounts,
-    /// Whether this run has checked the bridge names of the existing networks
-    /// and replaced each misnamed one. Until it has, a network created before
-    /// an upgrade may be on a bridge the isolation rules do not match, so a
-    /// pod can be on an unfiltered bridge.
-    pod_bridges_checked: AtomicBool,
+    /// Whether this run has checked the existing networks and replaced each
+    /// one unfit to keep. Until it has, a network created before an upgrade
+    /// may be on a bridge the isolation rules do not match, so a pod can be on
+    /// an unfiltered bridge, or one the container runtime isolates, dropping
+    /// traffic the isolation rules admit.
+    networks_checked: AtomicBool,
 }
 
 impl System {
-    /// Whether the bridge names of the existing networks have been checked;
-    /// see [`startup_cleanup::replace_misnamed_networks`].
-    pub fn pod_bridges_checked(&self) -> bool {
-        self.pod_bridges_checked.load(Ordering::Acquire)
+    /// Whether the existing networks have been checked; see
+    /// [`startup_cleanup::replace_unfit_networks`].
+    pub fn networks_checked(&self) -> bool {
+        self.networks_checked.load(Ordering::Acquire)
     }
 
-    /// Record whether the bridge names of the existing networks have been
-    /// checked.
-    pub fn set_pod_bridges_checked(&self, checked: bool) {
-        self.pod_bridges_checked.store(checked, Ordering::Release);
+    /// Record whether the existing networks have been checked.
+    pub fn set_networks_checked(&self, checked: bool) {
+        self.networks_checked.store(checked, Ordering::Release);
     }
 
     /// Install the isolation rules unless they are installed, or the delay
@@ -480,7 +480,7 @@ impl System {
     ///
     /// `recorded_pod_prefixes` is the prefix recorded for each pod network, or
     /// `None` when the records could not be read; see
-    /// [`startup_cleanup::replace_misnamed_networks`].
+    /// [`startup_cleanup::replace_unfit_networks`].
     ///
     /// Errors from individual backends are returned as boxed trait objects so
     /// callers do not need to depend on internal error types.
@@ -527,12 +527,9 @@ impl System {
         // Before Caddy comes up, so that a proxy network it would otherwise
         // run on is replaced first. A check that could not run or finish is
         // retried from the reconciliation loop.
-        let pod_bridges_checked = backends.unavailable_reason().is_none()
-            && startup_cleanup::replace_misnamed_networks(
-                &*container,
-                recorded_pod_prefixes.as_ref(),
-            )
-            .await;
+        let networks_checked = backends.unavailable_reason().is_none()
+            && startup_cleanup::replace_unfit_networks(&*container, recorded_pod_prefixes.as_ref())
+                .await;
 
         // spec: PRX#proxy-lifecycle — bring Caddy up best-effort. A failure
         // here (image build, container start, health check) must NOT take down
@@ -576,7 +573,7 @@ impl System {
             backends,
             isolation,
             session_mounts,
-            pod_bridges_checked: AtomicBool::new(pod_bridges_checked),
+            networks_checked: AtomicBool::new(networks_checked),
         });
         Ok((system, caddy_admin_client))
     }
@@ -630,7 +627,7 @@ impl System {
             isolation: isolation::Isolation::default(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
-            pod_bridges_checked: AtomicBool::new(true),
+            networks_checked: AtomicBool::new(true),
         });
         Ok((system, caddy_admin_client))
     }
@@ -663,7 +660,7 @@ impl System {
             isolation: isolation::Isolation::default(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
-            pod_bridges_checked: AtomicBool::new(true),
+            networks_checked: AtomicBool::new(true),
         });
         Ok((system, caddy_admin_client))
     }
@@ -692,7 +689,7 @@ impl System {
             isolation: isolation::Isolation::default(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
-            pod_bridges_checked: AtomicBool::new(true),
+            networks_checked: AtomicBool::new(true),
         }
     }
 }

@@ -34,6 +34,21 @@ use tokio::{
     process::Command,
 };
 
+/// The network option setting netavark's own isolation between bridge
+/// networks, which is on (`strict`) when the option is absent.
+const ISOLATE_OPTION: &str = "isolate";
+const ISOLATION_OFF: &str = "false";
+
+/// Whether netavark isolates a network with these options from other bridge
+/// networks. Any value but the one Seedling sets counts as isolating, so a
+/// network with one is replaced rather than kept.
+fn runtime_isolates(options: Option<&HashMap<String, String>>) -> bool {
+    options
+        .and_then(|o| o.get(ISOLATE_OPTION))
+        .map(String::as_str)
+        != Some(ISOLATION_OFF)
+}
+
 // ---------------------------------------------------------------------------
 // Error type
 // ---------------------------------------------------------------------------
@@ -353,6 +368,14 @@ impl PodmanRuntime {
             // on that implicit default.
             dns_enabled: Some(false),
             subnets: Some(subnets),
+            // spec: INFRA#forwarding-policy
+            // Netavark's own isolation between bridge networks drops, in a
+            // table of its own, traffic the isolation table admits, and an
+            // accept in one table does not stop another from dropping.
+            options: Some(HashMap::from([(
+                ISOLATE_OPTION.to_owned(),
+                ISOLATION_OFF.to_owned(),
+            )])),
             ..Default::default()
         };
 
@@ -372,18 +395,29 @@ impl PodmanRuntime {
         })?;
         // The packet filter recognises the network by its bridge name, so a
         // network whose bridge is named otherwise is one it does not cover,
-        // and is removed rather than left for a later start to find.
-        if assigned != bridge_name {
-            let mismatch =
-                format!("network {name} was created with bridge {assigned}, not {bridge_name}");
+        // and one the runtime isolates drops traffic the filter admits. Either
+        // is removed rather than left for a later start to find.
+        let mismatch = if assigned != bridge_name {
+            Some(format!(
+                "network {name} was created with bridge {assigned}, not {bridge_name}"
+            ))
+        } else if runtime_isolates(created.options.as_ref()) {
+            Some(format!(
+                "network {name} was created with the container runtime's isolation on"
+            ))
+        } else {
+            None
+        };
+        if let Some(mismatch) = mismatch {
             let message = match self.remove_network_impl(name).await {
                 Ok(()) => mismatch,
                 Err(e) => {
                     tracing::error!(
                         network = %name,
                         bridge = %assigned,
+                        %mismatch,
                         error = %e,
-                        "network was created on the wrong bridge and could not be removed"
+                        "network was created unlike requested and could not be removed"
                     );
                     format!("{mismatch}, and could not be removed: {e}")
                 }
@@ -411,7 +445,12 @@ impl PodmanRuntime {
                     return None;
                 }
                 let bridge_name = n.network_interface?;
-                Some(NetworkSummary { name, bridge_name })
+                let runtime_isolated = runtime_isolates(n.options.as_ref());
+                Some(NetworkSummary {
+                    name,
+                    bridge_name,
+                    runtime_isolated,
+                })
             })
             .collect())
     }
@@ -1288,7 +1327,23 @@ mod status_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{exec_argv, is_not_found, is_not_running, is_untagged_sentinel};
+    use std::collections::HashMap;
+
+    use super::{exec_argv, is_not_found, is_not_running, is_untagged_sentinel, runtime_isolates};
+
+    // spec: INFRA#forwarding-policy
+    // Netavark isolates a network created without the option, and any value
+    // but the one Seedling sets is treated as isolating so it is replaced.
+    #[test]
+    fn only_isolation_turned_off_counts_as_not_isolated() {
+        let options = |value: &str| HashMap::from([("isolate".to_owned(), value.to_owned())]);
+
+        assert!(!runtime_isolates(Some(&options("false"))));
+        assert!(runtime_isolates(None));
+        assert!(runtime_isolates(Some(&HashMap::new())));
+        assert!(runtime_isolates(Some(&options("strict"))));
+        assert!(runtime_isolates(Some(&options("true"))));
+    }
 
     fn api_err(code: u16, body: &str) -> podman_rest_client::Error {
         podman_rest_client::Error::Api {

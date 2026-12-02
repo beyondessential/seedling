@@ -110,23 +110,41 @@ interface named `sdp-…` is treated as a pod bridge: every IPv4 packet
 arriving on it, and every IPv6 packet whose source is outside the node
 prefix, is dropped.
 
+### Netavark's own isolation
+
+seedling creates every network with the `isolate=false` option. Under
+Netavark 2 a bridge network created without it is isolated strictly:
+netavark installs `NETAVARK-ISOLATION-*` chains in its own `inet
+netavark` table that drop all forwarded traffic between bridge
+networks. An accept in `seedling_isolation` doesn't stop another
+table's base chain from dropping, so mount-translated connections
+between pod networks, and Caddy reaching pods, would be dropped there.
+With the option off, `seedling_isolation` is the only isolation layer.
+
+The option is fixed when a network is created. A network whose options
+don't turn isolation off (one created before seedling set the option,
+or by hand) is replaced like a misnamed one, below.
+
+### Replacing unfit networks
+
 A network created before seedling named its bridges carries a
 Podman-assigned name (`podman3` and the like), which the `sdp-*` rules
 do not match. At startup, before Caddy is brought up, seedling removes
 every pod, proxy or resolver network whose bridge is not named as
-above, together with the containers on it, and reconciliation creates
-them again under the right name. A pod network whose recorded prefix
-cannot be read is kept while its bridge starts `sdp-`, as the rules
-still cover it, and removed otherwise. Everything is left alone when
-the network listing cannot be read or the container runtime is
-unavailable, and the check is retried from the reconciliation loop
+above, or whose netavark isolation is on, together with the containers
+on it, and reconciliation creates them again. A pod network whose
+recorded prefix cannot be read is kept while its bridge starts `sdp-`
+and its isolation is off, and removed otherwise. Everything is left
+alone when the network listing cannot be read or the container runtime
+is unavailable, and the check is retried from the reconciliation loop
 until it completes.
 
 Starting a pod instance checks its network the same way: an existing
-network on any bridge but the one named for its prefix is removed with
-its containers and created again, and the start fails if it cannot be
-removed. A network Podman creates on a bridge other than the one
-requested is removed again, and the start fails.
+network on any bridge but the one named for its prefix, or with
+netavark isolation on, is removed with its containers and created
+again, and the start fails if it cannot be removed. A network Podman
+creates on a bridge other than the one requested, or without the
+isolation option off, is removed again, and the start fails.
 
 ## Service routing
 
@@ -1061,7 +1079,7 @@ also removes whatever an earlier failed one left.
 ### Startup install and faults
 
 At startup, before it connects to the container runtime, replaces
-misnamed networks or brings Caddy up, the runtime installs the isolation
+unfit networks or brings Caddy up, the runtime installs the isolation
 table and empties the sessions table. A failure doesn't stop the
 daemon, but until both succeed:
 
@@ -1132,7 +1150,8 @@ Reload avahi after editing: `systemctl reload avahi-daemon`.
    the sessions table (a failure is retried from the loop; see
    [Startup install and faults](#startup-install-and-faults)), connect
    to the container runtime and process manager, replace networks whose
-   bridge is misnamed (see [Bridge names](#bridge-names)), and bring
+   bridge is misnamed or whose netavark isolation is on (see [Replacing
+   unfit networks](#replacing-unfit-networks)), and bring
    Caddy up best-effort.
 6. Spawn the reconciliation loop.
 
