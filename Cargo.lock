@@ -130,12 +130,13 @@ dependencies = [
 
 [[package]]
 name = "algae-cli"
-version = "1.1.15"
+version = "1.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6b7a8d4f0aa4dd1043491cc75932539662b977ea506eeee907965c8ce2f0c51"
+checksum = "9f1edee94c5a181d3ac2c58af005bceb564c42610236edbc6b188e445f68148c"
 dependencies = [
  "age",
  "age-core",
+ "bes-errors",
  "clap",
  "clap-markdown",
  "dialoguer",
@@ -144,9 +145,9 @@ dependencies = [
  "indicatif",
  "itertools 0.15.0",
  "jiff 0.2.46",
- "miette",
  "pinentry",
  "rand 0.10.4",
+ "snafu",
  "tokio",
  "tokio-util",
  "tracing",
@@ -803,15 +804,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "backtrace-ext"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "537beee3be4a18fb023b570f80e3ae28003db9167a751266b259926e25539d50"
-dependencies = [
- "backtrace",
-]
-
-[[package]]
 name = "base16ct"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -898,10 +890,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "bestool-alertd"
-version = "30.0.0"
+name = "bes-errors"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0688e0c8a0b852a87069552c72a1d0e677372b7badf345384f64ae0ed592d689"
+checksum = "c0ee41f09966b16c94cff95586c85d07269b6d5cf219d1b09ddf3216694cbe8a"
+dependencies = [
+ "snafu",
+]
+
+[[package]]
+name = "bestool-alertd"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fea53f7deb46a016a1aec662e60ffa748670e0f5e825d48424b9f6ce56b715c3"
 dependencies = [
  "bestool-canopy",
  "futures",
@@ -914,6 +915,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "snafu",
  "sysinfo",
  "tokio",
  "tracing",
@@ -922,14 +924,15 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.7.24"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56f42506f98b4806ab78cbff07b538c58bad3afc0ee323d0efade37ecb4e5afc"
+checksum = "8ec21e7f705dd665236285b3d02f9abb4ab5f599606f1f2dc64d618a7e1cf7aa"
 dependencies = [
  "algae-cli",
  "async-trait",
  "base64 0.23.1",
  "bes-canopy-api",
+ "bes-errors",
  "blake3",
  "futures",
  "getrandom 0.4.3",
@@ -937,15 +940,14 @@ dependencies = [
  "http",
  "jiff 0.2.46",
  "machine-uid",
- "miette",
  "p256 0.14.0",
  "rcgen",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "snafu",
  "sysinfo",
- "thiserror 2.0.21",
  "time",
  "tokio",
  "tracing",
@@ -1368,7 +1370,7 @@ checksum = "e96a4956774c13c126a8b5af4daa79384f4d826534c95a02d76afb39e2ab64e3"
 dependencies = [
  "encode_unicode",
  "libc",
- "unicode-width 0.2.3",
+ "unicode-width",
  "windows-sys 0.61.2",
 ]
 
@@ -3037,31 +3039,10 @@ checksum = "25d29b57c17c6528d0dc4c2141cfa2d08200465acb537a3909c8b9b8a4a984c0"
 dependencies = [
  "displaydoc",
  "litemap",
- "serde",
  "tinystr",
  "writeable",
  "zerovec",
 ]
-
-[[package]]
-name = "icu_locale_fallback"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "406e9ae5b95d8aa37db6293405931b766a6172d1848daee22d70eb44aa78a43c"
-dependencies = [
- "icu_locale_core",
- "icu_locale_fallback_data",
- "icu_provider",
- "potential_utf",
- "tinystr",
- "zerovec",
-]
-
-[[package]]
-name = "icu_locale_fallback_data"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3632ebbd0c5c3637ba1a40bdf8288f2cb9d2268e73441a69d5fc73d7cfbaa87c"
 
 [[package]]
 name = "icu_normalizer"
@@ -3112,37 +3093,12 @@ checksum = "413099315636c588ee8f011190b329b971a09a8fae9d157e01dcae8379468514"
 dependencies = [
  "displaydoc",
  "icu_locale_core",
- "serde",
- "stable_deref_trait",
  "writeable",
  "yoke",
  "zerofrom",
  "zerotrie",
  "zerovec",
 ]
-
-[[package]]
-name = "icu_segmenter"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61b195dc605f81aa181bec9b3bd14e26cc71b903e4644f6af578ca9772c7a710"
-dependencies = [
- "icu_collections",
- "icu_locale_fallback",
- "icu_provider",
- "icu_segmenter_data",
- "potential_utf",
- "smallvec",
- "utf8_iter",
- "zerotrie",
- "zerovec",
-]
-
-[[package]]
-name = "icu_segmenter_data"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "ident_case"
@@ -3216,7 +3172,7 @@ dependencies = [
  "console",
  "portable-atomic",
  "tokio",
- "unicode-width 0.2.3",
+ "unicode-width",
  "unit-prefix",
  "web-time",
 ]
@@ -3718,36 +3674,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "miette"
-version = "7.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f98efec8807c63c752b5bd61f862c165c115b0a35685bdcfd9238c7aeb592b7"
-dependencies = [
- "backtrace",
- "backtrace-ext",
- "cfg-if",
- "miette-derive",
- "owo-colors",
- "supports-color",
- "supports-hyperlinks",
- "supports-unicode",
- "terminal_size",
- "textwrap",
- "unicode-width 0.1.14",
-]
-
-[[package]]
-name = "miette-derive"
-version = "7.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db5b29714e950dbb20d5e6f74f9dcec4edbcc1067bb7f8ed198c097b8c1a818b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4261,12 +4187,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
-name = "owo-colors"
-version = "4.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c45bb4a6ae1280ec0803b1ef9d3455eb50f01efbbe1447ab020f1d54fba9d8"
-
-[[package]]
 name = "p256"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4545,8 +4465,6 @@ version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661"
 dependencies = [
- "serde_core",
- "writeable",
  "zerovec",
 ]
 
@@ -5456,6 +5374,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bcrypt",
+ "bes-errors",
  "bestool-alertd",
  "bestool-canopy",
  "blake2 0.11.0",
@@ -5480,7 +5399,6 @@ dependencies = [
  "jiff 1.0.1",
  "libc",
  "libversion",
- "miette",
  "num-bigint 0.5.1",
  "oci-client",
  "orion",
@@ -5534,6 +5452,7 @@ version = "0.13.0"
 dependencies = [
  "algae-cli",
  "base64 0.23.1",
+ "bes-errors",
  "clap",
  "crossterm",
  "dirs",
@@ -6079,18 +5998,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "supports-hyperlinks"
-version = "3.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e396b6523b11ccb83120b115a0b7366de372751aa6edf19844dfb13a6af97e91"
-
-[[package]]
-name = "supports-unicode"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7401a30af6cb5818bb64852270bb722533397edcfc7344954a38f420819ece2"
-
-[[package]]
 name = "symlink"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6243,16 +6150,6 @@ checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "textwrap"
-version = "0.16.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ecfad6c3abc80a577f2b91c1e412ee57e7a060d430b553c1b0c940974ebcd49"
-dependencies = [
- "icu_segmenter",
- "unicode-width 0.2.3",
 ]
 
 [[package]]
@@ -6733,12 +6630,6 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-width"
@@ -7611,7 +7502,6 @@ dependencies = [
  "displaydoc",
  "yoke",
  "zerofrom",
- "zerovec",
 ]
 
 [[package]]

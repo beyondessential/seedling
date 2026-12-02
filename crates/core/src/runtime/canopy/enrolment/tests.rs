@@ -233,11 +233,15 @@ async fn a_ticket_that_is_not_one_is_refused_before_contacting_canopy() {
 #[test]
 fn each_failed_enrolment_is_refused_with_its_own_code() {
     assert!(matches!(
-        enrol_error(EnrolError::Ticket(TicketError::NotBase64)),
+        enrol_error(EnrolError::Ticket {
+            source: TicketError::NotBase64
+        }),
         CanopyError::Invalid(why) if why.contains("base64")
     ));
     assert!(matches!(
-        enrol_error(EnrolError::Refused(Refusal::ChannelBindingRequired)),
+        enrol_error(EnrolError::Refused {
+            refusal: Refusal::ChannelBindingRequired
+        }),
         CanopyError::Refused(why) if why.contains("channel binding")
     ));
     assert!(matches!(

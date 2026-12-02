@@ -6,6 +6,7 @@
 //! Seedling host in either direction.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use bes_errors::one_line;
 use bestool_canopy::{
     enrolment::{self, EnrolError, Passphrase},
     registration as portable,
@@ -23,20 +24,6 @@ const EXPORT_VERSION: &str = "registration-1";
 
 /// The header line every age v1 ciphertext starts with.
 const AGE_HEADER: &[u8] = b"age-encryption.org/v1";
-
-/// The text of an error `bestool-canopy` reports, with its causes.
-///
-/// Its errors are diagnostic reports; Seedling carries them as text.
-macro_rules! report_text {
-    ($report:expr) => {
-        $report
-            .chain()
-            .map(|cause| cause.to_string())
-            .collect::<Vec<_>>()
-            .join(": ")
-    };
-}
-pub(super) use report_text;
 
 /// Claims a server record with an enrolment ticket.
 #[bestool_canopy::async_trait]
@@ -127,8 +114,8 @@ fn enrol_error(error: EnrolError) -> CanopyError {
     // What Canopy says of a refusal, and what anything standing in for it says,
     // reaches the operator's terminal and the log, so it is tidied first.
     match error {
-        EnrolError::Ticket(ticket) => CanopyError::Invalid(ticket.to_string()),
-        EnrolError::Refused(refusal) => CanopyError::Refused(tidy(refusal.to_string())),
+        EnrolError::Ticket { source } => CanopyError::Invalid(source.to_string()),
+        EnrolError::Refused { refusal } => CanopyError::Refused(tidy(refusal.to_string())),
         EnrolError::BadResponse { step, source } => CanopyError::Refused(format!(
             "Canopy's answer to {step} could not be read: {}",
             tidy(source.to_string())
@@ -179,7 +166,7 @@ pub fn open_export(export: &str, passphrase: SecretString) -> Result<Registratio
         portable::decrypt_with_passphrase(&bytes, Passphrase::new(passphrase)).map_err(|e| {
             invalid(format!(
                 "the export could not be opened with the passphrase given: {}",
-                report_text!(e)
+                one_line(&e).without_locations()
             ))
         })?;
     if opened.v != EXPORT_VERSION {
@@ -238,7 +225,10 @@ pub struct Export {
 pub fn seal_export(registration: &Registration) -> Result<Export, CanopyError> {
     // At least 128 bits drawn from the operating system's generator.
     let passphrase = portable::generate_passphrase().map_err(|e| {
-        CanopyError::Internal(format!("cannot generate a passphrase: {}", report_text!(e)))
+        CanopyError::Internal(format!(
+            "cannot generate a passphrase: {}",
+            one_line(&e).without_locations()
+        ))
     })?;
     let portable = portable::Registration {
         v: EXPORT_VERSION.to_owned(),
@@ -254,7 +244,7 @@ pub fn seal_export(registration: &Registration) -> Result<Export, CanopyError> {
     .map_err(|e| {
         CanopyError::Internal(format!(
             "cannot encrypt the registration: {}",
-            report_text!(e)
+            one_line(&e).without_locations()
         ))
     })?;
     Ok(Export {
