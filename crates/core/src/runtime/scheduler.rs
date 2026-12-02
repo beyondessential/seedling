@@ -211,6 +211,53 @@ impl Scheduler {
         self.held.contains(app).then_some(AppBlocker::Change)
     }
 
+    /// What keeps an uninstall of `app` from being admitted: a run of one of
+    /// its actions, active or queued, or a change to it. A gate run does not:
+    /// [`Self::clear_gate_runs`] makes way for the uninstall instead.
+    // spec: TRD#uninstall-admission
+    pub fn uninstall_blocker(&self, app: &AppName) -> Option<AppBlocker> {
+        if let Some(active) = self
+            .active
+            .as_ref()
+            .filter(|a| a.app == *app && a.target.gate().is_none())
+        {
+            return Some(AppBlocker::Active(active.target.clone()));
+        }
+        if let Some(queued) = self
+            .queue
+            .iter()
+            .find(|q| q.app == *app && q.target.gate().is_none())
+        {
+            return Some(AppBlocker::Queued(queued.target.clone()));
+        }
+        self.held.contains(app).then_some(AppBlocker::Change)
+    }
+
+    /// Cancel `app`'s gate run in progress and take its queued gate run off
+    /// the queue, returning the one withdrawn so its persisted request can be
+    /// cleared.
+    // spec: TRD#uninstall-admission
+    pub fn clear_gate_runs(&mut self, app: &AppName) -> Option<QueuedOperation> {
+        if let Some(active) = self
+            .active
+            .as_ref()
+            .filter(|a| a.app == *app && a.target.gate().is_some())
+        {
+            active.cancel_token.request();
+        }
+        let pos = self
+            .queue
+            .iter()
+            .position(|q| q.app == *app && q.target.gate().is_some())?;
+        self.queue.remove(pos)
+    }
+
+    /// Whether an operation of `app` is still running: admitted and not yet
+    /// completed, which includes tearing down its dynamic resources.
+    pub fn is_running_for(&self, app: &AppName) -> bool {
+        self.active.as_ref().is_some_and(|a| a.app == *app)
+    }
+
     // spec: OPS#changes-to-an-app
     /// Hold `app` against operation admission while a change to it is
     /// applied.

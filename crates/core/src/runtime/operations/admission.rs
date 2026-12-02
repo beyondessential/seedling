@@ -128,7 +128,7 @@ pub fn persist_queued(
 /// progress the first restored request starts, and the rest queue behind it.
 // spec: OPS#concurrency
 pub fn restore_queue(state: &Arc<Engine>, queued: Vec<crate::runtime::scheduler::QueuedOperation>) {
-    use crate::runtime::scheduler::ScheduleResult;
+    use crate::runtime::scheduler::{RejectReason, ScheduleResult};
     for op in queued {
         // spec: OPS#initiating-events
         // A request that starts at once is dispatched now, so it runs against
@@ -138,8 +138,8 @@ pub fn restore_queue(state: &Arc<Engine>, queued: Vec<crate::runtime::scheduler:
             .registry
             .read()
             .get(op.app.as_str())
-            .map(|entry| entry.current_generation);
-        let Some(generation) = current else {
+            .map(|entry| (entry.current_generation, Arc::clone(&entry.phase)));
+        let Some((generation, phase)) = current else {
             tracing::warn!(app = %op.app, operation = %op.target, "queued operation names an unregistered app; discarding");
             let id = op.operation_id.clone();
             state.db.call(move |db| {
@@ -147,15 +147,26 @@ pub fn restore_queue(state: &Arc<Engine>, queued: Vec<crate::runtime::scheduler:
             });
             continue;
         };
-        let result = state.scheduler.lock().request_with_id(
-            &op.app,
-            &op.target,
-            op.params.clone(),
-            generation,
-            &op.trigger,
-            op.operation_id.clone(),
-            op.actor.clone(),
-        );
+        let result = {
+            let mut scheduler = state.scheduler.lock();
+            // spec: TRD#uninstall-admission
+            // A request left on record for an app being torn down, such as a
+            // gate run its uninstall withdrew without clearing the record, is
+            // not admitted, as no request for it is.
+            if *phase.lock() != AppPhase::Uninstalling {
+                scheduler.request_with_id(
+                    &op.app,
+                    &op.target,
+                    op.params.clone(),
+                    generation,
+                    &op.trigger,
+                    op.operation_id.clone(),
+                    op.actor.clone(),
+                )
+            } else {
+                ScheduleResult::Rejected(RejectReason::AppUninstalling)
+            }
+        };
         match result {
             ScheduleResult::Accepted => {
                 spawn_accepted_operation(
