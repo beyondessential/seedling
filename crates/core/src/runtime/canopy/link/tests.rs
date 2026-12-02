@@ -368,9 +368,7 @@ async fn an_error_status_is_contact_and_is_made_durable_by_the_flush() {
     assert_eq!(session.active().last_contact(), None);
 
     let client = CanopyClient::new(session.clone());
-    let answer: Result<serde_json::Value, _> = client
-        .call_json(http::Method::GET, "/servers/self", None::<&()>)
-        .await;
+    let answer = client.servers_self().await;
     assert_eq!(answer.unwrap_err().status().map(|s| s.as_u16()), Some(500));
     let contact = session.active().last_contact().expect("a 500 is contact");
 
