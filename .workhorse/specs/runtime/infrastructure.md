@@ -85,6 +85,13 @@ It MUST allocate each instance's prefix and record the allocation.
 > A prefix derived from an instance's identity guarantees uniqueness only to a probability, however wide the derivation, and a derivation from a part of the identity that distinct instances share guarantees nothing.
 > Instances that carry no unique identifier of their own are where derived prefixes collide.
 
+When the runtime replaces a pod network, it MUST create it again on the prefix recorded for it without waiting for its instance to be started again.
+If an instance's pod network is missing while the instance's supervisor is bringing it back up, the runtime MUST create the network again.
+
+> [!NOTE]
+> The supervisor restarts an instance on its own, on the network the instance was started on.
+> A restart onto a network that is gone fails every time, until the restarts are taken for a crash loop.
+
 ## Pod network cleanup
 
 When it starts, the runtime MUST remove each workload container belonging to an app that is not registered, and the pod network that container used.
