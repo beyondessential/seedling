@@ -145,7 +145,7 @@ It MUST NOT give storage credentials to anything other than the run they were is
 
 ### Skipped runs
 
-When Canopy refuses the backup target because the machine belongs to no group, or its group has no backup configuration or one that is not ready, the run is skipped.
+When Canopy refuses the backup target because the device belongs to no live machine, because the machine belongs to no group, or because its group has no backup configuration or one that is not ready, the run is skipped.
 A skipped run MUST end without fetching credentials or reporting to Canopy, and MUST NOT file or clear `backup_failed`.
 A skipped run MUST record Canopy's reason as its outcome, and MUST count as a failure for the type's back-off.
 A skipped `seedling-config` run MUST leave a configuration change pending.
@@ -153,7 +153,7 @@ A skipped `seedling-config` run MUST leave a configuration change pending.
 > [!NOTE]
 > Canopy has nowhere to put a backup until an operator sets the group up, which is not a fault on the host.
 
-When Canopy refuses the target or credentials because a rotation of the group's passphrase is in progress, the runtime MUST retry the request without failing the run, waiting longer between attempts each time.
+When Canopy refuses the target or credentials because a rotation of the group's passphrase is in progress, the runtime MUST retry the request without failing the run, with a wait between attempts that grows up to a cap.
 It MUST fail the run once Canopy has refused it this way for an hour.
 
 ### Snapshot identity
