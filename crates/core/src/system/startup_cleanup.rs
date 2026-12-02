@@ -15,9 +15,15 @@
 //! created before it named bridges is, goes too, so that it is created again
 //! under that name. A pod network whose bridge falls outside the pod bridge
 //! namespace goes even when what it should be named cannot be told, as the
-//! isolation rules match pod bridges by that namespace and miss it.
+//! isolation rules match pod bridges by that namespace and miss it. So does a
+//! network the container runtime isolates from its other networks, as one
+//! created before the runtime turned that isolation off is, since the
+//! runtime's own rules drop traffic the isolation rules admit.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use ipnet::Ipv6Net;
 use seedling_protocol::names::AppName;
@@ -27,54 +33,94 @@ use super::{
     caddy::PROXY_NETWORK,
     is_infra_network, pod_bridge_name,
     resolver::RESOLVER_NETWORK,
-    types::{APP_LABEL, SESSION_LABEL},
+    types::{APP_LABEL, NetworkSummary, SESSION_LABEL},
 };
 
-/// Remove each network whose bridge is not named as the runtime would name it,
-/// with the containers on it, so that it is created again under that name.
+/// Why an existing network is not fit to keep, and is replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfit {
+    /// Its bridge is not named as the runtime names it, so the isolation
+    /// rules may not match it. `chosen` is the name, or the pattern of names,
+    /// it should have.
+    Misnamed { bridge: String, chosen: String },
+    /// The container runtime isolates it from its other networks by rules of
+    /// its own, which drop traffic the isolation rules admit.
+    RuntimeIsolated,
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Misnamed { bridge, chosen } => {
+                write!(f, "it is on bridge {bridge}, not {chosen}")
+            }
+            Self::RuntimeIsolated => {
+                f.write_str("the container runtime isolates it from its other networks")
+            }
+        }
+    }
+}
+
+/// Why `net` is not fit to keep, or `None` when it is.
+///
+/// `chosen` is the bridge name it should have, or `None` when that cannot be
+/// told, in which case any bridge within the pod bridge namespace, which the
+/// isolation rules cover, is fit.
+pub(crate) fn unfit(net: &NetworkSummary, chosen: Option<&str>) -> Option<Unfit> {
+    // spec: INFRA#pod-network-sources
+    // spec: INFRA#forwarding-policy
+    // spec: INFRA#pod-traffic-to-the-host
+    let misnamed = match chosen {
+        Some(chosen) => net.bridge_name != chosen,
+        None => !net.bridge_name.starts_with(POD_BRIDGE_PREFIX),
+    };
+    if misnamed {
+        return Some(Unfit::Misnamed {
+            bridge: net.bridge_name.clone(),
+            chosen: chosen.map_or_else(|| format!("{POD_BRIDGE_PREFIX}*"), str::to_owned),
+        });
+    }
+    // spec: INFRA#forwarding-policy
+    net.runtime_isolated.then_some(Unfit::RuntimeIsolated)
+}
+
+/// Remove each network that is not [fit](unfit) to keep, with the containers
+/// on it, so that it is created again as the runtime creates it now.
 ///
 /// `recorded` is the prefix recorded for each pod network, `None` when the
 /// records could not be read. What the bridge of a pod network with no
-/// readable record should be named cannot be told, so it is kept while its
-/// bridge is within the pod bridge namespace, which the isolation rules cover,
-/// and replaced otherwise.
+/// readable record should be named cannot be told, so its bridge is judged
+/// only by whether it is within the pod bridge namespace.
 ///
-/// Returns whether every network was checked and each misnamed one replaced:
+/// Returns whether every network was checked and each unfit one replaced:
 /// `false` when the networks could not be listed, when the records could not
 /// be read, or when a replacement failed.
-pub async fn replace_misnamed_networks(
+pub async fn replace_unfit_networks(
     container: &dyn ContainerRuntime,
     recorded: Option<&HashMap<String, Ipv6Net>>,
 ) -> bool {
     let nets = match container.list_networks("seedling-").await {
         Ok(nets) => nets,
         Err(e) => {
-            tracing::warn!(error = %e, "could not list networks; leaving their bridge names unchecked");
+            tracing::warn!(error = %e, "could not list networks; leaving them unchecked");
             return false;
         }
     };
     let mut complete = recorded.is_some();
     for net in nets {
         let chosen = match net.name.as_str() {
-            PROXY_NETWORK => PROXY_BRIDGE.to_owned(),
-            RESOLVER_NETWORK => RESOLVER_BRIDGE.to_owned(),
-            name => match recorded.and_then(|r| r.get(name)) {
-                Some(prefix) => pod_bridge_name(prefix),
-                // spec: INFRA#pod-network-sources
-                // spec: INFRA#forwarding-policy
-                // spec: INFRA#pod-traffic-to-the-host
-                None if net.bridge_name.starts_with(POD_BRIDGE_PREFIX) => continue,
-                None => format!("{POD_BRIDGE_PREFIX}*"),
-            },
+            PROXY_NETWORK => Some(PROXY_BRIDGE.to_owned()),
+            RESOLVER_NETWORK => Some(RESOLVER_BRIDGE.to_owned()),
+            name => recorded.and_then(|r| r.get(name)).map(pod_bridge_name),
         };
-        if net.bridge_name == chosen {
+        let Some(reason) = unfit(&net, chosen.as_deref()) else {
             continue;
-        }
+        };
         tracing::warn!(
             network = %net.name,
             bridge = %net.bridge_name,
-            %chosen,
-            "network's bridge is not named as the runtime names it; replacing the network"
+            %reason,
+            "network is not fit to keep; replacing it"
         );
         complete &= remove_network_with_containers(container, &net.name).await;
     }
@@ -408,7 +454,7 @@ mod tests {
             ("seedling-new-web", "fd5e:ed00:0:0401::/64"),
         ]);
 
-        assert!(replace_misnamed_networks(&rt, Some(&recorded)).await);
+        assert!(replace_unfit_networks(&rt, Some(&recorded)).await);
 
         assert_eq!(network_names(&rt).await, ["seedling-new-web"]);
         assert_eq!(containers(&rt).await, ["new-web"]);
@@ -422,7 +468,7 @@ mod tests {
         rt.seed_network(RESOLVER_NETWORK, "podman2");
         rt.seed_container_on("seedling-resolver-blue", RESOLVER_NETWORK, &[]);
 
-        replace_misnamed_networks(&rt, Some(&HashMap::new())).await;
+        replace_unfit_networks(&rt, Some(&HashMap::new())).await;
 
         assert!(network_names(&rt).await.is_empty());
         assert!(containers(&rt).await.is_empty());
@@ -435,7 +481,7 @@ mod tests {
         rt.seed_container_on("seedling-caddy-blue", PROXY_NETWORK, &[]);
         rt.seed_network(RESOLVER_NETWORK, RESOLVER_BRIDGE);
 
-        replace_misnamed_networks(&rt, Some(&HashMap::new())).await;
+        replace_unfit_networks(&rt, Some(&HashMap::new())).await;
 
         assert_eq!(network_names(&rt).await.len(), 2);
         assert_eq!(containers(&rt).await, ["seedling-caddy-blue"]);
@@ -450,9 +496,9 @@ mod tests {
         rt.seed_network("seedling-unrecorded", "sdp-0402");
         rt.seed_container_on("unrecorded", "seedling-unrecorded", &[(APP_LABEL, "a")]);
 
-        assert!(replace_misnamed_networks(&rt, Some(&HashMap::new())).await);
+        assert!(replace_unfit_networks(&rt, Some(&HashMap::new())).await);
         assert!(
-            !replace_misnamed_networks(&rt, None).await,
+            !replace_unfit_networks(&rt, None).await,
             "unread records leave pod networks unchecked"
         );
 
@@ -472,13 +518,78 @@ mod tests {
             rt.seed_container_on("unrecorded", "seedling-unrecorded", &[(APP_LABEL, "a")]);
 
             assert_eq!(
-                replace_misnamed_networks(&rt, records.as_ref()).await,
+                replace_unfit_networks(&rt, records.as_ref()).await,
                 records.is_some()
             );
 
             assert!(network_names(&rt).await.is_empty(), "{records:?}");
             assert!(containers(&rt).await.is_empty(), "{records:?}");
         }
+    }
+
+    // The container runtime's own isolation drops traffic between its
+    // networks that the forwarding policy admits, however the bridge is named.
+    // spec: INFRA#forwarding-policy
+    #[tokio::test]
+    async fn networks_the_container_runtime_isolates_go_with_their_containers() {
+        for records in [
+            Some(recorded(&[("seedling-web", "fd5e:ed00:0:0401::/64")])),
+            None,
+        ] {
+            let rt = runtime();
+            rt.seed_isolated_network("seedling-web", "sdp-0401");
+            rt.seed_container_on("web", "seedling-web", &[(APP_LABEL, "a")]);
+            rt.seed_isolated_network(PROXY_NETWORK, PROXY_BRIDGE);
+            rt.seed_container_on("seedling-caddy-blue", PROXY_NETWORK, &[]);
+            rt.seed_isolated_network(RESOLVER_NETWORK, RESOLVER_BRIDGE);
+            rt.seed_network("seedling-kept", "sdp-0402");
+
+            assert_eq!(
+                replace_unfit_networks(&rt, records.as_ref()).await,
+                records.is_some()
+            );
+
+            assert_eq!(network_names(&rt).await, ["seedling-kept"], "{records:?}");
+            assert!(containers(&rt).await.is_empty(), "{records:?}");
+        }
+    }
+
+    #[test]
+    fn a_misnamed_network_is_unfit_for_its_bridge_before_its_isolation() {
+        let net = NetworkSummary {
+            name: "seedling-web".to_owned(),
+            bridge_name: "podman3".to_owned(),
+            runtime_isolated: true,
+        };
+
+        assert_eq!(
+            unfit(&net, None),
+            Some(Unfit::Misnamed {
+                bridge: "podman3".to_owned(),
+                chosen: format!("{POD_BRIDGE_PREFIX}*"),
+            })
+        );
+        assert_eq!(
+            unfit(
+                &NetworkSummary {
+                    bridge_name: "sdp-0401".to_owned(),
+                    ..net.clone()
+                },
+                Some("sdp-0401")
+            ),
+            Some(Unfit::RuntimeIsolated)
+        );
+        assert_eq!(
+            unfit(
+                &NetworkSummary {
+                    bridge_name: "sdp-0401".to_owned(),
+                    runtime_isolated: false,
+                    ..net
+                },
+                Some("sdp-0401")
+            ),
+            None
+        );
     }
 
     #[tokio::test]
@@ -488,7 +599,7 @@ mod tests {
         rt.seed_container_on("seedling-caddy-blue", PROXY_NETWORK, &[]);
         rt.refuse_network_listing(true);
 
-        assert!(!replace_misnamed_networks(&rt, Some(&HashMap::new())).await);
+        assert!(!replace_unfit_networks(&rt, Some(&HashMap::new())).await);
 
         rt.refuse_network_listing(false);
         assert_eq!(network_names(&rt).await, [PROXY_NETWORK]);

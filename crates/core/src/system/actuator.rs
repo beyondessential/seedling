@@ -72,12 +72,11 @@ pub enum ActuateError {
         backtrace: snafu::Backtrace,
     },
     #[snafu(display(
-        "pod network {network} is on bridge {bridge}, not {chosen}, and could not be removed to be created again"
+        "pod network {network} is not fit to keep, as {reason}, and could not be removed to be created again"
     ))]
-    MisnamedPodNetwork {
+    UnfitPodNetwork {
         network: String,
-        bridge: String,
-        chosen: String,
+        reason: super::startup_cleanup::Unfit,
         backtrace: snafu::Backtrace,
     },
     #[snafu(display("{source}"))]

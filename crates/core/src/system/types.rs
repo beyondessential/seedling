@@ -96,12 +96,16 @@ pub struct ContainerFilter<'a> {
     pub network: Option<&'a str>,
 }
 
-/// Returned by `ContainerRuntime::list_networks`; carries the bridge
-/// interface name needed by the startup bridge-address check.
+/// Returned by `ContainerRuntime::list_networks`; carries what the startup
+/// check of existing networks needs to tell whether one is fit to keep.
 #[derive(Debug, Clone)]
 pub struct NetworkSummary {
     pub name: String,
     pub bridge_name: String,
+    /// Whether the container runtime isolates the network from its other
+    /// bridge networks by rules of its own, which drop traffic the isolation
+    /// rules admit.
+    pub runtime_isolated: bool,
 }
 
 /// Returned by `ContainerRuntime::list_images`. Drives the `/images/list`

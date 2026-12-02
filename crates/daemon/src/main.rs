@@ -444,7 +444,7 @@ async fn main() {
         ) {
             Ok(prefixes) => Some(prefixes),
             Err(e) => {
-                tracing::warn!(error = %e, "could not read the pod network records; leaving pod network bridge names unchecked");
+                tracing::warn!(error = %e, "could not read the pod network records; leaving pod networks partly unchecked");
                 None
             }
         };
