@@ -162,5 +162,7 @@ An app that declares no gates is set up once it is installed.
 
 ## Uninstall
 
+An uninstall cancels a run of the app's gates in progress and withdraws a queued one, as [uninstall admission](app-teardown.md#uninstall-admission) specifies.
 When an app's [uninstall](app-teardown.md) begins, the runtime MUST delete the records of all its gates, the records of their [holds](reconciliation.md#gate-holds), and the record that the app is set up, so that installing it again runs every gate as for the first time.
+Where the uninstall cancelled a run, the runtime MUST delete them only once that run has ended.
 While it cannot delete them, the runtime MUST keep trying, and MUST NOT move the app to `NotInstalled`.

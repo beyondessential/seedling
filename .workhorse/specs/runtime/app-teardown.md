@@ -44,8 +44,16 @@ When teardown completes, the runtime MUST move the app to `NotInstalled`, emit a
 
 ## Uninstall admission
 
-The runtime MUST reject an uninstall while a [lifecycle operation](../overview.md#lifecycle-operation) for the app is in progress or queued, or while a parameter or definition change to the app is being committed.
-The rejection MUST name the action or gate, or the change, that holds the app.
+The runtime MUST reject an uninstall while a run of one of the app's actions is in progress or queued, or while a parameter or definition change to the app is being committed.
+The rejection MUST name the action or the change that holds the app.
+
+A [gate run](gates.md#gate-run) does not hold the app against an uninstall.
+When it admits an uninstall, the runtime MUST [cancel](operations.md#cancellation) a run of one of the app's gates in progress, and MUST withdraw a queued one.
+It MUST NOT delete the app's gate records, nor complete the teardown, before a cancelled run has ended.
+
+> [!NOTE]
+> The runtime starts gate runs of its own accord, and goes on starting them for an app that is not set up, so an uninstall that waited for the app to have none could wait without end.
+> A cancelled gate run ends within a bounded time, as [gate cancellation](gates.md#cancellation) and [cancellation](operations.md#cancellation) set out.
 
 The runtime MUST decide whether an operation holds the app from its record of admitted operations, and not from the app's [install phase](../overview.md#install-phase).
 If the runtime cannot determine whether an operation holds the app, it MUST reject the uninstall.
@@ -61,6 +69,6 @@ Once an app has left the installed phase to be torn down, the runtime MUST NOT a
 > Admission is one decision, made where operations are admitted.
 
 > [!NOTE]
-> An operator who wants the uninstall to proceed [cancels](operations.md#cancellation) the running operation and retries.
-> A queued operation cannot be cancelled, so the operator waits for it to start, then cancels it.
-> Cancelling on the operator's behalf would need a bound on how long the uninstall waits for the closure to unwind, and an uninstall that stops waiting leaves the app half torn down.
+> An operator who wants the uninstall to proceed while an action runs [cancels](operations.md#cancellation) it and retries.
+> A queued action cannot be cancelled, so the operator waits for it to start, then cancels it.
+> Cancelling an action on the operator's behalf would need a bound on how long the uninstall waits for its closure to unwind, and an uninstall that stops waiting leaves the app half torn down.
