@@ -202,8 +202,7 @@ export default function Apps() {
                       {app.has_stopped_resources && (
                         <Chip label="partially running" size="small" color="warning" variant="outlined" />
                       )}
-                      {(app.status === "installing" ||
-                        app.status === "operating") && (
+                      {app.status === "operating" && (
                         <IconActionButton
                           safety="dangerous"
                           tooltip="Cancel operation"
