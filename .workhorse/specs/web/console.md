@@ -271,7 +271,9 @@ It MUST show the DNS status whether or not the host is enrolled, and MUST say th
 
 The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode.
 Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-address-suggestions) public addresses and local addresses, each as a control that fills the addresses being edited with that suggestion, which the operator then saves or discards.
-The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm, saying that every name the host published will be withdrawn from Canopy.
+The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm.
+The confirmation MUST say that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy, which will stop publishing them, and that they will no longer resolve in public DNS unless something other than Canopy publishes them.
+It MUST name the first five accepted names in hostname order, and how many others there are, or say that no name is published when there is none.
 The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
 
 ## Connected clients
