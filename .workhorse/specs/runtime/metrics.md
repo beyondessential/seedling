@@ -58,6 +58,9 @@ The runtime MUST NOT start a sampling run while an earlier one is still in progr
 A series whose value the runtime cannot read on a tick, because the read failed or passed its bound, MUST have no sample for that tick.
 The runtime MUST NOT record a value it could not read as zero, or as the value of an earlier sample.
 
+When the runtime cannot store a sampling run's samples, or roll them up or remove expired points as [retention](#retention) requires, it MUST log the failure and file a [`metrics_unrecorded`](faults.md#host-faults) fault.
+A failure to store samples MUST NOT hold up any other work of the runtime.
+
 > [!NOTE]
 > A missing sample shows as a gap in a graph, which is what an operator needs to see: a zero would claim the host was idle when Seedling could not tell.
 
@@ -90,6 +93,14 @@ The filesystem metrics MUST have a series for each filesystem the [`filesystems`
 The inode metrics MUST have no series for a filesystem without a fixed inode count.
 The network metrics MUST have a series for each network interface on the host other than loopback interfaces and the bridges and virtual links of containers, Seedling's pod networks included.
 
+## Seedling metrics
+
+The Seedling metrics describe what Seedling runs for the host as a whole rather than for one app.
+
+| metric | kind | labels | meaning |
+| --- | --- | --- | --- |
+| `seedling_site_volume_used_bytes` | gauge | `volume` | space a [managed site volume](site-resources.md#site-volumes) uses, labelled with its name |
+
 ## App metrics
 
 The app metrics have a series for each Deployment and Job of an app, labelled `app` with the app's name and `resource` with the resource as a fault's [`resource`](canopy-reporting.md#application-health) names it.
@@ -120,6 +131,7 @@ A resource with no container running at a tick MUST have no sample for that tick
 | `ingress_latency_seconds` | gauge | `app`, `hostname`, `quantile` | the 50th, 95th and 99th percentiles, as `0.5`, `0.95` and `0.99`, of the time the proxy took to answer the hostname's requests over the sampling interval |
 
 The ingress metrics are read from the runtime's own [proxy](proxy.md).
+The ingress metrics MUST have series for the hostnames of [site ingresses](../overview.md#site-ingress) as well as those of apps, with `app` empty for a hostname a site ingress serves.
 A hostname that received no request over a sampling interval MUST have no latency sample for it.
 
 > [!NOTE]
