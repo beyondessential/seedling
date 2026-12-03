@@ -27,7 +27,7 @@ Mounting a Service Port whose port number matches a Service Port the pod already
 Calling `pod.canopy_oidc` again MUST replace the earlier declaration.
 A pod that never calls it MUST NOT obtain identity tokens.
 
-`pod.canopy_oidc` MUST throw when given an empty array, or an array holding an element that is not a string or that is empty once leading and trailing whitespace is removed.
+`pod.canopy_oidc` MUST throw when given anything other than an array, when given an empty array, or an array holding an element that is not a string or that is empty once leading and trailing whitespace is removed.
 The runtime MUST hold each listed audience with its leading and trailing whitespace removed.
 
 Evaluation of the definition MUST fail once the definition has evaluated, with an error naming the pod, where a pod declares identity tokens and the app declares no [Canopy type](app.md#canopy-type).
