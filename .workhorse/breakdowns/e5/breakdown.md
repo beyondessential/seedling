@@ -86,7 +86,7 @@ An operator rebuilds a lost host by installing a blank OS and Seedling, enrollin
 
 The operator sets the host's public addresses and turns registration on. Seedling then registers every ingress hostname Canopy allows the app to publish with those addresses, and withdraws names that are no longer declared. Includes a helper that detects the public IP and suggests it for the operator to confirm, across ctl, the OI and the web interface. Noting this has nothing to do with TLS, which is separate.
 
-## Serve identity tokens to app containers
+## Serve identity tokens to app containers · W8
 
 Seedling serves a token endpoint at a fixed IPv6 address with a hostname injected into every container, in the manner of a cloud metadata service. It identifies the calling app by the pod the request comes from, its address and the bridge it arrives on, and mints a fresh Canopy identity token over its own connection as that app's application, for any audience; Canopy's grants are the only gate.
 
