@@ -28,6 +28,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 struct Answers {
     capabilities: u16,
     report: u16,
+    /// Called as a report reaches Canopy.
+    on_report: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct Harness {
@@ -62,10 +64,15 @@ impl Harness {
         let answers = Arc::new(Mutex::new(Answers {
             capabilities: 200,
             report: 200,
+            on_report: None,
         }));
         let canopy = FakeCanopy::answering({
             let answers = Arc::clone(&answers);
             move |path| {
+                let hook = answers.lock().on_report.clone();
+                if let ("/backup-report", Some(hook)) = (path, hook) {
+                    hook();
+                }
                 let answers = answers.lock();
                 Ok(match path {
                     "/backup-capabilities" => (answers.capabilities, Vec::new()),
@@ -951,6 +958,32 @@ async fn a_report_that_cannot_be_sent_is_kept_across_a_restart_and_sent_under_it
     assert_eq!(reports.len(), refused + 1);
     assert_eq!(reports.last().unwrap()["run_id"], run_id);
     assert!(h.db.call(|db| store::unsent(db).unwrap()).is_empty());
+}
+
+// spec: BKP#outcome
+#[tokio::test(start_paused = true)]
+async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent() {
+    let h = Harness::enrolled().await;
+    let seen = Arc::new(Mutex::new(None));
+    h.answers.lock().on_report = Some(Arc::new({
+        let db = h.db.clone();
+        let seen = Arc::clone(&seen);
+        move || {
+            let held = db.call(|db| {
+                let record = store::load(db, OwnType::Logs.as_str()).unwrap();
+                let unsent = store::unsent(db).unwrap();
+                (record.last_run.map(|r| r.run_id), unsent.len())
+            });
+            *seen.lock() = Some(held);
+        }
+    }));
+    h.ask(&["seedling-logs"]).await;
+    let run_id = h.status(OwnType::Logs).last_run.unwrap().run_id;
+    assert_eq!(*seen.lock(), Some((Some(run_id), 1)));
+    assert!(
+        h.db.call(|db| store::unsent(db).unwrap()).is_empty(),
+        "forgotten once sent"
+    );
 }
 
 // spec: BKP#outcome

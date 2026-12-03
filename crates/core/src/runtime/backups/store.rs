@@ -1,8 +1,8 @@
 //! What the runtime keeps of its own backups, durably.
 //!
-//! - **Who writes it?** A run's end ([`record_outcome`]), the reporting path
-//!   when a report cannot be sent ([`keep_unsent`]) and is later sent
-//!   ([`drop_unsent`]), a successful `seedling-config` run
+//! - **Who writes it?** A run's end ([`record_outcome`], keeping its report
+//!   with [`keep_unsent`] in the same transaction), the reporting path once
+//!   Canopy has taken or refused a report ([`drop_unsent`]), a successful `seedling-config` run
 //!   ([`mark_config_synced`]), and a deregistration ([`discard`]). The change
 //!   counter is written only by the triggers migration 88 adds, in the
 //!   transaction of whatever changed configuration.
@@ -11,7 +11,8 @@
 //!   back-off set, before a restart is found again; the status method reads
 //!   the rest.
 //! - **What does an abort leave?** A run's end is one transaction, so its
-//!   outcome, its back-off and its fault change together or not at all. The
+//!   outcome, its back-off, its fault and its kept report change together or
+//!   not at all, before the report is sent. The
 //!   counters of a type are advanced from what is stored, never from memory.
 //! - **Which test severs memory between the write and the read?** The
 //!   service's tests restart it over the same database and read the status and
@@ -229,7 +230,7 @@ pub fn record_outcome(db: &Db, backup_type: &str, ended: &Ended) -> rusqlite::Re
 }
 
 // spec: BKP#outcome
-/// Keep the final report of a run Canopy could not be told of, to send later.
+/// Keep the final report of a run until Canopy has taken it.
 pub fn keep_unsent(db: &Db, run_id: &str, report: &str) -> rusqlite::Result<()> {
     db.conn.execute(
         "INSERT INTO backup_unsent_reports (run_id, report) VALUES (?1, ?2)
@@ -262,10 +263,12 @@ pub fn unsent(db: &Db) -> rusqlite::Result<Vec<Unsent>> {
     .collect()
 }
 
-/// Forget a report that has been sent.
-pub fn drop_unsent(db: &Db, seq: i64) -> rusqlite::Result<()> {
-    db.conn
-        .execute("DELETE FROM backup_unsent_reports WHERE seq = ?1", [seq])?;
+/// Forget the report of `run_id`, which Canopy has taken or refused.
+pub fn drop_unsent(db: &Db, run_id: &str) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "DELETE FROM backup_unsent_reports WHERE run_id = ?1",
+        [run_id],
+    )?;
     Ok(())
 }
 

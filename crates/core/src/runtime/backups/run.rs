@@ -199,17 +199,6 @@ impl Backups {
             return;
         };
 
-        // spec: BKP#outcome
-        let keep = match &finished.report {
-            Some(report) => match self.deliver(&session, report).await {
-                Delivery::Sent | Delivery::Refused => None,
-                Delivery::Keep => {
-                    Some(serde_json::to_string(report).expect("a backup report serialises"))
-                }
-            },
-            None => None,
-        };
-
         let ended = store::Ended {
             run_id: run.clone(),
             started_at,
@@ -232,9 +221,20 @@ impl Backups {
                 tracing::warn!(backup_type = ty.as_str(), run_id = %run, "the backup was skipped: {}", ended.error.as_deref().unwrap_or("for no reason given"))
             }
         }
+        // spec: BKP#outcome
+        // The outcome is recorded, and its report kept, before the report is
+        // sent, so that neither is lost to the daemon stopping while it is
+        // sent. The report is forgotten once Canopy has taken or refused it.
+        // Holding the resend lock keeps the resend from sending it as well.
+        let _resending = self.resending.lock().await;
+        let keep = finished
+            .report
+            .as_ref()
+            .map(|report| serde_json::to_string(report).expect("a backup report serialises"));
+        let keeping = keep.is_some();
         let registration = session.active().registration_id().to_owned();
         let config_seq = finished.config_seq;
-        let recorded = write_if_current(&self.db, token, {
+        let recorded = write_if_current(&self.db, token.clone(), {
             let ended = ended.clone();
             move |db| {
                 db.atomically(|db| {
@@ -249,8 +249,33 @@ impl Backups {
                 })
             }
         });
-        if let Some(Err(e)) = recorded {
-            tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot record the outcome of the backup: {e}");
+        let kept = match recorded {
+            Some(Ok(())) => Some(keeping),
+            Some(Err(e)) => {
+                tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot record the outcome of the backup: {e}");
+                Some(false)
+            }
+            None => {
+                tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup is not reported, as the Canopy registration was discarded");
+                None
+            }
+        };
+        if let (Some(kept), Some(report)) = (kept, &finished.report) {
+            match self.deliver(&session, report).await {
+                Delivery::Sent | Delivery::Refused if kept => {
+                    let run_id = run.clone();
+                    if let Some(Err(e)) =
+                        write_if_current(&self.db, token, move |db| store::drop_unsent(db, &run_id))
+                    {
+                        tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot forget a backup report that was sent: {e}");
+                    }
+                }
+                Delivery::Sent | Delivery::Refused => {}
+                Delivery::Keep if kept => {}
+                Delivery::Keep => {
+                    tracing::error!(backup_type = ty.as_str(), run_id = %run, "a backup report that could not be sent cannot be kept either, and is lost");
+                }
+            }
         }
 
         drop(slot);
@@ -352,9 +377,9 @@ impl Backups {
                 Ok(report) => report,
                 Err(e) => {
                     tracing::error!(run_id = %unsent.run_id, "a kept backup report cannot be read, and is dropped: {e}");
-                    let seq = unsent.seq;
+                    let run_id = unsent.run_id.clone();
                     write_if_current(&self.db, token.clone(), move |db| {
-                        store::drop_unsent(db, seq)
+                        store::drop_unsent(db, &run_id)
                     });
                     continue;
                 }
@@ -362,9 +387,9 @@ impl Backups {
             match self.deliver(session, &report).await {
                 Delivery::Keep => return,
                 Delivery::Sent | Delivery::Refused => {
-                    let seq = unsent.seq;
+                    let run_id = unsent.run_id.clone();
                     if let Some(Err(e)) = write_if_current(&self.db, token.clone(), move |db| {
-                        store::drop_unsent(db, seq)
+                        store::drop_unsent(db, &run_id)
                     }) {
                         tracing::error!(run_id = %unsent.run_id, "cannot forget a backup report that was sent: {e}");
                         return;

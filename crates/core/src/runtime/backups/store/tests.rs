@@ -172,7 +172,7 @@ fn reports_not_sent_are_kept_in_order_and_forgotten_once_sent() {
         [("run-b", r#"{"b":2}"#), ("run-a", r#"{"a":1}"#)],
         "one report for a run, in the order its first was kept"
     );
-    drop_unsent(&db, held[0].seq).unwrap();
+    drop_unsent(&db, &held[0].run_id).unwrap();
     assert_eq!(unsent(&db).unwrap().len(), 1);
 }
 
