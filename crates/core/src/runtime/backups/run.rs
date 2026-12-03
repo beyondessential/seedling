@@ -279,8 +279,14 @@ impl Backups {
         }
 
         drop(slot);
-        self.events
-            .backup_ended(ty.as_str(), &run, finished.outcome.into());
+        // spec: BKPM#run-events
+        // A deregistration that landed before the outcome was written left
+        // nothing recorded, so the run is announced as the cancelled run it is.
+        let ending = match kept {
+            Some(_) => finished.outcome.into(),
+            None => Ending::Cancelled,
+        };
+        self.events.backup_ended(ty.as_str(), &run, ending);
         self.wake.notify_one();
     }
 
