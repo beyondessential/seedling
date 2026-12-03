@@ -70,6 +70,7 @@ If the runtime cannot read the apps to report, the Seedling report MUST fail, an
 ### Seedling checks
 
 The Seedling checks are a fixed set describing Seedling itself, so that Canopy's check catalogue does not grow with the apps an operator installs.
+The runtime MUST run the Seedling checks on each [report tick](#report-tick), whether or not the host is [enrolled](canopy.md#enrolled) in Canopy.
 
 | check | `passed` | `warning` | `failed` | detail members |
 | --- | --- | --- | --- | --- |

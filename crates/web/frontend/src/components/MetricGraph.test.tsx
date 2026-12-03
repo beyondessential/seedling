@@ -278,6 +278,35 @@ describe("PerLabelGraphs", () => {
     expect(screen.getByText("sda")).toBeTruthy();
   });
 
+  it("asks for one interval spanning the range when finding the values", async () => {
+    const { request } = renderWithSession(
+      <MetricsSection>
+        <PerLabelGraphs
+          metric="disk"
+          label="device"
+          render={(device) => [{ ...SINGLE, title: "Disk busy", subject: device }]}
+        />
+      </MetricsSection>,
+      {
+        fixtures: {
+          "/metrics/query": (p: MetricsQueryParams) =>
+            answer([{ labels: { device: "sda" }, points: [pt(0, 1)] }], p.metric),
+        },
+      },
+    );
+    expect(await screen.findByText("sda")).toBeTruthy();
+    const discovery = () => queriesTo(request).filter((p) => p.metric === "disk");
+    const spans = (p: MetricsQueryParams) => p.step! * 1000 >= Date.parse(p.to!) - Date.parse(p.from);
+    expect(discovery()).not.toHaveLength(0);
+    expect(discovery().every(spans)).toBe(true);
+    expect(queriesTo(request).find((p) => p.metric === "busy")?.step).toBeUndefined();
+
+    request.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "450d" }));
+    await waitFor(() => expect(discovery()).toHaveLength(1));
+    expect(discovery()[0].step).toBe(450 * 86400);
+  });
+
   it("shows an error when it cannot find the values", async () => {
     renderWithSession(
       <MetricsSection>

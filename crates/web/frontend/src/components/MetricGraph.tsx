@@ -117,7 +117,9 @@ export function MetricGraph({ title, subject, unit, sources }: GraphSpec) {
 }
 
 /** The values a label takes across the series of `metric`, found with a query
- *  of its own. `values` is null until the query has answered. */
+ *  of its own. `values` is null until the query has answered. Only the series'
+ *  labels are read, so the query asks for a step spanning the whole range, for
+ *  as few points as the server will answer with. */
 export function useLabelValues(
   metric: string,
   label: string,
@@ -132,6 +134,7 @@ export function useLabelValues(
     labels: options.labels,
     from: new Date(range.fromMs).toISOString(),
     to: new Date(range.toMs).toISOString(),
+    step: Math.ceil((range.toMs - range.fromMs) / 1000),
   });
   if (query.error) {
     return { values: null, error: { ...query.error, message: `${metric}: ${query.error.message}` } };
