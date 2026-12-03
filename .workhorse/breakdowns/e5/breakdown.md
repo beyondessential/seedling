@@ -82,7 +82,7 @@ A restore of a Postgres backup declaration takes an optional target time. Seedli
 
 An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives, and registers each with its backed-up seed, so values derived from it match the restored data. The operator picks the configuration snapshot from the time of the workload snapshots, or the target time where Postgres apps are restored to a point in time, so each app's definition and parameters match its data. Being the same machine, the host carries on each cluster's WAL archive on the new timeline its restore starts. Follows the restore card, and the state backups card for the configuration snapshot.
 
-## Publish DNS names through Canopy
+## Publish DNS names through Canopy · V8
 
 The operator sets the host's public addresses and turns registration on. Seedling then registers every ingress hostname Canopy allows the app to publish with those addresses, and withdraws names that are no longer declared. Includes a helper that detects the public IP and suggests it for the operator to confirm, across ctl, the OI and the web interface. Noting this has nothing to do with TLS, which is separate.
 
