@@ -21,10 +21,10 @@ Seedling samples host, Seedling, app and ingress metrics every minute into a sto
 - **Bounds.** Each source read runs under its own timeout inside a run bound of 50 s. A source that fails or times out yields no samples for its series that tick (`Option`, never zero). The tick uses `MissedTickBehavior::Skip`, so runs never overlap.
 - **Removed apps.** App deregistration and teardown must not touch `metrics.db`. Only retention removes their points.
 
-## Open decisions
+## Decisions
 
-- Chart rendering in the console: a small dependency such as uPlot, or a hand-rolled SVG component like the mockups. To be settled with the user before the console section.
-- Parsing the Prometheus text exposition from Caddy and CoreDNS: a small crate such as `prometheus-parse`, or a winnow parser in `seedling-core`. To be settled with the user before the proxy section.
+- The console draws graphs with uPlot: bands, unjoined gaps and a cursor synced across graphs are built in. No hand-written charting. Another charting library such as d3 is acceptable if uPlot falls short, but the graphs are not drawn by hand.
+- The daemon parses the Prometheus text exposition from Caddy and CoreDNS with the `prometheus-parse` crate (added with `cargo add`, full version pinned).
 
 ## Metric definitions and store
 
@@ -66,7 +66,7 @@ Seedling samples host, Seedling, app and ingress metrics every minute into a sto
 ## Ingress, proxy and resolver metrics
 
 - [ ] Enable Caddy metrics with `per_host` in `crates/core/src/system/caddy/config.rs`; update config tests
-- [ ] Scrape Caddy `/metrics` over the admin socket; parse it (per the open decision); derive `ingress_requests_total{app,hostname,class}`, `seedling_proxy_requests_total{class}` including unmatched hosts, and the proxy body byte totals from the request and response size `_sum`s
+- [ ] Scrape Caddy `/metrics` over the admin socket; parse it with `prometheus-parse`; derive `ingress_requests_total{app,hostname,class}`, `seedling_proxy_requests_total{class}` including unmatched hosts, and the proxy body byte totals from the request and response size `_sum`s
 - [ ] `ingress_latency_seconds` from request-duration histogram deltas per hostname; no sample for a hostname with no requests in the interval
 - [ ] Map hostnames to apps via the recorded ingress and site ingress tables; no series while Caddy is not running
 - [ ] Add the `prometheus` plugin to the Corefile in `crates/core/src/system/resolver/config.rs`; scrape it; derive `seedling_dns_queries_total{rcode}`, with codes outside the named four as `other`, `seedling_dns_cache_hits_total` and `seedling_dns_latency_seconds`; no series while the resolver is not running
@@ -96,8 +96,8 @@ Seedling samples host, Seedling, app and ingress metrics every minute into a sto
 ## Console
 
 - [ ] API types and a `useMetricsQuery` hook in `crates/web/frontend/src/lib/api.ts` and `hooks/`
-- [ ] A metric graph component (per the open decision) with a min–max band behind the average, gaps left unjoined, counters as rates per second, one unit per axis, unit formatters (bytes, bytes/s, cores, seconds, counts and rates), and legends for two or more series
-- [ ] Page-level shared range (1 d default, plus 9 d, 45 d and 450 d) and a shared cursor across all graphs on a page, with the tooltip on the hovered graph only
+- [ ] Add uPlot (`npm install`, version pinned) and a metric graph component on it with a min–max band behind the average, gaps left unjoined, counters as rates per second, one unit per axis, unit formatters (bytes, bytes/s, cores, seconds, counts and rates), and legends for two or more series
+- [ ] Page-level shared range (1 d default, plus 9 d, 45 d and 450 d) and a shared cursor across all graphs on a page via uPlot cursor sync, with the tooltip on the hovered graph only
 - [ ] Host page Metrics section (Host, Seedling and Site ingress groups, as in the host mockup), placed between Checks and Facts
 - [ ] App detail Metrics section per resource and per hostname (as in the app mockup), placed after Resources
 - [ ] Collapsible sections under their headings on `Host.tsx` and `AppDetail.tsx`, every section expanded on load; collapsing the Metrics section hides the range buttons
