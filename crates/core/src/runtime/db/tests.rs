@@ -12,7 +12,7 @@ fn open_in_memory_succeeds() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 88);
+    assert_eq!(version, 89);
 }
 
 // spec: HIST#durability
@@ -44,7 +44,7 @@ fn params_table_exists() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 88);
+    assert_eq!(version, 89);
 }
 
 // spec: APPS#persistence
@@ -1014,4 +1014,119 @@ fn an_active_report_failure_carries_on_as_the_seedling_reports_and_the_host_outc
             None
         )
     );
+}
+
+fn change_seq(db: &Db) -> i64 {
+    db.conn
+        .query_row("SELECT change_seq FROM backup_config_state", [], |r| {
+            r.get(0)
+        })
+        .expect("the change counter exists")
+}
+
+// spec: BKP#configuration-changes
+#[test]
+fn a_write_to_each_table_that_holds_configuration_marks_it_changed() {
+    let db = Db::open_in_memory().expect("open");
+    let writes = [
+        "INSERT INTO registered_apps (name) VALUES ('a')",
+        "INSERT INTO generations (app, generation, created_at, kind, bundle_hash)
+         VALUES ('a', 1, 't', 'register', 'h')",
+        "INSERT INTO params (app_name, param_name, value) VALUES ('a', 'p', 'v')",
+        "INSERT INTO secret_params (app_name, param_name, ciphertext) VALUES ('a', 'p', x'00')",
+        "INSERT INTO app_seeds (app_name, ciphertext) VALUES ('a', x'00')",
+        "INSERT INTO app_priorities (app, priority, updated_at) VALUES ('a', 'normal', 't')",
+        "INSERT INTO scaling_decisions (app, deployment, scale, updated_at)
+         VALUES ('a', 'd', 1, 't')",
+        "INSERT INTO stopped_resources (app, kind, name) VALUES ('a', 'deployment', 'd')",
+        "INSERT INTO action_schedules (app, action, cronexpr) VALUES ('a', 'x', '* * * * *')",
+        "INSERT INTO image_pins (app, reference, pinned_at) VALUES ('a', 'r', 0)",
+        "INSERT INTO templates (name, created_at) VALUES ('t', 't')",
+        "INSERT INTO site_volumes (name, kind, created_at) VALUES ('v', 'host_path', 't')",
+        "INSERT INTO site_services (name, created_at) VALUES ('s', 't')",
+        "INSERT INTO site_service_endpoints
+            (site_service, service_port, protocol, remote_host, remote_port)
+         VALUES ('s', 1, 'tcp', 'h', 2)",
+        "INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
+         VALUES ('i', 'h', 'manual', 'none', 't')",
+        "INSERT INTO site_ingress_attachments
+            (site_ingress, port, protocol, target_kind, created_at)
+         VALUES ('i', 80, 'http', 'forward', 't')",
+        "INSERT INTO external_volume_mappings (app, external_name, target_kind, target_volume)
+         VALUES ('a', 'e', 'site', 'v')",
+        "INSERT INTO external_service_mappings (app, external_name, target_kind, target_service)
+         VALUES ('a', 'e', 'site', 's')",
+        "INSERT INTO restart_settings (singleton, threshold) VALUES (1, 9)
+         ON CONFLICT(singleton) DO UPDATE SET threshold = excluded.threshold",
+        "INSERT INTO tls_policies (hostname, strategy, updated_at) VALUES ('h', 'canopy', 0)",
+        "INSERT INTO tls_settings (singleton, contact_email) VALUES (1, 'a@b')
+         ON CONFLICT(singleton) DO UPDATE SET contact_email = excluded.contact_email",
+        "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
+         VALUES ('p', 'route53', x'00', 0, 0)",
+        "INSERT INTO allowed_registries (registry) VALUES ('r')",
+        "INSERT INTO authorized_keys (fingerprint, label, added_at) VALUES ('f', 'l', 0)",
+        "INSERT INTO revoked_keys (fingerprint, revoked_at) VALUES ('f', 0)",
+        "INSERT INTO tls_certificates
+            (hostname, state, key_ciphertext, key_type, created_at, updated_at, origin)
+         VALUES ('h', 'active', x'00', 'p256', 0, 0, 'manual')",
+        "INSERT INTO tls_certificates
+            (hostname, state, key_ciphertext, key_type, created_at, updated_at, origin)
+         VALUES ('h', 'csr_pending', x'00', 'p256', 0, 0, 'csr')",
+        "UPDATE params SET value = 'w' WHERE app_name = 'a'",
+        "UPDATE registered_apps SET current_generation = 1 WHERE name = 'a'",
+        "UPDATE site_ingresses SET hostname = 'g' WHERE name = 'i'",
+        "UPDATE tls_certificates SET note = 'n' WHERE origin = 'manual'",
+        "DELETE FROM params WHERE app_name = 'a'",
+        "DELETE FROM tls_certificates WHERE origin = 'csr'",
+    ];
+    for write in writes {
+        let before = change_seq(&db);
+        db.conn
+            .execute(write, [])
+            .unwrap_or_else(|e| panic!("{write}: {e}"));
+        assert!(change_seq(&db) > before, "not marked changed: {write}");
+    }
+}
+
+// spec: BKP#configuration-changes
+#[test]
+fn a_write_to_runtime_state_leaves_configuration_unchanged() {
+    let db = Db::open_in_memory().expect("open");
+    db.conn
+        .execute_batch(
+            "INSERT INTO registered_apps (name) VALUES ('a');
+             INSERT INTO action_schedules (app, action, cronexpr) VALUES ('a', 'x', '* * * * *');
+             INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
+                VALUES ('i', 'h', 'manual', 'none', 't');",
+        )
+        .expect("seed configuration");
+    let before = change_seq(&db);
+    for write in [
+        "UPDATE registered_apps SET installed = 1, uninstalling = 1, set_up = 1 WHERE name = 'a'",
+        "UPDATE action_schedules SET last_fired_at = 't' WHERE app = 'a'",
+        "UPDATE site_ingresses SET stale = 1 WHERE name = 'i'",
+        "INSERT INTO resource_instances (id, app, kind, display_name, created_at)
+         VALUES ('r', 'a', 'container', 'r', 0)",
+        "INSERT INTO tls_certificates
+            (hostname, state, key_ciphertext, key_type, created_at, updated_at, origin)
+         VALUES ('h', 'active', x'00', 'p256', 0, 0, 'acme_dns')",
+        "UPDATE tls_certificates SET note = 'n' WHERE origin = 'acme_dns'",
+        "DELETE FROM tls_certificates WHERE origin = 'acme_dns'",
+    ] {
+        db.conn
+            .execute(write, [])
+            .unwrap_or_else(|e| panic!("{write}: {e}"));
+    }
+    crate::runtime::faults::file_once(
+        &db,
+        &crate::runtime::faults::FaultKey::new(
+            &seedling_protocol::names::AppName::new_unchecked("a"),
+            "kind",
+            "",
+        ),
+        &crate::runtime::faults::FaultMeta::default(),
+        "described",
+    )
+    .expect("file a fault");
+    assert_eq!(change_seq(&db), before);
 }
