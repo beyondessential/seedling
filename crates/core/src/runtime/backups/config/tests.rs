@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+};
+
+use parking_lot::Mutex;
 
 use serde_json::{Value, json};
 
@@ -410,6 +416,73 @@ fn the_export_reads_without_changing_configuration_and_names_what_it_read() {
     let after = oi.state.db.call(|db| store::config_state(db).unwrap());
     assert_eq!(before, after, "reading configuration changes none");
     assert_eq!(result.unwrap(), before.change_seq);
+}
+
+// spec: BKP#configuration-changes
+// spec: BKP#configuration-contents
+/// The tables whose writes count as a change to the configuration are the
+/// tables a snapshot reads: a table on one side alone is a change no run backs
+/// up, or a part of the snapshot whose changes never start a run.
+#[test]
+fn the_tables_a_snapshot_reads_are_the_tables_whose_changes_start_one() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let oi = oi_with_app();
+    // A row in each table that is read once for each row of another.
+    sql(
+        &oi,
+        "INSERT INTO site_services (name, created_at) VALUES ('mail', 't');
+         INSERT INTO site_service_endpoints (site_service, service_port, protocol, remote_host, remote_port)
+            VALUES ('mail', 25, 'tcp', 'smtp.example', 587);
+         INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
+            VALUES ('front', 'example.test', 'manual', 'none', 't');",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("copy.db");
+    let path = copy.to_string_lossy().into_owned();
+    oi.state
+        .db
+        .call(move |db| db.conn.execute("VACUUM INTO ?1", [path]))
+        .unwrap();
+
+    let mut conn = rusqlite::Connection::open(&copy).unwrap();
+    let read = Arc::new(Mutex::new(BTreeSet::new()));
+    conn.authorizer(Some({
+        let read = Arc::clone(&read);
+        move |ctx: AuthContext<'_>| {
+            if let AuthAction::Read { table_name, .. } = ctx.action {
+                read.lock().insert(table_name.to_owned());
+            }
+            Authorization::Allow
+        }
+    }))
+    .unwrap();
+    let mut db = Db { conn };
+    super::read(&db).unwrap();
+    db.conn
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+
+    let triggered: BTreeSet<String> = {
+        let mut stmt = db
+            .conn
+            .prepare(
+                "SELECT DISTINCT tbl_name FROM sqlite_master
+                 WHERE type = 'trigger' AND name GLOB 'backup_config_*'",
+            )
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let mut read = std::mem::take(&mut *read.lock());
+    // The change counter the snapshot records is read alongside.
+    read.remove("backup_config_state");
+    // A bundle is stored once under its hash and never changed: what changes
+    // is which bundle an app's generation names, and generations are watched.
+    read.remove("definition_bundles");
+    assert_eq!(read, triggered);
 }
 
 // spec: BKP#configuration-consistency
