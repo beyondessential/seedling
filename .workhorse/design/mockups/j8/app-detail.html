@@ -405,6 +405,8 @@ body { background-color: rgb(255, 255, 255); }
     return e;
   }
 
+  const CURSORS = window.__mxCursors || (window.__mxCursors = new Map());
+
   function draw(card, chart, range) {
     const W = 420, H = 132, L = 52, R = 6, T = 6, B = 18;
     const pw = W - L - R, ph = H - T - B;
@@ -490,15 +492,16 @@ body { background-color: rgb(255, 255, 255); }
     const dots = series.map((s) => el("circle", { r: 3.5, fill: s.color, stroke: "#fff", "stroke-width": 2, visibility: "hidden" }, svg));
     const hit = el("rect", { x: L, y: T, width: pw, height: ph, fill: "transparent" }, svg);
     const tip = card.querySelector(".mx-tip");
-    hit.addEventListener("mousemove", (ev) => {
-      const box = svg.getBoundingClientRect();
-      const sx = ((ev.clientX - box.left) / box.width) * W;
-      const i = Math.max(0, Math.min(n - 1, Math.floor(((sx - L) / pw) * n)));
+    // Cursor: every chart on the page shows the crosshair and dots at the hovered time; only the hovered chart shows the tooltip.
+    const setCursor = (i) => {
+      if (i === null) {
+        cross.setAttribute("visibility", "hidden");
+        dots.forEach((d) => d.setAttribute("visibility", "hidden"));
+        return;
+      }
       cross.setAttribute("x1", x(i));
       cross.setAttribute("x2", x(i));
       cross.setAttribute("visibility", "visible");
-      const t = t0 + i * RANGES[range].step * 1000;
-      let html = `<b>${tipTime(t, range)}</b>`;
       series.forEach((s, k) => {
         const p = s.points[i];
         if (p) {
@@ -506,6 +509,18 @@ body { background-color: rgb(255, 255, 255); }
           dots[k].setAttribute("cy", y(p.avg));
           dots[k].setAttribute("visibility", "visible");
         } else dots[k].setAttribute("visibility", "hidden");
+      });
+    };
+    CURSORS.set(card, setCursor);
+    hit.addEventListener("mousemove", (ev) => {
+      const box = svg.getBoundingClientRect();
+      const sx = ((ev.clientX - box.left) / box.width) * W;
+      const i = Math.max(0, Math.min(n - 1, Math.floor(((sx - L) / pw) * n)));
+      CURSORS.forEach((fn) => fn(i));
+      const t = t0 + i * RANGES[range].step * 1000;
+      let html = `<b>${tipTime(t, range)}</b>`;
+      series.forEach((s, k) => {
+        const p = s.points[i];
         const name = s.name ?? chart.title;
         const v = p ? `${fmt(p.avg)}` : "no sample";
         const rangeText = p && !chart.noBand && RANGES[range].step > 60 ? `<span class="mx-r">${fmt(p.min)} to ${fmt(p.max)}</span>` : "";
@@ -521,8 +536,7 @@ body { background-color: rgb(255, 255, 255); }
       tip.style.top = `${ev.clientY - cardBox.top + 12}px`;
     });
     hit.addEventListener("mouseleave", () => {
-      cross.setAttribute("visibility", "hidden");
-      dots.forEach((d) => d.setAttribute("visibility", "hidden"));
+      CURSORS.forEach((fn) => fn(null));
       tip.style.display = "none";
     });
   }

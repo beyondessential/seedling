@@ -61,6 +61,7 @@ A graph MUST show a gauge in its unit and a counter as a rate per second.
 A graph MUST show the band between each point's minimum and maximum behind its average.
 A graph MUST show an interval with no point as a gap, and MUST NOT join the points either side of it.
 A graph MUST NOT place metrics of different units on one axis.
+The graphs of a page MUST share one time range, and pointing at a time on one graph MUST mark that time on every graph of the page.
 
 ## Signing in
 
