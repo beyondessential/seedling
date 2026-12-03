@@ -934,14 +934,17 @@ type SessionWriteHook = Box<dyn Fn(&SessionTable) + Send + Sync>;
 /// Stub `DataPlane`: no-ops everything. nftables / routing-table effects
 /// aren't observable through any OI surface so there's nothing for tests
 /// to assert against; the runtime still gets the trait so reconciliation
-/// proceeds. It counts installs of the isolation rules, which a test can make
-/// fail, and reports whatever failure to follow the host's addresses a test
-/// sets. It holds shell sessions' mount translations as the host does, records
-/// each write of them, and can be made to fail those writes.
+/// proceeds. It counts installs of the isolation rules, and ensures of the
+/// metadata endpoint's address, either of which a test can make fail, and
+/// reports whatever failure to follow the host's addresses a test sets. It
+/// holds shell sessions' mount translations as the host does, records each
+/// write of them, and can be made to fail those writes.
 #[derive(Default)]
 pub struct StubDataPlane {
     isolation_installs: AtomicUsize,
     refuse_isolation: AtomicBool,
+    metadata_address_ensures: AtomicUsize,
+    refuse_metadata_address: AtomicBool,
     host_addresses_failure: Mutex<Option<String>>,
     session_mounts: Mutex<SessionTable>,
     session_writes: Mutex<Vec<SessionTable>>,
@@ -958,6 +961,17 @@ impl StubDataPlane {
     /// Make installing the isolation rules fail, or succeed again.
     pub fn refuse_isolation(&self, refuse: bool) {
         self.refuse_isolation.store(refuse, Ordering::SeqCst);
+    }
+
+    /// How many times the metadata endpoint's address was ensured, failed or
+    /// not.
+    pub fn metadata_address_ensures(&self) -> usize {
+        self.metadata_address_ensures.load(Ordering::SeqCst)
+    }
+
+    /// Make ensuring the metadata endpoint's address fail, or succeed again.
+    pub fn refuse_metadata_address(&self, refuse: bool) {
+        self.refuse_metadata_address.store(refuse, Ordering::SeqCst);
     }
 
     /// Report following the host's addresses as failing for `failure`, or as
@@ -1012,6 +1026,19 @@ impl DataPlane for StubDataPlane {
         async move {
             if refused {
                 Err("the isolation rules were refused".into())
+            } else {
+                Ok(())
+            }
+        }
+        .boxed()
+    }
+
+    fn ensure_metadata_address<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.metadata_address_ensures.fetch_add(1, Ordering::SeqCst);
+        let refused = self.refuse_metadata_address.load(Ordering::SeqCst);
+        async move {
+            if refused {
+                Err("the metadata endpoint's address was refused".into())
             } else {
                 Ok(())
             }

@@ -12,11 +12,13 @@ use tracing::error;
 
 use seedling_core::system::{
     BoxError, BoxFuture, DataPlane, SessionTable,
+    translate::proxy::node_metadata_addr,
     types::{DataPlaneRules, ServiceRoute},
 };
 
 mod host_addresses;
 mod isolation;
+mod metadata_address;
 mod nft;
 pub mod routes;
 mod sessions;
@@ -30,6 +32,10 @@ pub enum DataPlaneError {
     },
     #[snafu(display("{source}"))]
     HostAddresses { source: host_addresses::ReadError },
+    #[snafu(display("{source}"))]
+    MetadataAddress {
+        source: metadata_address::EnsureError,
+    },
     #[snafu(display("rtnetlink error: {source}"))]
     Netlink {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
@@ -91,6 +97,12 @@ impl NftablesDataPlane {
         apply_batch(isolation::isolation_batch(&self.node_prefix)).await
     }
 
+    async fn ensure_metadata_address_impl(&self) -> Result<(), DataPlaneError> {
+        metadata_address::ensure(&self.handle, node_metadata_addr(&self.node_prefix))
+            .await
+            .context(MetadataAddressSnafu)
+    }
+
     async fn write_sessions_impl(&self, sessions: &SessionTable) -> Result<(), DataPlaneError> {
         let _serial = self.host_v4_nat64.lock().await;
         apply_batch(sessions::sessions_batch(sessions)).await
@@ -146,6 +158,14 @@ impl DataPlane for NftablesDataPlane {
 
     fn ensure_isolation<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move { self.ensure_isolation_impl().await.map_err(Into::into) })
+    }
+
+    fn ensure_metadata_address<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            self.ensure_metadata_address_impl()
+                .await
+                .map_err(Into::into)
+        })
     }
 
     fn host_addresses_failure(&self) -> Option<String> {

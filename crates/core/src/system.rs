@@ -324,6 +324,15 @@ pub trait DataPlane: Send + Sync + 'static {
     /// runtime.
     fn ensure_isolation<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
 
+    /// Hold the metadata endpoint's address on a host interface, so the host
+    /// delivers a pod's connections to it locally, adding it unless it is
+    /// held already. Idempotent, and cheap enough to call on every
+    /// reconciliation pass, which restores an address something else on the
+    /// host removed. Nothing removes it: workload containers outlive the
+    /// runtime, and their connections to the endpoint with them.
+    // spec: INFRA#metadata-endpoint-addressing
+    fn ensure_metadata_address<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
+
     /// Why the rules that depend on the host's own addresses are not following
     /// changes to them, or `None` while they are. The rules held as absolute
     /// state take the addresses the host holds whenever they are applied, and

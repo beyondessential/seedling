@@ -11,6 +11,7 @@ use super::{
         MARK_MASK, MARK_MOUNT, MARK_POD_NAT64, forwarding_rules, isolation_batch, nat64_drop_rules,
         nat64_mark_rules, pod_source_rules, to_host_rules,
     },
+    metadata_address::{held_as_wanted, lifetimes},
     nft::{
         CT_MARK_TRANSLATED, dnat_lb, ingress_rule_stmts, loopback_masquerade_stmts,
         nat64_ingress_rule_stmts, output_ingress_rule_stmts, service_dnat_output_stmts,
@@ -1072,4 +1073,62 @@ fn a_pods_connection_to_the_metadata_endpoint_leaves_the_translation_table_befor
             .any(|r| r.to_string().contains("dnat")),
         "the ingress at port 80 is redirected after it"
     );
+}
+
+fn loopback_address(
+    addr: Ipv6Addr,
+    prefix_len: u8,
+    deprecated: bool,
+) -> rtnetlink::packet_route::address::AddressMessage {
+    use rtnetlink::packet_route::{
+        AddressFamily,
+        address::{AddressAttribute, AddressHeaderFlags},
+    };
+
+    let mut msg = address_message(
+        AddressFamily::Inet6,
+        vec![AddressAttribute::Address(addr.into())],
+    );
+    msg.header.prefix_len = prefix_len;
+    if deprecated {
+        msg.header.flags = AddressHeaderFlags::Deprecated | AddressHeaderFlags::Permanent;
+    }
+    msg
+}
+
+// spec: INFRA#metadata-endpoint-addressing
+#[test]
+fn the_metadata_address_is_held_once_it_is_a_deprecated_128_on_the_interface() {
+    let addr: Ipv6Addr = "fd5e:1234:5678:fffe::2".parse().unwrap();
+    assert!(held_as_wanted(&loopback_address(addr, 128, true), 3, addr));
+    assert!(
+        !held_as_wanted(&loopback_address(addr, 128, true), 1, addr),
+        "on another interface"
+    );
+    assert!(
+        !held_as_wanted(&loopback_address(addr, 64, true), 3, addr),
+        "as a wider prefix"
+    );
+    assert!(
+        !held_as_wanted(&loopback_address(addr, 128, false), 3, addr),
+        "as a preferred source"
+    );
+    let other: Ipv6Addr = "fd5e:1234:5678:fffe::1".parse().unwrap();
+    assert!(!held_as_wanted(
+        &loopback_address(other, 128, true),
+        3,
+        addr
+    ));
+}
+
+// spec: INFRA#metadata-endpoint-addressing
+#[test]
+fn the_metadata_address_is_added_deprecated_and_never_expiring() {
+    use rtnetlink::packet_route::address::AddressAttribute;
+
+    let AddressAttribute::CacheInfo(lifetimes) = lifetimes() else {
+        panic!("the lifetimes are a cache info attribute");
+    };
+    assert_eq!(lifetimes.ifa_preferred, 0);
+    assert_eq!(lifetimes.ifa_valid, u32::MAX);
 }

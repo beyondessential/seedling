@@ -6603,6 +6603,12 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
+        fn ensure_metadata_address<'a>(
+            &'a self,
+        ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+
         fn host_addresses_failure(&self) -> Option<String> {
             None
         }
