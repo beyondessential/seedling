@@ -93,9 +93,9 @@ The runtime MUST answer a token Canopy issues with status 200, the token alone a
 
 ### Governing declaration
 
-The runtime MUST check a request from an instance of a pod the app's current definition declares against that pod's [declaration](../language/pod.md#identity-tokens) in the current definition, whichever definition the instance was started under, from the moment the definition becomes current.
+The runtime MUST check a request from an instance of a pod the app's current definition declares against that pod's [declaration](../language/pod.md#identity-tokens) in the current definition, whichever definition the instance was started under, from the moment the definition becomes current, unless the instance is one of the jobs below.
 An instance of a pod the current definition does not declare MUST be treated as declaring no identity tokens.
-The runtime MUST check a request from a job started in the action context, or from a shell session's job, against the declaration the evaluation that declared the job gave, for as long as the job runs.
+The runtime MUST check a request from a job started in the action context, or from a shell session's job, against the declaration the evaluation that started the job gave, for as long as the job runs, whether or not the current definition declares a job of that name.
 
 > [!NOTE]
 > A narrowed or withdrawn declaration then takes effect without restarting anything.
