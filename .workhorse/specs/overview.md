@@ -46,8 +46,10 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) | raw public keys in TLS, under [TRN](interface/transport.md) |
 | [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) | ALPN, under [TRN](interface/transport.md) |
 | [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066) | server name indication, under [TLS](runtime/tls/certificates.md) |
-| [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) | Ed25519, under [CLI](interface/client.md) |
+| [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) | Ed25519, under [CLI](interface/client.md), [TRN](interface/transport.md) |
 | [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410) | Ed25519 keys in PKIX, under [CLI](interface/client.md), [TRN](interface/transport.md) |
+| [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480) | elliptic-curve keys in PKIX, under [TRN](interface/transport.md) |
+| [RFC 5915](https://www.rfc-editor.org/rfc/rfc5915) | elliptic-curve private keys, under [CLI](interface/client.md) |
 | [RFC 5958](https://www.rfc-editor.org/rfc/rfc5958) | private key encoding, under [CLI](interface/client.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md) |
 | [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) | X.509 certificates and SubjectPublicKeyInfo, under [TRN](interface/transport.md), [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md) |
 | [RFC 2986](https://www.rfc-editor.org/rfc/rfc2986) | certificate signing requests, under [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [TCAN](runtime/tls/canopy.md) |
@@ -66,7 +68,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf) | BLAKE3, under [ENC](language/encoding.md) |
 | [A Future-Adaptable Password Scheme](https://www.usenix.org/legacy/events/usenix99/provos/provos.pdf) and [OpenBSD's crypt(3)](https://man.openbsd.org/crypt.3) | bcrypt password hashes, under [RND](language/random.md) |
 | Canopy's [application DNS addresses](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/addresses.md) (ADR) | name registrations, under [CDNS](runtime/canopy-dns.md) |
-| [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) | ECDSA P-256, under [WEB](web/serving.md), [CNPY](runtime/canopy.md) |
+| [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) | ECDSA P-256 and P-384, under [WEB](web/serving.md), [CNPY](runtime/canopy.md), [TRN](interface/transport.md) |
 | [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) | Argon2 password hashes, under [WEB](web/serving.md), [RND](language/random.md) |
 | [PHC string format](https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md) | password hash encoding, under [WEB](web/serving.md), [RND](language/random.md) |
 | [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) | base64 and hex encodings, under [DEFN](interface/definitions.md), [TCAN](runtime/tls/canopy.md), [RND](language/random.md), [ENC](language/encoding.md), [CNPY](runtime/canopy.md) |
