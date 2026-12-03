@@ -172,6 +172,8 @@ pub struct Backups {
     wake: Notify,
     /// Held while the reports kept for later are being sent.
     resending: tokio::sync::Mutex<()>,
+    /// Held while a kept report is being sent.
+    delivering: tokio::sync::Mutex<()>,
 }
 
 impl Backups {
@@ -221,6 +223,7 @@ impl Backups {
             }),
             wake: Notify::new(),
             resending: tokio::sync::Mutex::new(()),
+            delivering: tokio::sync::Mutex::new(()),
         })
     }
 

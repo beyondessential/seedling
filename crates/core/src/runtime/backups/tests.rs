@@ -988,6 +988,37 @@ async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent()
 
 // spec: BKP#outcome
 #[tokio::test(start_paused = true)]
+async fn a_run_is_recorded_while_another_report_is_sent_and_never_sends_one_already_dealt_with() {
+    let h = Harness::enrolled().await;
+    let delivering = h.backups.delivering.lock().await;
+    h.backups.run_now("seedling-logs", None).unwrap();
+    for _ in 0..200 {
+        if h.status(OwnType::Logs).last_run.is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let run_id = h
+        .status(OwnType::Logs)
+        .last_run
+        .expect("recorded while another report is being sent")
+        .run_id;
+    let kept: Vec<_> =
+        h.db.call(|db| store::unsent(db).unwrap())
+            .into_iter()
+            .map(|u| u.run_id)
+            .collect();
+    assert_eq!(kept, std::slice::from_ref(&run_id));
+
+    // As a resend that sent it meanwhile would.
+    h.db.call(move |db| store::drop_unsent(db, &run_id).unwrap());
+    drop(delivering);
+    h.idle().await;
+    assert!(h.requests("/backup-report").is_empty());
+}
+
+// spec: BKP#outcome
+#[tokio::test(start_paused = true)]
 async fn a_report_canopy_refuses_is_not_kept() {
     let h = Harness::enrolled().await;
     h.answers.lock().report = 400;

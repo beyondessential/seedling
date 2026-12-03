@@ -225,8 +225,6 @@ impl Backups {
         // The outcome is recorded, and its report kept, before the report is
         // sent, so that neither is lost to the daemon stopping while it is
         // sent. The report is forgotten once Canopy has taken or refused it.
-        // Holding the resend lock keeps the resend from sending it as well.
-        let _resending = self.resending.lock().await;
         let keep = finished
             .report
             .as_ref()
@@ -260,22 +258,16 @@ impl Backups {
                 None
             }
         };
-        if let (Some(kept), Some(report)) = (kept, &finished.report) {
-            match self.deliver(&session, report).await {
-                Delivery::Sent | Delivery::Refused if kept => {
-                    let run_id = run.clone();
-                    if let Some(Err(e)) =
-                        write_if_current(&self.db, token, move |db| store::drop_unsent(db, &run_id))
-                    {
-                        tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot forget a backup report that was sent: {e}");
-                    }
-                }
-                Delivery::Sent | Delivery::Refused => {}
-                Delivery::Keep if kept => {}
-                Delivery::Keep => {
+        match (kept, &finished.report) {
+            (Some(true), Some(report)) => {
+                self.send_kept(&session, &run, report).await;
+            }
+            (Some(false), Some(report)) => {
+                if let Delivery::Keep = self.deliver(&session, report).await {
                     tracing::error!(backup_type = ty.as_str(), run_id = %run, "a backup report that could not be sent cannot be kept either, and is lost");
                 }
             }
+            _ => {}
         }
 
         drop(slot);
@@ -364,6 +356,43 @@ impl Backups {
     }
 
     // spec: BKP#outcome
+    /// Send the kept report of `run_id`, unless another sender has already
+    /// dealt with it, and forget it once Canopy has taken or refused it.
+    /// Whether the report is no longer waiting to be sent.
+    async fn send_kept(&self, session: &Session, run_id: &str, report: &ReportArgs) -> bool {
+        // One report at a time, so a run and the resend never both send one.
+        let _delivering = self.delivering.lock().await;
+        let token = session.active().token().clone();
+        match self.db.call({
+            let run_id = run_id.to_owned();
+            move |db| store::is_unsent(db, &run_id)
+        }) {
+            Ok(true) => {}
+            Ok(false) => return true,
+            Err(e) => {
+                tracing::error!(
+                    run_id,
+                    "cannot tell whether a backup report is still waiting to be sent: {e}"
+                );
+                return false;
+            }
+        }
+        match self.deliver(session, report).await {
+            Delivery::Keep => false,
+            Delivery::Sent | Delivery::Refused => {
+                let forget = run_id.to_owned();
+                match write_if_current(&self.db, token, move |db| store::drop_unsent(db, &forget)) {
+                    Some(Err(e)) => {
+                        tracing::error!(run_id, "cannot forget a backup report that was sent: {e}");
+                        false
+                    }
+                    Some(Ok(())) | None => true,
+                }
+            }
+        }
+    }
+
+    // spec: BKP#outcome
     /// Send the reports kept from runs whose outcome Canopy has not heard,
     /// oldest first, until one cannot be sent.
     pub(super) async fn resend_unsent(&self, session: &Session) {
@@ -390,17 +419,8 @@ impl Backups {
                     continue;
                 }
             };
-            match self.deliver(session, &report).await {
-                Delivery::Keep => return,
-                Delivery::Sent | Delivery::Refused => {
-                    let run_id = unsent.run_id.clone();
-                    if let Some(Err(e)) = write_if_current(&self.db, token.clone(), move |db| {
-                        store::drop_unsent(db, &run_id)
-                    }) {
-                        tracing::error!(run_id = %unsent.run_id, "cannot forget a backup report that was sent: {e}");
-                        return;
-                    }
-                }
+            if !self.send_kept(session, &unsent.run_id, &report).await {
+                return;
             }
         }
     }

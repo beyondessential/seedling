@@ -263,6 +263,15 @@ pub fn unsent(db: &Db) -> rusqlite::Result<Vec<Unsent>> {
     .collect()
 }
 
+/// Whether the report of `run_id` is still waiting to be sent.
+pub fn is_unsent(db: &Db, run_id: &str) -> rusqlite::Result<bool> {
+    db.conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM backup_unsent_reports WHERE run_id = ?1)",
+        [run_id],
+        |r| r.get(0),
+    )
+}
+
 /// Forget the report of `run_id`, which Canopy has taken or refused.
 pub fn drop_unsent(db: &Db, run_id: &str) -> rusqlite::Result<()> {
     db.conn.execute(
