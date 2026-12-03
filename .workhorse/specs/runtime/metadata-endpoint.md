@@ -69,6 +69,16 @@ The runtime MUST answer a token Canopy issues with status 200, the token alone a
 > Canopy limits the rate of token requests from each device, and the host is one device, so an app asking too often would otherwise use up the limit for every app on the host.
 > A pod retrying a request the runtime refuses itself costs Canopy nothing, so it holds back no other app.
 
+### Governing declaration
+
+The runtime MUST check a request from an instance of a pod the app's current definition declares against that pod's [declaration](../language/pod.md#identity-tokens) in the current definition, whichever definition the instance was started under, from the moment the definition becomes current.
+An instance of a pod the current definition does not declare MUST be treated as declaring no identity tokens.
+The runtime MUST check a request from a job started in the action context, or from a shell session's job, against the declaration the evaluation that declared the job gave, for as long as the job runs.
+
+> [!NOTE]
+> A narrowed or withdrawn declaration then takes effect without restarting anything.
+> During a rolling update, an instance from the earlier definition is held to the new declaration, and may be refused an audience it still uses.
+
 ### Identity token refusals
 
 The runtime MUST check a request for an identity token against these conditions in order, after those every request is checked against, and MUST refuse it for the first that holds, as [refusals](#refusals) describes:
