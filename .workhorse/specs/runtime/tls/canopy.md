@@ -30,7 +30,7 @@ The runtime MUST NOT withhold a request on the strength of the entitlements Cano
 
 ## Keys
 
-The runtime MUST generate the key pair for a Canopy certificate itself, and SHOULD generate an ECDSA key on curve P-256.
+The runtime MUST generate the key pair for a Canopy certificate itself, and SHOULD generate an ECDSA key on curve P-384.
 It MUST store the private key encrypted at rest with the [secret key](../secrets.md#secret-key) before the first request that uses it, and MUST send Canopy only a CSR.
 
 The runtime MUST reuse a hostname's key for every request until Canopy reports the key condemned or its certificate revoked.
