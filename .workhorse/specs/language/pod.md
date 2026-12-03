@@ -22,7 +22,17 @@ Mounting a Service Port whose port number matches a Service Port the pod already
 
 ## Identity tokens
 
-`pod.id_tokens()` declares that the pod may obtain Canopy identity tokens for its app from the [metadata endpoint](../runtime/metadata-endpoint.md#identity-tokens).
+`pod.canopy_oidc()` MUST declare that the pod may obtain Canopy identity tokens for its app, for any audience, from the [metadata endpoint](../runtime/metadata-endpoint.md#identity-tokens).
+`pod.canopy_oidc(audiences: array)` MUST declare the same for only the audiences listed.
+Calling `pod.canopy_oidc` again MUST replace the earlier declaration.
+A pod that never calls it MUST NOT obtain identity tokens.
+
+`pod.canopy_oidc` MUST throw when given an empty array, or an array holding an element that is not a string or that is empty once leading and trailing whitespace is removed.
+The runtime MUST hold each listed audience with its leading and trailing whitespace removed.
+
+> [!NOTE]
+> Canopy grants relying parties to an application as a whole, so a list narrows what one pod of the app may ask for below what the app is granted.
+> A list that falls out of step with Canopy's grants only refuses more.
 
 ## Port bindings
 
