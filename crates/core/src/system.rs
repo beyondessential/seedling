@@ -24,6 +24,7 @@ pub mod backends;
 pub mod host_probes;
 pub mod host_report;
 pub mod isolation;
+pub mod metrics;
 pub mod nat64;
 pub mod observer;
 pub mod priority;
