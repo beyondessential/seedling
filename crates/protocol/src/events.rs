@@ -391,6 +391,16 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+    // spec: CNPM#changing-dns-settings
+    CanopyDnsChanged {
+        timestamp: Timestamp,
+        /// Whether DNS publishing is on after the change.
+        enabled: bool,
+        /// The DNS addresses after the change.
+        addresses: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
     HeldVolumeCreated {
         timestamp: Timestamp,
         held_id: HeldVolumeId,
@@ -1054,6 +1064,21 @@ impl EventSender {
         });
     }
 
+    // spec: CNPM#changing-dns-settings
+    pub fn canopy_dns_changed(
+        &self,
+        enabled: bool,
+        addresses: Vec<String>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::CanopyDnsChanged {
+            timestamp: now(),
+            enabled,
+            addresses,
+            actor,
+        });
+    }
+
     pub fn server_busy(&self, reason: &str) {
         self.emit(OiEvent::ServerBusy {
             timestamp: now(),
@@ -1622,6 +1647,12 @@ impl EventSenderWithActor {
     pub fn canopy_exported(&self, server_id: &str) {
         self.inner
             .canopy_exported(server_id, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: CNPM#changing-dns-settings
+    pub fn canopy_dns_changed(&self, enabled: bool, addresses: Vec<String>) {
+        self.inner
+            .canopy_dns_changed(enabled, addresses, Some(Arc::clone(&self.actor)));
     }
 
     pub fn app_deregistered(&self, app: &AppName) {

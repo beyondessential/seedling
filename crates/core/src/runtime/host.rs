@@ -396,16 +396,59 @@ impl<A: Copy + Send + 'static> PublicAddress<A> {
             .looked_up_at
             .is_none_or(|at| now.duration_since(at) >= PUBLIC_ADDRESS_INTERVAL);
         if enrolled && due {
-            self.looked_up_at = Some(now);
-            let ran = self.lookup.run(PUBLIC_ADDRESS_LIMIT, look_up).await;
-            match ran.finished(what) {
-                Some(Ok(address)) => self.found = Some(address),
-                Some(Err(why)) => tracing::debug!("cannot look up {what}: {why}"),
-                None => {}
-            }
+            self.look_up(now, what, look_up).await;
         }
         self.found
     }
+
+    /// The address to suggest, looked up afresh first, whether or not the host
+    /// is enrolled, when none is known or the last found is over an hour old.
+    // spec: CDNS#address-suggestions
+    // spec: HOST#public-addresses
+    async fn suggest(
+        &mut self,
+        egress: Option<bool>,
+        now: Instant,
+        what: &str,
+        look_up: impl FnOnce() -> BoxFuture<'static, Result<A, String>>,
+    ) -> Option<A> {
+        if egress == Some(false) {
+            return None;
+        }
+        let stale = self
+            .looked_up_at
+            .is_none_or(|at| now.duration_since(at) > PUBLIC_ADDRESS_INTERVAL);
+        if self.found.is_none() || stale {
+            self.look_up(now, what, look_up).await;
+        }
+        self.found
+    }
+
+    /// Look the address up within its bound, taking what is found as the
+    /// address last found.
+    async fn look_up(
+        &mut self,
+        now: Instant,
+        what: &str,
+        look_up: impl FnOnce() -> BoxFuture<'static, Result<A, String>>,
+    ) {
+        self.looked_up_at = Some(now);
+        let ran = self.lookup.run(PUBLIC_ADDRESS_LIMIT, look_up).await;
+        match ran.finished(what) {
+            Some(Ok(address)) => self.found = Some(address),
+            Some(Err(why)) => tracing::debug!("cannot look up {what}: {why}"),
+            None => {}
+        }
+    }
+}
+
+/// The host's addresses as an operator is offered them for its DNS addresses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Suggestions {
+    pub public_v4: Option<Ipv4Addr>,
+    pub public_v6: Option<Ipv6Addr>,
+    /// `None` when the local addresses could not be determined.
+    pub local: Option<Vec<IpAddr>>,
 }
 
 /// The fact lookups' tasks, and the public addresses found.
@@ -588,6 +631,38 @@ impl HostReporting {
         // spec: STS#host-checks
         *self.latest.write() = Arc::clone(&snapshot);
         snapshot
+    }
+}
+
+impl HostReporting {
+    /// The host's public and local addresses, to suggest as DNS addresses,
+    /// waiting for a fresh public lookup where one is due. Waits for a tick in
+    /// progress rather than looking up beside it.
+    // spec: CDNS#address-suggestions
+    pub async fn suggest(&self, system: &SystemFacts) -> Suggestions {
+        let mut tasks = self.tasks.lock().await;
+        let Lookups {
+            local_addresses,
+            wan_ipv4,
+            wan_ipv6,
+            ..
+        } = &mut tasks.lookups;
+        let now = Instant::now();
+        let source = &self.source;
+        let (local, public_v4, public_v6) = tokio::join!(
+            local_addresses.run(HOST_FACT_LIMIT, || source.local_addresses()),
+            wan_ipv4.suggest(system.ipv4_egress, now, "the public IPv4 address", || {
+                source.public_ipv4()
+            }),
+            wan_ipv6.suggest(system.ipv6_egress, now, "the public IPv6 address", || {
+                source.public_ipv6()
+            }),
+        );
+        Suggestions {
+            public_v4,
+            public_v6,
+            local: determined(local.finished("the local addresses"), "the local addresses"),
+        }
     }
 }
 

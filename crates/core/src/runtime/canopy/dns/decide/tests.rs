@@ -29,7 +29,7 @@ fn typed(types: &[&str]) -> Candidate {
         apps: types
             .iter()
             .enumerate()
-            .map(|(i, t)| (AppName::new_unchecked(&format!("app{i}")), (*t).to_owned()))
+            .map(|(i, t)| (AppName::new_unchecked(format!("app{i}")), (*t).to_owned()))
             .collect(),
     }
 }

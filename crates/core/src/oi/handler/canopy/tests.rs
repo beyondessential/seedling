@@ -43,6 +43,7 @@ fn canopy_events(oi: &TestOi, f: impl FnOnce()) -> Vec<Value> {
             OiEvent::CanopyEnrolled { .. }
                 | OiEvent::CanopyUnenrolled { .. }
                 | OiEvent::CanopyExported { .. }
+                | OiEvent::CanopyDnsChanged { .. }
         ) {
             let mut value = serde_json::to_value(&event).unwrap();
             let object = value.as_object_mut().unwrap();
@@ -318,4 +319,209 @@ fn the_status_carries_the_latest_report_of_each_kind() {
     assert_eq!(host["ok"], false, "{status}");
     assert!(host["at"].is_string());
     assert!(host["error"].as_str().unwrap().contains("500"), "{status}");
+}
+
+fn typed_shop(oi: &TestOi) {
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": r#"
+            app.canopy_type("tamanu");
+            let web = app.service("web").exported().http(80);
+            web.ingress("shop.example.com", 443).tls(Terminate.Https, Output.Http1);
+            app.deployment("web").image("docker.io/library/nginx:1.29").http(80, web.route("/"));
+        "# }),
+    )
+    .unwrap();
+    oi.install("shop");
+}
+
+// spec: CNPM#dns-status
+// spec: CNPM#dns-names
+#[test]
+fn dns_status_works_while_not_enrolled_and_lists_each_candidate_as_off() {
+    let oi = TestOi::new();
+    typed_shop(&oi);
+    assert_eq!(
+        oi.call("/canopy/dns/status", json!({})).unwrap(),
+        json!({
+            "enabled": false,
+            "addresses": [],
+            "updated_at": null,
+            "names": [{
+                "hostname": "shop.example.com",
+                "apps": ["shop"],
+                "state": "off",
+                "accepted": null,
+                "last_attempt": null,
+                "next_attempt": null,
+            }],
+        })
+    );
+}
+
+// spec: CNPM#changing-dns-settings
+#[test]
+fn setting_both_members_at_once_emits_one_event_and_a_repeat_emits_none() {
+    let oi = TestOi::new();
+    let params = json!({ "addresses": ["203.0.113.7", "::ffff:198.51.100.1"], "enabled": true });
+    let events = canopy_events(&oi, || {
+        let status = oi.call("/canopy/dns/set", params.clone()).unwrap();
+        assert_eq!(status["enabled"], true);
+        assert_eq!(
+            status["addresses"],
+            json!([
+                { "address": "203.0.113.7", "mismatched": false },
+                { "address": "198.51.100.1", "mismatched": false },
+            ])
+        );
+        assert!(status["updated_at"].is_string());
+    });
+    assert_eq!(
+        events,
+        [json!({
+            "type": "CanopyDnsChanged",
+            "enabled": true,
+            "addresses": ["203.0.113.7", "198.51.100.1"],
+        })]
+    );
+
+    let before = oi.call("/canopy/dns/status", json!({})).unwrap()["updated_at"].clone();
+    let events = canopy_events(&oi, || {
+        oi.call("/canopy/dns/set", params.clone()).unwrap();
+    });
+    assert!(events.is_empty());
+    assert_eq!(
+        oi.call("/canopy/dns/status", json!({})).unwrap()["updated_at"],
+        before
+    );
+}
+
+// spec: CNPM#changing-dns-settings
+#[test]
+fn a_refused_setting_names_each_offending_address_and_changes_nothing() {
+    let oi = TestOi::new();
+    let (code, message) = oi
+        .call(
+            "/canopy/dns/set",
+            json!({ "addresses": ["127.0.0.1", "nope", "203.0.113.7"], "enabled": true }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(message.contains("127.0.0.1"), "{message}");
+    assert!(message.contains("nope"), "{message}");
+
+    let (code, message) = oi
+        .call("/canopy/dns/set", json!({ "enabled": true }))
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(message.contains("needs at least one address"), "{message}");
+    assert_eq!(
+        oi.call("/canopy/dns/status", json!({})).unwrap()["enabled"],
+        false
+    );
+}
+
+// spec: CNPM#retrying-a-dns-name
+#[test]
+fn retrying_clears_the_wait_and_an_unknown_hostname_is_not_found() {
+    let oi = TestOi::new();
+    typed_shop(&oi);
+    oi.state
+        .db
+        .call(|db| {
+            crate::runtime::canopy::dns::store::record_answer(
+                db,
+                "shop.example.com",
+                &crate::runtime::canopy::dns::store::Answered::Refused {
+                    withdrawal: false,
+                    reason: "no".into(),
+                    ends_accepted: false,
+                },
+                jiff::Timestamp::now().as_second(),
+            )
+        })
+        .unwrap();
+    let names = &oi.call("/canopy/dns/status", json!({})).unwrap()["names"];
+    assert!(names[0]["next_attempt"].is_string());
+
+    let status = oi
+        .call(
+            "/canopy/dns/retry",
+            json!({ "hostname": "Shop.Example.com" }),
+        )
+        .unwrap();
+    assert!(status["names"][0]["next_attempt"].is_null());
+
+    let (code, _) = oi
+        .call(
+            "/canopy/dns/retry",
+            json!({ "hostname": "other.example.com" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "not_found");
+}
+
+/// A host whose public IPv4 and local addresses are known.
+struct Addressed;
+
+impl crate::system::host_report::HostSource for Addressed {
+    fn check(
+        &self,
+        check: crate::system::host_report::HostCheck,
+    ) -> futures_util::future::BoxFuture<'static, crate::system::host_report::Check> {
+        crate::system::stub::StubHostSource.check(check)
+    }
+
+    fn btrfs(
+        &self,
+    ) -> futures_util::future::BoxFuture<
+        'static,
+        Result<
+            Vec<crate::system::host_report::btrfs::Filesystem>,
+            crate::system::host_report::Check,
+        >,
+    > {
+        crate::system::stub::StubHostSource.btrfs()
+    }
+
+    fn machine_facts(
+        &self,
+    ) -> futures_util::future::BoxFuture<'static, seedling_protocol::host::HostFacts> {
+        crate::system::stub::StubHostSource.machine_facts()
+    }
+
+    fn munin(&self) -> futures_util::future::BoxFuture<'static, Result<bool, String>> {
+        crate::system::stub::StubHostSource.munin()
+    }
+
+    fn local_addresses(
+        &self,
+    ) -> futures_util::future::BoxFuture<'static, Result<Vec<std::net::IpAddr>, String>> {
+        Box::pin(async { Ok(vec!["192.168.1.10".parse().unwrap()]) })
+    }
+
+    fn public_ipv4(
+        &self,
+    ) -> futures_util::future::BoxFuture<'static, Result<std::net::Ipv4Addr, String>> {
+        Box::pin(async { Ok("203.0.113.7".parse().unwrap()) })
+    }
+
+    fn public_ipv6(
+        &self,
+    ) -> futures_util::future::BoxFuture<'static, Result<std::net::Ipv6Addr, String>> {
+        crate::system::stub::StubHostSource.public_ipv6()
+    }
+}
+
+// spec: CNPM#dns-address-suggestions
+#[test]
+fn suggestions_offer_the_public_and_local_addresses_and_change_nothing() {
+    let oi = TestOi::with_host_source(Arc::new(Addressed));
+    let suggested = oi.call("/canopy/dns/suggest", json!({})).unwrap();
+    assert_eq!(suggested["public"], json!(["203.0.113.7"]));
+    assert_eq!(suggested["local"], json!(["192.168.1.10"]));
+    assert_eq!(
+        oi.call("/canopy/dns/status", json!({})).unwrap()["addresses"],
+        json!([])
+    );
 }

@@ -141,19 +141,21 @@ pub fn classify(outcome: &Result<Registered, RelayFailure>) -> Answer {
         Err(RelayFailure::Status { status, body }) => (*status, body.as_str()),
     };
     let problem = Problem::read(status, body);
-    let refused = match (problem.status, problem.cause.as_deref()) {
+    let refused = matches!(
+        (problem.status, problem.cause.as_deref()),
         (
             403,
             Some(
                 "dns-name-denied"
-                | "dns-name-undeclared"
-                | "auth-insufficient-permissions"
-                | "name-not-entitled",
-            ),
-        ) => true,
-        (409, Some("dns-name-type-mismatch" | "name-management-paused" | "conflict")) => true,
-        _ => false,
-    };
+                    | "dns-name-undeclared"
+                    | "auth-insufficient-permissions"
+                    | "name-not-entitled"
+            )
+        ) | (
+            409,
+            Some("dns-name-type-mismatch" | "name-management-paused" | "conflict")
+        )
+    );
     match (refused, problem.cause) {
         (true, Some(cause)) => Answer::Refused {
             cause,
