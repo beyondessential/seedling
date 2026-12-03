@@ -56,6 +56,22 @@ impl Finished {
     }
 }
 
+/// Holds the type's one run slot for as long as the run has it, and gives it
+/// back however the run ends, an unwind included: a slot left behind would
+/// refuse every later run of the type as one already in progress, until the
+/// daemon restarted.
+struct Slot {
+    backups: Arc<Backups>,
+    ty: OwnType,
+}
+
+impl Drop for Slot {
+    // spec: BKP#starting-a-run
+    fn drop(&mut self) {
+        self.backups.live.lock().runs.remove(&self.ty);
+    }
+}
+
 /// What came of sending a report.
 enum Delivery {
     Sent,
@@ -144,6 +160,10 @@ impl Backups {
         trigger: Trigger,
         progress: Arc<Mutex<Progress>>,
     ) {
+        let slot = Slot {
+            backups: Arc::clone(&self),
+            ty,
+        };
         let token = session.active().token().clone();
         let finished = tokio::select! {
             biased;
@@ -157,7 +177,7 @@ impl Backups {
         // reported, nor faulted: everything held for it went with it.
         let Some(finished) = finished else {
             tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
-            self.live.lock().runs.remove(&ty);
+            drop(slot);
             self.events
                 .backup_ended(ty.as_str(), &run, Outcome::Failure);
             return;
@@ -217,7 +237,7 @@ impl Backups {
             tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot record the outcome of the backup: {e}");
         }
 
-        self.live.lock().runs.remove(&ty);
+        drop(slot);
         self.events
             .backup_ended(ty.as_str(), &run, finished.outcome);
         self.wake.notify_one();

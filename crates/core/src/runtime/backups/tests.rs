@@ -494,6 +494,26 @@ async fn an_operators_run_is_refused_for_an_unknown_type_while_not_enrolled_and_
     h.idle().await;
 }
 
+// spec: BKP#starting-a-run
+#[tokio::test(start_paused = true)]
+async fn a_run_that_panics_gives_its_type_back_rather_than_holding_it_for_good() {
+    let h = Harness::enrolled().await;
+    h.runner.inspecting(|_| panic!("the run driver fell over"));
+    h.backups.run_now("seedling-logs", None).unwrap();
+    h.idle().await;
+
+    assert_eq!(
+        h.status(OwnType::Logs).running,
+        None,
+        "the type is not left as one already running"
+    );
+    h.runner.inspecting(|_| ());
+    h.backups
+        .run_now("seedling-logs", None)
+        .expect("another run starts");
+    h.idle().await;
+}
+
 // spec: BKP#configuration-changes
 #[tokio::test(start_paused = true)]
 async fn a_configuration_change_starts_a_run_once_five_minutes_pass_without_another() {
