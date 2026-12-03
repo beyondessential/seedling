@@ -55,7 +55,7 @@ The runtime MUST refuse to turn DNS publishing on while the DNS addresses are em
 ## Publishing
 
 While the host is enrolled and DNS publishing is on, the runtime MUST register each candidate with Canopy at the DNS addresses.
-The runtime MUST ask about every candidate, and MUST NOT withhold a request on the strength of what Canopy has said about the server's applications or entitlements.
+The runtime MUST ask about every candidate, and MUST NOT withhold a request on the strength of what Canopy reports about the server's applications or entitlements other than in its answers to name registrations.
 
 > [!NOTE]
 > Canopy records a request for a name it cannot place as one an administrator can declare, so asking is how a name comes to be published.
