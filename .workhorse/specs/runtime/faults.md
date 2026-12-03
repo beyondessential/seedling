@@ -158,7 +158,7 @@ The runtime MUST evaluate and maintain the app's definition as usual while the f
 
 ## Ingress and service faults
 
-The runtime MUST file and clear the faults below against the app owning the ingress or service, or against `_system` for a site ingress or site service.
+The runtime MUST file and clear the faults below against the app owning the ingress or service, or against `_system` for a site ingress or site service, except where this section names other apps.
 
 | kind | subject | filed when | clears when | shape |
 | --- | --- | --- | --- | --- |
