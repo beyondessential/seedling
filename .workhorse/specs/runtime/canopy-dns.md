@@ -169,7 +169,7 @@ A hostname about which the runtime sent a name registration naming addresses, an
 ## Failure fault
 
 The runtime MUST record durably, for each hostname, when the requests about it began to be classified unavailable for a cause other than a failure to make contact, and MUST discard that record on the next answer classified otherwise.
-While every such request about a hostname for a day has been classified unavailable for such a cause, the runtime MUST hold a [`canopy_dns_failed`](faults.md#ingress-and-service-faults) fault for the hostname, and MUST log it when it files it.
+Once a request about a hostname is classified unavailable for such a cause a day or more after that record began, the runtime MUST hold a [`canopy_dns_failed`](faults.md#ingress-and-service-faults) fault for the hostname until it clears, and MUST log it when it files it.
 The fault MUST name the hostname and carry the latest reason.
 The runtime MUST clear the fault when Canopy next accepts or refuses a request about the hostname, on a deregistration, and when the runtime has no request left to make about the hostname.
 
