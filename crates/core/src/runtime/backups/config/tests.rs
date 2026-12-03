@@ -43,16 +43,11 @@ fn json_at(tree: &BTreeMap<String, Vec<u8>>, path: &str) -> Value {
 fn export(oi: &TestOi) -> (Result<i64, ExportError>, tempfile::TempDir) {
     let dest = tempfile::tempdir().unwrap();
     let path = dest.path().to_path_buf();
-    let cipher = std::sync::Arc::clone(&oi.state.cipher);
-    let result = oi
-        .state
-        .db
-        .call(move |db| super::read(db, &cipher))
-        .and_then(|export| {
-            let change_seq = export.change_seq;
-            export.write(&path)?;
-            Ok(change_seq)
-        });
+    let result = oi.state.db.call(super::read).and_then(|export| {
+        let change_seq = export.change_seq;
+        export.write(&oi.state.cipher, &path)?;
+        Ok(change_seq)
+    });
     (result, dest)
 }
 

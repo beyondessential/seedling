@@ -91,19 +91,20 @@ impl Backups {
         let guard = Cleanup(dir.clone());
         let (taken_at, config_seq) = match ty {
             OwnType::Config => {
-                let cipher = std::sync::Arc::clone(&self.cipher);
                 let clock = std::sync::Arc::clone(&self.clock);
-                // Only the read is on the database thread: writing the files
-                // out, which is the long part, would hold every other database
-                // user up for as long as the export took.
+                // Only the read is on the database thread: decrypting and
+                // writing the files out would hold every other database user up
+                // for as long as they took.
                 let (taken_at, export) = self.db.call(move |db| {
                     let taken_at = clock();
-                    config::read(db, &cipher)
+                    config::read(db)
                         .map(|export| (taken_at, export))
                         .map_err(|e| e.to_string())
                 })?;
                 let config_seq = export.change_seq;
-                export.write(&dir).map_err(|e| e.to_string())?;
+                export
+                    .write(&self.cipher, &dir)
+                    .map_err(|e| e.to_string())?;
                 (taken_at, Some(config_seq))
             }
             OwnType::Logs => {

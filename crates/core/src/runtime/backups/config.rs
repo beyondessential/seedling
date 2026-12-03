@@ -49,18 +49,41 @@ pub struct Export {
 
 /// The tree under construction.
 #[derive(Default)]
-struct Tree(Vec<(PathBuf, Vec<u8>)>);
+struct Tree(Vec<(PathBuf, Contents)>);
+
+/// What a file of the tree holds.
+enum Contents {
+    Plain(Vec<u8>),
+    /// Made from what was read once the read is over, by decrypting it: only
+    /// the read is on the database thread.
+    Sealed(Box<Open>),
+}
+
+/// How a sealed file's contents are made from what was read.
+type Open = dyn FnOnce(&Cipher) -> Result<Vec<u8>, ExportError> + Send;
 
 impl Tree {
     fn bytes(&mut self, path: impl Into<PathBuf>, contents: impl Into<Vec<u8>>) {
-        self.0.push((path.into(), contents.into()));
+        self.0.push((path.into(), Contents::Plain(contents.into())));
     }
 
     fn json(&mut self, path: impl Into<PathBuf>, value: &Value) {
-        let mut text = serde_json::to_vec_pretty(value).expect("a JSON value serialises");
-        text.push(b'\n');
-        self.0.push((path.into(), text));
+        self.bytes(path, json_bytes(value));
     }
+
+    fn sealed(
+        &mut self,
+        path: impl Into<PathBuf>,
+        open: impl FnOnce(&Cipher) -> Result<Vec<u8>, ExportError> + Send + 'static,
+    ) {
+        self.0.push((path.into(), Contents::Sealed(Box::new(open))));
+    }
+}
+
+fn json_bytes(value: &Value) -> Vec<u8> {
+    let mut text = serde_json::to_vec_pretty(value).expect("a JSON value serialises");
+    text.push(b'\n');
+    text
 }
 
 fn part<T, E: std::fmt::Display>(
@@ -154,9 +177,9 @@ fn bundle_path(what: &str, name: &str) -> Result<PathBuf, ExportError> {
 // spec: BKP#configuration-consistency
 // spec: BKP#configuration-layout
 /// Read the configuration from one consistent view of the database. Nothing
-/// is written here: the files go out through [`Export::write`], off the one
+/// is decrypted or written here: that is done by [`Export::write`], off the one
 /// thread the database is read on.
-pub fn read(db: &Db, cipher: &Cipher) -> Result<Export, ExportError> {
+pub fn read(db: &Db) -> Result<Export, ExportError> {
     let tx = part(
         "the configuration cannot be read",
         db.conn.unchecked_transaction(),
@@ -170,8 +193,8 @@ pub fn read(db: &Db, cipher: &Cipher) -> Result<Export, ExportError> {
     )?;
     let mut tree = Tree::default();
     tree.bytes("FORMAT", FORMAT);
-    apps(db, cipher, &mut tree)?;
-    host(db, cipher, &mut tree)?;
+    apps(db, &mut tree)?;
+    host(db, &mut tree)?;
     // Nothing has been changed; the transaction only held the view.
     part("the configuration cannot be read", tx.rollback())?;
     Ok(Export { tree, change_seq })
@@ -180,9 +203,19 @@ pub fn read(db: &Db, cipher: &Cipher) -> Result<Export, ExportError> {
 impl Export {
     // spec: BKP#configuration-layout
     // spec: BKP#configuration-secrets
-    /// Write the configuration into `dest`, which must be an empty folder.
-    pub fn write(self, dest: &Path) -> Result<(), ExportError> {
-        for (path, contents) in self.tree.0 {
+    /// Decrypt what needs it, then write the configuration into `dest`, which
+    /// must be an empty folder. Nothing is written unless everything decrypts.
+    pub fn write(self, cipher: &Cipher, dest: &Path) -> Result<(), ExportError> {
+        let files = self
+            .tree
+            .0
+            .into_iter()
+            .map(|(path, contents)| match contents {
+                Contents::Plain(bytes) => Ok((path, bytes)),
+                Contents::Sealed(open) => open(cipher).map(|bytes| (path, bytes)),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (path, contents) in files {
             let target = dest.join(&path);
             if let Some(parent) = target.parent() {
                 part(
@@ -199,7 +232,7 @@ impl Export {
     }
 }
 
-fn apps(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
+fn apps(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
     let names = rows(
         db,
         "the registered apps",
@@ -247,7 +280,6 @@ fn apps(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
             .collect();
         tree.json(dir.join("params.json"), &Value::Object(params));
 
-        let mut secrets = Map::new();
         let secret_rows = {
             let mut stmt = part(
                 format!("{at}: its secret parameters"),
@@ -264,15 +296,21 @@ fn apps(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
                 rows.collect::<rusqlite::Result<Vec<_>>>(),
             )?
         };
-        for (param, ciphertext) in secret_rows {
-            let value = decrypt_text(
-                cipher,
-                &format!("{at}: secret parameter {param:?}"),
-                &ciphertext,
-            )?;
-            secrets.insert(param, Value::String(value));
-        }
-        tree.json(dir.join("secret-params.json"), &Value::Object(secrets));
+        tree.sealed(dir.join("secret-params.json"), {
+            let at = at.clone();
+            move |cipher| {
+                let mut secrets = Map::new();
+                for (param, ciphertext) in secret_rows {
+                    let value = decrypt_text(
+                        cipher,
+                        &format!("{at}: secret parameter {param:?}"),
+                        &ciphertext,
+                    )?;
+                    secrets.insert(param, Value::String(value));
+                }
+                Ok(json_bytes(&Value::Object(secrets)))
+            }
+        });
 
         let seeds = blob(
             db,
@@ -280,14 +318,18 @@ fn apps(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
             "SELECT ciphertext FROM app_seeds WHERE app_name = ?1",
             &[&name],
         )?;
-        let [seed] = seeds.as_slice() else {
+        let Ok([seed]) = <[Vec<u8>; 1]>::try_from(seeds) else {
             return Err(ExportError(format!("{at}: its seed is not recorded")));
         };
-        let seed = part(
-            format!("{at}: its seed cannot be decrypted"),
-            cipher.decrypt_bytes(seed),
-        )?;
-        tree.bytes(dir.join("seed"), seed);
+        tree.sealed(dir.join("seed"), {
+            let at = at.clone();
+            move |cipher| {
+                part(
+                    format!("{at}: its seed cannot be decrypted"),
+                    cipher.decrypt_bytes(&seed),
+                )
+            }
+        });
 
         let priority = rows(
             db,
@@ -336,7 +378,7 @@ fn apps(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
     Ok(())
 }
 
-fn host(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
+fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
     let host = Path::new("host");
 
     for template in part("the templates", templates::list(db))? {
@@ -442,17 +484,19 @@ fn host(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
         )?;
         part(what, rows.collect::<rusqlite::Result<Vec<_>>>())?
     };
-    let mut dns = Vec::new();
-    for (name, kind, ciphertext, created_at, updated_at) in providers {
-        let text = decrypt_text(
-            cipher,
-            &format!("the credentials of DNS provider {name:?}"),
-            &ciphertext,
-        )?;
-        let config = serde_json::from_str(&text).unwrap_or(Value::String(text));
-        dns.push(json!({ "name": name, "kind": kind, "config": config, "created_at": created_at, "updated_at": updated_at }));
-    }
-    tree.json(host.join("tls/dns-providers.json"), &Value::Array(dns));
+    tree.sealed(host.join("tls/dns-providers.json"), move |cipher| {
+        let mut dns = Vec::new();
+        for (name, kind, ciphertext, created_at, updated_at) in providers {
+            let text = decrypt_text(
+                cipher,
+                &format!("the credentials of DNS provider {name:?}"),
+                &ciphertext,
+            )?;
+            let config = serde_json::from_str(&text).unwrap_or(Value::String(text));
+            dns.push(json!({ "name": name, "kind": kind, "config": config, "created_at": created_at, "updated_at": updated_at }));
+        }
+        Ok(json_bytes(&Value::Array(dns)))
+    });
 
     let certificates = {
         let what = "the operator-supplied certificates";
@@ -507,12 +551,14 @@ fn host(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
         let id = meta["id"].as_i64().unwrap();
         let hostname = meta["hostname"].as_str().unwrap_or_default().to_owned();
         let dir = host.join("tls/certificates").join(id.to_string());
-        let key = decrypt_text(
-            cipher,
-            &format!("the key of certificate {id} for {hostname}"),
-            &key_ciphertext,
-        )?;
-        tree.bytes(dir.join("key.pem"), key);
+        tree.sealed(dir.join("key.pem"), move |cipher| {
+            decrypt_text(
+                cipher,
+                &format!("the key of certificate {id} for {hostname}"),
+                &key_ciphertext,
+            )
+            .map(String::into_bytes)
+        });
         if let Some(pem) = cert_pem {
             tree.bytes(dir.join("cert.pem"), pem);
         }
