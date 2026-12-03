@@ -3,7 +3,10 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use futures_util::future::{BoxFuture, FutureExt, join_all};
+use futures_util::{
+    future::{BoxFuture, FutureExt},
+    stream::{self, StreamExt},
+};
 
 use super::{MetricSource, Reading, registry::name::*};
 use crate::{
@@ -20,6 +23,9 @@ use crate::{
         types::ActiveState,
     },
 };
+
+/// How many units' or volumes' reads a sampling run has under way at once.
+const CONCURRENT_READS: usize = 16;
 
 /// The `resource` label of a Deployment or Job, as a fault's `resource` names
 /// it.
@@ -101,7 +107,11 @@ impl AppSource {
                 }
             }
         });
-        join_all(reads).await.into_iter().flatten().collect()
+        stream::iter(reads)
+            .buffered(CONCURRENT_READS)
+            .filter_map(std::future::ready)
+            .collect()
+            .await
     }
 
     async fn resources(&self, running: Vec<Running>) -> Vec<Reading> {
@@ -118,7 +128,11 @@ impl AppSource {
             }
         });
         let mut readings = Vec::new();
-        for (run, usage, traffic) in join_all(reads).await {
+        let reads: Vec<_> = stream::iter(reads)
+            .buffered(CONCURRENT_READS)
+            .collect()
+            .await;
+        for (run, usage, traffic) in reads {
             let labels = [
                 ("app", run.app.as_str()),
                 ("resource", run.resource.as_str()),
@@ -224,8 +238,12 @@ impl AppSource {
             let platform = Arc::clone(&self.platform);
             async move { (reading, platform.volume_use(&path).await) }
         });
+        let reads: Vec<_> = stream::iter(reads)
+            .buffered(CONCURRENT_READS)
+            .collect()
+            .await;
         let mut readings = Vec::new();
-        for (mut reading, used) in join_all(reads).await {
+        for (mut reading, used) in reads {
             match used {
                 Ok(Some(bytes)) => {
                     reading.value = bytes as f64;
