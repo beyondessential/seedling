@@ -61,6 +61,8 @@ The runtime MUST NOT record a value it could not read as zero, or as the value o
 When the runtime cannot store a sampling run's samples, or roll them up or remove expired points as [retention](#retention) requires, it MUST log the failure and file a [`metrics_unrecorded`](faults.md#host-faults) fault.
 A failure to store samples MUST NOT hold up any other work of the runtime.
 
+A series whose source is not running, such as the proxy or the resolver while no app is installed, MUST have no sample while it is not.
+
 > [!NOTE]
 > A missing sample shows as a gap in a graph, which is what an operator needs to see: a zero would claim the host was idle when Seedling could not tell.
 
@@ -99,6 +101,18 @@ The Seedling metrics describe what Seedling runs for the host as a whole rather 
 
 | metric | kind | labels | meaning |
 | --- | --- | --- | --- |
+| `seedling_checks` | gauge | `source`, `result` | the number of checks of each result on the latest [report tick](canopy-reporting.md#report-tick), `source` being `host` for the [host checks](host.md#host-checks) and `seedling` for the [Seedling checks](canopy-reporting.md#seedling-checks) |
+| `seedling_apps` | gauge | `status` | the number of apps in each [status](../interface/apps.md#status-derivation) |
+| `seedling_active_faults` | gauge | | the number of active [faults](../overview.md#fault) |
+| `seedling_active_operations` | gauge | | the number of [lifecycle operations](../overview.md#lifecycle-operation) in progress |
+| `seedling_reconcile_iterations_total` | counter | | iterations of the [reconciliation loop](reconciliation.md#reconciliation-loop) completed |
+| `seedling_reconcile_seconds_total` | counter | | time spent in iterations of the reconciliation loop |
+| `seedling_proxy_requests_total` | counter | `class` | every request the [proxy](proxy.md) has answered, by status class as for `ingress_requests_total`, requests for no known hostname included |
+| `seedling_proxy_received_bytes_total` | counter | | bytes of request bodies the proxy has received |
+| `seedling_proxy_sent_bytes_total` | counter | | bytes of response bodies the proxy has sent |
+| `seedling_dns_queries_total` | counter | `rcode` | queries the [resolver](resolver.md) has answered, by response code: `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, or `other` |
+| `seedling_dns_cache_hits_total` | counter | | queries the resolver answered from its cache |
+| `seedling_dns_latency_seconds` | gauge | `quantile` | the 50th, 95th and 99th percentiles of the time the resolver took to answer over the sampling interval, as for `ingress_latency_seconds` |
 | `seedling_site_volume_used_bytes` | gauge | `volume` | space a [managed site volume](site-resources.md#site-volumes) uses, labelled with its name |
 
 ## App metrics
