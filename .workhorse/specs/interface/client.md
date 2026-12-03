@@ -352,3 +352,16 @@ Without it, the CLI MUST send no request, and MUST report the server identifier 
 Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
 
 `canopy export` MUST [export](canopy.md#exporting) the registration, writing the export alone to standard output, and the passphrase to standard error, saying to carry the two to the other host by separate channels.
+
+### Canopy DNS names
+
+`canopy dns status` MUST show the [DNS status](canopy.md#dns-status), with each mismatched address marked, and each hostname with its state, its apps, and the reason of its latest request where it has one.
+
+`canopy dns addresses <address>...` MUST set the [DNS addresses](canopy.md#changing-dns-settings) to the addresses given, in order.
+Given `--public` or `--local` in place of addresses, it MUST set them to the [suggested](canopy.md#dns-address-suggestions) public or local addresses, and MUST refuse to run when given addresses as well, or when the suggestion is empty.
+After setting them, it MUST show the DNS addresses as set.
+
+`canopy dns suggest` MUST show the suggested public and local addresses, and the commands that would set each.
+
+`canopy dns enable` and `canopy dns disable` MUST turn [DNS registration](canopy.md#changing-dns-settings) on and off.
+`canopy dns disable` MUST say that the names already registered stay registered with Canopy.

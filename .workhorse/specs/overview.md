@@ -56,7 +56,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555) | ACME, under [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md) |
 | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773) | ACME renewal information, under [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md) |
 | [ACME Profiles Extension](https://datatracker.ietf.org/doc/draft-ietf-acme-profiles/) (Internet-Draft) | certificate profiles, under [TLS](runtime/tls/certificates.md) |
-| [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) | problem details in Canopy answers, under [TCAN](runtime/tls/canopy.md), [CNPY](runtime/canopy.md) |
+| [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) | problem details in Canopy answers, under [TCAN](runtime/tls/canopy.md), [CNPY](runtime/canopy.md), [CDNS](runtime/canopy-dns.md) |
 | [age](https://age-encryption.org/v1) | the Canopy registration export, under [CNPY](runtime/canopy.md) |
 | Canopy's [machines, applications, and identities](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/servers/overview.md) (FLT) and [device trust model](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/private-server/device-trust.md) (DTR) | machines and devices, under [CNPY](runtime/canopy.md) |
 | [FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) | SHA-256 and SHA-512, under [TRN](interface/transport.md), [DEFN](interface/definitions.md), [INFRA](runtime/infrastructure.md), [WEB](web/serving.md), [RND](language/random.md), [ENC](language/encoding.md) |

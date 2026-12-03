@@ -114,7 +114,7 @@ When the runtime cannot read the host's trust store, `distrusted_roots` MUST be 
 
 ## Host facts
 
-The runtime MUST determine the host facts on each [report tick](canopy-reporting.md#report-tick), whether or not the host is enrolled in Canopy, except that it MUST look up the [public addresses](#public-addresses) only while the host is enrolled.
+The runtime MUST determine the host facts on each [report tick](canopy-reporting.md#report-tick), whether or not the host is enrolled in Canopy, except that it MUST look up the [public addresses](#public-addresses) only while the host is enrolled or for an [address suggestion](canopy-dns.md#address-suggestions).
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -161,6 +161,7 @@ The host's local addresses are the addresses its network interfaces hold, other 
 
 A public address is the address of the host as a service outside the host sees it, over the address family it names.
 While the host is enrolled, the runtime MUST look up the public address of each address family once an hour.
+An address suggestion's lookup counts as a lookup of the public address for the families it covers.
 The runtime MUST leave a family's public address out while the host has no egress in that family.
 While the host has egress in a family and the lookups of its public address fail or run past their bound, the runtime MUST report the address it last found, and MUST leave the address out if it has found none.
 
