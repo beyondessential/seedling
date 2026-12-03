@@ -54,7 +54,7 @@ A wildcard policy MUST result in a request for each concrete hostname it matches
 The request MUST carry `application_type` when the typed apps declaring the hostname share exactly one type, and MUST omit it otherwise.
 
 The runtime MUST ask Canopy about certificates only on a [report tick](../canopy-reporting.md#report-schedule) whose [Seedling report](../canopy-reporting.md#seedling-report) succeeded.
-The runtime SHOULD make its requests one at a time, SHOULD make no more than 8 in one tick, and SHOULD start none once 20 seconds of the tick have passed.
+The runtime SHOULD make its requests one at a time, and never alongside a [name registration](../canopy-dns.md#requests), SHOULD make no more than 8 in one tick, and SHOULD start none once 20 seconds of the tick have passed.
 A tick that stops early SHOULD resume, on the next tick, after the last hostname it asked about.
 
 ## Collection

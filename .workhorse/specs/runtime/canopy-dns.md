@@ -107,7 +107,7 @@ A registration publishing a candidate MUST carry `application_type` when the app
 ### Schedule
 
 The runtime MUST make name registrations only on a [report tick](canopy-reporting.md#report-tick) whose [Seedling report](canopy-reporting.md#seedling-report) succeeded.
-The runtime SHOULD make its requests one at a time, SHOULD make no more than 8 in one tick, and SHOULD start none once 20 seconds of the tick have passed.
+The runtime SHOULD make its name registrations one at a time and never alongside a [certificate request](tls/canopy.md#requests), SHOULD make them after the tick's certificate requests, SHOULD make no more than 8 in one tick, and SHOULD start none once 20 seconds of the tick have passed, counting the time its certificate requests took.
 A tick that stops early SHOULD resume, on the next tick, after the last hostname it asked about.
 
 ## Answers
