@@ -18,7 +18,6 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use snafu::{ResultExt, Snafu};
 
@@ -34,6 +33,7 @@ use crate::runtime::{
     canopy::{
         REASON_LIMIT,
         link::{CanopyError, Session, write_if_current},
+        problem::Problem,
         tidy,
     },
     db::{Db, DbHandle},
@@ -209,15 +209,6 @@ pub fn classify_response(response: &CertificateResponse) -> Answer {
     }
 }
 
-/// Where Canopy names the cause of a problem.
-///
-/// The `type` of a problem document from Canopy is a URI reference under this,
-/// so the whole reference identifies the cause. Matching the last path segment
-/// instead would read `https://gateway.example/errors/conflict` from something
-/// on the relay path as Canopy's own word, and a refusal is the one answer that
-/// moves a hostname off its strategy for the rest of the cycle.
-const CANOPY_CAUSE: &str = "/errors/";
-
 /// Classify a request that did not produce an answer about the certificate.
 ///
 /// Canopy's errors carry a status and a problem-details body naming the cause.
@@ -242,20 +233,11 @@ pub fn classify_failure(failure: &RelayFailure) -> Answer {
             };
         }
     };
-    let problem: Option<Value> = serde_json::from_str(body).ok();
-    let cause = problem
-        .as_ref()
-        .and_then(|p| p.get("type"))
-        .and_then(Value::as_str)
-        .and_then(|t| t.strip_prefix(CANOPY_CAUSE))
-        .map(tidy);
-    let detail = problem
-        .as_ref()
-        .and_then(|p| p.get("detail"))
-        .and_then(Value::as_str)
-        .map(tidy)
-        .or_else(|| cause.clone())
-        .unwrap_or_else(|| format!("Canopy answered {status}"));
+    let Problem {
+        status,
+        cause,
+        detail,
+    } = Problem::read(status, body);
 
     match (status, cause.as_deref()) {
         // The grant is withheld, the name is outside the group's domains, or an

@@ -388,6 +388,8 @@ pub struct CanopyLink {
     /// starting from the front costs one tick's worth of order, and what is
     /// asked is decided from the database either way.
     asked_through: Mutex<Option<String>>,
+    /// The hostname the last tick's name registrations stopped at.
+    dns_asked_through: Mutex<Option<String>>,
 }
 
 impl CanopyLink {
@@ -421,6 +423,7 @@ impl CanopyLink {
             standing: RwLock::new(Standing::NotEnrolled),
             changes: tokio::sync::Mutex::new(()),
             asked_through: Mutex::new(None),
+            dns_asked_through: Mutex::new(None),
         };
         let loaded = link.read();
         *link.standing.write() = link.standing_from(loaded, None);
@@ -585,6 +588,15 @@ impl CanopyLink {
 
     pub fn set_asked_through(&self, hostname: &str) {
         *self.asked_through.lock() = Some(hostname.to_owned());
+    }
+
+    // spec: CDNS#schedule
+    pub fn dns_asked_through(&self) -> Option<String> {
+        self.dns_asked_through.lock().clone()
+    }
+
+    pub fn set_dns_asked_through(&self, hostname: &str) {
+        *self.dns_asked_through.lock() = Some(hostname.to_owned());
     }
 
     // spec: CNPY#enrolment

@@ -22,7 +22,7 @@ use rusqlite::{OptionalExtension as _, params};
 use secrecy::SecretString;
 use seedling_protocol::canopy::{LastReports, ReportOutcome};
 
-use super::{ReportKind, not_enrolled, seedling_app, unreachable};
+use super::{ReportKind, dns, not_enrolled, seedling_app, unreachable};
 use crate::runtime::{
     db::Db,
     faults::{self, FaultKey, FaultMeta},
@@ -319,6 +319,8 @@ fn deregister(db: &Db) -> rusqlite::Result<Option<Discarded>> {
     )?;
     // spec: TCAN#registration-changes
     tls::store::discard_canopy_orders(db)?;
+    // spec: CDNS#registration-changes
+    dns::discard(db)?;
     Ok(Some(Discarded { server_id }))
 }
 
