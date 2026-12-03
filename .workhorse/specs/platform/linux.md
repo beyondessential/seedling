@@ -76,7 +76,7 @@ The runtime determines the [host facts](../runtime/host.md#host-facts) and runs 
 
 ## Metrics
 
-The runtime samples the [host metrics](../runtime/metrics.md#host-metrics) as follows on Linux.
+The runtime samples the [metrics](../runtime/metrics.md) as follows on Linux.
 
 | what is read | on Linux |
 | --- | --- |
@@ -84,6 +84,11 @@ The runtime samples the [host metrics](../runtime/metrics.md#host-metrics) as fo
 | disks | whole block devices, other than loop, RAM-backed, optical and device-mapper devices |
 | a resource's containers' processor time, memory and storage I/O | the resource-control groups of its instances' containers |
 | a resource's pods' network traffic | the host side of each instance's pod network link |
+| a volume's [use](../runtime/metrics.md#volume-use) | the referenced space of the quota group of the volume's subvolume, where full or simple quotas are enabled on its BTRFS filesystem |
+
+> [!NOTE]
+> Under simple quotas a subvolume is charged only for the data first written in it, until that data is freed everywhere, so a volume made from a snapshot counts only what has changed since, and data a volume has since dropped still counts while a snapshot holds it.
+> Full quotas count everything a subvolume references, but cost more as snapshots accumulate.
 
 ## Supervised units
 

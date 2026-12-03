@@ -137,6 +137,15 @@ A resource with no container running at a tick MUST have no sample for that tick
 > [!NOTE]
 > Summing increases rather than raw totals keeps an upgrade, which replaces every container, from reading as a reset of the resource's counters.
 
+## Volume use
+
+`app_volume_used_bytes` and `seedling_site_volume_used_bytes` MUST have a series only for a volume whose use the filesystem holding it already accounts for, as the [Linux platform](../platform/linux.md#metrics) settles.
+The runtime MUST NOT turn that accounting on, or measure a volume's use by reading through its files.
+
+> [!NOTE]
+> Reading through a volume's files costs time and I/O in proportion to its size on every tick.
+> Whether the filesystem accounts for each volume's use, and how, changes how the whole filesystem performs, so it is the operator's choice; where it does not, the filesystem metrics still show a filesystem filling up.
+
 ## Ingress metrics
 
 | metric | kind | labels | meaning |
@@ -150,7 +159,6 @@ A hostname that received no request over a sampling interval MUST have no latenc
 
 > [!NOTE]
 > A rolled-up percentile is an approximation: the greatest 99th percentile over an hour is the worst minute's, but the mean of the 50th percentiles is not the hour's median.
-
 
 ## Retention
 
