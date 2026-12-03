@@ -76,6 +76,11 @@ When Canopy accepts a withdrawal, the hostname MUST stop being an accepted name.
 
 A hostname that becomes a candidate again while DNS publishing is on, before its withdrawal is accepted, MUST be registered as any candidate is, and MUST NOT be withdrawn.
 
+When the application type a registration of a candidate would carry differs from the one its accepted name was sent under, the runtime MUST withdraw the hostname under the accepted name's type, and MUST register it under the new type only once that withdrawal is accepted.
+
+> [!NOTE]
+> Canopy refuses a name registered under one application to another, so the host releases the name from the application that holds it before claiming it for the next.
+
 While the runtime cannot tell whether a hostname is a candidate, because the definition or install phase of an app that may declare it cannot be read, it MUST neither register nor withdraw the hostname.
 While it cannot read the DNS settings or its [records](#records), it MUST make no name registration, and MUST log the failure.
 
