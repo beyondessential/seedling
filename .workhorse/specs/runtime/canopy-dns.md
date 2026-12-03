@@ -142,6 +142,11 @@ A registration or withdrawal refused as `dns-name-denied` or `dns-name-undeclare
 > [!NOTE]
 > Either refusal says the hostname is not one this host's application holds, whether an administrator released or denied it in Canopy, so there is nothing left for the host to withdraw, and nothing to show as accepted.
 
+A withdrawal refused for any cause other than `auth-insufficient-permissions` or `name-management-paused` MUST also end the hostname being an accepted name.
+
+> [!NOTE]
+> The other refusals of a withdrawal, such as the name lying outside every domain Canopy manages, do not pass with time, while an administrator can restore the application's permissions or resume name management.
+
 A refusal MUST NOT file a fault.
 
 > [!NOTE]
