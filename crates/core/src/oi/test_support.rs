@@ -264,6 +264,7 @@ impl TestOi {
                 Instant::now(),
             ),
         });
+        std::fs::create_dir_all(data_dir.path().join("logs")).expect("create the log directory");
         let backup_runner = FakeRunner::new();
         let backups = Backups::with_runner(
             db.clone(),

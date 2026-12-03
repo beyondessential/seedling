@@ -48,7 +48,8 @@ It MUST also hold, for the host:
 - its TLS [policies](tls/certificates.md#policies), [DNS providers](tls/certificates.md#dns-providers) with their credentials, and [ACME settings](tls/certificates.md#acme-accounts-and-settings);
 - its [operator-supplied certificates](tls/certificates.md#operator-supplied-certificates) with their keys, and its pending [certificate signing requests](tls/certificates.md#certificate-signing-requests) with their keys;
 - its allowed image registries;
-- its authorised and revoked [keys](../interface/keys.md).
+- its authorised and revoked [keys](../interface/keys.md);
+- its [crash-loop settings](../interface/faults.md#crash-loop-settings).
 
 A `seedling-config` snapshot MUST NOT hold the Canopy registration, the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
 
@@ -178,7 +179,8 @@ A failed run's report MUST carry the failure.
 
 The runtime MUST record durably the outcome of the latest run of each type, and when the latest successful run of each type ended.
 
-When a report cannot be sent, the runtime MUST keep it durably and send it once Canopy can be contacted.
+When a report cannot be sent because Canopy cannot be contacted, or cannot take it just now, the runtime MUST keep it durably and send it once Canopy can be contacted.
+A report Canopy refuses outright is not kept.
 
 A [deregistration](canopy.md#deregistration) MUST cancel any run in progress, and the runtime MUST discard the reports it holds for runs under the discarded registration.
 

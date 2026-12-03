@@ -1055,9 +1055,8 @@ fn backup_events_wire_shape() {
             "trigger": "change",
         })
     );
-    let started = shape(|tx| {
-        tx.backup_started("seedling-logs", run, Trigger::Operator, Some(test_actor()))
-    });
+    let started =
+        shape(|tx| tx.backup_started("seedling-logs", run, Trigger::Operator, Some(test_actor())));
     assert_eq!(started["actor"]["id"], "fp123");
     assert_eq!(
         shape(|tx| tx.backup_ended("seedling-logs", run, Outcome::Skipped)),

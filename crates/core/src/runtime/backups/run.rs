@@ -165,9 +165,9 @@ impl Backups {
         let keep = match &finished.report {
             Some(report) => match self.deliver(&session, report).await {
                 Delivery::Sent | Delivery::Refused => None,
-                Delivery::Keep => Some(
-                    serde_json::to_string(report).expect("a backup report serialises"),
-                ),
+                Delivery::Keep => {
+                    Some(serde_json::to_string(report).expect("a backup report serialises"))
+                }
             },
             None => None,
         };
@@ -216,7 +216,8 @@ impl Backups {
         }
 
         self.live.lock().runs.remove(&ty);
-        self.events.backup_ended(ty.as_str(), &run, finished.outcome);
+        self.events
+            .backup_ended(ty.as_str(), &run, finished.outcome);
         self.wake.notify_one();
     }
 
@@ -314,7 +315,9 @@ impl Backups {
                 Err(e) => {
                     tracing::error!(run_id = %unsent.run_id, "a kept backup report cannot be read, and is dropped: {e}");
                     let seq = unsent.seq;
-                    write_if_current(&self.db, token.clone(), move |db| store::drop_unsent(db, seq));
+                    write_if_current(&self.db, token.clone(), move |db| {
+                        store::drop_unsent(db, seq)
+                    });
                     continue;
                 }
             };
@@ -322,9 +325,9 @@ impl Backups {
                 Delivery::Keep => return,
                 Delivery::Sent | Delivery::Refused => {
                     let seq = unsent.seq;
-                    if let Some(Err(e)) =
-                        write_if_current(&self.db, token.clone(), move |db| store::drop_unsent(db, seq))
-                    {
+                    if let Some(Err(e)) = write_if_current(&self.db, token.clone(), move |db| {
+                        store::drop_unsent(db, seq)
+                    }) {
                         tracing::error!(run_id = %unsent.run_id, "cannot forget a backup report that was sent: {e}");
                         return;
                     }

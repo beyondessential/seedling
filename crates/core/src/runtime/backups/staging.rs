@@ -86,8 +86,7 @@ impl Backups {
                 self.db.call(move |db| {
                     private_files::create_private_dir_all(&root)
                         .map_err(|e| format!("cannot make {}: {e}", root.display()))?;
-                    remove(&dir)
-                        .map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
+                    remove(&dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
                     private_files::create_private_dir_all(&dir)
                         .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
                     // Removed on every way out, including this one failing.

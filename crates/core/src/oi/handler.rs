@@ -64,6 +64,7 @@ pub(super) fn is_valid_dns_name(s: &str) -> bool {
 pub mod actions;
 mod appdef_json;
 mod apps;
+mod backups;
 mod canopy;
 mod definition;
 mod faults;
@@ -264,6 +265,10 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/restarts/settings/get" => restarts::get_settings(state),
         // spec: FLTS#crash-loop-settings
         "/restarts/settings/set" => restarts::set_settings(state, params.parse()?),
+        // spec: BKPM#status
+        "/backups/status" => backups::status(state),
+        // spec: BKPM#running-a-backup
+        "/backups/run" => backups::run(state, params.parse()?, ctx),
         // spec: CNPM#status
         "/canopy/status" => canopy::status(state),
         // spec: CNPM#enrolling

@@ -13,10 +13,9 @@
 //! - **What does an abort leave?** A run's end is one transaction, so its
 //!   outcome, its back-off and its fault change together or not at all. The
 //!   counters of a type are advanced from what is stored, never from memory.
-//! - **Which test severs memory between the write and the read?** The tests
-//!   below read through a second [`Db`] handle's worth of calls with nothing
-//!   held between them, and the scheduler's tests restart the service over
-//!   the same database.
+//! - **Which test severs memory between the write and the read?** The
+//!   service's tests restart it over the same database and read the status and
+//!   the back-off from what was stored.
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension as _, params};

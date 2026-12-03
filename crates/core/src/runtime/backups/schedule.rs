@@ -18,9 +18,7 @@ use std::sync::Arc;
 use bestool_canopy::{CanopyClient, schema::BackupCapabilitiesArgs};
 use tokio::time::Instant;
 
-use super::{
-    Backups, OwnType, POLL, REACHABLE_WITHIN, Refusal, SETTLE, Settle, store,
-};
+use super::{Backups, OwnType, POLL, REACHABLE_WITHIN, Refusal, SETTLE, Settle, store};
 use crate::runtime::canopy::{
     link::{Active, Session, Standing},
     unreachable::Quiet,
@@ -29,7 +27,7 @@ use seedling_protocol::backups::Trigger;
 
 /// Whether Canopy has been in contact recently enough for a run to be worth
 /// starting, rather than one that would fail for want of it.
-fn reachable(quiet: &Quiet, now: jiff::Timestamp) -> bool {
+pub(super) fn reachable(quiet: &Quiet, now: jiff::Timestamp) -> bool {
     quiet.quiet_for(now) < REACHABLE_WITHIN
 }
 
@@ -74,7 +72,10 @@ impl Backups {
             if live.registered.as_deref() == Some(registration.as_str()) {
                 return;
             }
-            if !live.registration_gate.should_attempt(Instant::now().into_std()) {
+            if !live
+                .registration_gate
+                .should_attempt(Instant::now().into_std())
+            {
                 return;
             }
         }
@@ -91,7 +92,8 @@ impl Backups {
                 tracing::info!("registered the backup types with Canopy");
             }
             Err(e) => {
-                live.registration_gate.record_failure(Instant::now().into_std());
+                live.registration_gate
+                    .record_failure(Instant::now().into_std());
                 tracing::warn!(
                     "cannot register the backup types with Canopy, and will try again in {:?}: {e}",
                     live.registration_gate.delay()
@@ -136,13 +138,22 @@ impl Backups {
         if !reachable(&self.link.quiet_of(active), self.now()) {
             return;
         }
-        match self.start(OwnType::Config, Trigger::Change, session.clone(), None, true) {
+        match self.start(
+            OwnType::Config,
+            Trigger::Change,
+            session.clone(),
+            None,
+            true,
+        ) {
             Ok(run_id) => {
                 tracing::info!(%run_id, "the configuration changed, and a backup of it has started")
             }
             Err(Refusal::InProgress { .. } | Refusal::BackingOff) => {}
             Err(refusal) => {
-                tracing::warn!(?refusal, "a backup of the changed configuration was not started")
+                tracing::warn!(
+                    ?refusal,
+                    "a backup of the changed configuration was not started"
+                )
             }
         }
     }

@@ -9,13 +9,14 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use bestool_canopy::{
-    CanopyClient,
-    async_trait,
+    CanopyClient, async_trait,
     schema::{BackupPurpose, ReportArgs, RunOutcome},
 };
 use bestool_kopia::{
     RunAs,
-    canopy::{BackupRun, ProgressLines, RotationRetry, RunIdentity, Source, SnapshotResult, trim_error},
+    canopy::{
+        BackupRun, ProgressLines, RotationRetry, RunIdentity, SnapshotResult, Source, trim_error,
+    },
     progress::parse_progress,
 };
 use jiff::Timestamp;
@@ -125,7 +126,9 @@ impl Runner for KopiaRunner {
         .await
         .map_err(|e| trim_error(&e))?;
         Ok(match started {
-            bestool_kopia::canopy::Start::Started(run) => Start::Started(Box::new(KopiaRun { run })),
+            bestool_kopia::canopy::Start::Started(run) => {
+                Start::Started(Box::new(KopiaRun { run }))
+            }
             bestool_kopia::canopy::Start::Dormant(dormant) => Start::Dormant(dormant.to_string()),
         })
     }

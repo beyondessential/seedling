@@ -257,16 +257,18 @@ impl Backups {
                     trigger: run.trigger,
                     progress: *run.progress.lock(),
                 }),
-                last_run: record.last_run.map(|run| seedling_protocol::backups::LastRun {
-                    run_id: run.run_id,
-                    started_at: run.started_at,
-                    ended_at: run.ended_at,
-                    trigger: run.trigger,
-                    outcome: run.outcome,
-                    snapshot_id: run.snapshot_id,
-                    snapshot_taken_at: run.snapshot_taken_at,
-                    error: run.error,
-                }),
+                last_run: record
+                    .last_run
+                    .map(|run| seedling_protocol::backups::LastRun {
+                        run_id: run.run_id,
+                        started_at: run.started_at,
+                        ended_at: run.ended_at,
+                        trigger: run.trigger,
+                        outcome: run.outcome,
+                        snapshot_id: run.snapshot_id,
+                        snapshot_taken_at: run.snapshot_taken_at,
+                        error: run.error,
+                    }),
                 last_success: record.last_success,
                 retry_after: record.retry_after.filter(|after| *after > self.now()),
                 change_pending: (ty == OwnType::Config).then_some(pending),
@@ -312,7 +314,11 @@ impl Backups {
                 }
                 Err(Refusal::InProgress { .. } | Refusal::BackingOff) => {}
                 Err(refusal) => {
-                    tracing::warn!(backup_type = ty.as_str(), ?refusal, "a backup Canopy asked for was not started")
+                    tracing::warn!(
+                        backup_type = ty.as_str(),
+                        ?refusal,
+                        "a backup Canopy asked for was not started"
+                    )
                 }
             }
         }

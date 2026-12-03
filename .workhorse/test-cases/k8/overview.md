@@ -33,7 +33,7 @@ Most cases run against a fake Canopy that records requests and can be told to re
 - [ ] `apps/<app>/seed` is the app's 32-byte seed as raw bytes, and matches the seed the runtime derives values from (verifies spec: BKP, SEC)
 - [ ] A secret parameter's value appears in plain form in the snapshot, and nothing in the snapshot is encrypted under the host's secret key, nor is the key itself there (verifies spec: BKP, SEC)
 - [ ] An app's provenance, priority, deployment scale, stopped resources, action schedules and pinned images are each in the snapshot (verifies spec: BKP)
-- [ ] Templates, site volumes, site services and site ingresses with their attachments, external mappings, TLS policies, DNS providers with their credentials, ACME settings, the registry allowlist and authorised and revoked keys are each in the snapshot under `host/` (verifies spec: BKP)
+- [ ] Templates, site volumes, site services and site ingresses with their attachments, external mappings, TLS policies, DNS providers with their credentials, ACME settings, the registry allowlist, authorised and revoked keys and the crash-loop settings are each in the snapshot under `host/` (verifies spec: BKP)
 - [ ] An operator-supplied certificate and its key, and a pending CSR's key, are in the snapshot as PEM (verifies spec: BKP)
 - [ ] The snapshot holds no Canopy registration, generation history, gate hold, ACME account, runtime-managed certificate, instance, operation, observation or fault (verifies spec: BKP)
 - [ ] With a parameter set while the snapshot is being read, the snapshot holds either the value before or the value after for every part, never a mix, and its snapshot moment is the moment of the read (verifies spec: BKP)
@@ -62,6 +62,7 @@ Most cases run against a fake Canopy that records requests and can be told to re
 
 - [ ] A successful run reports once, with `snapshot_id`, `snapshot_taken_at` and `bytes_uploaded`; a failed run reports once, with its error (verifies spec: BKP)
 - [ ] A report that cannot be sent is kept across a restart and sent once Canopy answers, under its original run identifier (verifies spec: BKP)
+- [ ] A report Canopy answers with a refusal such as 4xx is not kept, while one it answers with a 5xx is (verifies spec: BKP)
 - [ ] Unenrolling during a run cancels the run, sends no report for it, and discards any unsent report (verifies spec: BKP, CNPY)
 - [ ] A failed run files `backup_failed` against `seedling` with the type as subject and the latest failure, and logs it; the next successful run of that type clears it, and a failure of the other type does not touch it (verifies spec: BKP, FLT)
 - [ ] Unenrolling clears every `backup_failed` fault (verifies spec: BKP, FLT)
