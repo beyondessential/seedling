@@ -17,6 +17,7 @@ Applies to how the [runtime](../overview.md#runtime) enrols its [host](../overvi
 | PKCS #8 private key | the private key encoding of [RFC 5958](https://www.rfc-editor.org/rfc/rfc5958), in the PEM form of [RFC 7468](https://www.rfc-editor.org/rfc/rfc7468) |
 | SubjectPublicKeyInfo | the public key encoding of [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §4.1.2.7, in DER |
 | ECDSA P-256 | ECDSA over the P-256 curve with SHA-256, per [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) |
+| ECDSA P-384 | ECDSA over the P-384 curve with SHA-384, per [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) |
 | problem details | the HTTP error body of [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) |
 
 ## Terminology
@@ -94,7 +95,7 @@ An operator enrols the host by giving the runtime an enrolment ticket and its pa
 The runtime MUST ignore leading and trailing whitespace in a ticket.
 It MUST refuse an enrolment, without contacting Canopy, when the passphrase does not decrypt the ticket, when the ticket is not one it can read, when its `v` is not `enroll-1`, when any member is missing or empty, when `server_id` is not a UUID, or when `api_url` is not an `https` URL.
 
-The runtime MUST generate a fresh device key, an ECDSA P-256 key pair, for each enrolment.
+The runtime MUST generate a fresh device key, an ECDSA P-384 key pair, for each enrolment.
 It MUST claim the ticket's server record through the [enrolment exchange](#enrolment-exchange), proving that it holds the device key.
 When Canopy accepts the claim, the runtime MUST deregister any registration it holds and register the new one, made of the ticket's API address, the identifiers Canopy answered with, and the device key.
 When Canopy refuses the claim, or cannot be reached, the runtime MUST keep the registration it holds, if any, unchanged.
@@ -127,7 +128,7 @@ The second is a `POST` to `/servers/register/complete`.
 | --- | --- | --- |
 | `server_id` | string | the ticket's `server_id` |
 | `nonce` | string | the `nonce` exactly as Canopy gave it |
-| `signature` | string | the ECDSA signature in DER, in base64 |
+| `signature` | string | the signature in DER, in base64, by ECDSA P-256 or ECDSA P-384 as the device key's curve requires |
 
 Canopy accepts the claim by answering with `server_id` and `device_id`, the identifiers of the registration.
 An answer with an error status is a refusal, whose reason is the title and detail of its problem details where it carries them.
@@ -164,7 +165,7 @@ The export is the registration as a JSON object, encrypted with the [age](https:
 
 An operator MAY import a registration exported from another host, giving the export and its passphrase.
 The runtime MUST ignore leading and trailing whitespace in an export.
-It MUST refuse an import that the passphrase does not decrypt, that is not in the [export](#export) format, whose `v` is not `registration-1`, that lacks any member or has one empty, whose `device_key` is not an ECDSA P-256 private key, or whose `api_url` is not an `https` URL.
+It MUST refuse an import that the passphrase does not decrypt, that is not in the [export](#export) format, whose `v` is not `registration-1`, that lacks any member or has one empty, whose `device_key` is neither an ECDSA P-256 nor an ECDSA P-384 private key, or whose `api_url` is not an `https` URL.
 Otherwise the runtime MUST deregister any registration it holds and register the imported one, without contacting Canopy.
 
 ## Connection

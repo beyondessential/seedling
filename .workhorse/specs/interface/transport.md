@@ -15,6 +15,8 @@ Applies to the connections between a [client](overview.md#client) and a [server]
 | ALPN identifier | an application protocol name negotiated in the handshake, as defined in [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) |
 | raw public key | a public key presented in the handshake in place of a certificate, as defined in [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) |
 | SubjectPublicKeyInfo | the DER-encoded public key structure defined in [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) section 4.1 |
+| Ed25519 key | an Ed25519 key ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)), encoded as [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410) specifies |
+| P-384 key | an ECDSA key on the P-384 curve, signing with SHA-384 ([FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final)), encoded as [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480) specifies |
 
 ## Terminology
 
@@ -45,12 +47,13 @@ The server SHOULD keep an idle connection open for as long as its client remains
 ## Server identity
 
 The server MUST authenticate itself with a raw public key.
-The server's key MUST be an Ed25519 key, encoded as [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410) specifies.
+The server's key MUST be an Ed25519 key or a P-384 key.
+A client MUST accept a server key of either kind.
 A client MUST verify the server by comparing the fingerprint of the key it presents with a fingerprint the client already trusts, and MUST abort the handshake if they differ.
 A client MUST NOT rely on certificate chain validation to authenticate a server.
 
-The server MUST generate its key pair the first time it starts, and MUST persist the private key in the file `oi.key` in its [data directory](../overview.md#data-directory).
-On every later start the server MUST use the key in that file, so its fingerprint stays the same across restarts.
+The server MUST generate a P-384 key pair the first time it starts, and MUST persist the private key in the file `oi.key` in its [data directory](../overview.md#data-directory).
+On every later start the server MUST use the key in that file, of either kind, so its fingerprint stays the same across restarts.
 The key file is subject to the [private key file permissions](../runtime/infrastructure.md#file-permissions).
 
 Each time it starts, the server MUST write its fingerprint, followed by a line feed, to the file `oi.fingerprint` in its data directory.
@@ -80,7 +83,10 @@ It MUST NOT serve on the addresses that did resolve, and MUST NOT start with no 
 ## Client authentication
 
 A client MUST present a raw public key as its client certificate on every connection.
-The server MUST support Ed25519 client keys.
+The server MUST support Ed25519 and P-384 client keys.
+
+> [!NOTE]
+> Every key Seedling generates for this transport is a P-384 key; Ed25519 stays accepted so that keys already in use, and clients that hold one, keep working.
 The server MUST abort the handshake of a client whose key's fingerprint is not in its authorised key set.
 
 > [!NOTE]

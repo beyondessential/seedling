@@ -176,6 +176,9 @@ The runtime MUST remove every challenge record it published for an issuance once
 
 The runtime MUST generate a new key pair for each issuance, and SHOULD generate an ECDSA key on curve P-384.
 
+> [!NOTE]
+> P-384 is what [Let's Encrypt advises](https://letsencrypt.org/2026/12/03/crypto-algorithms) ACME clients to default to.
+
 The runtime SHOULD NOT run two ACME orders at once.
 
 If an issuance fails, the runtime MUST file a [`cert_issue_failed`](../faults.md#certificate-faults) fault, and MUST log it.

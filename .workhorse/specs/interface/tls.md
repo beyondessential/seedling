@@ -220,7 +220,7 @@ The CSR methods carry out the flow of [certificate signing requests](../runtime/
 | --- | --- | --- | --- |
 | `hostnames` | array of strings | unless `renews` is given | the names to request |
 | `renews` | integer | no | the stored certificate this CSR [renews](../runtime/tls/certificates.md#certificate-signing-requests) |
-| `key_type` | string | no | the key algorithm, `ecdsa_p256` if absent |
+| `key_type` | string | no | the key algorithm, `ecdsa_p256` or `ecdsa_p384`, and `ecdsa_p384` if absent |
 
 Each entry of `hostnames` MUST be a hostname, or `*.` followed by a hostname.
 `hostnames` MUST hold at least one and at most 100 entries.
@@ -239,7 +239,10 @@ If the named certificate is not an active certificate of origin `manual` or `csr
 A refusal for a pending renewal MUST name the pending renewal's id.
 The runtime MUST check the renewed certificate again as it stores the new row, so that a renewal begun or the certificate retired meanwhile is refused.
 
-If `key_type` is given and is not `ecdsa_p256`, the runtime MUST refuse the request with `requirements_invalid`.
+If `key_type` is given and is neither `ecdsa_p256` nor `ecdsa_p384`, the runtime MUST refuse the request with `requirements_invalid`.
+
+> [!NOTE]
+> `ecdsa_p256` remains for a certificate authority or a client that cannot take a P-384 key.
 
 The runtime MUST generate the key pair itself and store the private key encrypted at rest under the secret key.
 The CSR's SAN extension MUST hold exactly the requested names.
