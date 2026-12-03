@@ -139,6 +139,16 @@ A refusal MUST NOT file a fault.
 
 Before recording a reason Canopy gave, the runtime MUST replace each control character in it with a space, and MUST keep at most its first 500 characters.
 
+## Records
+
+The runtime MUST record durably each accepted name, each refusal with the wait it sets, and the latest request about each hostname with its outcome.
+Before it sends a name registration naming addresses, the runtime MUST record durably that it is sending it.
+A hostname about which the runtime sent a name registration naming addresses, and read no answer to it, MUST count as an accepted name for [withdrawing](#withdrawing) until Canopy answers a later request about the hostname.
+
+> [!NOTE]
+> Canopy may have committed a registration whose answer never reached the host, so a name whose fate is unknown is withdrawn as if it were published.
+> Withdrawing a name Canopy does not hold for the application declares it there for an administrator to see, which is less harm than public records nobody will remove.
+
 ## Failure fault
 
 The runtime MUST record durably, for each hostname, when the requests about it began to be classified unavailable for a cause other than a failure to make contact, and MUST discard that record on the next answer classified otherwise.
