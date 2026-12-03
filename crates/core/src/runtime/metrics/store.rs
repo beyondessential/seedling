@@ -209,13 +209,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         candidates.sort_by(|a, b| a.1.cmp(&b.1));
 
-        let mut points = conn.prepare_cached(
-            "SELECT (at / ?2) * ?2 AS bucket, MIN(min), MAX(max), SUM(avg * n) / SUM(n)
-             FROM points
-             WHERE series_id = ?1 AND resolution = ?3 AND at >= ?4 AND at < ?5
-             GROUP BY bucket ORDER BY bucket",
-        )?;
-        let mut out = Vec::new();
+        let mut matching = Vec::new();
         for (id, labels) in candidates {
             let Ok(labels) = serde_json::from_str::<Labels>(&labels) else {
                 tracing::error!(
@@ -224,25 +218,42 @@ impl Store {
                 );
                 continue;
             };
-            if !query
+            if query
                 .labels
                 .iter()
                 .all(|(key, value)| labels.get(key) == Some(value))
             {
-                continue;
+                matching.push((id, labels));
             }
-            let points = points
-                .query_map(params![id, step, resolution, from, query.to], |row| {
-                    Ok(Point {
-                        at: row.get(0)?,
-                        min: row.get(1)?,
-                        max: row.get(2)?,
-                        avg: row.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            out.push(Series { labels, points });
         }
+        let ids = serde_json::to_string(&matching.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+            .expect("ids are integers");
+
+        let mut points = conn.prepare_cached(
+            "SELECT series_id, (at / ?2) * ?2 AS bucket,
+                    MIN(min), MAX(max), SUM(avg * n) / SUM(n)
+             FROM points
+             WHERE series_id IN (SELECT value FROM json_each(?1))
+               AND resolution = ?3 AND at >= ?4 AND at < ?5
+             GROUP BY series_id, bucket ORDER BY series_id, bucket",
+        )?;
+        let mut by_series: HashMap<i64, Vec<Point>> = HashMap::new();
+        let mut rows = points.query(params![ids, step, resolution, from, query.to])?;
+        while let Some(row) = rows.next()? {
+            by_series.entry(row.get(0)?).or_default().push(Point {
+                at: row.get(1)?,
+                min: row.get(2)?,
+                max: row.get(3)?,
+                avg: row.get(4)?,
+            });
+        }
+        let out = matching
+            .into_iter()
+            .map(|(id, labels)| Series {
+                labels,
+                points: by_series.remove(&id).unwrap_or_default(),
+            })
+            .collect();
         Ok(QueryResult { step, series: out })
     }
 
@@ -665,6 +676,33 @@ mod tests {
 
         let result = read(&store, T0 + 600, T0 + 300, T0 + 600, None);
         assert_eq!(result.series.len(), 2, "no filter returns every series");
+    }
+
+    // spec: MTRM#range-queries
+    #[test]
+    fn each_series_gets_its_own_points_in_label_order() {
+        let store = store();
+        let period = |period: &str, value| Sample {
+            metric: HOST_LOAD,
+            labels: Labels::from([("period".to_owned(), period.to_owned())]),
+            value,
+        };
+        store
+            .record(T0, &[period("5m", 5.0), period("1m", 1.0)])
+            .unwrap();
+        store.record(T0 + 60, &[period("1m", 2.0)]).unwrap();
+        let result = read(&store, T0 + 600, T0, T0 + 600, None);
+        let got: Vec<(&str, Vec<f64>)> = result
+            .series
+            .iter()
+            .map(|s| {
+                (
+                    s.labels["period"].as_str(),
+                    s.points.iter().map(|p| p.avg).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(got, [("1m", vec![1.0, 2.0]), ("5m", vec![5.0])]);
     }
 
     // spec: MTRM#range-queries
