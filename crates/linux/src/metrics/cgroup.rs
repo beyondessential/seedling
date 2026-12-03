@@ -1,8 +1,10 @@
 //! What a supervised unit's resource-control group says it has used.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use seedling_core::system::metrics::UnitUse;
@@ -16,42 +18,72 @@ const RUNTIME_SLICE: (&str, usize) = ("seedling.slice", 4);
 /// The group a unit in no slice of the runtime's is in, and how deep.
 const SYSTEM_SLICE: (&str, usize) = ("system.slice", 1);
 
-/// The directory of the group of the transient unit `unit`, found by name below
-/// the groups a unit of the runtime can be in.
-// spec: LINUX#metrics
-pub(super) fn unit_group(root: &Path, unit: &str) -> Result<PathBuf, String> {
-    if unit.is_empty() || unit == "." || unit == ".." || unit.contains('/') {
-        return Err(format!("{unit:?} is not a unit name"));
-    }
-    for (slice, depth) in [RUNTIME_SLICE, SYSTEM_SLICE] {
-        if let Some(found) = find_dir(&root.join(slice), unit, depth) {
-            return Ok(found);
-        }
-    }
-    Err(format!("{unit} has no resource-control group"))
+/// Where the group of each transient unit is, found by name below the groups a
+/// unit of the runtime can be in.
+///
+/// The groups are walked once and every unit found is remembered, so a sampling
+/// run reading many units walks them once rather than once per unit. A unit
+/// not found where it was remembered, or not remembered, has the groups walked
+/// again.
+#[derive(Debug)]
+pub(super) struct UnitGroups {
+    root: PathBuf,
+    found: Mutex<HashMap<OsString, PathBuf>>,
 }
 
-/// The directory named `name` at most `depth` levels below `start`, nearest
-/// first. A directory that cannot be read is passed over.
-fn find_dir(start: &Path, name: &str, depth: usize) -> Option<PathBuf> {
-    let mut queue = VecDeque::from([(start.to_owned(), 1)]);
-    while let Some((dir, level)) = queue.pop_front() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+impl UnitGroups {
+    pub(super) fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            found: Mutex::default(),
+        }
+    }
+
+    /// The directory of the group of the unit `unit`.
+    // spec: LINUX#metrics
+    pub(super) fn find(&self, unit: &str) -> Result<PathBuf, String> {
+        if unit.is_empty() || unit == "." || unit == ".." || unit.contains('/') {
+            return Err(format!("{unit:?} is not a unit name"));
+        }
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(group) = found.get(OsStr::new(unit))
+            && group.is_dir()
+        {
+            return Ok(group.clone());
+        }
+        *found = unit_dirs(&self.root);
+        found
+            .get(OsStr::new(unit))
+            .cloned()
+            .ok_or_else(|| format!("{unit} has no resource-control group"))
+    }
+}
+
+/// Every directory below the groups a unit of the runtime can be in, by name,
+/// the runtime's slice before the system slice and nearest first. Only slices
+/// are descended into, as no unit's group holds another unit's. A directory
+/// that cannot be read is passed over.
+fn unit_dirs(root: &Path) -> HashMap<OsString, PathBuf> {
+    let mut found = HashMap::new();
+    for (slice, depth) in [RUNTIME_SLICE, SYSTEM_SLICE] {
+        let mut queue = VecDeque::from([(root.join(slice), 1)]);
+        while let Some((dir, level)) = queue.pop_front() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
-            }
-            if entry.file_name() == name {
-                return Some(entry.path());
-            }
-            if level < depth {
-                queue.push_back((entry.path(), level + 1));
+            };
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let name = entry.file_name();
+                if level < depth && name.as_encoded_bytes().ends_with(b".slice") {
+                    queue.push_back((entry.path(), level + 1));
+                }
+                found.entry(name).or_insert_with(|| entry.path());
             }
         }
     }
-    None
+    found
 }
 
 /// What the group at `group` has used, across the processes in it and below
@@ -185,7 +217,9 @@ nr_throttled 0
             &[],
         );
 
-        let found = unit_group(root.path(), "seedling-app-web.service").unwrap();
+        let found = UnitGroups::new(root.path().to_owned())
+            .find("seedling-app-web.service")
+            .unwrap();
         assert_eq!(
             read_unit_use(&found).unwrap(),
             UnitUse {
@@ -201,7 +235,11 @@ nr_throttled 0
     fn a_unit_directly_in_the_system_slice_is_found() {
         let root = tempfile::tempdir().unwrap();
         group(root.path(), "system.slice/seedling-x.service", &FILES);
-        assert!(unit_group(root.path(), "seedling-x.service").is_ok());
+        assert!(
+            UnitGroups::new(root.path().to_owned())
+                .find("seedling-x.service")
+                .is_ok()
+        );
     }
 
     // spec: MTR#app-metrics
@@ -209,9 +247,49 @@ nr_throttled 0
     fn a_unit_with_no_group_is_an_error() {
         let root = tempfile::tempdir().unwrap();
         group(root.path(), "seedling.slice/seedling-infra.slice", &[]);
-        assert!(unit_group(root.path(), "seedling-gone.service").is_err());
-        assert!(unit_group(root.path(), "../etc").is_err());
-        assert!(unit_group(root.path(), "").is_err());
+        let groups = UnitGroups::new(root.path().to_owned());
+        assert!(groups.find("seedling-gone.service").is_err());
+        assert!(groups.find("../etc").is_err());
+        assert!(groups.find("").is_err());
+    }
+
+    // spec: MTR#app-metrics
+    #[test]
+    fn a_unit_that_starts_or_moves_after_a_walk_is_found_where_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let normal = "seedling.slice/seedling-app.slice/seedling-app-normal.slice";
+        let high = "seedling.slice/seedling-app.slice/seedling-app-high.slice";
+        group(
+            root.path(),
+            &format!("{normal}/seedling-app-web.service"),
+            &[],
+        );
+        let groups = UnitGroups::new(root.path().to_owned());
+        assert_eq!(
+            groups.find("seedling-app-web.service").unwrap(),
+            root.path().join(normal).join("seedling-app-web.service")
+        );
+
+        group(
+            root.path(),
+            &format!("{normal}/seedling-app-db.service"),
+            &[],
+        );
+        assert_eq!(
+            groups.find("seedling-app-db.service").unwrap(),
+            root.path().join(normal).join("seedling-app-db.service")
+        );
+
+        std::fs::remove_dir(root.path().join(normal).join("seedling-app-web.service")).unwrap();
+        group(
+            root.path(),
+            &format!("{high}/seedling-app-web.service"),
+            &[],
+        );
+        assert_eq!(
+            groups.find("seedling-app-web.service").unwrap(),
+            root.path().join(high).join("seedling-app-web.service")
+        );
     }
 
     // spec: MTR#app-metrics

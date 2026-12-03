@@ -45,6 +45,7 @@ impl Roots {
 #[derive(Debug, Clone)]
 pub struct LinuxMetrics {
     roots: Arc<Roots>,
+    unit_groups: Arc<cgroup::UnitGroups>,
 }
 
 impl Default for LinuxMetrics {
@@ -55,8 +56,10 @@ impl Default for LinuxMetrics {
 
 impl LinuxMetrics {
     pub fn new() -> Self {
+        let roots = Roots::host();
         Self {
-            roots: Arc::new(Roots::host()),
+            unit_groups: Arc::new(cgroup::UnitGroups::new(roots.cgroup.clone())),
+            roots: Arc::new(roots),
         }
     }
 
@@ -68,6 +71,7 @@ impl LinuxMetrics {
                 sys: sys.to_owned(),
                 cgroup: cgroup.to_owned(),
             }),
+            unit_groups: Arc::new(cgroup::UnitGroups::new(cgroup.to_owned())),
         }
     }
 }
@@ -393,11 +397,11 @@ impl PlatformMetrics for LinuxMetrics {
 
     // spec: MTR#app-metrics
     fn unit_use(&self, unit: &str) -> BoxFuture<'static, Result<UnitUse, String>> {
-        let roots = Arc::clone(&self.roots);
+        let unit_groups = Arc::clone(&self.unit_groups);
         let unit = unit.to_owned();
         async move {
             blocking("a unit's resource use", move || {
-                let group = cgroup::unit_group(&roots.cgroup, &unit)?;
+                let group = unit_groups.find(&unit)?;
                 cgroup::read_unit_use(&group)
             })
             .await
