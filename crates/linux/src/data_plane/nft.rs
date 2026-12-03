@@ -20,6 +20,7 @@ use nftables::{
 
 use seedling_core::system::{
     POD_BRIDGE_PREFIX, PROXY_BRIDGE,
+    translate::proxy::node_metadata_addr,
     types::{ForwardProto, IngressRule, MountRule, ServiceDnatRule},
 };
 
@@ -165,10 +166,44 @@ pub(super) fn match_meta_eq(key: MetaKey, value: &'static str) -> Statement<'sta
 
 /// `iifname "sdp-*"` or `oifname "sdp-*"`: any pod network's bridge.
 pub(super) fn match_pod_bridge(key: MetaKey) -> Statement<'static> {
+    match_eq(meta(key), pod_bridges())
+}
+
+pub(super) fn match_not_pod_bridge(key: MetaKey) -> Statement<'static> {
+    Statement::Match(Match {
+        left: meta(key),
+        right: pod_bridges(),
+        op: Operator::NEQ,
+    })
+}
+
+fn pod_bridges() -> Expression<'static> {
+    Expression::String(Cow::Owned(format!("{POD_BRIDGE_PREFIX}*")))
+}
+
+/// `ip6 daddr <metadata endpoint>`.
+pub(super) fn match_metadata_endpoint(host_prefix: &Ipv6Net) -> Statement<'static> {
     match_eq(
-        meta(key),
-        Expression::String(Cow::Owned(format!("{POD_BRIDGE_PREFIX}*"))),
+        payload_expr("ip6", "daddr"),
+        Expression::String(Cow::Owned(node_metadata_addr(host_prefix).to_string())),
     )
+}
+
+/// `tcp dport 80`, the metadata endpoint's port.
+pub(super) fn match_metadata_port() -> Statement<'static> {
+    match_eq(payload_expr("tcp", "dport"), Expression::Number(80))
+}
+
+/// A pod's connection to the metadata endpoint leaves the translation table
+/// untranslated. The endpoint is one of the host's own addresses, so without
+/// this an ingress at port 80 would redirect it to the proxy.
+pub(super) fn metadata_untranslated_stmts(host_prefix: &Ipv6Net) -> Vec<Statement<'static>> {
+    vec![
+        match_pod_bridge(MetaKey::Iifname),
+        match_metadata_endpoint(host_prefix),
+        match_metadata_port(),
+        Statement::Return(None),
+    ]
 }
 
 fn dnat_ip6(addr: String, port: u16) -> Statement<'static> {

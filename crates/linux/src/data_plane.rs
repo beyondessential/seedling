@@ -77,7 +77,12 @@ impl NftablesDataPlane {
         let held = host_addresses::read(&self.handle)
             .await
             .context(HostAddressesSnafu)?;
-        apply_batch(translation_batch(rules, &held.elements())).await?;
+        apply_batch(translation_batch(
+            &self.node_prefix,
+            rules,
+            &held.elements(),
+        ))
+        .await?;
         *written = Some(held);
         Ok(())
     }
@@ -164,7 +169,11 @@ impl DataPlane for NftablesDataPlane {
 
 /// The batch that replaces the translation table with `rules`, its
 /// `host_v4_nat64` set holding `host_v4_nat64`.
-fn translation_batch(rules: &DataPlaneRules, host_v4_nat64: &[Ipv6Net]) -> Batch<'static> {
+fn translation_batch(
+    host_prefix: &Ipv6Net,
+    rules: &DataPlaneRules,
+    host_v4_nat64: &[Ipv6Net],
+) -> Batch<'static> {
     let mut batch = Batch::new();
     batch.add(NfListObject::Table(nft::table(nft::TABLE)));
     batch.add_cmd(NfCmd::Flush(FlushObject::Table(nft::table(nft::TABLE))));
@@ -174,6 +183,13 @@ fn translation_batch(rules: &DataPlaneRules, host_v4_nat64: &[Ipv6Net]) -> Batch
     for cmd in nft::replace_host_v4_nat64(host_v4_nat64) {
         batch.add_cmd(cmd);
     }
+
+    // spec: INFRA#metadata-endpoint-addressing
+    batch.add(nft::rule_obj(
+        nft::TABLE,
+        nft::CHAIN_PRE,
+        nft::metadata_untranslated_stmts(host_prefix),
+    ));
 
     for rule in &rules.ingress {
         for stmts in nft::ingress_rule_stmts(rule) {
