@@ -190,6 +190,7 @@ When a report cannot be sent because Canopy cannot be contacted, or cannot take 
 A report Canopy refuses outright is not kept.
 
 A [deregistration](canopy.md#deregistration) MUST cancel any run in progress, and the runtime MUST discard the reports it holds for runs under the discarded registration.
+A run so cancelled MUST NOT be recorded or reported.
 
 ## Failure fault
 

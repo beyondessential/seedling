@@ -182,7 +182,7 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 `via` in `CanopyEnrolled` is `"enrol"` or `"import"`, naming how the registration was made.
 `server_id` in `CanopyUnenrolled` is that of the registration discarded.
 `enabled` and `addresses` in `CanopyDnsChanged` are DNS publishing and the DNS addresses after the change.
-`trigger` in `BackupStarted` is as `running` carries it in the [backup status](backups.md#status), and `outcome` in `BackupEnded` is `"success"`, `"failure"` or `"skipped"`.
+`trigger` in `BackupStarted` is as `running` carries it in the [backup status](backups.md#status), and `outcome` in `BackupEnded` is `"success"`, `"failure"`, `"skipped"` or `"cancelled"`.
 
 ## Ordering
 

@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use parking_lot::{Mutex, MutexGuard};
 use seedling_protocol::{
     actor::Actor,
-    backups::{Outcome, Progress, Trigger},
+    backups::{Ending, Outcome, Progress, Trigger},
 };
 use uuid::Uuid;
 
@@ -195,7 +195,7 @@ impl Backups {
             tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
             drop(slot);
             self.events
-                .backup_ended(ty.as_str(), &run, Outcome::Failure);
+                .backup_ended(ty.as_str(), &run, Ending::Cancelled);
             return;
         };
 
@@ -280,7 +280,7 @@ impl Backups {
 
         drop(slot);
         self.events
-            .backup_ended(ty.as_str(), &run, finished.outcome);
+            .backup_ended(ty.as_str(), &run, finished.outcome.into());
         self.wake.notify_one();
     }
 

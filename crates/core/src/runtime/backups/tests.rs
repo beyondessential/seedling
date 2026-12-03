@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use seedling_protocol::{
-    backups::{Outcome, Progress, Trigger, TypeStatus},
+    backups::{Ending, Outcome, Progress, Trigger, TypeStatus},
     events::{EventSender, OiEvent, new_event_channel},
 };
 use serde_json::{Value, json};
@@ -1056,6 +1056,7 @@ async fn the_latest_outcomes_survive_a_restart() {
     assert_eq!(restarted.types[0].last_success, None);
 }
 
+// spec: BKPM#run-events
 // spec: BKP#outcome
 #[tokio::test(start_paused = true)]
 async fn unenrolling_cancels_a_run_reports_nothing_and_discards_what_was_held() {
@@ -1087,10 +1088,13 @@ async fn unenrolling_cancels_a_run_reports_nothing_and_discards_what_was_held() 
     );
     assert!(h.status(OwnType::Config).last_run.is_none());
     assert_eq!(h.status(OwnType::Config).change_pending, Some(true));
-    let ended = std::iter::from_fn(|| events.try_recv().ok())
-        .filter(|e| matches!(e, OiEvent::BackupEnded { .. }))
-        .count();
-    assert_eq!(ended, 1);
+    let ended: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|e| match e {
+            OiEvent::BackupEnded { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [Ending::Cancelled]);
 }
 
 // spec: BKPM#run-events

@@ -415,7 +415,7 @@ pub enum OiEvent {
         timestamp: Timestamp,
         backup_type: String,
         run_id: String,
-        outcome: crate::backups::Outcome,
+        outcome: crate::backups::Ending,
     },
     HeldVolumeCreated {
         timestamp: Timestamp,
@@ -1113,7 +1113,7 @@ impl EventSender {
     }
 
     // spec: BKPM#run-events
-    pub fn backup_ended(&self, backup_type: &str, run_id: &str, outcome: crate::backups::Outcome) {
+    pub fn backup_ended(&self, backup_type: &str, run_id: &str, outcome: crate::backups::Ending) {
         self.emit(OiEvent::BackupEnded {
             timestamp: now(),
             backup_type: backup_type.to_owned(),

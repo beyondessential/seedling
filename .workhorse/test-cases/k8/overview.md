@@ -65,7 +65,7 @@ Most cases run against a fake Canopy that records requests and can be told to re
 - [x] A successful run reports once, with `snapshot_id`, `snapshot_taken_at` and `bytes_uploaded`; a failed run reports once, with its error (verifies spec: BKP)
 - [x] A report that cannot be sent is kept across a restart and sent once Canopy answers, under its original run identifier (verifies spec: BKP)
 - [x] A report Canopy answers with a refusal such as 4xx is not kept, while one it answers with a 5xx is (verifies spec: BKP)
-- [x] Unenrolling during a run cancels the run, sends no report for it, and discards any unsent report (verifies spec: BKP, CNPY)
+- [x] Unenrolling during a run cancels the run, sends no report for it, discards any unsent report, and announces the run as ended with outcome `cancelled` (verifies spec: BKP, BKPM, CNPY)
 - [x] A failed run files `backup_failed` against `seedling` with the type as subject and the latest failure, and logs it; the next successful run of that type clears it, and a failure of the other type does not touch it (verifies spec: BKP, FLT)
 - [x] Unenrolling clears every `backup_failed` fault (verifies spec: BKP, FLT)
 - [x] The latest outcome and last success of each type survive a restart (verifies spec: BKP)

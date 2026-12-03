@@ -70,6 +70,28 @@ impl Outcome {
     }
 }
 
+// spec: BKPM#run-events
+/// How a run ended, as `BackupEnded` announces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    Success,
+    Failure,
+    Skipped,
+    /// Cut short by a deregistration, recording no outcome.
+    Cancelled,
+}
+
+impl From<Outcome> for Ending {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Success => Self::Success,
+            Outcome::Failure => Self::Failure,
+            Outcome::Skipped => Self::Skipped,
+        }
+    }
+}
+
 // spec: BKPM#status
 /// Result of `/backups/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

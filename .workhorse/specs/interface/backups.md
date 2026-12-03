@@ -51,3 +51,4 @@ It MUST refuse the request with `operation_in_progress` while a run of the type 
 ## Run events
 
 The server MUST emit a `BackupStarted` event when any run starts, and a `BackupEnded` event when it ends, whatever started it.
+`BackupEnded` carries the outcome the run recorded, or `cancelled` for a run a [deregistration](../runtime/backups.md#outcome) cancelled, which records none.
