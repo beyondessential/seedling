@@ -116,16 +116,19 @@ pub fn readings(
     let scrape = scrape::parse(text)?;
     let mut readings = Vec::new();
 
-    let by_class_and_host = scrape::sum_by_pair(&scrape, REQUESTS, "host", "code");
+    // The proxy reports a series per `Host` header it is sent, which a remote
+    // client chooses, so only a recorded hostname is held per host; the rest
+    // count towards the proxy's own totals and are not kept.
+    let recorded = |host: &str| hosts.contains_key(host.to_lowercase().as_str());
     let mut proxy_classes = [0.0f64; 5];
     let mut host_classes: HashMap<&str, [f64; 5]> = HashMap::new();
-    for ((host, code), count) in &by_class_and_host {
+    for (host, code, count) in scrape::pairs(&scrape, REQUESTS, "host", "code") {
         let Some(class) = scrape::status_class(code) else {
             continue;
         };
         let at = CLASSES.iter().position(|c| *c == class).expect("a class");
         proxy_classes[at] += count;
-        if hosts.contains_key(host.to_lowercase().as_str()) {
+        if recorded(host) {
             host_classes.entry(host).or_default()[at] += count;
         }
     }
@@ -154,10 +157,7 @@ pub fn readings(
         readings.push(Reading::new(SEEDLING_PROXY_SENT_BYTES_TOTAL, [], bytes));
     }
 
-    let histograms: HashMap<String, _> = scrape::histograms(&scrape, LATENCY, Some("host"))
-        .into_iter()
-        .filter(|(host, _)| hosts.contains_key(host.to_lowercase().as_str()))
-        .collect();
+    let histograms = scrape::histograms(&scrape, LATENCY, Some("host"), recorded);
     for (host, values) in latency.advance(histograms) {
         let app = &hosts[host.to_lowercase().as_str()];
         let labels = [("app", app.as_str()), ("hostname", host.as_str())]
@@ -259,6 +259,43 @@ caddy_http_response_size_bytes_sum{{code=\"200\",host=\"web.example\"}} 900
             Some(100.0)
         );
         assert_eq!(value(&r, SEEDLING_PROXY_SENT_BYTES_TOTAL, &[]), Some(900.0));
+    }
+
+    /// The scrape of a proxy sent `flood` requests, each under a hostname of
+    /// its own that no ingress records.
+    fn flooded(flood: u32) -> String {
+        let mut unrecorded = String::new();
+        for n in 0..flood {
+            unrecorded.push_str(&format!(
+                "caddy_http_request_duration_seconds_bucket{{code=\"200\",host=\"{n}.flood.example\",le=\"+Inf\"}} 1\n\
+                 caddy_http_request_duration_seconds_sum{{code=\"200\",host=\"{n}.flood.example\"}} 0.01\n\
+                 caddy_http_request_duration_seconds_count{{code=\"200\",host=\"{n}.flood.example\"}} 1\n"
+            ));
+        }
+        text(10, 2, 7, 5, 2).replace(
+            "# TYPE caddy_http_request_size_bytes histogram",
+            &format!("{unrecorded}# TYPE caddy_http_request_size_bytes histogram"),
+        )
+    }
+
+    // spec: MTR#ingress-metrics
+    #[test]
+    fn hostnames_that_are_not_recorded_count_for_the_proxy_without_being_held() {
+        let mut latency = Percentiles::default();
+        let flood = 500;
+        let r = readings(&flooded(flood), &hosts(), &mut latency).unwrap();
+        assert_eq!(
+            value(&r, SEEDLING_PROXY_REQUESTS_TOTAL, &[("class", "2xx")]),
+            Some(10.0 + f64::from(flood))
+        );
+        let ok = [("hostname", "web.example"), ("class", "2xx")];
+        assert_eq!(value(&r, INGRESS_REQUESTS_TOTAL, &ok), Some(10.0));
+        assert!(!r.iter().any(|r| {
+            r.labels
+                .get("hostname")
+                .is_some_and(|host| host.ends_with("flood.example"))
+        }));
+        assert_eq!(latency.tracked(), ["web.example".to_owned()]);
     }
 
     // spec: MTR#ingress-metrics

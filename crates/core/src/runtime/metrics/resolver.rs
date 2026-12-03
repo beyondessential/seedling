@@ -115,7 +115,7 @@ pub fn readings(text: &str, latency: &mut Percentiles<String>) -> Result<Vec<Rea
         readings.push(Reading::new(SEEDLING_DNS_CACHE_HITS_TOTAL, [], hits));
     }
 
-    let histograms = scrape::histograms(&scrape, LATENCY, None);
+    let histograms = scrape::histograms(&scrape, LATENCY, None, |_| true);
     for (_, values) in latency.advance(histograms) {
         readings.extend(histogram::readings(
             SEEDLING_DNS_LATENCY_SECONDS,

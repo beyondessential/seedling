@@ -30,25 +30,23 @@ pub fn sum_by(scrape: &Scrape, metric: &str, by: &str) -> BTreeMap<String, f64> 
     sums
 }
 
-/// The values of the samples named `metric`, summed by the values of the
-/// labels `first` and `second`; samples without both are left out.
-pub fn sum_by_pair(
-    scrape: &Scrape,
-    metric: &str,
-    first: &str,
-    second: &str,
-) -> BTreeMap<(String, String), f64> {
-    let mut sums = BTreeMap::new();
-    for sample in scrape.samples.iter().filter(|s| s.metric == metric) {
-        if let (Some(value), Some(a), Some(b)) = (
-            number(sample),
-            sample.labels.get(first),
-            sample.labels.get(second),
-        ) {
-            *sums.entry((a.to_owned(), b.to_owned())).or_insert(0.0) += value;
-        }
-    }
-    sums
+/// The samples named `metric` that carry both the labels `first` and
+/// `second`, each as its two label values and its value; samples without both
+/// labels are left out.
+///
+/// The caller sums them itself, so a label value it does not keep costs it
+/// nothing.
+pub fn pairs<'a>(
+    scrape: &'a Scrape,
+    metric: &'a str,
+    first: &'a str,
+    second: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str, f64)> {
+    scrape
+        .samples
+        .iter()
+        .filter(move |s| s.metric == metric)
+        .filter_map(move |s| Some((s.labels.get(first)?, s.labels.get(second)?, number(s)?)))
 }
 
 /// The sum of the values of every sample named `metric`.
@@ -65,7 +63,15 @@ pub fn total(scrape: &Scrape, metric: &str) -> Option<f64> {
 
 /// The histograms named `metric`, their buckets added together by the value
 /// of the label `by`, or all into the key `""` where `by` is `None`.
-pub fn histograms(scrape: &Scrape, metric: &str, by: Option<&str>) -> HashMap<String, Buckets> {
+///
+/// A key `keep` refuses is never merged, so a histogram the caller discards
+/// costs it nothing.
+pub fn histograms(
+    scrape: &Scrape,
+    metric: &str,
+    by: Option<&str>,
+    keep: impl Fn(&str) -> bool,
+) -> HashMap<String, Buckets> {
     let mut merged: HashMap<String, BTreeMap<u64, (f64, f64)>> = HashMap::new();
     for sample in scrape.samples.iter().filter(|s| s.metric == metric) {
         let Value::Histogram(counts) = &sample.value else {
@@ -73,12 +79,15 @@ pub fn histograms(scrape: &Scrape, metric: &str, by: Option<&str>) -> HashMap<St
         };
         let key = match by {
             Some(label) => match sample.labels.get(label) {
-                Some(value) => value.to_owned(),
+                Some(value) => value,
                 None => continue,
             },
-            None => String::new(),
+            None => "",
         };
-        let buckets = merged.entry(key).or_default();
+        if !keep(key) {
+            continue;
+        }
+        let buckets = merged.entry(key.to_owned()).or_default();
         for count in counts {
             let entry = buckets
                 .entry(count.less_than.to_bits())
@@ -140,8 +149,25 @@ caddy_http_request_duration_seconds_count{code=\"404\",handler=\"static_response
     #[test]
     fn histogram_buckets_are_added_across_the_other_labels() {
         let scrape = parse(TEXT).unwrap();
-        let hists = histograms(&scrape, "caddy_http_request_duration_seconds", Some("host"));
+        let hists = histograms(
+            &scrape,
+            "caddy_http_request_duration_seconds",
+            Some("host"),
+            |_| true,
+        );
         assert_eq!(hists["a.example"], vec![(0.1, 5.0), (f64::INFINITY, 6.0)]);
+    }
+
+    #[test]
+    fn a_histogram_whose_key_is_refused_is_not_merged() {
+        let scrape = parse(TEXT).unwrap();
+        let hists = histograms(
+            &scrape,
+            "caddy_http_request_duration_seconds",
+            Some("host"),
+            |host| host != "a.example",
+        );
+        assert!(hists.is_empty(), "{hists:?}");
     }
 
     #[test]

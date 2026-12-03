@@ -93,6 +93,12 @@ impl<K: Hash + Eq + Clone> Percentiles<K> {
         self.previous = now;
         out
     }
+
+    /// The keys whose buckets are held from the previous tick.
+    #[cfg(test)]
+    pub(super) fn tracked(&self) -> Vec<K> {
+        self.previous.keys().cloned().collect()
+    }
 }
 
 /// The three percentile readings of one histogram as the gauge `metric`
