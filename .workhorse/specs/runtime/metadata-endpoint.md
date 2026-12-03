@@ -39,7 +39,8 @@ The runtime MUST match the audience with its leading and trailing whitespace rem
 For each request it does not refuse, the runtime MUST request a new identity token from Canopy over its [connection](canopy.md#connection), naming the audience, the app's [Canopy application type](../language/app.md#canopy-type), and the app's name as the application's key.
 The runtime MUST NOT reuse a token it obtained for an earlier request.
 The runtime MUST bound how long it waits for Canopy to answer.
-The runtime MUST limit, for each app, the rate at which it requests identity tokens from Canopy, so that one app asking too often leaves Canopy's limit for the host's other apps.
+The runtime MUST limit, for each app, the rate at which it requests identity tokens from Canopy.
+Only requests the runtime forwards to Canopy MUST count towards an app's rate.
 
 The runtime MUST answer a token Canopy issues with status 200, the token alone as a `text/plain` body, and `Cache-Control: no-store`.
 
@@ -49,6 +50,10 @@ The runtime MUST answer a token Canopy issues with status 200, the token alone a
 > [!NOTE]
 > Canopy grants each application the relying parties it may obtain tokens for, and records every token it issues.
 > A pod's [declared audiences](../language/pod.md#identity-tokens) can only narrow that.
+
+> [!NOTE]
+> Canopy limits the rate of token requests from each device, and the host is one device, so an app asking too often would otherwise use up the limit for every app on the host.
+> A pod retrying a request the runtime refuses itself costs Canopy nothing, so it holds back no other app.
 
 ## Refusals
 
@@ -72,4 +77,3 @@ Each refusal the runtime makes itself MUST carry, in its problem details, a `det
 
 > [!NOTE]
 > A pod declaring no identity tokens is refused before its app's Canopy standing is considered, so a pod with no business asking learns nothing about the app's enrolment or grants.
-> Only requests that would reach Canopy count towards an app's rate, so a pod retrying a request refused for its own declaration holds back nothing.
