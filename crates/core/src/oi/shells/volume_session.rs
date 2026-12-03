@@ -431,6 +431,9 @@ pub(crate) async fn open_volume_shell_session(
             exec: exec_handle,
             container_name,
             net_name,
+            // A volume session's tools job is the runtime's own, declared by
+            // no evaluation.
+            canopy_oidc: None,
         },
         SessionIo {
             recv,

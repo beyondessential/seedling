@@ -28,6 +28,7 @@ struct FakeHost {
     attached: std::sync::atomic::AtomicUsize,
     finished: std::sync::atomic::AtomicBool,
     jobs: parking_lot::Mutex<Vec<String>>,
+    declarations: parking_lot::Mutex<Vec<Option<crate::defs::pod::CanopyOidc>>>,
 }
 
 impl FakeHost {
@@ -38,6 +39,7 @@ impl FakeHost {
             attached: std::sync::atomic::AtomicUsize::new(0),
             finished: std::sync::atomic::AtomicBool::new(false),
             jobs: parking_lot::Mutex::new(Vec::new()),
+            declarations: parking_lot::Mutex::new(Vec::new()),
         })
     }
 
@@ -57,6 +59,9 @@ impl ShellHost for FakeHost {
     fn attach(&self, target: ShellExecTarget) -> Result<ShellExit, String> {
         self.attached
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.declarations
+            .lock()
+            .push(target.job_def.pod.lock().canopy_oidc.clone());
         self.jobs.lock().push(target.job_name);
         if let Some(hold) = self.hold {
             std::thread::sleep(hold);
@@ -225,6 +230,27 @@ fn attach_returns_once_the_attachment_ends_and_the_closure_goes_on() {
         "the closure went on only after the attachment ended"
     );
     assert_eq!(host.jobs.lock().as_slice(), ["tools"]);
+}
+
+// spec: POD#identity-tokens
+// spec: META#governing-declaration
+#[test]
+fn a_shell_session_job_carries_the_declaration_its_evaluation_gave() {
+    let host = FakeHost::answering(Ok(ShellExit::exited(0)));
+    let script = r#"
+        app.canopy_type("tamanu-central");
+        app.on_shell("tools", |rt, shell, p| {
+            let job = app.job().image("docker.io/library/busybox:1.37").canopy_oidc(["a"]);
+            shell.attach(job);
+        });
+    "#;
+    run_shell(script, serde_json::json!({}), &host, None);
+    assert_eq!(
+        host.declarations.lock().as_slice(),
+        [Some(crate::defs::pod::CanopyOidc::Audiences(
+            ["a".to_owned()].into()
+        ))]
+    );
 }
 
 // spec: ACN#shellexit

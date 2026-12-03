@@ -1176,6 +1176,8 @@ impl AppShellHost {
             return Ok(None);
         }
 
+        // spec: META#governing-declaration
+        let canopy_oidc = exec_target.job_def.pod.lock().canopy_oidc.clone();
         match state.container_runtime.exec(container_spec).await {
             Ok(exec) => Ok(Some(
                 run_attachment(
@@ -1186,6 +1188,7 @@ impl AppShellHost {
                         exec,
                         container_name,
                         net_name,
+                        canopy_oidc,
                     },
                     io,
                 )
@@ -1206,6 +1209,9 @@ pub(super) struct LiveShell {
     pub(super) exec: ExecHandle,
     pub(super) container_name: String,
     pub(super) net_name: String,
+    /// The identity tokens the job may obtain, as the evaluation that
+    /// attached it declared them.
+    pub(super) canopy_oidc: Option<crate::defs::pod::CanopyOidc>,
 }
 
 /// How an attachment ended.
@@ -1268,6 +1274,7 @@ pub(super) async fn run_attachment(
             &session_id,
             live.container_name.clone(),
             live.exec.pty_master_fd,
+            live.canopy_oidc.clone(),
         );
         if !attached {
             break 'run Err(Some(-1));

@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use seedling_protocol::actor::Actor;
 use seedling_protocol::names::{AppName, SessionId};
 
-use crate::{runtime::barrier::CancelToken, system::types::RawPty};
+use crate::{defs::pod::CanopyOidc, runtime::barrier::CancelToken, system::types::RawPty};
 
 /// Tells a session to end. Cloned into whoever must notice a stop, whether
 /// that is async code waiting for it or the script's blocking thread.
@@ -58,6 +58,10 @@ pub struct ShellSession {
     size: (u16, u16),
     /// `None` until the session's job has started.
     pty_master_fd: Option<RawPty>,
+    /// The identity tokens the session's job may obtain, as the evaluation
+    /// that attached it declared them. `None` while no job is attached, or
+    /// where the job declares none.
+    pub canopy_oidc: Option<CanopyOidc>,
     pub(crate) stop: StopSignal,
 }
 
@@ -81,6 +85,7 @@ impl ShellSession {
             container_name: None,
             size,
             pty_master_fd: None,
+            canopy_oidc: None,
             stop,
         }
     }
@@ -132,15 +137,17 @@ impl ShellRegistry {
         self.sessions.lock().remove(id);
     }
 
-    /// Gives a starting session its job: records the container and pty, and
-    /// puts the terminal size asked for so far on the pty. Returns `false` if
-    /// the session is no longer registered, because it was stopped while its
-    /// job was starting; the caller then owns tearing the job down.
+    /// Gives a starting session its job: records the container, the pty and
+    /// the identity tokens the job declares, and puts the terminal size asked
+    /// for so far on the pty. Returns `false` if the session is no longer
+    /// registered, because it was stopped while its job was starting; the
+    /// caller then owns tearing the job down.
     pub(crate) fn attach(
         &self,
         id: &SessionId,
         container_name: String,
         pty_master_fd: RawPty,
+        canopy_oidc: Option<CanopyOidc>,
     ) -> bool {
         let mut sessions = self.sessions.lock();
         let Some(session) = sessions.get_mut(id) else {
@@ -149,6 +156,8 @@ impl ShellRegistry {
         set_pty_size(pty_master_fd, session.size);
         session.container_name = Some(container_name);
         session.pty_master_fd = Some(pty_master_fd);
+        // spec: META#governing-declaration
+        session.canopy_oidc = canopy_oidc;
         true
     }
 
@@ -158,6 +167,7 @@ impl ShellRegistry {
         if let Some(session) = self.sessions.lock().get_mut(id) {
             session.container_name = None;
             session.pty_master_fd = None;
+            session.canopy_oidc = None;
         }
     }
 
@@ -322,7 +332,7 @@ mod tests {
         assert!(registry.resize(&id, 40, 120));
 
         let (master, slave) = pty();
-        assert!(registry.attach(&id, "container".to_owned(), master));
+        assert!(registry.attach(&id, "container".to_owned(), master, None));
         assert_eq!(size_of(slave), (40, 120), "the latest size wins");
         assert_eq!(
             registry.active_container_names(),
@@ -347,7 +357,7 @@ mod tests {
         let (id, _) = starting(&registry, (30, 100));
 
         let (master, slave) = pty();
-        assert!(registry.attach(&id, "container".to_owned(), master));
+        assert!(registry.attach(&id, "container".to_owned(), master, None));
         assert_eq!(size_of(slave), (30, 100));
 
         // SAFETY: both fds were opened above and are not used again.
@@ -373,11 +383,27 @@ mod tests {
         assert!(registry.list(None).is_empty());
 
         assert!(
-            !registry.attach(&id, "container".to_owned(), -1),
+            !registry.attach(&id, "container".to_owned(), -1, None),
             "a stopped session has nothing to attach to"
         );
         assert!(!registry.stop(&id));
         assert!(!registry.resize(&id, 1, 1));
+    }
+
+    // spec: META#governing-declaration
+    #[cfg(unix)]
+    #[test]
+    fn an_attached_job_s_declaration_is_held_until_it_is_detached() {
+        let registry = ShellRegistry::new();
+        let (id, _) = starting(&registry, (24, 80));
+        let declared = |registry: &ShellRegistry| registry.sessions.lock()[&id].canopy_oidc.clone();
+        assert_eq!(declared(&registry), None);
+
+        assert!(registry.attach(&id, "container".to_owned(), -1, Some(CanopyOidc::Any)));
+        assert_eq!(declared(&registry), Some(CanopyOidc::Any));
+
+        registry.detach(&id);
+        assert_eq!(declared(&registry), None);
     }
 
     // spec: SHL#session-end
@@ -388,7 +414,7 @@ mod tests {
         let (id, _) = starting(&registry, (24, 80));
 
         let (master, slave) = pty();
-        assert!(registry.attach(&id, "container".to_owned(), master));
+        assert!(registry.attach(&id, "container".to_owned(), master, None));
         registry.detach(&id);
 
         // SAFETY: both fds were opened above and are not used again.
