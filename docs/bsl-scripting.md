@@ -146,6 +146,7 @@ app.deployment("worker")
     .scale(1..=8)                     // scalable range (Deployment only)
     .on_update(OnUpdate.Rolling)      // default; or OnUpdate.Replace
     .after(db)                        // wait for a gate, Deployment or Job (or an array of them)
+    .canopy_oidc()                    // may obtain Canopy identity tokens; see below
     .priority(Priority.Critical)      // claim on host resources (Deployment only)
     .on_exit(OnExit.Restart)          // default for Deployment; Terminate for Job
     .healthcheck(#{                   // see "Healthchecks" below — Deployment only
@@ -949,6 +950,36 @@ app.canopy_type("seedling-demo");
 ```
 
 Seedling then reports the app to Canopy as an application of that type, keyed by the app's name, with its status as health and its faults as detail. A type is lowercase letters and digits in hyphen-separated segments, beginning with a letter; anything else throws. It is declared at the top level only, never inside an action. An app that does not call it is not reported as an application. A type is also what lets Seedling ask Canopy for the certificates of the app's ingress hostnames (see [Deploying](deploying.md#certificates-from-canopy)). Reporting and certificates need the host to be enrolled in Canopy; until it is, the app carries a `canopy_not_enrolled` fault (see [Deploying](deploying.md#enrolling-with-canopy)).
+
+## Identity tokens: `pod.canopy_oidc`
+
+A pod declares that its container may obtain Canopy identity tokens for its app, which it can present to a relying party that trusts Canopy instead of holding a credential of its own:
+
+```rhai
+app.canopy_type("seedling-demo");
+
+app.deployment("api").canopy_oidc();                               // any audience
+app.job("sync").canopy_oidc(["https://reports.example.com"]);      // only these audiences
+```
+
+Behaviour:
+
+- `canopy_oidc()` lets the pod ask for a token for any audience; `canopy_oidc(audiences)` only for those listed.
+- Each audience has its surrounding whitespace removed. A non-array argument, an empty array, or an element that is not a string or is blank once trimmed throws.
+- Calling it again replaces the earlier declaration. A pod that never calls it cannot obtain tokens.
+- The app must declare a [Canopy type](#reporting-to-canopy-appcanopy_type): a definition where a pod calls `canopy_oidc` and the app has no type fails to evaluate, naming the pod, and inside an action it throws.
+- Canopy grants relying parties to the app as a whole. A list narrows what one pod may ask for below that; it cannot widen it.
+- A pod of the app's current definition is held to the declaration that definition makes, so narrowing or withdrawing it takes effect without a restart. A Job started inside an action, and a shell session's job, keep the declaration they were started with.
+
+The container fetches a token from the metadata endpoint at `localmeta`, in two requests: one for a session token, then one for the identity token, which comes back as the bare token:
+
+```sh
+session=$(curl -sf -X PUT -H 'Metadata-Token-TTL: 300' http://localmeta/session)
+token=$(curl -sf -H "Metadata-Token: $session" \
+    'http://localmeta/identity-token?audience=https://reports.example.com')
+```
+
+A session token lasts the seconds asked for (at most 21600) and works for any number of requests from the same pod until it is refused, after which the container asks for a new one. Each identity token carries its own expiry; ask for a new one once it lapses.
 
 ## Definition bundles
 
