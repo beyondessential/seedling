@@ -59,7 +59,7 @@ pub(crate) fn query(state: &OiState, params: MetricsQuery) -> HandlerResult {
                 labels: &params.labels,
                 from: params.from.as_second(),
                 to: to.as_second(),
-                step: params.step.and_then(|s| i64::try_from(s).ok()),
+                step: params.step.map(|s| i64::try_from(s).unwrap_or(i64::MAX)),
             },
         )
         .map_err(|e| OiError::internal(format!("cannot read the metrics store: {e}")))?;
@@ -197,5 +197,33 @@ mod tests {
             )
             .unwrap();
         assert_eq!(filtered["series"].as_array().unwrap().len(), 1);
+    }
+
+    // spec: MTRM#range-queries
+    #[test]
+    fn a_step_too_long_to_hold_is_answered_with_one_point() {
+        let oi = TestOi::new();
+        let store = oi.state.metrics.store.get().unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        store
+            .record(
+                now - 120,
+                &[Sample {
+                    metric: HOST_LOAD,
+                    labels: Labels::from([("period".to_owned(), "1m".to_owned())]),
+                    value: 1.5,
+                }],
+            )
+            .unwrap();
+        for step in [i64::MAX as u64, u64::MAX] {
+            let result = oi
+                .call(
+                    "/metrics/query",
+                    json!({"metric": "host_load", "from": from(3600), "step": step}),
+                )
+                .unwrap();
+            assert_eq!(result["step"], i64::MAX / 60 * 60);
+            assert_eq!(result["series"][0]["points"].as_array().unwrap().len(), 1);
+        }
     }
 }

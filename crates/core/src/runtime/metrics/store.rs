@@ -267,9 +267,12 @@ fn resolution_for(now: i64, from: i64) -> i64 {
 /// The interval a query's points cover: the smallest multiple of `resolution`
 /// no shorter than `step`, made longer where the intervals of it overlapping
 /// the range would otherwise number more than [`MAX_POINTS`].
+/// A `step` past the greatest multiple an `i64` holds is taken as that one.
 // spec: MTRM#range-queries
 fn combined_step(resolution: i64, from: i64, to: i64, step: Option<i64>) -> i64 {
-    let mut factor = step.map_or(1, |step| ceil_div(step.max(1), resolution).max(1));
+    let mut factor = step.map_or(1, |step| {
+        ceil_div(step.max(1), resolution).clamp(1, i64::MAX / resolution)
+    });
     let span = (to - from).max(1);
     factor = factor.max(ceil_div(span, MAX_POINTS * resolution));
     while intervals(from, to, resolution * factor) > MAX_POINTS {
@@ -285,7 +288,7 @@ fn intervals(from: i64, to: i64, step: i64) -> i64 {
 }
 
 fn ceil_div(a: i64, b: i64) -> i64 {
-    (a + b - 1) / b
+    a / b + i64::from(a % b != 0)
 }
 
 fn canonical(labels: &Labels) -> String {
@@ -539,6 +542,29 @@ mod tests {
         assert_eq!(combined_step(60, 0, 3600, Some(61)), 120);
         assert_eq!(combined_step(60, 0, 3600, Some(300)), 300);
         assert_eq!(combined_step(300, 0, 3600, Some(60)), 300);
+    }
+
+    // spec: MTRM#range-queries
+    #[test]
+    fn a_step_too_long_to_hold_is_taken_as_the_longest_multiple() {
+        for tier in TIERS {
+            let step = combined_step(tier.resolution, T0, T0 + 3600, Some(i64::MAX));
+            assert_eq!(step, i64::MAX / tier.resolution * tier.resolution);
+        }
+        let store = store();
+        store.record(T0, &[load(1.0)]).unwrap();
+        store.record(T0 + 60, &[load(3.0)]).unwrap();
+        let result = read(&store, T0 + 600, T0, T0 + 600, Some(i64::MAX));
+        assert_eq!(result.step, i64::MAX / 60 * 60);
+        assert_eq!(
+            points(&result),
+            [Point {
+                at: 0,
+                min: 1.0,
+                max: 3.0,
+                avg: 2.0
+            }]
+        );
     }
 
     // spec: MTRM#range-queries
