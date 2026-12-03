@@ -60,10 +60,11 @@ The runtime MUST ask about every candidate, and MUST NOT withhold a request on t
 > [!NOTE]
 > Canopy records a request for a name it cannot place as one an administrator can declare, so asking is how a name comes to be published.
 
-The runtime MUST register a candidate when it is not an accepted name, when its accepted addresses differ from the DNS addresses, and when a day has passed since Canopy last accepted it.
+The runtime MUST register a candidate when it is not an accepted name, when its accepted addresses differ from the DNS addresses, when a day has passed since Canopy last accepted it, and, while Canopy last answered that it has not yet published the addresses, when an hour has passed since that answer.
 
 > [!NOTE]
-> The daily registration restores a name Canopy has lost, and asks for nothing Canopy does not already hold otherwise.
+> Registering a name again at the addresses Canopy already holds changes nothing in Canopy, and its answer is how the host learns whether the name has since been published.
+> The daily registration restores a name Canopy has lost.
 
 The runtime MUST make at most one request per hostname at a time, however many apps declare it.
 

@@ -108,13 +108,14 @@ A `names` entry carries:
 | `state` | meaning |
 | --- | --- |
 | `off` | the host is not enrolled, or DNS publishing is off and the hostname is not an accepted name |
-| `pending` | the runtime is to register the hostname and has not had an answer since it became due |
-| `registered` | the hostname is an accepted name whose addresses are the DNS addresses |
+| `pending` | the runtime is to register the hostname at the DNS addresses and has not had an answer since it became due |
+| `publishing` | Canopy accepted the hostname at the DNS addresses and last answered that it has not yet published them |
+| `published` | Canopy accepted the hostname at the DNS addresses and last answered that it has published them |
 | `refused` | Canopy refused the latest request about the hostname |
 | `unavailable` | the latest request about the hostname could not be answered |
 | `withdrawing` | the hostname is to be [withdrawn](../runtime/canopy-dns.md#withdrawing) and its withdrawal has not been accepted |
 
-The result MUST give `state` from the request about the hostname the runtime would make next, so that a hostname published at addresses since changed is `pending`, not `registered`.
+The result MUST give `state` from the request about the hostname the runtime would make next, so that a hostname published at addresses since changed is `pending`, not `published`.
 
 ### Changing DNS settings
 

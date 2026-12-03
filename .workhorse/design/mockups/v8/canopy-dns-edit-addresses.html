@@ -246,21 +246,21 @@ a.chip { text-decoration: none; }
 
 <!-- New for this card: the DNS names section -->
 <div>
-<div class="sechead"><h6 class="sub1">DNS names</h6><span class="chip success">on</span><span class="btn sm tier-off">Turn off</span></div>
+<div class="sechead"><h6 class="sub1">DNS names</h6><span class="btn sm tier-off">Turn off</span></div>
 <div class="paper pad" style="margin-bottom:16px"><div class="settings"><div class="grow">
 <span class="caption">Addresses</span>
 <div class="addr">203.0.113.24 <span class="chip o warning">public address is 198.51.100.7</span></div>
 <div class="addr">2001:db8:4a::10</div>
 </div><span class="btn sm outlined write">Edit</span></div></div>
 <div class="paper" style="overflow-x:auto"><table class="list">
-<thead><tr><th>Hostname</th><th>Apps</th><th>State</th><th>In Canopy</th><th>Last request</th></tr></thead>
+<thead><tr><th>Hostname</th><th>Apps</th><th>State</th><th>Accepted addresses</th><th>Last request</th></tr></thead>
 <tbody>
-<tr><td class="mono">clinic.example.org</td><td><a class="chip o" href="#">tamanu</a></td><td><span class="chip success">registered</span></td><td><span class="chip o success">published</span><div class="reason">203.0.113.24, 2001:db8:4a::10</div></td><td>registered 2 h ago</td></tr>
-<tr><td class="mono">fhir.clinic.example.org</td><td><a class="chip o" href="#">tamanu</a></td><td><span class="chip info">pending</span></td><td class="muted">not registered</td><td class="muted">none</td></tr>
-<tr><td class="mono">metabase.example.org</td><td><a class="chip o" href="#">metabase</a></td><td><span class="chip success">registered</span></td><td><span class="chip o info">publishing</span><div class="reason">203.0.113.24, 2001:db8:4a::10</div></td><td>registered 14 min ago</td></tr>
-<tr><td class="mono">reports.lab.example.net</td><td><a class="chip o" href="#">metabase</a></td><td><span class="chip default">refused</span><div class="reason">name-not-entitled: not within a domain of the group</div></td><td class="muted">not registered</td><td>refused 23 min ago<div class="caption">next after 10:08 pm</div></td></tr>
-<tr><td class="mono">sync.clinic.example.org</td><td><a class="chip o" href="#">tamanu</a></td><td><span class="chip warning">unavailable</span><div class="reason">503 Service Unavailable</div></td><td><span class="chip o success">published</span><div class="reason">203.0.113.24, 2001:db8:4a::10</div></td><td>failed 1 min ago</td></tr>
-<tr><td class="mono">portal.example.org</td><td class="muted">none</td><td><span class="chip info">withdrawing</span></td><td><span class="chip o success">published</span><div class="reason">203.0.113.24, 2001:db8:4a::10</div></td><td>registered 6 h ago</td></tr>
+<tr><td class="mono">clinic.example.org</td><td><a class="chip o" href="#">tamanu</a></td><td><span class="chip success">published</span></td><td class="mono">203.0.113.24<br>2001:db8:4a::10</td><td>accepted 2 h ago</td></tr>
+<tr><td class="mono">fhir.clinic.example.org</td><td><a class="chip o" href="#">tamanu</a></td><td><span class="chip info">pending</span></td><td class="muted">none</td><td class="muted">none</td></tr>
+<tr><td class="mono">metabase.example.org</td><td><a class="chip o" href="#">metabase</a></td><td><span class="chip info">publishing</span></td><td class="mono">203.0.113.24<br>2001:db8:4a::10</td><td>accepted 14 min ago</td></tr>
+<tr><td class="mono">reports.lab.example.net</td><td><a class="chip o" href="#">metabase</a></td><td><span class="chip default">refused</span><div class="reason">name-not-entitled: not within a domain of the group</div></td><td class="muted">none</td><td>refused 23 min ago<div class="caption">next after 10:08 pm</div></td></tr>
+<tr><td class="mono">sync.clinic.example.org</td><td><a class="chip o" href="#">tamanu</a></td><td><span class="chip warning">unavailable</span><div class="reason">503 Service Unavailable</div></td><td class="mono">203.0.113.24<br>2001:db8:4a::10</td><td>failed 1 min ago</td></tr>
+<tr><td class="mono">portal.example.org</td><td class="muted">none</td><td><span class="chip info">withdrawing</span></td><td class="mono">203.0.113.24<br>2001:db8:4a::10</td><td>accepted 6 h ago</td></tr>
 </tbody></table></div>
 </div>
 
