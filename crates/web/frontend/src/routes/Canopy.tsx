@@ -26,11 +26,13 @@ import {
   OutlinedActionButton,
   SolidActionButton,
 } from "../components/ActionButton";
+import { CanopyDnsSection, acceptedHostnames } from "../components/CanopyDns";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
 import type {
+  CanopyDnsStatus,
   CanopyExport,
   CanopyReportOutcome,
   CanopyStatus,
@@ -47,6 +49,12 @@ const STATE_CHIPS: Record<
 };
 
 const CANOPY_EVENTS = new Set(["CanopyEnrolled", "CanopyUnenrolled"]);
+const DNS_EVENTS = new Set(["CanopyEnrolled", "CanopyUnenrolled", "CanopyDnsChanged"]);
+
+/** What a deregistration leaves of the names published, when any are. */
+// spec: UI#canopy
+const STAYS_PUBLISHED =
+  "This host's accepted DNS names stay published in Canopy, and this host will neither refresh nor withdraw them.";
 
 type FormKind = "enrol" | "import";
 
@@ -134,6 +142,11 @@ export default function Canopy() {
     [],
   );
   useEventRefresh(refetch, matchCanopy);
+  const dns = useOiQuery<CanopyDnsStatus>("/canopy/dns/status", {});
+  const matchDns = useCallback((ev: SeedlingEvent) => DNS_EVENTS.has(ev.type), []);
+  // spec: UI#canopy-dns-names
+  useEventRefresh(dns.refetch, matchDns);
+  const keepsNames = acceptedHostnames(dns.data).length > 0;
 
   const form = useOiAction();
   const unenrol = useOiAction();
@@ -211,7 +224,10 @@ export default function Canopy() {
         <IconActionButton
           safety="read"
           tooltip="Refresh"
-          onClick={refetch}
+          onClick={() => {
+            refetch();
+            dns.refetch();
+          }}
           disabled={loading}
         >
           <RefreshIcon />
@@ -358,6 +374,11 @@ export default function Canopy() {
               )}
             </Paper>
           </Box>
+
+          {dns.error && <OiErrorAlert error={dns.error} />}
+          {dns.data && (
+            <CanopyDnsSection dns={dns.data} registration={data.state} onChanged={dns.refetch} />
+          )}
         </Stack>
       )}
 
@@ -431,6 +452,7 @@ export default function Canopy() {
               .
             </Typography>
           )}
+          {keepsNames && <Typography sx={{ mt: 1.5 }}>{STAYS_PUBLISHED}</Typography>}
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setReplacing(false)}>Cancel</Button>
@@ -457,6 +479,7 @@ export default function Canopy() {
               Apps relying on Canopy will be faulted, and no certificate will be
               obtained or renewed through Canopy until the host is enrolled again.
             </Typography>
+            {keepsNames && <Typography>{STAYS_PUBLISHED}</Typography>}
             {unenrol.error && <OiErrorAlert error={unenrol.error} />}
           </Stack>
         </DialogContent>

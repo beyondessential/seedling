@@ -1,0 +1,243 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { renderWithSession } from "../test/harness";
+import type { CanopyDnsName, CanopyDnsStatus, CanopyStatus, HostStatus } from "../lib/types";
+import Canopy from "../routes/Canopy";
+
+const enrolled: CanopyStatus = {
+  state: "enrolled",
+  server_id: "5f0c2a9e-7d41-4b8e-9a63-2c1e0f8b7d52",
+  device_id: "0d9a3f2c-1b4e-4c8a-9e7f-6a5b4c3d2e1f",
+  api_url: "https://canopy.example.invalid",
+  enrolled_at: "2026-11-30T09:42:00Z",
+  last_contact: "2026-11-30T10:58:00Z",
+  last_reports: null,
+  applications: [],
+};
+
+const notEnrolled: CanopyStatus = {
+  ...enrolled,
+  state: "not_enrolled",
+  server_id: null,
+  device_id: null,
+  api_url: null,
+  enrolled_at: null,
+  last_contact: null,
+};
+
+const AT = "2026-12-03T08:00:00Z";
+
+function name(hostname: string, overrides: Partial<CanopyDnsName> = {}): CanopyDnsName {
+  return {
+    hostname,
+    apps: ["shop"],
+    state: "published",
+    accepted: {
+      addresses: ["203.0.113.24"],
+      application_type: "tamanu",
+      at: AT,
+      published: true,
+    },
+    last_attempt: { at: AT, withdrawal: false, outcome: "accepted", reason: null },
+    next_attempt: null,
+    ...overrides,
+  };
+}
+
+const sevenAccepted = ["g", "f", "e", "d", "c", "b", "a"].map((l) => name(`${l}.example.org`));
+
+function dnsStatus(overrides: Partial<CanopyDnsStatus> = {}): CanopyDnsStatus {
+  return {
+    enabled: true,
+    addresses: [
+      { address: "203.0.113.24", mismatched: true },
+      { address: "2001:db8:4a::10", mismatched: false },
+    ],
+    updated_at: AT,
+    names: [
+      ...sevenAccepted,
+      name("fhir.example.org", { state: "pending", accepted: null, last_attempt: null }),
+      name("reports.example.net", {
+        state: "refused",
+        accepted: null,
+        last_attempt: {
+          at: AT,
+          withdrawal: false,
+          outcome: "refused",
+          reason: "not within a domain of the group",
+        },
+        next_attempt: "2026-12-03T09:00:00Z",
+      }),
+    ],
+    ...overrides,
+  };
+}
+
+const host: HostStatus = {
+  checked_at: AT,
+  facts: { wanIpv4: "198.51.100.7" },
+  checks: [],
+};
+
+function render(
+  options: {
+    registration?: CanopyStatus;
+    dns?: CanopyDnsStatus;
+    safetyMode?: "read" | "write" | "dangerous";
+  } = {},
+) {
+  const dns = options.dns ?? dnsStatus();
+  return renderWithSession(<Canopy />, {
+    safetyMode: options.safetyMode ?? "read",
+    fixtures: {
+      "/canopy/status": options.registration ?? enrolled,
+      "/canopy/dns/status": dns,
+      "/canopy/dns/set": dns,
+      "/canopy/dns/retry": dns,
+      "/canopy/dns/suggest": { public: ["198.51.100.7"], local: ["192.168.10.5"] },
+      "/server/host": host,
+    },
+  });
+}
+
+const button = (name: string, root: HTMLElement = document.body) =>
+  within(root).getByRole("button", { name }) as HTMLButtonElement;
+
+describe("Canopy DNS names", () => {
+  // spec: UI#canopy-dns-names
+  it("shows each hostname with its state, apps, accepted addresses and reason", async () => {
+    render();
+    expect(await screen.findByText("DNS names")).toBeTruthy();
+    expect(screen.getByText("public address is 198.51.100.7")).toBeTruthy();
+    const refused = screen.getByText("reports.example.net").closest("tr")!;
+    expect(within(refused).getByText("refused")).toBeTruthy();
+    expect(within(refused).getByText("not within a domain of the group")).toBeTruthy();
+    expect(within(refused).getByRole("button", { name: "Retry" })).toBeTruthy();
+    const pending = screen.getByText("fhir.example.org").closest("tr")!;
+    expect(within(pending).getAllByText("none")).toHaveLength(2);
+    const published = screen.getByText("a.example.org").closest("tr")!;
+    expect(within(published).getByText("203.0.113.24")).toBeTruthy();
+    expect(within(published).getByText("shop")).toBeTruthy();
+  });
+
+  // spec: UI#canopy-dns-names
+  it("says nothing is registered while the host is not enrolled", async () => {
+    render({ registration: notEnrolled, dns: dnsStatus({ enabled: false }) });
+    expect(
+      await screen.findByText("Nothing is registered while this host is not enrolled."),
+    ).toBeTruthy();
+  });
+
+  // spec: UI#canopy-dns-names
+  it("says requests are held while the registration cannot be read", async () => {
+    render({ registration: { ...notEnrolled, state: "unreadable" } });
+    expect(
+      await screen.findByText("DNS requests are held while the registration cannot be read."),
+    ).toBeTruthy();
+  });
+
+  // spec: UI#canopy-dns-names
+  it("offers turning publishing off only in dangerous mode", async () => {
+    render({ safetyMode: "write" });
+    await screen.findByText("DNS names");
+    expect(button("Turn off").disabled).toBe(true);
+  });
+
+  // spec: UI#canopy-dns-names
+  it("confirms turning off with the first five names in hostname order and how many others", async () => {
+    const { request } = render({ safetyMode: "dangerous" });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Turn off"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/will be withdrawn from Canopy/)).toBeTruthy();
+    const listed = within(dialog)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(listed).toEqual([
+      "a.example.org",
+      "b.example.org",
+      "c.example.org",
+      "d.example.org",
+      "e.example.org",
+    ]);
+    expect(within(dialog).getByText(/^and 2 others will no longer resolve in public DNS/)).toBeTruthy();
+    fireEvent.click(button("Turn off", dialog));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/canopy/dns/set", { enabled: false }),
+    );
+  });
+
+  // spec: UI#canopy-dns-names
+  it("says no name is accepted when turning off withdraws none", async () => {
+    render({
+      safetyMode: "dangerous",
+      dns: dnsStatus({ names: [name("x.example.org", { accepted: null, state: "pending" })] }),
+    });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Turn off"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("No name is accepted, so none is withdrawn.")).toBeTruthy();
+  });
+
+  // spec: UI#canopy-dns-names
+  it("turns publishing on in write mode", async () => {
+    const { request } = render({ safetyMode: "write", dns: dnsStatus({ enabled: false }) });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Turn on"));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/canopy/dns/set", { enabled: true }),
+    );
+  });
+
+  // spec: UI#canopy-dns-names
+  it("edits the addresses in write mode while publishing is off, filling from a suggestion", async () => {
+    const { request } = render({ safetyMode: "write", dns: dnsStatus({ enabled: false }) });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Edit"));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("192.168.10.5");
+    const localRow = within(dialog).getByText("Local").closest("tr")!;
+    fireEvent.click(within(localRow).getByRole("button", { name: "Use" }));
+    expect((within(dialog).getByLabelText("Addresses") as HTMLTextAreaElement).value).toBe(
+      "192.168.10.5",
+    );
+    fireEvent.click(button("Save", dialog));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/canopy/dns/set", { addresses: ["192.168.10.5"] }),
+    );
+  });
+
+  // spec: UI#canopy-dns-names
+  it("asks to confirm moving the names when saving addresses while publishing is on", async () => {
+    const { request } = render({ safetyMode: "dangerous" });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Edit"));
+    const editor = await screen.findByRole("dialog");
+    fireEvent.click(button("Save", editor));
+    expect(
+      await screen.findByText("This host's accepted names will move to the new addresses."),
+    ).toBeTruthy();
+    expect(request.mock.calls.some(([m]) => m === "/canopy/dns/set")).toBe(false);
+  });
+
+  // spec: UI#canopy-dns-names
+  it("retries a hostname waiting after a refusal", async () => {
+    const { request } = render({ safetyMode: "write" });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Retry"));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("/canopy/dns/retry", {
+        hostname: "reports.example.net",
+      }),
+    );
+  });
+
+  // spec: UI#canopy
+  it("says accepted names stay published when unenrolling", async () => {
+    render({ safetyMode: "dangerous" });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Unenrol"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/stay published in Canopy/)).toBeTruthy();
+  });
+});

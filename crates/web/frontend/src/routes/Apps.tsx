@@ -31,6 +31,7 @@ import { useOiAction } from "../hooks/useOiAction";
 import { useOiQuery } from "../hooks/useOi";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { appPriorityColor, statusColor, statusLabel } from "../lib/status";
+import { formatRelative } from "../lib/relative";
 import type { Actor, AppSummary, ConnectedClients, SeedlingEvent } from "../lib/types";
 
 const APP_LIST_EVENTS: Set<string> = new Set([
@@ -49,19 +50,6 @@ const SESSION_EVENTS: Set<string> = new Set([
 function actorLabel(actor?: Actor): string {
   if (!actor) return "—";
   return actor.display ?? actor.id ?? actor.kind ?? "—";
-}
-
-function formatRelative(ts: string): string {
-  const delta = Date.now() - new Date(ts).getTime();
-  if (delta < 0) return "in the future";
-  const secs = Math.floor(delta / 1000);
-  if (secs < 60) return `${secs}s ago`;
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
 }
 
 export default function Apps() {
