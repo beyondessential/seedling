@@ -137,3 +137,67 @@ fn a_host_report_answer_listing_a_type_starts_a_run_of_it_and_a_stranger_is_igno
     let status = oi.call("/backups/status", json!({})).unwrap();
     assert_eq!(status["types"][1]["last_run"]["trigger"], "canopy");
 }
+
+// spec: BKP#configuration-consistency
+// spec: BKP#failure-fault
+#[test]
+fn a_secret_that_cannot_be_decrypted_fails_the_run_before_anything_is_uploaded_and_the_fault_names_it() {
+    use crate::oi::test_support::PARAMS_SCRIPT;
+    let oi = enrolled_oi("[]");
+    oi.call("/apps/create", json!({ "app": "demo", "script": PARAMS_SCRIPT }))
+        .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "api-key": "Hoiho-Quarry-35" } }),
+    )
+    .unwrap();
+    oi.state
+        .db
+        .call(|db| {
+            db.conn
+                .execute("UPDATE secret_params SET ciphertext = x'00010203'", [])
+        })
+        .unwrap();
+
+    oi.call("/backups/run", json!({ "type": "seedling-config" }))
+        .unwrap();
+    settle(&oi);
+
+    assert!(oi.backup_runner.sources().is_empty(), "nothing was snapshotted");
+    let status = oi.call("/backups/status", json!({})).unwrap();
+    let last = &status["types"][0]["last_run"];
+    assert_eq!(last["outcome"], "failure");
+    let error = last["error"].as_str().unwrap();
+    assert!(error.contains("demo") && error.contains("api-key"), "{error}");
+
+    let faults = oi.call("/faults/list", json!({})).unwrap();
+    let filed = faults["faults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "backup_failed")
+        .unwrap_or_else(|| panic!("no backup_failed fault in {faults}"));
+    assert_eq!(filed["subject"], "seedling-config");
+    assert!(filed["description"].as_str().unwrap().contains("api-key"));
+}
+
+// spec: BKPM#run-events
+// spec: AUD#entries
+#[test]
+fn the_backup_events_are_written_to_the_audit_log() {
+    let oi = enrolled_oi("[]");
+    let mut entry = crate::oi::audit_entries(Arc::clone(&oi.state));
+    let mut events = oi.state.event_tx.subscribe();
+    oi.call("/backups/run", json!({ "type": "seedling-logs" }))
+        .unwrap();
+    settle(&oi);
+
+    let written: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|e| matches!(e, OiEvent::BackupStarted { .. } | OiEvent::BackupEnded { .. }))
+        .map(|e| entry(&e).expect("the event can be written"))
+        .collect();
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[0]["type"], "BackupStarted");
+    assert_eq!(written[1]["type"], "BackupEnded");
+    assert_eq!(written[1]["outcome"], "success");
+}
