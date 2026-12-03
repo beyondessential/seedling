@@ -1073,6 +1073,11 @@ impl AppShellHost {
             tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
             return Err(e.to_string());
         }
+        // spec: INFRA#metadata-endpoint-addressing
+        if let Err(e) = state.driver.ensure_metadata_endpoint().await {
+            tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+            return Err(e.to_string());
+        }
 
         let net_name = format!("seedling-{}", instance.display_name);
         let net_prefix = super::allocate_session_prefix(state, &net_name, instance.kind)
@@ -1500,6 +1505,37 @@ mod tests {
                 };
                 assert!(
                     refused.contains("isolation rules are not installed"),
+                    "{refused}"
+                );
+                assert!(
+                    no_session_networks(&state).await,
+                    "no pod network is created for the session"
+                );
+            });
+        }
+
+        // spec: INFRA#metadata-endpoint-addressing
+        #[test]
+        fn a_session_job_does_not_start_while_the_metadata_endpoint_is_not_served() {
+            let StubRig {
+                oi, plane, _dir, ..
+            } = stub_rig();
+            plane.refuse_metadata_address(true);
+            let state = Arc::clone(&oi.state);
+
+            oi.block_on(async {
+                let link = loopback().await;
+                let (mut io, _client_recv) = open_streams(&link).await;
+                let (target, _) = target("");
+
+                let Err(refused) = host(&state, &StopSignal::new())
+                    .run_job(target, &mut io)
+                    .await
+                else {
+                    panic!("the session's job started");
+                };
+                assert!(
+                    refused.contains("metadata endpoint cannot be served"),
                     "{refused}"
                 );
                 assert!(

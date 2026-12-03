@@ -183,6 +183,10 @@ fn ensure_tmpfs_volumes_root(root: &std::path::Path) {
 
 #[tokio::main]
 async fn main() {
+    // Before anything else opens a file descriptor, so none of those systemd
+    // handed back is mistaken for another.
+    let inherited_sockets = seedling_linux::fd_store::inherited_sockets();
+
     let mut _guard = lloggs::PreArgs::parse_with_env("SEEDLING_LOG")
         .setup()
         .unwrap_or_else(|e| {
@@ -424,6 +428,7 @@ async fn main() {
     ));
     let (driver, caddy_admin_client) = if args.stub_backends {
         tracing::info!("booting with stubbed system backends (no podman/systemd/nftables)");
+        drop(inherited_sockets);
         System::setup_stubbed(&data_dir, storage, journal)
             .unwrap_or_else(|e| fatal!("stubbed system setup failed: {e}"))
     } else {
@@ -437,6 +442,8 @@ async fn main() {
             journal,
             storage,
             translator: Arc::new(seedling_linux::jool::Jool),
+            metadata_sockets: Arc::new(seedling_linux::fd_store::SystemdMetadataSockets),
+            inherited_sockets,
         };
         let recorded_pod_prefixes = match seedling_core::runtime::pod_networks::recorded_prefixes(
             &db,
@@ -964,6 +971,18 @@ async fn main() {
         };
     let _metrics_handle =
         seedling_core::runtime::metrics::spawn(Arc::clone(&oi_state), platform_metrics);
+    // spec: META#requests
+    // Before the reconciler starts, so no workload it starts calls an
+    // endpoint that holds connections without answering them.
+    driver
+        .metadata
+        .install_service(seedling_core::runtime::metadata::service(
+            seedling_core::runtime::metadata::ServiceState {
+                sessions: seedling_core::runtime::metadata::sessions::Sessions::generate(),
+                callers: Arc::new(seedling_core::runtime::metadata::callers::NoCallerTable),
+            },
+        ))
+        .await;
 
     // spec: BKP#registration
     // spec: BKP#configuration-changes

@@ -112,8 +112,7 @@ impl Sessions {
             return false;
         }
         let expiry = i64::from_be_bytes(expiry.try_into().expect("split at its length"));
-        self.mac(network, expiry).verify_slice(mac).is_ok()
-            && (self.clock)().as_second() < expiry
+        self.mac(network, expiry).verify_slice(mac).is_ok() && (self.clock)().as_second() < expiry
     }
 
     /// Whether a request from `network` carries a valid session token.

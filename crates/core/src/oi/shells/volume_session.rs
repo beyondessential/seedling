@@ -257,6 +257,11 @@ pub(crate) async fn open_volume_shell_session(
         tracing::warn!(%container_name, "volume shell: {e}");
         err!("internal", e.to_string());
     }
+    // spec: INFRA#metadata-endpoint-addressing
+    if let Err(e) = state.driver.ensure_metadata_endpoint().await {
+        tracing::warn!(%container_name, "volume shell: {e}");
+        err!("internal", e.to_string());
+    }
 
     let net_name = format!("seedling-{container_name}");
     let net_prefix = match super::allocate_session_prefix(&state, &net_name, instance.kind) {

@@ -29,6 +29,7 @@ zbus = { version = "6.3.0", features = ["tokio"] }
 tss-esapi = "7.7.0"
 secrecy = "0.10.3"
 bestool-alertd = { version = "31.0.1", default-features = false }
+sd-notify = { version = "0.5.0", features = ["fdstore"] }
 
 [dev-dependencies]
 bytes = "1.12.2"

@@ -93,10 +93,7 @@ pub fn service<C: Callers>(state: ServiceState<C>) -> Router {
 /// `routes`, each request for which is first checked against the conditions
 /// every request is checked against.
 // spec: META#requests
-fn checked<C: Callers>(
-    routes: Router<ServiceState<C>>,
-    state: ServiceState<C>,
-) -> Router {
+fn checked<C: Callers>(routes: Router<ServiceState<C>>, state: ServiceState<C>) -> Router {
     routes
         .route_layer(middleware::from_fn_with_state(state.clone(), admit::<C>))
         .method_not_allowed_fallback(method_not_allowed)
@@ -288,8 +285,8 @@ mod tests {
             let routes = Router::new()
                 .route(SESSION_PATH, put(sessions::put_session))
                 .route(GUARDED, get(guarded));
-            let service = checked(routes, state)
-                .layer(MockConnectInfo(from.parse::<SocketAddr>().unwrap()));
+            let service =
+                checked(routes, state).layer(MockConnectInfo(from.parse::<SocketAddr>().unwrap()));
             service
                 .oneshot(request.body(Body::empty()).unwrap())
                 .await
@@ -395,7 +392,10 @@ mod tests {
     async fn a_session_lifetime_out_of_bounds_is_refused_after_the_caller_checks() {
         let rig = Rig::new();
         for ttl in [None, Some("0"), Some("21601"), Some("soon")] {
-            let headers: Vec<_> = ttl.map(|ttl| ("metadata-token-ttl", ttl)).into_iter().collect();
+            let headers: Vec<_> = ttl
+                .map(|ttl| ("metadata-token-ttl", ttl))
+                .into_iter()
+                .collect();
             let response = rig.send(CALLER, Method::PUT, SESSION_PATH, &headers).await;
             assert_eq!(
                 problem_type(response).await,
@@ -432,7 +432,10 @@ mod tests {
                 OTHER_NETWORK
             };
             let response = rig.send(from, Method::GET, GUARDED, &headers).await;
-            assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Metadata-Token");
+            assert_eq!(
+                response.headers()[header::WWW_AUTHENTICATE],
+                "Metadata-Token"
+            );
             assert_eq!(
                 problem_type(response).await,
                 (

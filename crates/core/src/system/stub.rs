@@ -27,8 +27,8 @@ use seedling_protocol::{host::HostFacts, names::AppName};
 use super::{
     BoxError, BoxFuture, ContainerFilter, ContainerHealth, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStatus, ContainerSummary, DataPlane, DataPlaneRules, ExecHandle,
-    ExecOutput, ImageSummary, NetworkProxy, NetworkSummary, ProcessManager, ProxyConfig,
-    ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
+    ExecOutput, ImageSummary, MetadataSockets, NetworkProxy, NetworkSummary, ProcessManager,
+    ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
@@ -1002,6 +1002,74 @@ impl StubDataPlane {
     /// translations, as it is made.
     pub fn on_session_write(&self, hook: impl Fn(&SessionTable) + Send + Sync + 'static) {
         *self.on_session_write.lock() = Some(Box::new(hook));
+    }
+}
+
+/// Stub `MetadataSockets`: binds the listener on an ephemeral loopback port
+/// whatever address it is asked for, as the endpoint's own address is not
+/// held on this host, and keeps nothing across a restart. It counts binds and
+/// keeps, either of which a test can make fail.
+#[derive(Default)]
+pub struct StubMetadataSockets {
+    binds: AtomicUsize,
+    refuse_binds: AtomicBool,
+    keeps: AtomicUsize,
+    refuse_keeps: AtomicBool,
+}
+
+impl StubMetadataSockets {
+    /// A metadata endpoint served through a new stub.
+    pub fn endpoint() -> super::metadata_endpoint::MetadataEndpoint {
+        super::metadata_endpoint::MetadataEndpoint::new(
+            super::metadata_endpoint::endpoint_addr(
+                &"fd5e:5ee0:1::/48".parse().expect("a valid prefix"),
+            ),
+            Arc::new(Self::default()),
+            None,
+        )
+    }
+
+    /// How many times the listener was bound, failed or not.
+    pub fn binds(&self) -> usize {
+        self.binds.load(Ordering::SeqCst)
+    }
+
+    /// Make binding the listener fail, or succeed again.
+    pub fn refuse_binds(&self, refuse: bool) {
+        self.refuse_binds.store(refuse, Ordering::SeqCst);
+    }
+
+    /// How many times keeping the listener was asked for, failed or not.
+    pub fn keeps(&self) -> usize {
+        self.keeps.load(Ordering::SeqCst)
+    }
+
+    /// Make keeping the listener fail, or succeed again.
+    pub fn refuse_keeps(&self, refuse: bool) {
+        self.refuse_keeps.store(refuse, Ordering::SeqCst);
+    }
+}
+
+impl MetadataSockets for StubMetadataSockets {
+    fn bind(&self, _addr: std::net::SocketAddrV6) -> std::io::Result<std::net::TcpListener> {
+        self.binds.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_binds.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable));
+        }
+        crate::runtime::metadata::listener::bind(std::net::SocketAddrV6::new(
+            Ipv6Addr::LOCALHOST,
+            0,
+            0,
+            0,
+        ))
+    }
+
+    fn keep(&self, _listener: &std::net::TcpListener) -> Result<(), BoxError> {
+        self.keeps.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_keeps.load(Ordering::SeqCst) {
+            return Err("keeping the listener was refused".into());
+        }
+        Ok(())
     }
 }
 
