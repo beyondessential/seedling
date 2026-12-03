@@ -83,22 +83,29 @@ impl Backups {
                 let dir = root.join(ty.as_str());
                 let cipher = std::sync::Arc::clone(&self.cipher);
                 let clock = std::sync::Arc::clone(&self.clock);
-                self.db.call(move |db| {
-                    private_files::create_private_dir_all(&root)
-                        .map_err(|e| format!("cannot make {}: {e}", root.display()))?;
-                    remove(&dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
-                    private_files::create_private_dir_all(&dir)
-                        .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-                    // Removed on every way out, including this one failing.
-                    let guard = Cleanup(dir.clone());
+                private_files::create_private_dir_all(&root)
+                    .map_err(|e| format!("cannot make {}: {e}", root.display()))?;
+                remove(&dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
+                private_files::create_private_dir_all(&dir)
+                    .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+                // Removed on every way out, including this one failing.
+                let guard = Cleanup(dir.clone());
+                // Only the read is on the database thread: writing the files
+                // out, which is the long part, would hold every other database
+                // user up for as long as the export took.
+                let (taken_at, export) = self.db.call(move |db| {
                     let taken_at = clock();
-                    let exported = config::export(db, &cipher, &dir).map_err(|e| e.to_string())?;
-                    Ok::<_, String>(Staged {
-                        source: dir,
-                        taken_at,
-                        config_seq: Some(exported.change_seq),
-                        _guard: Some(guard),
-                    })
+                    config::read(db, &cipher)
+                        .map(|export| (taken_at, export))
+                        .map_err(|e| e.to_string())
+                })?;
+                let config_seq = export.change_seq;
+                export.write(&dir).map_err(|e| e.to_string())?;
+                Ok(Staged {
+                    source: dir,
+                    taken_at,
+                    config_seq: Some(config_seq),
+                    _guard: Some(guard),
                 })
             }
             OwnType::Logs => {

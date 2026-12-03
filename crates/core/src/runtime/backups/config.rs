@@ -38,11 +38,12 @@ impl std::fmt::Display for ExportError {
 
 impl std::error::Error for ExportError {}
 
-/// What an export read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Exported {
-    /// The value of the configuration change counter in the view the export
-    /// read, which a successful run records as backed up.
+/// The configuration as one consistent view of the database held it, ready to
+/// be written out.
+pub struct Export {
+    tree: Tree,
+    /// The value of the configuration change counter in the view this was read
+    /// from, which a successful run records as backed up.
     pub change_seq: i64,
 }
 
@@ -152,9 +153,10 @@ fn bundle_path(what: &str, name: &str) -> Result<PathBuf, ExportError> {
 // spec: BKP#configuration-secrets
 // spec: BKP#configuration-consistency
 // spec: BKP#configuration-layout
-/// Write the configuration into `dest`, which must be an empty folder, and
-/// return what the view it was read from stood at.
-pub fn export(db: &Db, cipher: &Cipher, dest: &Path) -> Result<Exported, ExportError> {
+/// Read the configuration from one consistent view of the database. Nothing
+/// is written here: the files go out through [`Export::write`], off the one
+/// thread the database is read on.
+pub fn read(db: &Db, cipher: &Cipher) -> Result<Export, ExportError> {
     let tx = part(
         "the configuration cannot be read",
         db.conn.unchecked_transaction(),
@@ -172,21 +174,29 @@ pub fn export(db: &Db, cipher: &Cipher, dest: &Path) -> Result<Exported, ExportE
     host(db, cipher, &mut tree)?;
     // Nothing has been changed; the transaction only held the view.
     part("the configuration cannot be read", tx.rollback())?;
+    Ok(Export { tree, change_seq })
+}
 
-    for (path, contents) in tree.0 {
-        let target = dest.join(&path);
-        if let Some(parent) = target.parent() {
+impl Export {
+    // spec: BKP#configuration-layout
+    // spec: BKP#configuration-secrets
+    /// Write the configuration into `dest`, which must be an empty folder.
+    pub fn write(self, dest: &Path) -> Result<(), ExportError> {
+        for (path, contents) in self.tree.0 {
+            let target = dest.join(&path);
+            if let Some(parent) = target.parent() {
+                part(
+                    format!("{}", parent.display()),
+                    create_private_dir_all(parent),
+                )?;
+            }
             part(
-                format!("{}", parent.display()),
-                create_private_dir_all(parent),
+                format!("{}", target.display()),
+                write_private_file(&target, &contents),
             )?;
         }
-        part(
-            format!("{}", target.display()),
-            write_private_file(&target, &contents),
-        )?;
+        Ok(())
     }
-    Ok(Exported { change_seq })
 }
 
 fn apps(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {

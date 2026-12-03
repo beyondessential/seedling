@@ -38,14 +38,21 @@ fn json_at(tree: &BTreeMap<String, Vec<u8>>, path: &str) -> Value {
     .unwrap()
 }
 
-fn export(oi: &TestOi) -> (Result<Exported, ExportError>, tempfile::TempDir) {
+/// Read the configuration and write it out, as a run does, answering the
+/// change counter of the view it read.
+fn export(oi: &TestOi) -> (Result<i64, ExportError>, tempfile::TempDir) {
     let dest = tempfile::tempdir().unwrap();
     let path = dest.path().to_path_buf();
     let cipher = std::sync::Arc::clone(&oi.state.cipher);
     let result = oi
         .state
         .db
-        .call(move |db| super::export(db, &cipher, &path));
+        .call(move |db| super::read(db, &cipher))
+        .and_then(|export| {
+            let change_seq = export.change_seq;
+            export.write(&path)?;
+            Ok(change_seq)
+        });
     (result, dest)
 }
 
@@ -407,7 +414,7 @@ fn the_export_reads_without_changing_configuration_and_names_what_it_read() {
     let (result, _dest) = export(&oi);
     let after = oi.state.db.call(|db| store::config_state(db).unwrap());
     assert_eq!(before, after, "reading configuration changes none");
-    assert_eq!(result.unwrap().change_seq, before.change_seq);
+    assert_eq!(result.unwrap(), before.change_seq);
 }
 
 // spec: BKP#configuration-consistency
