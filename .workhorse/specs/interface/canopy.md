@@ -105,17 +105,17 @@ A `names` entry carries:
 | `last_attempt` | object or null | the latest request about the hostname: `at`, `withdrawal` (boolean), `outcome` (`accepted`, `refused` or `unavailable`), and `reason` (string or null) for a refusal or unavailable; `null` when none has been made |
 | `next_attempt` | string or null | the earliest time the runtime will ask about the hostname again after a refusal, `null` when none is set |
 
-| `state` | meaning |
+The result MUST give each hostname as its `state` the first of these that applies:
+
+| `state` | applies when |
 | --- | --- |
 | `off` | the host is not enrolled, or DNS publishing is off and the hostname is not an accepted name |
-| `pending` | the runtime is to register the hostname at the DNS addresses and has not had an answer since it became due |
-| `publishing` | Canopy accepted the hostname at the DNS addresses and last answered that it has not yet published them |
-| `published` | Canopy accepted the hostname at the DNS addresses and last answered that it has published them |
-| `refused` | Canopy refused the latest request about the hostname |
-| `unavailable` | the latest request about the hostname could not be answered |
 | `withdrawing` | the hostname is to be [withdrawn](../runtime/canopy-dns.md#withdrawing) and its withdrawal has not been accepted |
-
-The result MUST give `state` from the request about the hostname the runtime would make next, so that a hostname published at addresses since changed is `pending`, not `published`.
+| `refused` | Canopy refused the latest registration of the hostname |
+| `unavailable` | the latest registration of the hostname could not be answered |
+| `pending` | the hostname is not an accepted name, or the addresses or application type it would be registered with differ from those it was accepted at |
+| `publishing` | Canopy last answered that it has not yet published the hostname's addresses |
+| `published` | Canopy last answered that it has published the hostname's addresses |
 
 ### Changing DNS settings
 
