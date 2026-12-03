@@ -52,19 +52,23 @@ Seedling sends the metrics it keeps to Canopy, from its own store, so a host tha
 
 ## Back up Seedling's own state · K8
 
-Builds the backup path every later backup card runs on, proving it against Canopy with types that need no app. Seedling registers backup types to Canopy as its own, takes their `backup_now`, fetches the target and refreshed credentials Canopy hands out, runs kopia through `bestool-kopia` and reports progress and outcome. A type refused because another source owns it holds a host fault. Needs Canopy card Q5, the change that records an owning source per backup type and routes `backup_now` and credentials to it.
+Builds the backup path every later backup card runs on, proving it against Canopy with types that need no app. Seedling registers backup types to Canopy as its own, takes their `backup_now`, fetches the target and refreshed credentials Canopy hands out, runs kopia through `bestool-kopia` and reports progress and outcome. Seedling's host report is the `alertd` source Canopy sends `backup_now` and credentials to, so this needs no Canopy change. Runs on bestool's backup run driver, which bestool card C5 lifts into a library crate.
 
-Its own two types, which no app declares: configuration (app definitions with their provenance, parameter values including secrets, each app's seed, operator settings, and certificates an operator supplied), backed up whenever it changes; and logs with the audit log, backed up frequently. Secret values and app seeds travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Runtime state and the Canopy registration are not backed up.
+Its own two types, which no app declares: configuration (app definitions with their provenance, parameter values including secrets, each app's seed, operator settings, and certificates an operator supplied), backed up whenever it changes; and the audit log's directory, rotated files included, backed up frequently. Secret values and app seeds travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Runtime state and the Canopy registration are not backed up.
 
 ## Back up apps through Canopy
 
-An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types alongside its own and runs them on the state backups card's path, snapshotting the declared volumes through operation-scoped bindings. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. A type refused because another source owns it faults the app. Follows the state backups card.
+An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types alongside its own and runs them on the state backups card's path, snapshotting the declared volumes through operation-scoped bindings. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. Follows the state backups card.
+
+## Back up journal logs through Canopy
+
+Seedling backs up the logs it and its apps write to the host's journal, exporting each one's entries by the journal fields Seedling attaches to its units. Settles how far back each run reaches and how much it carries, and whether apps' logs share one backup type or get one each. Follows the state backups card.
 
 ## Archive Postgres WAL through Canopy
 
 A backup declaration can mark its data as a Postgres cluster by naming the volume and path of its data directory, and Seedling then archives the cluster's WAL continuously beside its base backups, as bestool card L4 designs for bestool's hosts. The app's Postgres hands each completed segment to Seedling at the per-container endpoint that also serves identity tokens, and Seedling uploads it in barman's layout through `bestool-kopia`'s `barman` feature, answering only once it is offsite. Segments are accepted without upload while Canopy does not name the cluster, so an app ships with archiving always configured.
 
-Seedling reports each archivable cluster on its status push, records the timeline, WAL position and segment size in each base backup's tags, and faults the app when a segment cannot be archived or conflicts with one already there. A second app on the host presenting a system identifier another already archives is not archived and holds a fault. Needs the app backups card, Canopy card M7, bestool card S4's `barman` feature and Canopy card Q5 routing archives to Seedling; builds the token endpoint if the identity tokens card has not.
+Seedling reports each archivable cluster on its status push, records the timeline, WAL position and segment size in each base backup's tags, and faults the app when a segment cannot be archived or conflicts with one already there. A second app on the host presenting a system identifier another already archives is not archived and holds a fault. Needs the app backups card, Canopy card M7, whose cluster list, archive naming and `archive` credentials reach the `alertd` source Seedling's host report is, and bestool card S4's `barman` feature; builds the token endpoint if the identity tokens card has not.
 
 ## Restore apps from Canopy backups
 
