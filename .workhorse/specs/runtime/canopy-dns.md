@@ -76,6 +76,12 @@ When Canopy accepts a withdrawal, the hostname MUST stop being an accepted name.
 
 A hostname that becomes a candidate again while DNS publishing is on, before its withdrawal is accepted, MUST be registered as any candidate is, and MUST NOT be withdrawn.
 
+While the runtime cannot tell whether a hostname is a candidate, because the definition or install phase of an app that may declare it cannot be read, it MUST neither register nor withdraw the hostname.
+While it cannot read the DNS settings or its [records](#records), it MUST make no name registration, and MUST log the failure.
+
+> [!NOTE]
+> The candidates are worked out afresh from every app, so an app that cannot be read would otherwise look like one that declares nothing, and its names would be withdrawn.
+
 > [!NOTE]
 > A hostname stops being a candidate when the last app declaring it is uninstalled, drops the ingress, or drops its Canopy application type.
 > Turning DNS publishing off is how an operator unpublishes the host's names without an administrator in Canopy.
