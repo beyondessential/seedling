@@ -137,10 +137,10 @@ The runtime MUST act on each answer:
 - refusal: record the refusal and its reason, and ask again about the hostname no sooner than an hour later;
 - unavailable: record the reason, and ask again on the next report tick.
 
-A withdrawal refused as `dns-name-denied` or `dns-name-undeclared` MUST also end the hostname being an accepted name.
+A registration or withdrawal refused as `dns-name-denied` or `dns-name-undeclared` MUST also end the hostname being an accepted name.
 
 > [!NOTE]
-> Either refusal says the hostname is not one this host's application holds, whether an administrator released or denied it in Canopy, so there is nothing left for the host to withdraw.
+> Either refusal says the hostname is not one this host's application holds, whether an administrator released or denied it in Canopy, so there is nothing left for the host to withdraw, and nothing to show as accepted.
 
 A refusal MUST NOT file a fault.
 
