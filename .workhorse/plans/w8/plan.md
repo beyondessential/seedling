@@ -19,11 +19,11 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 ## BSL
 
-- [ ] `crates/core/src/defs/pod.rs`: add `canopy_oidc: Option<CanopyOidc>` to `PodDef` (`Any`, or `Audiences(BTreeSet<String>)` held trimmed). Register `canopy_oidc()` and `canopy_oidc(audiences)`, converting with `defs::take`. Throw on a non-array, an empty array, a non-string element, or one that is empty once trimmed. A repeat call replaces the earlier declaration. Cite POD#identity-tokens.
-- [ ] In an action closure, throw when the app's definition declares no Canopy type (`is_in_action_closure` plus the app's `canopy_type`).
-- [ ] `crates/core/src/defs.rs` `finish_evaluation`: add a check that fails with the pod's name where a pod declares `canopy_oidc` and the app has no `canopy_type`.
-- [ ] Carry the declaration from `PodDef` into what the runtime records for a pod instance. That covers dynamic jobs and the job a shell session attaches to, so the caller table can read it.
-- [ ] Tests: both call forms, each throw, replacement, the `finish_evaluation` failure, the action-closure throw.
+- [x] `crates/core/src/defs/pod.rs`: add `canopy_oidc: Option<CanopyOidc>` to `PodDef` (`Any`, or `Audiences(BTreeSet<String>)` held trimmed). Register `canopy_oidc()` and `canopy_oidc(audiences)`, converting with `defs::take`. Throw on a non-array, an empty array, a non-string element, or one that is empty once trimmed. A repeat call replaces the earlier declaration. Cite POD#identity-tokens.
+- [x] In an action closure, throw when the app's definition declares no Canopy type (`is_in_action_closure` plus the app's `canopy_type`).
+- [x] `crates/core/src/defs.rs` `finish_evaluation`: add a check that fails with the pod's name where a pod declares `canopy_oidc` and the app has no `canopy_type`.
+- [x] Carry the declaration from `PodDef` into what the runtime records for a pod instance. That covers dynamic jobs and the job a shell session attaches to, so the caller table can read it.
+- [x] Tests: both call forms, each throw, replacement, the `finish_evaluation` failure, the action-closure throw.
 
 ## Addressing and packet rules
 
@@ -57,7 +57,7 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 - [ ] `docs/networking.md`: the metadata endpoint, its address and hostname, the isolation exception, the hop limit, and `metadata_endpoint_failed`.
 - [ ] `docs/threat-model.md`: caller attribution by source, sessions and the hop limit as the SSRF and relay guard, per-pod declaration and audience lists.
-- [ ] `docs/bsl-scripting.md`: `pod.canopy_oidc`, with the two-request shell example for fetching a token.
+- [x] `docs/bsl-scripting.md`: `pod.canopy_oidc`, with the two-request shell example for fetching a token.
 
 ## Finish
 
