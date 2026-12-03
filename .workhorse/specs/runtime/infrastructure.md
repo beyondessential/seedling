@@ -184,6 +184,7 @@ An ingress, redirect or site ingress attachment that is left out of the proxy co
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
 The runtime MUST redirect IPv4 traffic to the proxy's IPv4 address.
 The runtime MUST NOT redirect the ports of an app that is uninstalling.
+The runtime MUST NOT redirect traffic addressed to the [metadata endpoint](#metadata-endpoint-addressing).
 
 ## Host-originated traffic
 
