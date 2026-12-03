@@ -3,6 +3,10 @@
 // without --localstorage-file), because the jsdom test environment aliases
 // `window` to `globalThis`. Install a plain in-memory Web Storage
 // implementation so both globals behave identically everywhere.
+import { vi } from "vitest";
+
+vi.mock("uplot", async () => ({ default: (await import("./uplotMock")).FakeUPlot }));
+
 class MemoryStorage implements Storage {
   private store = new Map<string, string>();
 
@@ -37,4 +41,12 @@ for (const name of ["localStorage", "sessionStorage"] as const) {
     writable: true,
     configurable: true,
   });
+}
+
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  };
 }

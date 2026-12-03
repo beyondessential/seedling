@@ -12,8 +12,11 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { IconActionButton } from "../components/ActionButton";
+import { CollapsibleSection } from "../components/CollapsibleSection";
+import { HostMetrics } from "../components/HostMetrics";
+import { MetricsSection } from "../components/MetricsSection";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useOiQuery } from "../hooks/useOi";
 import { checkResult, checkResultColor } from "../lib/status";
@@ -81,17 +84,6 @@ function Row({ label, mono, children }: { label: string; mono?: boolean; childre
       <TableCell sx={{ width: 140, color: "text.secondary" }}>{label}</TableCell>
       <TableCell sx={mono ? { fontFamily: "monospace" } : undefined}>{children}</TableCell>
     </TableRow>
-  );
-}
-
-function SectionHeading({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
-  return (
-    <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, mt: 4, mb: 1 }}>
-      <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
-        {children}
-      </Typography>
-      {aside}
-    </Box>
   );
 }
 
@@ -242,18 +234,18 @@ function Facts({ facts }: { facts: HostFacts }) {
 // spec: UI#operator-capabilities
 function Checks({ host }: { host: HostStatus }) {
   return (
-    <>
-      <SectionHeading
-        aside={
-          <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            {host.checked_at
-              ? `Checked ${new Date(host.checked_at).toLocaleString()}`
-              : "Not checked yet"}
-          </Typography>
-        }
-      >
-        Checks
-      </SectionHeading>
+    <CollapsibleSection
+      title="Checks"
+      variant="subtitle1"
+      sx={{ mt: 4 }}
+      action={
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          {host.checked_at
+            ? `Checked ${new Date(host.checked_at).toLocaleString()}`
+            : "Not checked yet"}
+        </Typography>
+      }
+    >
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
           <TableHead>
@@ -276,7 +268,14 @@ function Checks({ host }: { host: HostStatus }) {
           </TableBody>
         </Table>
       </TableContainer>
-      <SectionHeading>Facts</SectionHeading>
+    </CollapsibleSection>
+  );
+}
+
+// spec: UI#operator-capabilities
+function FactsSection({ host }: { host: HostStatus }) {
+  return (
+    <CollapsibleSection title="Facts" variant="subtitle1" sx={{ mt: 4 }}>
       {host.checked_at ? (
         <Facts facts={host.facts} />
       ) : (
@@ -284,7 +283,7 @@ function Checks({ host }: { host: HostStatus }) {
           No facts determined yet.
         </Typography>
       )}
-    </>
+    </CollapsibleSection>
   );
 }
 
@@ -292,9 +291,11 @@ function Checks({ host }: { host: HostStatus }) {
 export default function Host() {
   const { data, loading, error, refetch } = useOiQuery<ServerStatus>("/server/status", {});
   const host = useOiQuery<HostStatus>("/server/host", {});
+  const [metricsRefresh, setMetricsRefresh] = useState(0);
   const refresh = () => {
     refetch();
     host.refetch();
+    setMetricsRefresh((n) => n + 1);
   };
 
   return (
@@ -341,6 +342,10 @@ export default function Host() {
       )}
       {host.error && <OiErrorAlert error={host.error} />}
       {host.data && <Checks host={host.data} />}
+      <MetricsSection refreshKey={metricsRefresh} variant="subtitle1" sx={{ mt: 4 }}>
+        <HostMetrics />
+      </MetricsSection>
+      {host.data && <FactsSection host={host.data} />}
     </Box>
   );
 }

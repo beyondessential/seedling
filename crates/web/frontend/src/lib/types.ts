@@ -1222,6 +1222,7 @@ export interface HostFacts {
   wanIpv6?: string;
   instanceTags?: Record<string, string>;
   munin?: boolean;
+  metricsUrl?: string;
 }
 
 /** `/server/host`. `checked_at` is null, with no facts or checks, before the
@@ -1230,4 +1231,48 @@ export interface HostStatus {
   checked_at: string | null;
   facts: HostFacts;
   checks: HostCheck[];
+}
+
+export type MetricKind = "gauge" | "counter";
+
+/** One entry of `/metrics/list`. */
+export interface MetricInfo {
+  name: string;
+  kind: MetricKind;
+  description: string;
+  labels: string[];
+}
+
+export interface MetricsList {
+  metrics: MetricInfo[];
+}
+
+/** Parameters of `/metrics/query`. `from` and `to` are RFC 3339 timestamps. */
+export interface MetricsQueryParams {
+  metric: string;
+  labels?: Record<string, string>;
+  from: string;
+  to?: string;
+  step?: number;
+}
+
+/** A point covers the interval starting at `at`. For a counter, `min`, `max`
+ *  and `avg` are rates per second. An interval with no sample has no point. */
+export interface MetricPoint {
+  at: string;
+  min: number;
+  max: number;
+  avg: number;
+}
+
+export interface MetricSeries {
+  labels: Record<string, string>;
+  points: MetricPoint[];
+}
+
+export interface MetricsQueryResult {
+  metric: string;
+  kind: MetricKind;
+  step: number;
+  series: MetricSeries[];
 }

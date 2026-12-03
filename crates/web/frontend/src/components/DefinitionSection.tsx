@@ -11,6 +11,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useNavigate } from "react-router-dom";
+import { CollapsibleSection } from "./CollapsibleSection";
 import type {
   DefinitionActor,
   DefinitionProvenance,
@@ -61,10 +62,7 @@ export function DefinitionSection({
     definition.kind === "fetched" ? definition.reference : null;
 
   return (
-    <Box>
-      <Typography variant="h6" sx={{ mb: 1 }}>
-        Definition
-      </Typography>
+    <CollapsibleSection title="Definition">
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
           <TableBody>
@@ -158,6 +156,6 @@ export function DefinitionSection({
           {moved.description}
         </Alert>
       )}
-    </Box>
+    </CollapsibleSection>
   );
 }

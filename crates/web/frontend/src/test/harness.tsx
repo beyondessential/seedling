@@ -22,7 +22,8 @@ export type Fixture =
   | ((params: unknown) => unknown);
 
 export interface RenderWithSessionOptions {
-  /** Map of OI method path → fixture. Unlisted methods resolve `{ok, value: null}`. */
+  /** Map of OI method path → fixture. Unlisted methods resolve `{ok, value: null}`,
+   *  except `/metrics/query`, which answers with no series. */
   fixtures?: Record<string, Fixture>;
   /** Initial URL for the MemoryRouter. */
   route?: string;
@@ -47,10 +48,17 @@ function isOiResult(v: unknown): v is OiResult {
   );
 }
 
+/** The answer to `/metrics/query` unless a test gives its own: the metric with
+ *  no series. */
+export function emptyMetricsAnswer(params: unknown) {
+  return { metric: (params as { metric: string }).metric, kind: "gauge", step: 60, series: [] };
+}
+
 export function makeFakeClient(
   fixtures: Record<string, Fixture> = {},
   logEntries: LogEntry[] = [],
 ) {
+  fixtures = { "/metrics/query": emptyMetricsAnswer, ...fixtures };
   const request = vi.fn(async (method: string, params: unknown): Promise<OiResult> => {
     if (Object.prototype.hasOwnProperty.call(fixtures, method)) {
       const fixture = fixtures[method];
