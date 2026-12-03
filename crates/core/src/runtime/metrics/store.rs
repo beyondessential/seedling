@@ -153,8 +153,10 @@ impl Store {
         for pair in TIERS.windows(2) {
             let (finer, coarser) = (pair[0].resolution, pair[1].resolution);
             let ended = now.div_euclid(coarser) * coarser;
+            // The interval after the last one rolled up, as an interval once
+            // rolled up gains no finer point.
             let from: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(at), 0) FROM points WHERE resolution = ?1",
+                "SELECT COALESCE(MAX(at) + ?1, 0) FROM points WHERE resolution = ?1",
                 [coarser],
                 |row| row.get(0),
             )?;
