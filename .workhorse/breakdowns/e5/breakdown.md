@@ -48,7 +48,7 @@ For each Postgres cluster a backup declaration names, Seedling samples connectio
 
 ## Send metrics to Canopy
 
-Seedling sends the metrics it keeps to Canopy, from its own store, so a host that was offline sends what it kept once it reconnects. Waits on Canopy accepting metrics, which nothing in Canopy does yet. Follows the metrics card.
+Seedling sends the metrics it keeps to Canopy, from its own store, so a host that was offline sends what it kept once it reconnects. Waits on Canopy accepting metrics, which nothing in Canopy does yet. Follows the metrics card. 
 
 ## Back up Seedling's own state · K8
 
