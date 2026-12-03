@@ -101,8 +101,8 @@ impl AppSource {
         running
     }
 
-    async fn resources(&self) -> Vec<Reading> {
-        let reads = self.running().await.into_iter().map(|run| {
+    async fn resources(&self, running: Vec<Running>) -> Vec<Reading> {
+        let reads = running.into_iter().map(|run| {
             let platform = Arc::clone(&self.platform);
             async move {
                 let (usage, traffic) = futures_util::join!(platform.unit_use(&run.unit), async {
@@ -255,10 +255,201 @@ impl MetricSource for AppSource {
             platform: Arc::clone(&self.platform),
         };
         async move {
-            let (mut resources, volumes) = futures_util::join!(this.resources(), this.volumes());
+            let running = this.running().await;
+            let (mut resources, volumes) =
+                futures_util::join!(this.resources(running), this.volumes());
             resources.extend(volumes);
             resources
         }
         .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        oi::test_support::TestOi,
+        runtime::{identity::ResourceInstance, metrics::counters::Counters},
+        system::metrics::{LinkTraffic, UnitUse},
+    };
+
+    #[derive(Default)]
+    struct Fake {
+        broken_units: Vec<String>,
+        volume: Option<u64>,
+    }
+
+    impl PlatformMetrics for Fake {
+        fn host(&self, _: Option<Vec<String>>) -> BoxFuture<'static, Vec<Reading>> {
+            async { Vec::new() }.boxed()
+        }
+
+        fn unit_use(&self, unit: &str) -> BoxFuture<'static, Result<UnitUse, String>> {
+            let broken = self.broken_units.iter().any(|u| u == unit);
+            async move {
+                if broken {
+                    return Err("no cgroup".to_owned());
+                }
+                Ok(UnitUse {
+                    cpu_seconds: 10.0,
+                    memory_bytes: 100,
+                    io_read_bytes: 1,
+                    io_written_bytes: 2,
+                })
+            }
+            .boxed()
+        }
+
+        fn link_traffic(&self, _: &str) -> BoxFuture<'static, Result<LinkTraffic, String>> {
+            async {
+                Ok(LinkTraffic {
+                    received_bytes: 7,
+                    sent_bytes: 3,
+                })
+            }
+            .boxed()
+        }
+
+        fn volume_use(&self, _: &Path) -> BoxFuture<'static, Result<Option<u64>, String>> {
+            let used = self.volume;
+            async move { Ok(used) }.boxed()
+        }
+    }
+
+    fn running(part: &str) -> Running {
+        Running {
+            app: "demo".to_owned(),
+            resource: "deployment/web".to_owned(),
+            part: part.to_owned(),
+            unit: format!("seedling-{part}.service"),
+            bridge: Some("sdp-0001".to_owned()),
+        }
+    }
+
+    fn source(oi: &TestOi, platform: Fake) -> AppSource {
+        AppSource::new(Arc::clone(&oi.state), Arc::new(platform))
+    }
+
+    fn series_of(readings: Vec<Reading>) -> Vec<(String, f64)> {
+        Counters::default()
+            .advance(0.0, readings)
+            .into_iter()
+            .map(|s| (s.metric.to_owned(), s.value))
+            .collect()
+    }
+
+    // spec: MTR#app-metrics
+    #[test]
+    fn the_containers_of_a_resource_are_read_into_one_series_each() {
+        let oi = TestOi::new();
+        let source = source(&oi, Fake::default());
+        let readings = oi.block_on(source.resources(vec![running("a"), running("b")]));
+        let memory = series_of(readings);
+        assert_eq!(
+            memory
+                .iter()
+                .filter(|(metric, _)| metric == APP_MEMORY_BYTES)
+                .collect::<Vec<_>>(),
+            [&(APP_MEMORY_BYTES.to_owned(), 200.0)]
+        );
+    }
+
+    // spec: MTR#app-metrics
+    #[test]
+    fn the_network_is_the_links_traffic_with_receive_and_send_swapped() {
+        let oi = TestOi::new();
+        let source = source(&oi, Fake::default());
+        let readings = oi.block_on(source.resources(vec![running("a")]));
+        let value = |metric: &str| {
+            readings
+                .iter()
+                .find(|r| r.metric == metric)
+                .map(|r| r.value)
+        };
+        assert_eq!(value(APP_NETWORK_RECEIVED_BYTES_TOTAL), Some(3.0));
+        assert_eq!(value(APP_NETWORK_SENT_BYTES_TOTAL), Some(7.0));
+    }
+
+    // spec: MTR#sampling
+    #[test]
+    fn a_container_that_cannot_be_read_leaves_no_reading_and_a_resource_with_none_running_has_none()
+    {
+        let oi = TestOi::new();
+        let broken = Fake {
+            broken_units: vec!["seedling-a.service".to_owned()],
+            ..Fake::default()
+        };
+        let source = source(&oi, broken);
+        let readings = oi.block_on(source.resources(vec![running("a")]));
+        assert!(
+            !readings.iter().any(|r| r.metric == APP_MEMORY_BYTES),
+            "{readings:?}"
+        );
+        assert!(oi.block_on(source.resources(Vec::new())).is_empty());
+    }
+
+    fn with_volume(oi: &TestOi) {
+        oi.state.db.call(|db| {
+            let volume = ResourceInstance::new_singleton(
+                "demo".parse().unwrap(),
+                ResourceKind::Volume,
+                "data",
+            );
+            history::insert_instance(db, &volume).unwrap();
+        });
+    }
+
+    // spec: MTR#volume-use
+    #[test]
+    fn a_volume_has_a_series_only_where_the_filesystem_accounts_for_it() {
+        let oi = TestOi::new();
+        oi.call(
+            "/apps/create",
+            json!({ "app": "demo", "script": crate::oi::test_support::MINIMAL_SCRIPT }),
+        )
+        .unwrap();
+        with_volume(&oi);
+
+        let accounted = source(
+            &oi,
+            Fake {
+                volume: Some(4096),
+                ..Fake::default()
+            },
+        );
+        let readings = oi.block_on(accounted.volumes());
+        assert_eq!(readings.len(), 1, "{readings:?}");
+        assert_eq!(readings[0].metric, APP_VOLUME_USED_BYTES);
+        assert_eq!(readings[0].labels["app"], "demo");
+        assert_eq!(readings[0].labels["volume"], "data");
+        assert_eq!(readings[0].value, 4096.0);
+
+        let unaccounted = source(&oi, Fake::default());
+        assert!(oi.block_on(unaccounted.volumes()).is_empty());
+    }
+
+    // spec: MTR#app-metrics
+    #[test]
+    fn a_resource_is_labelled_as_a_fault_names_it() {
+        let deployment = ResourceInstance::new_singleton(
+            "demo".parse().unwrap(),
+            ResourceKind::Deployment,
+            "web",
+        );
+        assert_eq!(
+            resource_label(&deployment).as_deref(),
+            Some("deployment/web")
+        );
+        let job =
+            ResourceInstance::new_singleton("demo".parse().unwrap(), ResourceKind::Job, "migrate");
+        assert_eq!(resource_label(&job).as_deref(), Some("job/migrate"));
+        let volume =
+            ResourceInstance::new_singleton("demo".parse().unwrap(), ResourceKind::Volume, "data");
+        assert_eq!(resource_label(&volume), None);
     }
 }

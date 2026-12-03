@@ -17,6 +17,8 @@ Cases marked with an automated test are covered by one; the rest are for a teste
 
 - [x] Processor, memory, load, disk and network figures parse from captured `/proc` and `/sys` text, with an unreadable file leaving its series out (verifies spec: MTR#host-metrics)
 - [x] Replicas of one resource are summed into one series, and an upgrade that replaces every container records no spike (verifies spec: MTR#app-metrics)
+- [x] A container whose unit cannot be read leaves no reading, and a resource with no container running has none (verifies spec: MTR#sampling)
+- [x] A volume has a series only where the filesystem accounts for its use, and the network figures are the link's with receive and send swapped (verifies spec: MTR#volume-use)
 - [ ] On a host, `seedling-ctl metrics query host_filesystem_free_bytes --since 1h` returns a series for each mount point in `seedling-ctl host`'s filesystems fact
 - [ ] Stop an app's Deployment: its `app_memory_bytes` series has a gap while it is stopped
 - [ ] On a host without BTRFS quotas, no `app_volume_used_bytes` series exists; after `btrfs quota enable --simple` on the data filesystem, one appears for each volume within two minutes (verifies spec: MTR#volume-use)
