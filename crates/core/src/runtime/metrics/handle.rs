@@ -48,7 +48,7 @@ impl MetricsStore {
         }
         let store = match &self.place {
             Place::File(path) => Store::open(path),
-            Place::Memory => Store::open_in_memory(),
+            Place::Memory => Store::open_in_memory().map_err(Into::into),
         }
         .map_err(|e| format!("cannot open the metrics store: {e}"))?;
         let store = Arc::new(store);

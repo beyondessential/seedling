@@ -629,22 +629,7 @@ pub struct Db {
 impl Db {
     // spec: INFRA#file-permissions
     pub fn open(path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        if path.exists() {
-            if let Some(mode) = crate::runtime::private_files::exposed_mode(path)? {
-                return Err(format!(
-                    "database file {} has insecure permissions (0{:o}); expected 0600",
-                    path.display(),
-                    mode
-                )
-                .into());
-            }
-        } else {
-            // SQLite creates the journal, WAL and shared-memory files with
-            // the database file's own mode, so creating it owner-only here
-            // makes them owner-only from creation too.
-            seedling_protocol::keys::write_new_private_file(path, &[])?;
-        }
-
+        crate::runtime::private_files::prepare_private_database(path)?;
         let conn = Connection::open(path)?;
 
         // spec: INFRA#database

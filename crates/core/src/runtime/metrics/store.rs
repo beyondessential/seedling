@@ -1,12 +1,13 @@
 //! The metrics store: a database file of its own, holding each series at the
 //! resolutions the runtime keeps it at.
 
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, error::Error, path::Path};
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::{Labels, counters::Sample, registry};
+use crate::runtime::private_files;
 
 /// A resolution and how long a point of it is kept, in seconds, finest first.
 // spec: MTR#retention
@@ -79,8 +80,10 @@ pub struct Store {
 
 impl Store {
     /// Open the store at `path`, creating it if it is not there.
-    pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        Self::from_connection(Connection::open(path)?)
+    // spec: INFRA#file-permissions
+    pub fn open(path: &Path) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        private_files::prepare_private_database(path)?;
+        Ok(Self::from_connection(Connection::open(path)?)?)
     }
 
     pub fn open_in_memory() -> rusqlite::Result<Self> {
@@ -631,6 +634,44 @@ mod tests {
         conn.execute_batch("DROP TABLE points").unwrap();
         migrate(&conn).unwrap();
         migrate(&conn).unwrap();
+    }
+
+    // spec: INFRA#file-permissions
+    #[cfg(unix)]
+    #[test]
+    fn a_store_file_and_its_sidecars_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("metrics.db")).unwrap();
+        store.record(T0, &[load(4.0)]).unwrap();
+        for file in ["metrics.db", "metrics.db-wal", "metrics.db-shm"] {
+            let mode = dir
+                .path()
+                .join(file)
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{file} is 0{mode:o}");
+        }
+    }
+
+    // spec: INFRA#file-permissions
+    #[cfg(unix)]
+    #[test]
+    fn a_store_file_others_can_read_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metrics.db");
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Err(err) = Store::open(&path) else {
+            panic!("a 0644 store file must be refused");
+        };
+        assert!(err.to_string().contains("insecure permissions"), "{err}");
     }
 
     #[test]
