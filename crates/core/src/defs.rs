@@ -238,6 +238,8 @@ pub fn finish_evaluation(app: &app::App, limits: &crate::ScriptLimits) -> Result
     container::check_images_declared(&def)?;
     service::check_route_balances(&def)?;
     param::check_params(&def, &limits.helpers())?;
+    // spec: POD#identity-tokens
+    pod::check_identity_tokens(&def)?;
     gate::check_gates(&def)
 }
 

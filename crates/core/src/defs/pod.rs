@@ -1,14 +1,17 @@
-use rhai::{EvalAltResult, TypeBuilder};
-
 use std::collections::BTreeSet;
+
+use rhai::{Dynamic, EvalAltResult, TypeBuilder};
 
 use super::{
     Freezable, Holder, Port,
+    app::AppDef,
     container::ContainerDef,
     gate::{AfterTarget, after_targets},
-    resource::ResourceId,
+    resource::{Resource, ResourceId},
     service::{BoundService, HttpService, HttpServiceRoute, Service, ServicePort},
+    take::take_string_array,
 };
+use crate::runtime::barrier::runtime::{action_def, is_in_action_closure};
 
 /// Refuse to bind a pod to a service the operator maps to its endpoint.
 // spec: POD#port-bindings
@@ -35,6 +38,92 @@ pub struct PodDef {
     /// The gates and workloads the pod's starts wait on.
     // spec: GATE#start-order
     pub after: BTreeSet<AfterTarget>,
+    /// The identity tokens the pod may obtain; `None` where it declares none.
+    // spec: POD#identity-tokens
+    pub canopy_oidc: Option<CanopyOidc>,
+}
+
+/// The audiences a pod may obtain Canopy identity tokens for.
+// spec: POD#identity-tokens
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanopyOidc {
+    /// Any audience.
+    Any,
+    /// Only these audiences, each held with its surrounding whitespace removed.
+    Audiences(BTreeSet<String>),
+}
+
+impl CanopyOidc {
+    /// The declaration `pod.canopy_oidc(audiences)` makes, or the throw for an
+    /// argument that is not a non-empty array of non-blank strings.
+    // spec: POD#identity-tokens
+    fn from_audiences(audiences: Dynamic) -> Result<Self, Box<EvalAltResult>> {
+        let audiences = take_string_array("audiences", audiences)?;
+        if audiences.is_empty() {
+            return Err(
+                "`audiences` must list at least one audience; call `canopy_oidc()` to allow any"
+                    .into(),
+            );
+        }
+        audiences
+            .iter()
+            .enumerate()
+            .map(|(index, audience)| match audience.trim() {
+                "" => Err(format!(
+                    "`audiences` element {index} is empty once surrounding whitespace is removed"
+                )
+                .into()),
+                trimmed => Ok(trimmed.to_owned()),
+            })
+            .collect::<Result<_, _>>()
+            .map(Self::Audiences)
+    }
+}
+
+/// Refuse `canopy_oidc` in the action context where the app's definition
+/// declares no Canopy type.
+// spec: POD#identity-tokens
+fn ensure_canopy_type_in_action() -> Result<(), Box<EvalAltResult>> {
+    if !is_in_action_closure() {
+        return Ok(());
+    }
+    let Some(def) = action_def() else {
+        return Err(
+            "canopy_oidc cannot be checked: the action closure's app definition is missing".into(),
+        );
+    };
+    if def.load().canopy_type.is_none() {
+        return Err(NO_CANOPY_TYPE.into());
+    }
+    Ok(())
+}
+
+const NO_CANOPY_TYPE: &str =
+    "canopy_oidc needs the app to declare a Canopy type; call app.canopy_type(...)";
+
+/// Fail a definition in which a pod declares identity tokens and the app
+/// declares no Canopy type, naming the pod.
+// spec: POD#identity-tokens
+pub(crate) fn check_identity_tokens(def: &AppDef) -> Result<(), String> {
+    if def.canopy_type.is_some() {
+        return Ok(());
+    }
+    for (id, resource) in &def.resources {
+        let (kind, declares) = match resource {
+            Resource::Deployment(d) => {
+                ("deployment", d.def.lock().pod.lock().canopy_oidc.is_some())
+            }
+            Resource::Job(j) => ("job", j.def.lock().pod.lock().canopy_oidc.is_some()),
+            _ => continue,
+        };
+        if declares {
+            return Err(format!(
+                "{kind} '{}' declares identity tokens: {NO_CANOPY_TYPE}",
+                id.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +186,29 @@ impl PodDef {
                 super::app::ensure_not_in_action_closure("after")?;
                 let targets = after_targets(target)?;
                 ext(this).lock().after.extend(targets);
+                Ok(this.clone())
+            },
+        );
+
+        // spec: POD#identity-tokens
+        builder.with_fn(
+            "canopy_oidc",
+            move |this: &mut T| -> Result<T, Box<EvalAltResult>> {
+                this.ensure_unfrozen()?;
+                ensure_canopy_type_in_action()?;
+                ext(this).lock().canopy_oidc = Some(CanopyOidc::Any);
+                Ok(this.clone())
+            },
+        );
+
+        // spec: POD#identity-tokens
+        builder.with_fn(
+            "canopy_oidc",
+            move |this: &mut T, audiences: Dynamic| -> Result<T, Box<EvalAltResult>> {
+                this.ensure_unfrozen()?;
+                ensure_canopy_type_in_action()?;
+                let declaration = CanopyOidc::from_audiences(audiences)?;
+                ext(this).lock().canopy_oidc = Some(declaration);
                 Ok(this.clone())
             },
         );

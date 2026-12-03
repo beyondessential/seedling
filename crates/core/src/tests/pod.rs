@@ -247,3 +247,202 @@ fn pod_udp_binding_with_service_port() {
         panic!("expected Deployment");
     }
 }
+
+/// The pod of the Deployment or Job `name` that `app` declares.
+fn declared_pod(app: &defs::app::App, name: &str) -> defs::pod::PodDef {
+    let def = app.def.load();
+    let (_, resource) = def
+        .resources
+        .iter()
+        .find(|(id, _)| *id.name == name)
+        .unwrap_or_else(|| panic!("no resource '{name}'"));
+    match resource {
+        defs::resource::Resource::Deployment(d) => d.def.lock().pod.lock().clone(),
+        defs::resource::Resource::Job(j) => j.def.lock().pod.lock().clone(),
+        _ => panic!("'{name}' is not a pod"),
+    }
+}
+
+fn audiences(names: &[&str]) -> defs::pod::CanopyOidc {
+    defs::pod::CanopyOidc::Audiences(names.iter().map(|n| (*n).to_owned()).collect())
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn canopy_oidc_declares_any_audience_or_the_listed_ones_trimmed() {
+    let app = run_test_script_app(
+        r#"
+        app.canopy_type("tamanu-central");
+        app.deployment("web").image("docker.io/library/nginx:latest").canopy_oidc();
+        app.job("task")
+            .image("docker.io/library/tools:latest")
+            .canopy_oidc(["  https://a.example ", "b", "b "]);
+        app.deployment("plain").image("docker.io/library/nginx:latest");
+    "#,
+    );
+    assert_eq!(
+        declared_pod(&app, "web").canopy_oidc,
+        Some(defs::pod::CanopyOidc::Any)
+    );
+    assert_eq!(
+        declared_pod(&app, "task").canopy_oidc,
+        Some(audiences(&["https://a.example", "b"]))
+    );
+    assert_eq!(declared_pod(&app, "plain").canopy_oidc, None);
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn a_later_canopy_oidc_replaces_the_earlier_declaration() {
+    let app = run_test_script_app(
+        r#"
+        app.canopy_type("tamanu-central");
+        app.deployment("narrowed").canopy_oidc().canopy_oidc(["a"]);
+        app.deployment("widened").canopy_oidc(["a", "b"]).canopy_oidc();
+        app.deployment("changed").canopy_oidc(["a", "b"]).canopy_oidc(["c"]);
+    "#,
+    );
+    assert_eq!(
+        declared_pod(&app, "narrowed").canopy_oidc,
+        Some(audiences(&["a"]))
+    );
+    assert_eq!(
+        declared_pod(&app, "widened").canopy_oidc,
+        Some(defs::pod::CanopyOidc::Any)
+    );
+    assert_eq!(
+        declared_pod(&app, "changed").canopy_oidc,
+        Some(audiences(&["c"]))
+    );
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn canopy_oidc_throws_for_anything_but_a_list_of_audiences() {
+    for (argument, expected) in [
+        (r#""https://a.example""#, "must be an array"),
+        ("#{ audience: \"a\" }", "must be an array"),
+        ("[]", "at least one audience"),
+        (r#"["a", 7]"#, "element 1 is a i64"),
+        (r#"["a", ""]"#, "element 1 is empty"),
+        (r#"["a", " \t "]"#, "element 1 is empty"),
+    ] {
+        let err = run_test_script_err(&format!(
+            r#"app.canopy_type("tamanu-central");
+            app.deployment("web").canopy_oidc({argument});"#
+        ));
+        assert!(err.to_string().contains(expected), "{argument}: {err}");
+    }
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn a_refused_canopy_oidc_keeps_the_earlier_declaration() {
+    let app = run_test_script_app(
+        r#"
+        app.canopy_type("tamanu-central");
+        let web = app.deployment("web").canopy_oidc(["a"]);
+        try { web.canopy_oidc([]); } catch {}
+    "#,
+    );
+    assert_eq!(
+        declared_pod(&app, "web").canopy_oidc,
+        Some(audiences(&["a"]))
+    );
+}
+
+fn evaluate(script: &str) -> Option<crate::runtime::apps::ScriptError> {
+    crate::runtime::apps::evaluate_script(
+        &seedling_protocol::names::AppName::new_unchecked("demo"),
+        script,
+        &Default::default(),
+        &crate::ScriptLimits::default(),
+    )
+    .1
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn a_pod_declaring_identity_tokens_in_an_untyped_app_fails_evaluation_naming_it() {
+    for (script, pod) in [
+        (
+            r#"app.deployment("web").image("docker.io/library/nginx:latest").canopy_oidc();"#,
+            "deployment 'web'",
+        ),
+        (
+            r#"app.job("task").image("docker.io/library/tools:latest").canopy_oidc(["a"]);"#,
+            "job 'task'",
+        ),
+    ] {
+        let err = evaluate(script).expect("the definition fails to evaluate");
+        assert!(err.message().contains(pod), "names the pod: {err}");
+        assert!(err.message().contains("Canopy type"), "{err}");
+    }
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn a_canopy_type_declared_anywhere_in_the_definition_lets_pods_declare_identity_tokens() {
+    for script in [
+        r#"app.deployment("web").image("docker.io/library/nginx:latest").canopy_oidc();
+        app.canopy_type("tamanu-central");"#,
+        r#"app.canopy_type("tamanu-central");
+        app.deployment("web").image("docker.io/library/nginx:latest").canopy_oidc(["a"]);"#,
+        r#"app.deployment("web").image("docker.io/library/nginx:latest");"#,
+    ] {
+        assert!(evaluate(script).is_none(), "{script}");
+    }
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn canopy_oidc_in_the_action_context_throws_for_an_untyped_app() {
+    for call in ["canopy_oidc()", r#"canopy_oidc(["a"])"#] {
+        let err = run_action_err(
+            &format!(
+                r#"app.on_action("mint", |rt, p| {{
+                    rt.start(app.job().image("docker.io/library/tools:latest").{call});
+                }});"#
+            ),
+            "mint",
+        );
+        assert!(err.contains("Canopy type"), "{call}: {err}");
+    }
+}
+
+// spec: POD#identity-tokens
+#[test]
+fn a_job_started_in_the_action_context_carries_its_declaration() {
+    use crate::runtime::barrier::replay::OperationResult;
+
+    let progress = std::sync::Arc::new(parking_lot::RwLock::new(None));
+    let result = run_action_with(
+        r#"
+        app.canopy_type("tamanu-central");
+        app.on_action("mint", |rt, p| {
+            rt.start(app.job().image("docker.io/library/tools:latest").canopy_oidc([" a "]));
+        });
+    "#,
+        &[],
+        "mint",
+        None,
+        ActionHooks {
+            active_progress: Some(std::sync::Arc::clone(&progress)),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(result, OperationResult::Completed),
+        "expected Completed, got {result:?}"
+    );
+    let progress = progress.read().clone().expect("progress is set");
+    let declarations: Vec<_> = progress
+        .dynamic_defs
+        .values()
+        .map(|resource| match resource {
+            defs::resource::Resource::Job(j) => j.def.lock().pod.lock().canopy_oidc.clone(),
+            other => panic!("expected a Job, got {:?}", other.kind()),
+        })
+        .collect();
+    assert_eq!(declarations, [Some(audiences(&["a"]))]);
+}
