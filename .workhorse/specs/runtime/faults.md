@@ -169,10 +169,12 @@ The runtime MUST file and clear the faults below against the app owning the ingr
 | `service_degraded` | the service | the service's routing pool has [fallen back](lifecycle.md#routing-pool) to backends that are running but unhealthy | a backend in the pool is healthy, or the service is unscheduled | condition |
 | `site_service_endpoint_unresolvable` | the site service | an endpoint of the site service is [unresolvable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unresolvable | condition |
 | `site_service_endpoint_unroutable` | the site service | an endpoint of the site service is [unroutable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unroutable | condition |
+| `canopy_dns_failed` | the hostname | Canopy has given only errors other than refusals to the host's requests about the hostname for a day, as [CDNS](canopy-dns.md#failure-fault) specifies | Canopy accepts or refuses a request about the hostname, DNS registration is turned off, a [deregistration](canopy.md#deregistration), or the hostname is neither registered nor to be registered | condition |
 
 An `ingress_conflict` fault MUST identify the other party, the port and transport, and each claim's hostname where it has one.
 A `proxy_apply_failed` fault MUST carry the most recent apply error.
 A withheld apply, as [RCN](reconciliation.md#applying-absolute-state) specifies, MUST neither file nor clear `proxy_apply_failed`.
+The runtime MUST file `canopy_dns_failed` against each app relying on Canopy that declares the hostname, and against `_system` while it withdraws a hostname no app declares.
 A site service fault MUST name the failing endpoints, and an unroutable one MUST state whether each needs NAT64 or IPv6 egress.
 
 ## Certificate faults

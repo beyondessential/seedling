@@ -144,6 +144,16 @@ A refusal MUST NOT file a fault.
 > A host whose apps declare names an operator never meant to publish through Canopy, such as names outside the domains Canopy manages, would otherwise hold a fault for as long as the apps run.
 > Canopy files its own `dns-records` check against the application while it fails to publish a name it accepted.
 
+## Failure fault
+
+The runtime MUST record durably, for each hostname, when the requests about it began to be classified unavailable for a cause other than a failure to make contact, and MUST discard that record on the next answer classified otherwise.
+While every such request about a hostname for a day has been classified unavailable for such a cause, the runtime MUST hold a [`canopy_dns_failed`](faults.md#ingress-and-service-faults) fault for the hostname, and MUST log it when it files it.
+The fault MUST name the hostname and carry the latest reason.
+The runtime MUST clear the fault when Canopy next accepts or refuses a request about the hostname, when DNS registration is turned off, on a deregistration, and when the hostname is neither a candidate nor holds an accepted registration.
+
+> [!NOTE]
+> A failure to make contact is the host's network, which [`canopy_unreachable`](canopy.md#unreachable-fault) covers; an error Canopy keeps giving for one name is a defect on one side or the other, which waits a day so that a passing fault in Canopy files nothing.
+
 Before recording a reason Canopy gave, the runtime MUST replace each control character in it with a space, and MUST keep at most its first 500 characters.
 
 ## Registration changes
