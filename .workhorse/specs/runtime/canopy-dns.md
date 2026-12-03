@@ -134,8 +134,14 @@ The runtime MUST act on each answer:
 
 - accepted, for a candidate: record the hostname as an accepted name, with the addresses and application type sent, and record `published` and `last_error`;
 - accepted, for a withdrawal: the hostname stops being an accepted name;
-- refusal: record the refusal and its reason, and ask again about the hostname no sooner than an hour later;
+- refusal: record the refusal and its reason, and register the hostname again no sooner than an hour later, or withdraw it again no sooner than an hour later after a refused withdrawal;
 - unavailable: record the reason, and ask again on the next report tick.
+
+A wait set by a refused registration MUST NOT hold back a withdrawal of the hostname.
+The runtime MUST clear every wait when an operator changes the DNS settings, and MUST clear a hostname's wait when an operator [retries](../interface/canopy.md#retrying-a-dns-name) it.
+
+> [!NOTE]
+> An administrator who grants a name in Canopy should not have to wait out the host's back-off before it is published.
 
 A registration or withdrawal refused as `dns-name-denied` or `dns-name-undeclared` MUST also end the hostname being an accepted name.
 

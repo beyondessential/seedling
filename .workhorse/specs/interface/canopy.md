@@ -131,6 +131,13 @@ The server MUST apply both members together, so that a request may set the addre
 The result is the [DNS status](#dns-status).
 On a change, the server MUST emit a `CanopyDnsChanged` [event](events.md#server-events).
 
+### Retrying a DNS name
+
+`/canopy/dns/retry` takes a `hostname` and clears the runtime's [wait](../runtime/canopy-dns.md#answers) after a refusal of a request about it, so that the runtime asks about it on the next [report tick](../runtime/canopy-reporting.md#report-tick).
+
+The server MUST refuse with `not_found` a hostname that is neither a [candidate](../runtime/canopy-dns.md#candidate) nor an [accepted name](../runtime/canopy-dns.md#accepted-name).
+The result is the [DNS status](#dns-status).
+
 ### DNS address suggestions
 
 `/canopy/dns/suggest` takes no parameters and returns the runtime's [address suggestions](../runtime/canopy-dns.md#address-suggestions).

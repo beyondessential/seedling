@@ -274,6 +274,7 @@ Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-ad
 The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm.
 The confirmation MUST say that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy, which will stop publishing them, and that they will no longer resolve in public DNS unless something other than Canopy publishes them.
 It MUST name the first five accepted names in hostname order, and how many others there are, or say that no name is published when there is none.
+For a hostname waiting after a refusal, the console MUST offer a control, in the `write` mode, that [retries](../interface/canopy.md#retrying-a-dns-name) it.
 The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
 
 ## Connected clients

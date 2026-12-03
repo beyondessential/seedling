@@ -363,6 +363,8 @@ After setting them, it MUST show the DNS addresses as set.
 
 `canopy dns suggest` MUST show the suggested public and local addresses, and the commands that would set each.
 
+`canopy dns retry <hostname>` MUST [retry](canopy.md#retrying-a-dns-name) the hostname.
+
 `canopy dns enable` MUST turn [DNS publishing](canopy.md#changing-dns-settings) on.
 `canopy dns disable` MUST turn DNS publishing off only when given `--yes`.
 Without it, the CLI MUST send no request, and MUST report that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy and will no longer resolve in public DNS unless something other than Canopy publishes them, naming each of them.
