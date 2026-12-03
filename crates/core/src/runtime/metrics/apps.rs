@@ -67,7 +67,7 @@ impl AppSource {
                 }
             };
 
-        let mut running = Vec::new();
+        let mut candidates = Vec::new();
         for (app, instances) in records {
             let instances = match instances {
                 Ok(instances) => instances,
@@ -80,25 +80,28 @@ impl AppSource {
                 let Some(resource) = resource_label(&instance) else {
                     continue;
                 };
-                let unit = unit_name(&instance);
-                match self.state.driver.process.unit_state(&unit).await {
-                    Ok(Some(state)) if state.active == ActiveState::Active => {}
-                    Ok(_) => continue,
-                    Err(e) => {
-                        tracing::warn!(%unit, error = %e, "cannot read a unit's state for the app metrics");
-                        continue;
-                    }
-                }
-                running.push(Running {
+                candidates.push(Running {
                     app: app.to_string(),
                     resource,
                     part: instance.display_name.clone(),
-                    unit,
+                    unit: unit_name(&instance),
                     bridge: bridges.get(&pod_network_name(&instance)).cloned(),
                 });
             }
         }
-        running
+
+        let process = &self.state.driver.process;
+        let reads = candidates.into_iter().map(|run| async move {
+            match process.unit_state(&run.unit).await {
+                Ok(Some(state)) if state.active == ActiveState::Active => Some(run),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::warn!(unit = %run.unit, error = %e, "cannot read a unit's state for the app metrics");
+                    None
+                }
+            }
+        });
+        join_all(reads).await.into_iter().flatten().collect()
     }
 
     async fn resources(&self, running: Vec<Running>) -> Vec<Reading> {
@@ -267,16 +270,174 @@ impl MetricSource for AppSource {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{path::Path, time::Duration};
 
+    use seedling_protocol::names::AppName;
     use serde_json::json;
+    use tokio::sync::Barrier;
 
     use super::*;
     use crate::{
         oi::test_support::TestOi,
         runtime::{identity::ResourceInstance, metrics::counters::Counters},
-        system::metrics::{LinkTraffic, UnitUse},
+        system::{
+            BoxError, ProcessManager, System,
+            backends::Backends,
+            metrics::{LinkTraffic, UnitUse},
+            priority::AppStandings,
+            stub::{StubContainerRuntime, StubNetworkProxy},
+            types::{TransientUnitSpec, UnitState, UnitSummary},
+        },
     };
+
+    /// A process manager whose unit state reads each wait until every read
+    /// expected has begun, so they finish only when made together.
+    struct Units {
+        states: HashMap<String, Result<ActiveState, ()>>,
+        together: Barrier,
+    }
+
+    fn unused() -> BoxError {
+        "not used by the app metrics".into()
+    }
+
+    #[expect(
+        unused_variables,
+        reason = "only the unit state is read by the app metrics"
+    )]
+    impl ProcessManager for Units {
+        fn start_transient<'a>(
+            &'a self,
+            spec: TransientUnitSpec,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn stop_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn reset_failed_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn unit_state<'a>(
+            &'a self,
+            name: &'a str,
+        ) -> BoxFuture<'a, Result<Option<UnitState>, BoxError>> {
+            Box::pin(async move {
+                self.together.wait().await;
+                match self.states.get(name) {
+                    None => Ok(None),
+                    Some(Ok(active)) => Ok(Some(UnitState {
+                        active: *active,
+                        ..UnitState::default()
+                    })),
+                    Some(Err(())) => Err("the bus did not answer".into()),
+                }
+            })
+        }
+
+        fn list_units<'a>(
+            &'a self,
+            prefix: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<UnitSummary>, BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn sync_groups<'a>(
+            &'a self,
+            apps: Vec<AppStandings>,
+            prune: bool,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn write_unit<'a>(
+            &'a self,
+            name: &'a str,
+            content: &'a str,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn remove_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn daemon_reload<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+
+        fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async { Err(unused()) })
+        }
+    }
+
+    // spec: MTR#sampling
+    #[test]
+    fn the_units_are_read_together_and_one_not_running_or_unreadable_is_left_out() {
+        let app: AppName = "demo".parse().unwrap();
+        let instances: Vec<ResourceInstance> = (0..5)
+            .map(|_| ResourceInstance::new_scaled(app.clone(), ResourceKind::Deployment, "web"))
+            .collect();
+        let states = [
+            Some(Ok(ActiveState::Active)),
+            Some(Ok(ActiveState::Inactive)),
+            None,
+            Some(Err(())),
+            Some(Ok(ActiveState::Active)),
+        ];
+        let units = Units {
+            states: instances
+                .iter()
+                .zip(states)
+                .filter_map(|(instance, state)| Some((unit_name(instance), state?)))
+                .collect(),
+            together: Barrier::new(instances.len()),
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let containers = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let driver = Arc::new(System::for_tests(
+            Backends::working(containers, Arc::new(units)),
+            Arc::new(StubNetworkProxy),
+            dir.path(),
+        ));
+        let oi = TestOi::with_driver(driver);
+        oi.call(
+            "/apps/create",
+            json!({ "app": "demo", "script": crate::oi::test_support::MINIMAL_SCRIPT }),
+        )
+        .unwrap();
+        let recorded = instances.clone();
+        oi.state.db.call(move |db| {
+            for instance in &recorded {
+                history::insert_instance(db, instance).unwrap();
+            }
+        });
+        let order = oi
+            .state
+            .db
+            .call(move |db| history::instances_for_app(db, &app))
+            .unwrap();
+
+        let source = source(&oi, Fake::default());
+        let running = oi
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), source.running()).await
+            })
+            .expect("the unit states are read together");
+        let expected: Vec<String> = order
+            .iter()
+            .filter(|i| [&instances[0].id, &instances[4].id].contains(&&i.id))
+            .map(|i| i.display_name.clone())
+            .collect();
+        assert_eq!(
+            running.iter().map(|r| r.part.clone()).collect::<Vec<_>>(),
+            expected
+        );
+    }
 
     #[derive(Default)]
     struct Fake {
