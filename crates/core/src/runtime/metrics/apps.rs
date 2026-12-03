@@ -1,7 +1,10 @@
 //! The app metrics: the resource use of each Deployment's and Job's running
 //! containers, and the use of each volume.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use futures_util::{
     future::{BoxFuture, FutureExt},
@@ -127,18 +130,23 @@ impl AppSource {
                 (run, usage, traffic)
             }
         });
-        let mut readings = Vec::new();
         let reads: Vec<_> = stream::iter(reads)
             .buffered(CONCURRENT_READS)
             .collect()
             .await;
+
+        // A resource's series is the sum over its running containers, so one
+        // container that cannot be read leaves the resource's value unknown:
+        // `None` marks a figure some container's read failed for.
+        // spec: MTR#sampling
+        let mut resources: BTreeMap<(String, String), [Option<Vec<Reading>>; 2]> = BTreeMap::new();
         for (run, usage, traffic) in reads {
             let labels = [
                 ("app", run.app.as_str()),
                 ("resource", run.resource.as_str()),
             ];
-            match usage {
-                Ok(usage) => readings.extend(
+            let usage = match usage {
+                Ok(usage) => Some(
                     [
                         Reading::new(APP_CPU_SECONDS_TOTAL, labels, usage.cpu_seconds),
                         Reading::new(APP_MEMORY_BYTES, labels, usage.memory_bytes as f64),
@@ -149,17 +157,19 @@ impl AppSource {
                             usage.io_written_bytes as f64,
                         ),
                     ]
-                    .map(|r| r.from_part(&run.part)),
+                    .map(|r| r.from_part(&run.part))
+                    .to_vec(),
                 ),
                 Err(e) => {
                     tracing::warn!(unit = %run.unit, error = %e, "cannot read a unit's resource use");
+                    None
                 }
-            }
-            match traffic {
+            };
+            let traffic = match traffic {
                 // The host side of a pod's link receives what the pod sends,
                 // and sends what the pod receives.
                 // spec: LINUX#metrics
-                Some(Ok(traffic)) => readings.extend(
+                Some(Ok(traffic)) => Some(
                     [
                         Reading::new(
                             APP_NETWORK_RECEIVED_BYTES_TOTAL,
@@ -172,15 +182,31 @@ impl AppSource {
                             traffic.received_bytes as f64,
                         ),
                     ]
-                    .map(|r| r.from_part(&run.part)),
+                    .map(|r| r.from_part(&run.part))
+                    .to_vec(),
                 ),
                 Some(Err(e)) => {
                     tracing::warn!(unit = %run.unit, error = %e, "cannot read a pod network's traffic");
+                    None
                 }
-                None => {}
+                None => Some(Vec::new()),
+            };
+            let entry = resources
+                .entry((run.app, run.resource))
+                .or_insert_with(|| [Some(Vec::new()), Some(Vec::new())]);
+            for (held, read) in entry.iter_mut().zip([usage, traffic]) {
+                match (held.as_mut(), read) {
+                    (Some(held), Some(read)) => held.extend(read),
+                    _ => *held = None,
+                }
             }
         }
-        readings
+        resources
+            .into_values()
+            .flatten()
+            .flatten()
+            .flatten()
+            .collect()
     }
 
     async fn volumes(&self) -> Vec<Reading> {
@@ -570,6 +596,33 @@ mod tests {
             "{readings:?}"
         );
         assert!(oi.block_on(source.resources(Vec::new())).is_empty());
+    }
+
+    // spec: MTR#sampling
+    #[test]
+    fn a_resource_with_a_container_that_cannot_be_read_has_no_partial_sum() {
+        let oi = TestOi::new();
+        let broken = Fake {
+            broken_units: vec!["seedling-a.service".to_owned()],
+            ..Fake::default()
+        };
+        let source = source(&oi, broken);
+        let mut other = running("c");
+        other.resource = "deployment/api".to_owned();
+        let readings = oi.block_on(source.resources(vec![running("a"), running("b"), other]));
+        let memory: Vec<_> = readings
+            .iter()
+            .filter(|r| r.metric == APP_MEMORY_BYTES)
+            .map(|r| r.labels["resource"].as_str())
+            .collect();
+        assert_eq!(memory, ["deployment/api"]);
+        let traffic = readings
+            .iter()
+            .filter(|r| {
+                r.metric == APP_NETWORK_SENT_BYTES_TOTAL && r.labels["resource"] == "deployment/web"
+            })
+            .count();
+        assert_eq!(traffic, 2, "the traffic of both containers was read");
     }
 
     fn with_volume(oi: &TestOi) {
