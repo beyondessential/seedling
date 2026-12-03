@@ -458,9 +458,12 @@ nothing is sent, and the command says what unenrolling does: each app relying on
 Canopy is faulted with `canopy_not_enrolled`, and no certificate is obtained or
 renewed through Canopy until the host is enrolled again. Certificates Canopy
 already issued keep serving, and a hostname that needs a new one passes to the
-next strategy in its chain. Seedling does not tell Canopy, which keeps the
-machine and its device until it is archived there or another host enrols as it.
-On the web page, unenrolling needs the `dangerous` mode.
+next strategy in its chain. DNS names Canopy publishes for the host stay
+published, and Seedling neither refreshes nor withdraws them (see
+[DNS names from Canopy](#dns-names-from-canopy)); the command names them. Seedling
+does not tell Canopy, which keeps the machine and its device until it is
+archived there or another host enrols as it. On the web page, unenrolling needs
+the `dangerous` mode.
 
 #### Moving a registration to another host
 
@@ -476,7 +479,8 @@ the two to the other host by separate channels: together they are what Canopy
 authenticates the host by. Import takes its passphrase the same ways enrol
 does, needs `--yes` on a host that is already enrolled or whose registration cannot
 be read, and does not contact
-Canopy. On the web page, export needs the `dangerous` mode and shows the export
+Canopy. Like unenrolling, replacing a registration leaves the host's published
+DNS names in Canopy, and the command names them. On the web page, export needs the `dangerous` mode and shows the export
 and the passphrase apart, each with a copy control; the passphrase is shown only
 until you leave the page.
 
@@ -570,7 +574,70 @@ manages, so it appears in the hostname view and satisfies `rt.warm_certs`. It
 does not carry the `cert_expiring_soon` fault, since renewal is Canopy's.
 
 There is no way to send an arbitrary request to Canopy through the OI: the
-connection carries only what the runtime itself needs. It is exercised end to
+connection carries only what the runtime itself needs.
+
+### DNS names from Canopy
+
+Seedling can have Canopy publish the hostnames its apps declare, at addresses
+you set for the host. This is separate from certificates: it only makes the
+names resolve.
+
+```bash
+seedling-ctl canopy dns suggest                 # the host's public and local addresses
+seedling-ctl canopy dns addresses --public      # or: addresses 203.0.113.7 2001:db8::7
+seedling-ctl canopy dns enable
+seedling-ctl canopy dns status
+```
+
+The names published are the hostnames of every ingress, whatever its
+termination, declared by an app with a
+[Canopy type](bsl-scripting.md#reporting-to-canopy-appcanopy_type) that is not
+uninstalled, other than internal names (IP literals, single labels, `.local`,
+`.localhost`, `.internal`). Each is registered with Canopy at all of the
+addresses, IPv4 and IPv6 alike, under the app's type when the apps declaring it
+share one. Publishing is off until you turn it on, and it cannot be on with no
+addresses. The addresses are not checked against the host: a host behind NAT or
+a port forward is reached at addresses it does not hold. `status` marks an
+address as mismatched when the host has found a different public address in its
+family and the address is not one of its local ones, which usually means the
+site's public address changed; nothing is published differently because of it.
+
+Requests go out on the report tick, after the certificate requests and sharing
+their limit of eight requests and twenty seconds a tick, and only on a tick
+whose Seedling report got through. A name is registered again when the addresses
+change, daily, and hourly while Canopy says it has not yet published it. A
+hostname no app declares any more is withdrawn, and turning publishing off
+withdraws every name:
+
+```bash
+seedling-ctl canopy dns disable --yes   # without --yes, lists the names it would withdraw
+```
+
+Changing the addresses while publishing is on moves every published name, so it
+needs `--yes` too, and `dangerous` mode on the web page. While Seedling cannot
+read an app's definition, nothing is withdrawn.
+
+When Canopy refuses a name (it is denied to this server, not declared, outside
+the group's domains, or management is paused), Seedling waits an hour before
+asking again. The refusal shows in `status` with Canopy's reason, and no fault
+is filed: it is for an administrator in Canopy to act on. Once they have, skip
+the wait:
+
+```bash
+seedling-ctl canopy dns retry app.example.com
+```
+
+`canopy_dns_failed` is filed, against each app declaring the hostname or
+against `_system` while none does, when
+Canopy has answered the requests about a hostname with errors other than
+refusals for a day. It clears once Canopy accepts or refuses a request about
+it, or when nothing is left to ask. A network that cannot reach Canopy is
+`canopy_unreachable` instead.
+
+Unenrolling, enrolling as another server or importing a registration forgets
+which names were published without withdrawing them, and keeps the addresses
+and the on/off setting: the names stay in Canopy under the old registration for
+an administrator there to deal with. It is exercised end to
 end by the status reports the runtime sends every minute, whose outcome
 `canopy status` shows.
 

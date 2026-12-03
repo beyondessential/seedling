@@ -490,6 +490,10 @@ through a local endpoint, and Caddy's own ACME ordering is held back from a
 hostname until the strategies ahead of it have run out of time (see
 [Deploying](deploying.md#certificates-from-canopy)).
 
+Seedling can also have Canopy publish ingress hostnames in public DNS at
+addresses an operator sets (see
+[Deploying](deploying.md#dns-names-from-canopy)).
+
 ### TCP/UDP ingress (Caddy L4)
 
 Ingresses without HTTP termination use Caddy's L4 plugin. Caddy
