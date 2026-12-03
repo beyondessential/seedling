@@ -41,6 +41,11 @@ pub(crate) fn generate_corefile(
         config.push_str("    }\n");
     }
     config.push_str("    health :8080\n");
+    // spec: MTR#seedling-metrics
+    config.push_str(&format!(
+        "    prometheus :{}\n",
+        crate::runtime::metrics::resolver::METRICS_PORT
+    ));
     config.push_str("    errors\n");
     config.push_str("}\n");
     config
@@ -80,6 +85,7 @@ mod tests {
         assert!(!cf.contains("[fd5e"));
         assert!(cf.contains("cache 30"));
         assert!(cf.contains("health :8080"));
+        assert!(cf.contains("prometheus :9153\n"));
         assert!(!cf.contains("dns64"));
     }
 

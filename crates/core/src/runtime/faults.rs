@@ -496,6 +496,40 @@ pub fn clear_dynamic_resources_unreadable(db: &crate::runtime::db::Db) {
     }
 }
 
+/// The host fault held while the runtime cannot store a sampling run's samples,
+/// roll them up, or remove expired points.
+// spec: FLT#host-faults
+pub const METRICS_UNRECORDED: &str = "metrics_unrecorded";
+
+fn metrics_unrecorded_key() -> FaultKey {
+    FaultKey::app_wide(&AppName::new_unchecked("_system"), METRICS_UNRECORDED)
+}
+
+/// Hold [`METRICS_UNRECORDED`], logging an error alongside.
+// spec: MTR#sampling
+// spec: FLT#host-faults
+pub fn hold_metrics_unrecorded(db: &crate::runtime::db::Db, why: &str) {
+    tracing::error!("cannot record the sampled metrics: {why}");
+    let description = format!("the sampled metrics cannot be recorded: {why}");
+    if let Err(e) = file_once(
+        db,
+        &metrics_unrecorded_key(),
+        &FaultMeta::default(),
+        &description,
+    ) {
+        tracing::warn!("could not file {METRICS_UNRECORDED}: {e}");
+    }
+}
+
+/// Clear [`METRICS_UNRECORDED`] once a sampling run's samples are stored and
+/// its roll-ups and removals succeed.
+// spec: FLT#host-faults
+pub fn clear_metrics_unrecorded(db: &crate::runtime::db::Db) {
+    if let Err(e) = clear_fault_by_key(db, &metrics_unrecorded_key()) {
+        tracing::warn!("could not clear {METRICS_UNRECORDED}: {e}");
+    }
+}
+
 /// The kinds of fault under which the runtime stops acting on the fault's
 /// subject until it clears.
 // spec: FLT#withholding-faults

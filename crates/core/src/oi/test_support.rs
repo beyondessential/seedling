@@ -288,6 +288,7 @@ impl TestOi {
             site_resolver: None,
             definition_registry: Arc::clone(&registry) as _,
             gate_runtime: Arc::clone(&engine.gate_runtime),
+            metrics: Arc::new(crate::runtime::metrics::MetricsState::in_memory()),
             host: crate::runtime::host::HostReporting::new(
                 host_source.unwrap_or_else(|| Arc::new(crate::system::stub::StubHostSource)),
                 console.unwrap_or_else(|| {

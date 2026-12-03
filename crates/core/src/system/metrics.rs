@@ -33,8 +33,10 @@ pub struct LinkTraffic {
 // spec: MTR#sampling
 pub trait PlatformMetrics: Send + Sync + 'static {
     /// The `host_*` readings, each left out where it could not be read.
+    /// `filesystems` is the mount points the `filesystems` host fact lists,
+    /// or `None` while it is not known, when no filesystem is read.
     // spec: MTR#host-metrics
-    fn host(&self) -> BoxFuture<'static, Vec<Reading>>;
+    fn host(&self, filesystems: Option<Vec<String>>) -> BoxFuture<'static, Vec<Reading>>;
 
     /// What the containers of the transient service unit `unit` use.
     // spec: MTR#app-metrics
@@ -56,7 +58,7 @@ pub struct NoPlatformMetrics;
 const NO_HOST: &str = "the stub backend has no host";
 
 impl PlatformMetrics for NoPlatformMetrics {
-    fn host(&self) -> BoxFuture<'static, Vec<Reading>> {
+    fn host(&self, _filesystems: Option<Vec<String>>) -> BoxFuture<'static, Vec<Reading>> {
         Box::pin(async { Vec::new() })
     }
 

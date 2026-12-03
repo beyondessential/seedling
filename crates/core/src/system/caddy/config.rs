@@ -256,7 +256,8 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     all_subjects.sort();
     all_subjects.dedup();
 
-    let mut apps = json!({ "http": { "servers": servers } });
+    // spec: MTR#ingress-metrics
+    let mut apps = json!({ "http": { "servers": servers, "metrics": { "per_host": true } } });
 
     if !all_subjects.is_empty() {
         // spec: RT#certificate-warming

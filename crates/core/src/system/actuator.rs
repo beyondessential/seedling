@@ -36,7 +36,7 @@ use crate::{
 
 mod pod;
 
-pub(crate) use pod::unit_name;
+pub(crate) use pod::{pod_network_name, unit_name};
 mod pull;
 
 pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes, tmpfs_volume_path};

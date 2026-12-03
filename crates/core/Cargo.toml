@@ -80,6 +80,7 @@ cpu-time = "1.0.0"
 tokio-util = "0.7.20"
 bestool-alertd = { version = "31.0.1", default-features = false }
 bes-errors = "0.1.0"
+prometheus-parse = "0.2.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

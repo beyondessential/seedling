@@ -554,6 +554,11 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
 
     let health = vec![apps_check, faults_check, proxy, resolver];
     let healthy = overall_healthy(&health);
+    // spec: MTR#seedling-metrics
+    *state.metrics.seedling_checks.write() = health
+        .iter()
+        .filter_map(|c| c.get("result").and_then(Value::as_str).map(str::to_owned))
+        .collect();
 
     let active_faults = active_fault_count(state);
 

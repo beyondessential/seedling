@@ -77,6 +77,9 @@ pub struct OiState {
     // spec: HOST#host-checks
     // spec: STS#host-checks
     pub host: crate::runtime::host::HostReporting,
+    /// The metrics store and what is held in memory for sampling.
+    // spec: MTR#sampling
+    pub metrics: Arc<crate::runtime::metrics::MetricsState>,
     /// What operations and gates run with. The handles it shares with the
     /// fields above are the same ones, taken from it when the state is built.
     pub engine: Arc<crate::runtime::operations::Engine>,

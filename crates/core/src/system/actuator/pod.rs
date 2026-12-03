@@ -27,7 +27,7 @@ use super::{
     RegistrySnafu, UnfitPodNetworkSnafu,
 };
 
-fn pod_network_name(instance: &ResourceInstance) -> String {
+pub(crate) fn pod_network_name(instance: &ResourceInstance) -> String {
     format!("seedling-{}", instance.display_name)
 }
 

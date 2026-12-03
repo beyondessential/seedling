@@ -197,6 +197,21 @@ impl CaddyProxy {
         parse_refusals(raw)
     }
 
+    async fn metrics_text_impl(&self) -> Result<String, CaddyError> {
+        let client = self.get_client().await;
+        let resp = client
+            .get("http://localhost/metrics")
+            .send()
+            .await
+            .context(HttpSnafu)?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return ApiSnafu { status, body }.fail();
+        }
+        resp.text().await.context(HttpSnafu)
+    }
+
     pub(crate) async fn apply_raw_json(&self, json: &Value) -> Result<(), CaddyError> {
         let client = self.get_client().await;
         let resp = client
@@ -246,6 +261,10 @@ impl NetworkProxy for CaddyProxy {
         &'a self,
     ) -> BoxFuture<'a, Result<std::collections::BTreeMap<String, jiff::Timestamp>, BoxError>> {
         Box::pin(async move { self.dtls_refusals_impl().await.map_err(Into::into) })
+    }
+
+    fn metrics_text<'a>(&'a self) -> BoxFuture<'a, Result<String, BoxError>> {
+        Box::pin(async move { self.metrics_text_impl().await.map_err(Into::into) })
     }
 }
 

@@ -736,7 +736,10 @@ async fn main() {
         Arc::clone(&gate_runtime),
         Arc::clone(&scheduler),
     );
-    let reconciler = reconciler.with_host_probes(host_probes);
+    let reconcile_stats = Arc::new(seedling_core::runtime::metrics::ReconcileStats::default());
+    let reconciler = reconciler
+        .with_host_probes(host_probes)
+        .with_stats(Arc::clone(&reconcile_stats));
 
     // The reconciler and schedule ticker are spawned below, after OiState is
     // constructed, so that scheduled-action fires can spawn lifecycle operations.
@@ -807,6 +810,11 @@ async fn main() {
         shells,
         forwards: seedling_core::oi::forwards::ForwardRegistry::new(),
         web_listeners: seedling_core::oi::web_listeners::WebListeners::new(),
+        // spec: MTR#sampling
+        metrics: Arc::new(seedling_core::runtime::metrics::MetricsState::at(
+            &data_dir.join("metrics.db"),
+            reconcile_stats,
+        )),
         canopy,
         container_runtime: Arc::clone(&engine.container_runtime),
         driver: Arc::clone(&engine.driver),
@@ -933,6 +941,16 @@ async fn main() {
     // spec: CNR#report-schedule — the tick runs whether or not the host is
     // enrolled, since it also keeps the enrolment faults in line.
     let _canopy_report_handle = seedling_core::runtime::canopy::spawn(Arc::clone(&oi_state));
+
+    // spec: MTR#sampling
+    let platform_metrics: Arc<dyn seedling_core::system::metrics::PlatformMetrics> =
+        if args.stub_backends {
+            Arc::new(seedling_core::system::metrics::NoPlatformMetrics)
+        } else {
+            Arc::new(seedling_linux::metrics::LinuxMetrics::new())
+        };
+    let _metrics_handle =
+        seedling_core::runtime::metrics::spawn(Arc::clone(&oi_state), platform_metrics);
 
     // Spawn the reconciler + schedule ticker now that OiState is available.
     {
