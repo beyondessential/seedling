@@ -35,14 +35,14 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 ## Endpoint
 
-- [ ] `crates/core/src/runtime/metadata.rs`: bind the listener once the address is held. Serve HTTP/1.1 with axum and expose the peer address to handlers.
-- [ ] Readiness gate: `ensure_metadata_endpoint` with `RetryGate` back-off, reasserted in `iterate`, holding workload actuation and shell session starts while down. File `metadata_endpoint_failed`, naming the failure and saying no workloads or shell sessions will start, and clear it once served. Cite INFRA#metadata-endpoint-addressing and FLT#host-faults.
-- [ ] Keep the listener across runtime restarts through the file descriptor store (see tech notes). Check the `sd-notify` crate covers sending fds and reading `LISTEN_FDNAMES` before writing it by hand.
-- [ ] `services/seedling.service`: `NotifyAccess=main`, `FileDescriptorStoreMax=`, `FileDescriptorStorePreserve=yes`.
+- [x] `crates/core/src/runtime/metadata.rs`: bind the listener once the address is held. Serve HTTP/1.1 with axum and expose the peer address to handlers.
+- [x] Readiness gate: `ensure_metadata_endpoint` with `RetryGate` back-off, reasserted in `iterate`, holding workload actuation and shell session starts while down. File `metadata_endpoint_failed`, naming the failure and saying no workloads or shell sessions will start, and clear it once served. Cite INFRA#metadata-endpoint-addressing and FLT#host-faults.
+- [x] Keep the listener across runtime restarts through the file descriptor store (see tech notes). Check the `sd-notify` crate covers sending fds and reading `LISTEN_FDNAMES` before writing it by hand.
+- [x] `services/seedling.service`: `NotifyAccess=main`, `FileDescriptorStoreMax=`, `FileDescriptorStorePreserve=yes`.
 - [ ] `crates/core/src/runtime/metadata/callers.rs`: the caller table and its three-way lookup, rebuilt from the reconcile iteration's state and the shell session records.
-- [ ] Request pipeline for META#requests: the `Forwarded`/`X-Forwarded-For` refusal, 404 for an unknown path, 405 with `Allow`, the session check (401 with `WWW-Authenticate: Metadata-Token`, skipped for `PUT /session`), then caller undetermined (503) and unknown (403).
-- [ ] `crates/core/src/runtime/metadata/sessions.rs`: `PUT /session` with the `Metadata-Token-TTL` check (400 outside 1 to 21600 whole seconds), minting and verifying tokens per the tech note. Cite META#sessions.
-- [ ] Hop limit 1 on the listener. Cite META#callers.
+- [x] Request pipeline for META#requests: the `Forwarded`/`X-Forwarded-For` refusal, 404 for an unknown path, 405 with `Allow`, the session check (401 with `WWW-Authenticate: Metadata-Token`, skipped for `PUT /session`), then caller undetermined (503) and unknown (403).
+- [x] `crates/core/src/runtime/metadata/sessions.rs`: `PUT /session` with the `Metadata-Token-TTL` check (400 outside 1 to 21600 whole seconds), minting and verifying tokens per the tech note. Cite META#sessions.
+- [x] Hop limit 1 on the listener. Cite META#callers.
 - [ ] `crates/core/src/runtime/metadata/identity_tokens.rs`: `GET /identity-token`, running META#identity-token-refusals in order and applying META#governing-declaration. Answer success as `text/plain` with `Cache-Control: no-store`.
 - [ ] Canopy call with a bounded wait (504 when exceeded), unreadable registration (503), not enrolled (503), cancellation by deregistration (not enrolled), and Canopy refusals passed through verbatim.
 - [ ] Per-app `governor` limiter, consulted only for requests about to go to Canopy. Answer 429 with `Retry-After`.
