@@ -568,7 +568,7 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
     // What describes Seedling, and nothing that describes the host: the
     // hostname, the host's uptime, and any managed application's version
     // belong to the agent that owns them.
-    let detail = detail!(
+    let mut detail = detail!(
         "seedlingVersion": env!("CARGO_PKG_VERSION"),
         "seedlingUptimeSecs": state.start_time.elapsed().as_secs(),
         "appsTotal": apps_total,
@@ -576,6 +576,12 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
         "activeOperations": active_operations(state),
         "activeFaults": active_faults,
     );
+    // spec: CNR#seedling-detail
+    // The console address of the latest host tick, which is left out while
+    // there is none.
+    if let Some(console_address) = state.host.latest().console_address.as_deref() {
+        detail.insert("consoleUrl".to_owned(), console_address.into());
+    }
     Ok(StatusPayload::builder()
         .health(Vec::new())
         .healthy(healthy)
@@ -971,6 +977,74 @@ mod tests {
             detail.get("tamanuVersion").is_none(),
             "tamanuVersion sets the server's tracked version and is not ours to set"
         );
+    }
+
+    struct Serving(Option<&'static str>);
+
+    impl host::ConsoleSource for Serving {
+        fn console_address(
+            &self,
+            _listeners: std::collections::BTreeSet<std::net::SocketAddr>,
+        ) -> crate::system::BoxFuture<'static, Result<Option<String>, String>> {
+            let address = self.0.map(str::to_owned);
+            Box::pin(async move { Ok(address) })
+        }
+    }
+
+    // spec: CNR#seedling-detail
+    #[test]
+    fn the_console_url_is_the_console_address_and_is_left_out_while_there_is_none() {
+        let web = |oi: &TestOi| {
+            oi.state
+                .web_listeners
+                .report(1, vec!["127.0.0.1:7894".parse().unwrap()]);
+        };
+
+        let linked =
+            TestOi::with_console_source(Arc::new(Serving(Some("https://host.tailnet.ts.net:443"))));
+        let before_any_tick = linked.block_on(build_payload(&linked.state)).unwrap();
+        assert!(
+            before_any_tick["machine"]["detail"]
+                .get("consoleUrl")
+                .is_none()
+        );
+        web(&linked);
+        let state = Arc::clone(&linked.state);
+        linked.block_on(async move { host::run_tick(&state, false).await });
+        let payload = linked.block_on(build_payload(&linked.state)).unwrap();
+        assert_eq!(
+            payload["machine"]["detail"]["consoleUrl"],
+            "https://host.tailnet.ts.net:443"
+        );
+
+        let unlinked = TestOi::with_console_source(Arc::new(Serving(None)));
+        web(&unlinked);
+        let state = Arc::clone(&unlinked.state);
+        unlinked.block_on(async move { host::run_tick(&state, false).await });
+        let payload = unlinked.block_on(build_payload(&unlinked.state)).unwrap();
+        assert!(payload["machine"]["detail"].get("consoleUrl").is_none());
+    }
+
+    // spec: HOST#console-address
+    // spec: CNR#host-report
+    #[test]
+    fn the_host_report_carries_the_metrics_url_while_there_is_a_console_address() {
+        let oi = TestOi::with_console_source(Arc::new(Serving(Some(
+            "https://host.tailnet.ts.net:443/console",
+        ))));
+        oi.state
+            .web_listeners
+            .report(1, vec!["127.0.0.1:7894".parse().unwrap()]);
+        let state = Arc::clone(&oi.state);
+        let snapshot = oi.block_on(async move { host::run_tick(&state, false).await });
+
+        let payload = build_host_payload(&snapshot).unwrap();
+        assert_eq!(
+            payload["machine"]["detail"]["metricsUrl"],
+            "https://host.tailnet.ts.net:443/console/host"
+        );
+        let without = build_host_payload(&host::HostSnapshot::default()).unwrap();
+        assert!(without["machine"]["detail"].get("metricsUrl").is_none());
     }
 
     // spec: CNR#seedling-checks

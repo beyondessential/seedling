@@ -806,6 +806,7 @@ async fn main() {
         trusted_keys: seedling_core::oi::auth::new_trusted_keys(),
         shells,
         forwards: seedling_core::oi::forwards::ForwardRegistry::new(),
+        web_listeners: seedling_core::oi::web_listeners::WebListeners::new(),
         canopy,
         container_runtime: Arc::clone(&engine.container_runtime),
         driver: Arc::clone(&engine.driver),
@@ -823,6 +824,9 @@ async fn main() {
         gate_runtime: Arc::clone(&engine.gate_runtime),
         host: seedling_core::runtime::host::HostReporting::new(
             host_source,
+            Arc::new(seedling_core::runtime::tailscale::TailscaleConsole::new(
+                seedling_core::runtime::tailscale::DEFAULT_SOCKET_PATH.into(),
+            )),
             Arc::new(seedling_core::runtime::host::RuntimeVolumeRecords::new(
                 engine.db.clone(),
                 Arc::clone(&engine.driver),

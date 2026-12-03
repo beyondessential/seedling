@@ -153,6 +153,7 @@ async fn connect_daemon_with_retry(
     addr: std::net::SocketAddr,
     pin: &DaemonPin,
     key_file: &std::path::Path,
+    listeners: Arc<[SocketAddr]>,
 ) -> DaemonConn {
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -166,25 +167,33 @@ async fn connect_daemon_with_retry(
                     backoff.as_secs()
                 );
             }
-            Some(auth) => match DaemonConn::connect(addr, auth, key_file).await {
-                Err(e) => {
-                    tracing::warn!(
-                        "daemon connection failed: {e} — retrying in {}s",
-                        backoff.as_secs()
-                    );
-                }
-                Ok(daemon) => match daemon.probe().await {
-                    Ok(()) => return daemon,
+            Some(auth) => {
+                match DaemonConn::connect(addr, auth, key_file, Arc::clone(&listeners)).await {
                     Err(e) => {
                         tracing::warn!(
-                            fingerprint = %daemon.fingerprint,
-                            "daemon probe failed: {e} — if this key is not yet authorised, run: seedling-ctl user add {} seedling-web — retrying in {}s",
-                            daemon.fingerprint,
-                            backoff.as_secs(),
+                            "daemon connection failed: {e} — retrying in {}s",
+                            backoff.as_secs()
                         );
                     }
-                },
-            },
+                    Ok(daemon) => match daemon.probe().await {
+                        Ok(()) => {
+                            // spec: WEB#daemon-connection
+                            // Only once the connection is known to be usable, and
+                            // not part of what makes an attempt succeed.
+                            daemon.report_listeners().await;
+                            return daemon;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                fingerprint = %daemon.fingerprint,
+                                "daemon probe failed: {e} — if this key is not yet authorised, run: seedling-ctl user add {} seedling-web — retrying in {}s",
+                                daemon.fingerprint,
+                                backoff.as_secs(),
+                            );
+                        }
+                    },
+                }
+            }
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(30));
@@ -409,8 +418,15 @@ async fn main() {
     let key_file = args.key_file.unwrap_or_else(DaemonConn::default_key_path);
 
     // spec: WEB#daemon-connection
-    let daemon =
-        Arc::new(connect_daemon_with_retry(args.daemon_addr, &daemon_pin, &key_file).await);
+    let daemon = Arc::new(
+        connect_daemon_with_retry(
+            args.daemon_addr,
+            &daemon_pin,
+            &key_file,
+            http_addrs.clone().into(),
+        )
+        .await,
+    );
 
     let cert_store = Arc::new(RwLock::new(CertStore::new()));
 

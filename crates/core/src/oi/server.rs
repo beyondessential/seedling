@@ -348,6 +348,9 @@ async fn handle_connection(
         }
     }
 
+    // spec: STS#web-interface-listeners
+    state.web_listeners.close(conn_id);
+
     // spec: FWD#forward-lifetime — tear down all port forwards belonging to this connection.
     let entries = state.forwards.lock().remove_by_conn(conn_id);
     for entry in entries {
@@ -632,9 +635,17 @@ async fn handle_bidi_stream(
     };
     let ctx = RequestCtx {
         events: EventSenderWithActor::new(state.event_tx.clone(), actor),
+        connection: conn.stable_id(),
     };
 
     let response = tokio::task::block_in_place(|| dispatch(&state, &buf, &ctx));
+    // spec: STS#web-interface-listeners
+    // A request still running when its connection closed may have reported
+    // after the close was handled, which would leave the report held for a
+    // connection that is gone.
+    if conn.close_reason().is_some() {
+        state.web_listeners.close(ctx.connection);
+    }
     if let Err(e) = send.write_all(&response).await {
         tracing::warn!("stream write error: {e}");
     }
@@ -1116,6 +1127,77 @@ mod connection_tests {
                 client.request("/status", json!({})).await.is_err(),
                 "and nothing more can be asked over it"
             );
+        });
+    }
+
+    // spec: STS#web-interface-listeners
+    #[test]
+    fn a_web_interfaces_listeners_are_held_while_its_connection_is_open() {
+        let oi = TestOi::new();
+        oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let web = |id: &str| Actor {
+                kind: Some("web".to_owned()),
+                id: Some(id.to_owned()),
+                display: None,
+                session: None,
+            };
+            let connect = async |actor: Actor| {
+                let identity = ClientIdentity::ephemeral();
+                oi.state.trusted_keys.insert(identity.fingerprint.clone());
+                OiClient::connect(addr, ClientAuth::TrustAny, &identity, actor)
+                    .await
+                    .expect("connect")
+            };
+
+            let first = connect(web("first")).await;
+            let second = connect(web("second")).await;
+            first
+                .request(
+                    "/server/web-listeners",
+                    json!({ "addresses": ["127.0.0.1:7894"] }),
+                )
+                .await
+                .expect("a web interface may report");
+            second
+                .request(
+                    "/server/web-listeners",
+                    json!({ "addresses": ["127.0.0.1:9000"] }),
+                )
+                .await
+                .expect("a web interface may report");
+            assert_eq!(oi.state.web_listeners.addresses().len(), 2);
+
+            first.connection().close(0u32.into(), b"done");
+            let dropped = tokio::time::timeout(Duration::from_secs(5), async {
+                while oi.state.web_listeners.addresses().len() != 1 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            assert!(dropped.is_ok(), "a closed connection kept its report");
+            assert_eq!(
+                oi.state.web_listeners.addresses(),
+                ["127.0.0.1:9000".parse().unwrap()].into()
+            );
+
+            let ctl = connect(Actor {
+                kind: Some("ctl".to_owned()),
+                ..Actor::default()
+            })
+            .await;
+            let refused = ctl
+                .request(
+                    "/server/web-listeners",
+                    json!({ "addresses": ["127.0.0.1:1"] }),
+                )
+                .await;
+            assert!(
+                refused.is_err(),
+                "a client that is not a web interface reported"
+            );
+            assert_eq!(oi.state.web_listeners.addresses().len(), 1);
         });
     }
 

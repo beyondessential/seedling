@@ -87,6 +87,8 @@ pub(crate) use status::get_infra_status;
 /// Context derived from an incoming OI request, passed through dispatch.
 pub struct RequestCtx {
     pub events: EventSenderWithActor,
+    /// The connection the request arrived on.
+    pub connection: super::web_listeners::ConnectionId,
 }
 
 fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, OiError> {
@@ -189,6 +191,8 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/server/status" => status::get_status(state),
         // spec: STS#host-checks
         "/server/host" => status::get_host(state),
+        // spec: STS#web-interface-listeners
+        "/server/web-listeners" => status::report_web_listeners(state, params.parse()?, ctx),
         // spec: APPS#listing
         "/apps/list" => apps::list_apps(state),
         // spec: APPS#description

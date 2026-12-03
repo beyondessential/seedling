@@ -596,6 +596,17 @@ it is safe to leave enabled. To stop exposing the interface,
 Only loopback and the local `tailscale serve` reach the HTTP port, so the trusted
 identity headers cannot be spoofed by tailnet peers.
 
+Seedling finds this link by itself. Each seedling-web connection reports the
+addresses its HTTP listener binds to the daemon, and the daemon matches them
+against the HTTPS handlers in `tailscale serve`'s configuration (a proxy target
+of `localhost` matches a loopback listener on the same port). The result, the
+console address, is reported to Canopy as `consoleUrl`, and `<console
+address>/host` is the host's `metricsUrl` fact, which links Canopy to the
+console's host page. While seedling-web is not connected, `tailscale serve`
+does not proxy to it, or Tailscale cannot be read, both are left out. A console
+reached any other way, such as by password login on an address of your own, has
+no link.
+
 WebTransport (used for the live session) is HTTP/3 over QUIC and **cannot** be
 carried by `tailscale serve` (a TCP HTTP proxy), so the browser connects to it
 directly at `<node>.<tailnet>.ts.net:7893`. The unit binds it there with

@@ -27,6 +27,9 @@ pub struct OiState {
     pub trusted_keys: crate::oi::auth::TrustedKeys,
     pub shells: Arc<crate::oi::shells::ShellRegistry>,
     pub forwards: Arc<parking_lot::Mutex<ForwardRegistry>>,
+    /// The HTTP listener addresses the connected web interfaces have reported.
+    // spec: STS#web-interface-listeners
+    pub web_listeners: super::web_listeners::WebListeners,
     /// The runtime's link to Canopy, under the registration it holds.
     // spec: CNPY#connection
     pub canopy: Arc<crate::runtime::canopy::link::CanopyLink>,

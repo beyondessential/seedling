@@ -141,12 +141,36 @@ struct FailedReconnect {
     error: String,
 }
 
+/// What `/server/web-listeners` is asked with: the addresses the HTTP listener
+/// binds, each as a string.
+// spec: WEB#daemon-connection
+fn web_listeners_params(listeners: &[SocketAddr]) -> serde_json::Value {
+    json!({ "addresses": listeners.iter().map(ToString::to_string).collect::<Vec<_>>() })
+}
+
+/// Report the HTTP listener's addresses over `client`.
+///
+/// A report that fails is logged and nothing more: the connection it was made
+/// over is as usable as it was, so it is not a failed connection attempt.
+// spec: WEB#daemon-connection
+async fn report_listeners(client: &OiClient, listeners: &[SocketAddr]) {
+    if let Err(e) = client
+        .request("/server/web-listeners", web_listeners_params(listeners))
+        .await
+    {
+        tracing::warn!("cannot report the HTTP listener's addresses to the daemon: {e}");
+    }
+}
+
 pub struct DaemonConn {
     inner: tokio::sync::Mutex<Upstream>,
     /// Held for the whole of a reconnect, so callers that saw the same
     /// failure share one replacement connection, or one failed attempt.
     reconnecting: Mutex<Option<FailedReconnect>>,
     pub fingerprint: String,
+    /// The socket addresses the HTTP listener binds, reported to the daemon on
+    /// each connection.
+    listeners: Arc<[SocketAddr]>,
     addr: SocketAddr,
     auth: ClientAuth,
     key_path: PathBuf,
@@ -157,6 +181,7 @@ impl DaemonConn {
         addr: SocketAddr,
         auth: ClientAuth,
         key_file: &Path,
+        listeners: Arc<[SocketAddr]>,
     ) -> Result<Self, ClientError> {
         let (identity, is_new) = ClientIdentity::load_or_generate(key_file)
             .map_err(|e| ClientError::Connect(Box::new(e)))?;
@@ -182,10 +207,18 @@ impl DaemonConn {
             inner: tokio::sync::Mutex::new(Upstream::new(client)),
             reconnecting: Mutex::new(None),
             fingerprint,
+            listeners,
             addr,
             auth,
             key_path: key_file.to_path_buf(),
         })
+    }
+
+    /// Report the HTTP listener's addresses over the connection requests are
+    /// made on, once it is known to be usable.
+    // spec: WEB#daemon-connection
+    pub async fn report_listeners(&self) {
+        report_listeners(&self.inner.lock().await.client, &self.listeners).await;
     }
 
     fn make_actor(fingerprint: &str) -> Actor {
@@ -291,6 +324,7 @@ impl DaemonConn {
             Ok(_) | Err(ClientError::Api { .. }) => {}
             Err(e) => return Err(e),
         }
+        report_listeners(&new_client, &self.listeners).await;
 
         let old = std::mem::replace(&mut *self.inner.lock().await, Upstream::new(new_client));
 
@@ -335,7 +369,9 @@ impl DaemonConn {
             .map_err(|e| ClientError::Connect(Box::new(e)))?
             .0;
         let actor = Self::make_actor(&self.fingerprint);
-        OiClient::connect(self.addr, self.auth.clone(), &identity, actor).await
+        let client = OiClient::connect(self.addr, self.auth.clone(), &identity, actor).await?;
+        report_listeners(&client, &self.listeners).await;
+        Ok(client)
     }
 
     /// Default path for the web binary's persistent client key.
@@ -352,6 +388,20 @@ impl DaemonConn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: WEB#daemon-connection
+    #[test]
+    fn the_report_names_each_listener_address_as_a_string() {
+        let listeners: Vec<SocketAddr> = vec![
+            "127.0.0.1:7894".parse().unwrap(),
+            "[::1]:7894".parse().unwrap(),
+        ];
+        assert_eq!(
+            web_listeners_params(&listeners),
+            json!({ "addresses": ["127.0.0.1:7894", "[::1]:7894"] })
+        );
+        assert_eq!(web_listeners_params(&[]), json!({ "addresses": [] }));
+    }
 
     // spec: WEB#shell-relay
     #[tokio::test]
