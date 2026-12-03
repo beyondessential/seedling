@@ -494,6 +494,17 @@ fn build_policy(
 /// included, while its host matcher ignores the port. So a request is matched
 /// only where the header names the hostname with no port or with `port`, and a
 /// client cannot make the proxy hold a series for each port it names.
+///
+/// TODO: move the proxy image to the first Caddy release that contains
+/// caddyserver/caddy commit fe69f5da2d74668dad4e7242debac48a99fdf26d
+/// ("caddyhttp: enforce bounded host metric labels on HTTPS"); the pinned
+/// 2.11.9 does not. That commit strips the port and lower-cases the label, and
+/// on HTTPS stops labelling hosts no host matcher names. Once the image runs
+/// it, drop the header check here and the port folding in the proxy metrics
+/// source (`hostname_of`), and decide whether the Port scope criterion on the
+/// `Host` header should stay as routing behaviour. Moving the pin means both
+/// `FROM` tags in docker/caddy/Containerfile, the plugins' minimum versions,
+/// and the image tag.
 // spec: PRX#port-scope
 pub(super) fn host_match<'a>(
     hostname: &str,
