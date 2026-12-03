@@ -142,6 +142,19 @@ pub fn node_mount_addr(prefix: &Ipv6Net) -> Ipv6Addr {
     Ipv6Addr::from(bytes)
 }
 
+/// Returns the node-wide metadata endpoint address: `prefix[0..6]:fffe::2`.
+///
+/// It sits beside the mount endpoint under the `fffe` infrastructure
+/// discriminant. Unlike the mount endpoint it is one of the host's own
+/// addresses: the runtime holds it on a host interface and serves the
+/// endpoint there itself, with no translation.
+// spec: INFRA#metadata-endpoint-addressing
+pub fn node_metadata_addr(prefix: &Ipv6Net) -> Ipv6Addr {
+    let mut bytes = node_mount_addr(prefix).octets();
+    bytes[15] = 0x02;
+    Ipv6Addr::from(bytes)
+}
+
 /// Builds the full `ProxyConfig` from the current set of active ingresses
 /// and their resolved service upstreams or redirect targets.
 ///
@@ -433,6 +446,52 @@ mod tests {
         let node: Ipv6Net = "fd5e:ed12:3456::/48".parse().unwrap();
         let pod: Ipv6Net = "fd5e:ed12:3456:0500::/64".parse().unwrap();
         assert_eq!(node_mount_addr(&node), node_mount_addr(&pod));
+    }
+
+    // spec: INFRA#metadata-endpoint-addressing
+    #[test]
+    fn node_metadata_addr_is_fffe_two_from_node_or_pod_prefix() {
+        let node = test_prefix();
+        let pod: Ipv6Net = "fd5e:ed12:3456:0500::/64".parse().unwrap();
+        let expected: Ipv6Addr = "fd5e:ed12:3456:fffe::2".parse().unwrap();
+        assert_eq!(node_metadata_addr(&node), expected);
+        assert_eq!(node_metadata_addr(&pod), expected);
+    }
+
+    // spec: INFRA#metadata-endpoint-addressing
+    // spec: INFRA#service-addresses
+    // spec: INFRA#pod-networks
+    // Every address the runtime allocates has a kind byte below `0xff`, or
+    // lies in an infrastructure /64 whose second byte is not `0xfe`, so none
+    // can be the metadata endpoint.
+    #[test]
+    fn node_metadata_addr_is_apart_from_every_other_address_the_runtime_allocates() {
+        use crate::system::{caddy::proxy_network_prefix, resolver};
+
+        let prefix = test_prefix();
+        let metadata = node_metadata_addr(&prefix);
+        assert_ne!(metadata, node_mount_addr(&prefix));
+        assert_ne!(metadata, resolver::resolver_addr(&prefix));
+        assert!(!resolver::resolver_network_prefix(&prefix).contains(&metadata));
+        assert!(!proxy_network_prefix(&prefix).contains(&metadata));
+        let kinds = [
+            ResourceKind::Parameter,
+            ResourceKind::Service,
+            ResourceKind::Ingress,
+            ResourceKind::Deployment,
+            ResourceKind::Job,
+            ResourceKind::Volume,
+            ResourceKind::ExternalVolume,
+            ResourceKind::ExternalService,
+            ResourceKind::Action,
+        ];
+        for kind in kinds {
+            assert_ne!(metadata.octets()[6], kind as u8);
+            assert_ne!(metadata, instance_ipv6(&prefix, &make_instance(kind)));
+            for slot in [0, 1, 0xfe, 0xff] {
+                assert!(!pod_network_prefix(&prefix, kind, slot).contains(&metadata));
+            }
+        }
     }
 
     fn ing(hostname: &str, port: u16, tls: bool, http: bool) -> IngressDef {
