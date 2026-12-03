@@ -1,0 +1,335 @@
+//! One run: starting it, carrying it out, telling Canopy and recording what
+//! came of it.
+
+use std::sync::Arc;
+
+use bestool_canopy::{CanopyClient, schema::ReportArgs};
+use jiff::Timestamp;
+use parking_lot::Mutex;
+use seedling_protocol::{
+    actor::Actor,
+    backups::{Outcome, Progress, Trigger},
+};
+use uuid::Uuid;
+
+use super::{
+    Backups, LiveRun, OwnType, Refusal,
+    runner::{self, Identity, Snapshot},
+    store,
+};
+use crate::runtime::canopy::link::{Session, write_if_current};
+
+/// How a run ended, with what has to be recorded and reported of it.
+struct Finished {
+    outcome: Outcome,
+    error: Option<String>,
+    snapshot_id: Option<String>,
+    snapshot_taken_at: Option<Timestamp>,
+    /// For a successful run of the configuration, the state of the
+    /// configuration it backed up.
+    config_seq: Option<i64>,
+    /// What to tell Canopy, which a skipped run has none of.
+    report: Option<ReportArgs>,
+}
+
+impl Finished {
+    fn skipped(reason: String) -> Self {
+        Self {
+            outcome: Outcome::Skipped,
+            error: Some(reason),
+            snapshot_id: None,
+            snapshot_taken_at: None,
+            config_seq: None,
+            report: None,
+        }
+    }
+
+    fn failed(error: String, report: ReportArgs) -> Self {
+        Self {
+            outcome: Outcome::Failure,
+            error: Some(error),
+            snapshot_id: None,
+            snapshot_taken_at: None,
+            config_seq: None,
+            report: Some(report),
+        }
+    }
+}
+
+/// What came of sending a report.
+enum Delivery {
+    Sent,
+    /// Canopy could not be reached, or could not take it just now.
+    Keep,
+    /// Canopy answered and refused it, which sending it again will not change.
+    Refused,
+}
+
+/// Whether a failure to send says nothing about the report itself: Canopy was
+/// not reached, or answered that it was in no state to take it.
+fn transient(error: &bestool_canopy::Error) -> bool {
+    match error.http() {
+        None => true,
+        Some(http) => {
+            http.status.is_server_error()
+                || http.status == bestool_canopy::http::StatusCode::TOO_MANY_REQUESTS
+                || http.status == bestool_canopy::http::StatusCode::REQUEST_TIMEOUT
+        }
+    }
+}
+
+impl Backups {
+    // spec: BKP#starting-a-run
+    // spec: BKP#running-a-backup
+    /// Start a run of `ty`, unless one is in progress or, when asked to
+    /// respect it, a back-off is in force. Returns the run's identifier
+    /// without waiting for it to end.
+    pub(super) fn start(
+        self: &Arc<Self>,
+        ty: OwnType,
+        trigger: Trigger,
+        session: Session,
+        actor: Option<Arc<Actor>>,
+        respect_backoff: bool,
+    ) -> Result<String, Refusal> {
+        let run_id = Uuid::new_v4();
+        let started_at = self.now();
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        {
+            // The store is read with the lock held, so a run that has just
+            // recorded a failure cannot be followed by one that did not see it.
+            let mut live = self.live.lock();
+            if let Some(run) = live.runs.get(&ty) {
+                return Err(Refusal::InProgress {
+                    run_id: run.run_id.clone(),
+                });
+            }
+            if respect_backoff {
+                let record = self
+                    .db
+                    .call(move |db| store::load(db, ty.as_str()))
+                    .map_err(|e| Refusal::Unavailable(format!("cannot read the back-off: {e}")))?;
+                if record.retry_after.is_some_and(|after| after > started_at) {
+                    return Err(Refusal::BackingOff);
+                }
+            }
+            live.runs.insert(
+                ty,
+                LiveRun {
+                    run_id: run_id.to_string(),
+                    started_at,
+                    trigger,
+                    progress: Arc::clone(&progress),
+                },
+            );
+        }
+        self.events
+            .backup_started(ty.as_str(), &run_id.to_string(), trigger, actor);
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            this.execute(ty, session, run_id, started_at, trigger, progress)
+                .await;
+        });
+        Ok(run_id.to_string())
+    }
+
+    async fn execute(
+        self: Arc<Self>,
+        ty: OwnType,
+        session: Session,
+        run_id: Uuid,
+        started_at: Timestamp,
+        trigger: Trigger,
+        progress: Arc<Mutex<Progress>>,
+    ) {
+        let token = session.active().token().clone();
+        let finished = tokio::select! {
+            biased;
+            () = token.cancelled() => None,
+            finished = self.perform(ty, &session, run_id, progress) => Some(finished),
+        };
+        let run = run_id.to_string();
+
+        // spec: BKP#outcome
+        // A run under a registration that was discarded is not recorded, nor
+        // reported, nor faulted: everything held for it went with it.
+        let Some(finished) = finished else {
+            tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
+            self.live.lock().runs.remove(&ty);
+            self.events
+                .backup_ended(ty.as_str(), &run, Outcome::Failure);
+            return;
+        };
+
+        // spec: BKP#outcome
+        let keep = match &finished.report {
+            Some(report) => match self.deliver(&session, report).await {
+                Delivery::Sent | Delivery::Refused => None,
+                Delivery::Keep => Some(
+                    serde_json::to_string(report).expect("a backup report serialises"),
+                ),
+            },
+            None => None,
+        };
+
+        let ended = store::Ended {
+            run_id: run.clone(),
+            started_at,
+            ended_at: self.now(),
+            trigger,
+            outcome: finished.outcome,
+            snapshot_id: finished.snapshot_id,
+            snapshot_taken_at: finished.snapshot_taken_at,
+            error: finished.error,
+        };
+        match finished.outcome {
+            Outcome::Success => {
+                tracing::info!(backup_type = ty.as_str(), run_id = %run, "the backup succeeded")
+            }
+            // spec: BKP#failure-fault
+            Outcome::Failure => {
+                tracing::error!(backup_type = ty.as_str(), run_id = %run, "the backup failed: {}", ended.error.as_deref().unwrap_or("for no reason given"))
+            }
+            Outcome::Skipped => {
+                tracing::warn!(backup_type = ty.as_str(), run_id = %run, "the backup was skipped: {}", ended.error.as_deref().unwrap_or("for no reason given"))
+            }
+        }
+        let registration = session.active().registration_id().to_owned();
+        let config_seq = finished.config_seq;
+        let recorded = write_if_current(&self.db, token, {
+            let ended = ended.clone();
+            move |db| {
+                db.atomically(|db| {
+                    store::record_outcome(db, ty.as_str(), &ended)?;
+                    if let (Outcome::Success, Some(seq)) = (ended.outcome, config_seq) {
+                        store::mark_config_synced(db, seq, &registration)?;
+                    }
+                    if let Some(report) = &keep {
+                        store::keep_unsent(db, &ended.run_id, report)?;
+                    }
+                    Ok(())
+                })
+            }
+        });
+        if let Some(Err(e)) = recorded {
+            tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot record the outcome of the backup: {e}");
+        }
+
+        self.live.lock().runs.remove(&ty);
+        self.events.backup_ended(ty.as_str(), &run, finished.outcome);
+        self.wake.notify_one();
+    }
+
+    /// Carry out the run, from fetching its target to building its report.
+    async fn perform(
+        &self,
+        ty: OwnType,
+        session: &Session,
+        run_id: Uuid,
+        progress: Arc<Mutex<Progress>>,
+    ) -> Finished {
+        let registration = session.active().registration();
+        let identity = Identity {
+            backup_type: ty.as_str().to_owned(),
+            server_id: registration.server_id.clone(),
+            device_id: registration.device_id.clone(),
+            run_id,
+        };
+        let mut run = match self.runner.start(session.clone(), identity).await {
+            Ok(runner::Start::Started(run)) => run,
+            // spec: BKP#skipped-runs
+            Ok(runner::Start::Dormant(reason)) => return Finished::skipped(reason),
+            Err(error) => {
+                let report = runner::failure_report(run_id, ty.as_str(), &error);
+                return Finished::failed(error, report);
+            }
+        };
+
+        let mut taken_at = None;
+        let mut config_seq = None;
+        let outcome: Result<Snapshot, String> = match self.stage(ty).await {
+            Ok(staged) => {
+                run.set_taken_at(staged.taken_at);
+                taken_at = Some(staged.taken_at);
+                config_seq = staged.config_seq;
+                let snapshot = run.snapshot(&staged.source, progress).await;
+                // The staged copy goes as soon as it has been read.
+                drop(staged);
+                snapshot.and_then(|snapshot| match snapshot.id {
+                    Some(_) => Ok(snapshot),
+                    None => Err("kopia did not report the snapshot it made".to_owned()),
+                })
+            }
+            Err(error) => Err(error),
+        };
+        let report = run.report(outcome.clone()).await;
+        match outcome {
+            Ok(snapshot) => Finished {
+                outcome: Outcome::Success,
+                error: None,
+                snapshot_id: snapshot.id,
+                snapshot_taken_at: taken_at,
+                config_seq,
+                report: Some(report),
+            },
+            Err(error) => Finished::failed(error, report),
+        }
+    }
+
+    // spec: BKP#outcome
+    /// Send a report, and say whether it has to be kept to be sent again.
+    async fn deliver(&self, session: &Session, report: &ReportArgs) -> Delivery {
+        let client = CanopyClient::new(session.clone());
+        match client.backup_report(report).await {
+            Ok(()) => Delivery::Sent,
+            Err(e) if transient(&e) => {
+                tracing::warn!("a backup report could not be sent, and is kept to send later: {e}");
+                Delivery::Keep
+            }
+            Err(e) => {
+                tracing::error!("Canopy refused a backup report, which is dropped: {e}");
+                Delivery::Refused
+            }
+        }
+    }
+
+    // spec: BKP#outcome
+    /// Send the reports kept from runs whose outcome Canopy has not heard,
+    /// oldest first, until one cannot be sent.
+    pub(super) async fn resend_unsent(&self, session: &Session) {
+        let Ok(_only_one) = self.resending.try_lock() else {
+            return;
+        };
+        let token = session.active().token().clone();
+        let unsent = match self.db.call(store::unsent) {
+            Ok(unsent) => unsent,
+            Err(e) => {
+                tracing::error!("cannot read the backup reports waiting to be sent: {e}");
+                return;
+            }
+        };
+        for unsent in unsent {
+            let report: ReportArgs = match serde_json::from_str(&unsent.report) {
+                Ok(report) => report,
+                Err(e) => {
+                    tracing::error!(run_id = %unsent.run_id, "a kept backup report cannot be read, and is dropped: {e}");
+                    let seq = unsent.seq;
+                    write_if_current(&self.db, token.clone(), move |db| store::drop_unsent(db, seq));
+                    continue;
+                }
+            };
+            match self.deliver(session, &report).await {
+                Delivery::Keep => return,
+                Delivery::Sent | Delivery::Refused => {
+                    let seq = unsent.seq;
+                    if let Some(Err(e)) =
+                        write_if_current(&self.db, token.clone(), move |db| store::drop_unsent(db, seq))
+                    {
+                        tracing::error!(run_id = %unsent.run_id, "cannot forget a backup report that was sent: {e}");
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}

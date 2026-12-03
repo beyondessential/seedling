@@ -266,9 +266,11 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         })
         .await;
         // spec: CNR#report-response
-        // The answer to the host report can list backups to run now. That
-        // list is addressed to the agent that owns backups on a host, so
-        // nothing in the answer is acted on.
+        // spec: BKP#starting-a-run
+        // The answer to the host report lists the backups to run now.
+        if let Outcome::Reported(session, response) = &outcome {
+            state.backups.host_reported(session, &response.backup_now);
+        }
         outcome.result()
     };
     let (seedling, host) = tokio::join!(seedling, host);

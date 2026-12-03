@@ -1042,6 +1042,37 @@ fn event_sender_with_actor_attaches_actor_to_every_event() {
 // spec: EVT#server-events
 // spec: EVT#common-members
 #[test]
+fn backup_events_wire_shape() {
+    use crate::backups::{Outcome, Trigger};
+
+    let run = "6f8a2b1c-0000-4000-8000-000000000001";
+    assert_eq!(
+        shape(|tx| tx.backup_started("seedling-config", run, Trigger::Change, None)),
+        json!({
+            "type": "BackupStarted",
+            "backup_type": "seedling-config",
+            "run_id": run,
+            "trigger": "change",
+        })
+    );
+    let started = shape(|tx| {
+        tx.backup_started("seedling-logs", run, Trigger::Operator, Some(test_actor()))
+    });
+    assert_eq!(started["actor"]["id"], "fp123");
+    assert_eq!(
+        shape(|tx| tx.backup_ended("seedling-logs", run, Outcome::Skipped)),
+        json!({
+            "type": "BackupEnded",
+            "backup_type": "seedling-logs",
+            "run_id": run,
+            "outcome": "skipped",
+        })
+    );
+}
+
+// spec: EVT#server-events
+// spec: EVT#common-members
+#[test]
 fn canopy_events_wire_shape() {
     let server = "6f8a2b1c-0000-4000-8000-000000000000";
 

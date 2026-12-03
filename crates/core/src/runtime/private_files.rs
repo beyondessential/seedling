@@ -76,6 +76,40 @@ pub(crate) fn open_private_append(_path: &Path) -> io::Result<File> {
     todo!("private file modes on a platform without Unix permissions")
 }
 
+/// Create the directory at `path`, and any above it that is missing, readable
+/// and writable by its owner alone.
+#[cfg(unix)]
+pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn create_private_dir_all(_path: &Path) -> io::Result<()> {
+    todo!("private directory modes on a platform without Unix permissions")
+}
+
+/// Write `contents` to a new file at `path`, readable and writable by its
+/// owner alone. Fails when `path` exists.
+#[cfg(unix)]
+pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(contents)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn write_private_file(_path: &Path, _contents: &[u8]) -> io::Result<()> {
+    todo!("private file modes on a platform without Unix permissions")
+}
+
 /// What identifies the file `meta` describes, so a file renamed away and
 /// replaced at the same path can be told from the one opened there.
 #[cfg(unix)]

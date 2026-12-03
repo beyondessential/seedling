@@ -33,6 +33,9 @@ pub struct OiState {
     /// The runtime's link to Canopy, under the registration it holds.
     // spec: CNPY#connection
     pub canopy: Arc<crate::runtime::canopy::link::CanopyLink>,
+    /// The runtime's own backups, taken through Canopy.
+    // spec: BKP#starting-a-run
+    pub backups: Arc<crate::runtime::backups::Backups>,
     pub container_runtime: Arc<dyn crate::system::ContainerRuntime>,
     pub driver: Arc<crate::system::System>,
     /// Node-wide /48 IPv6 prefix, used to derive pod network addresses for

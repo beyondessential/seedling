@@ -16,6 +16,7 @@ use crate::ScriptLimits;
 use crate::oi::handler::{RequestCtx, dispatch};
 use crate::oi::state::OiState;
 use crate::runtime::apps::AppRegistry;
+use crate::runtime::backups::{Backups, Paths, runner::testing::FakeRunner};
 use crate::runtime::db::DbHandle;
 use crate::runtime::definition::fetch::testing::FakeRegistry;
 use crate::runtime::operations::Engine;
@@ -60,6 +61,8 @@ pub(crate) struct TestOi {
     /// The in-memory registry definitions are fetched from.
     pub registry: Arc<FakeRegistry>,
     pub ctx: RequestCtx,
+    /// What the state's backups run through, which snapshots nothing.
+    pub backup_runner: Arc<FakeRunner>,
     /// Handlers spawn tokio tasks (lifecycle operations, re-evaluations), so
     /// keep a runtime alive and enter it around every dispatch.
     rt: tokio::runtime::Runtime,
@@ -247,6 +250,33 @@ impl TestOi {
             cipher: Arc::clone(&cipher),
             gate_runtime: Arc::new(crate::runtime::gates::GateRuntime::new()),
         });
+        let canopy = Arc::new(match canopy {
+            Some((connector, enroller)) => crate::runtime::canopy::link::CanopyLink::load_with(
+                db.clone(),
+                Arc::clone(&cipher),
+                Instant::now(),
+                connector,
+                enroller,
+            ),
+            None => crate::runtime::canopy::link::CanopyLink::load(
+                db.clone(),
+                Arc::clone(&cipher),
+                Instant::now(),
+            ),
+        });
+        let backup_runner = FakeRunner::new();
+        let backups = Backups::with_runner(
+            db.clone(),
+            Arc::clone(&canopy),
+            Arc::clone(&cipher),
+            event_tx.clone(),
+            Paths {
+                staging: data_dir.path().join("backup-staging"),
+                logs: data_dir.path().join("logs"),
+            },
+            Arc::clone(&backup_runner) as _,
+            Arc::new(jiff::Timestamp::now),
+        );
         let state = Arc::new(OiState {
             registry: Arc::clone(&engine.registry),
             spki_fingerprint: OnceLock::new(),
@@ -260,20 +290,8 @@ impl TestOi {
             shells: crate::oi::shells::ShellRegistry::new(),
             forwards: crate::oi::forwards::ForwardRegistry::new(),
             web_listeners: crate::oi::web_listeners::WebListeners::new(),
-            canopy: Arc::new(match canopy {
-                Some((connector, enroller)) => crate::runtime::canopy::link::CanopyLink::load_with(
-                    db.clone(),
-                    Arc::clone(&cipher),
-                    Instant::now(),
-                    connector,
-                    enroller,
-                ),
-                None => crate::runtime::canopy::link::CanopyLink::load(
-                    db.clone(),
-                    Arc::clone(&cipher),
-                    Instant::now(),
-                ),
-            }),
+            canopy,
+            backups,
             container_runtime: Arc::clone(&engine.container_runtime),
             driver: Arc::clone(&engine.driver),
             node_prefix: "fd5e:ed11:9000::/48".parse().expect("valid /48"),
@@ -326,6 +344,7 @@ impl TestOi {
             state,
             registry,
             ctx,
+            backup_runner,
             rt,
             _data_dir: data_dir,
         }
