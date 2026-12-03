@@ -61,33 +61,33 @@ pub fn total(scrape: &Scrape, metric: &str) -> Option<f64> {
     Some(values.sum())
 }
 
-/// The histograms named `metric`, their buckets added together by the value
-/// of the label `by`, or all into the key `""` where `by` is `None`.
+/// The histograms named `metric`, their buckets added together under the key
+/// `key` gives the value of the label `by`, or `""` where `by` is `None`.
 ///
-/// A key `keep` refuses is never merged, so a histogram the caller discards
-/// costs it nothing.
-pub fn histograms(
+/// A value `key` gives no key for is never merged, so a histogram the caller
+/// discards costs it nothing.
+pub fn histograms<'k>(
     scrape: &Scrape,
     metric: &str,
     by: Option<&str>,
-    keep: impl Fn(&str) -> bool,
+    key: impl Fn(&str) -> Option<&'k str>,
 ) -> HashMap<String, Buckets> {
-    let mut merged: HashMap<String, BTreeMap<u64, (f64, f64)>> = HashMap::new();
+    let mut merged: HashMap<&'k str, BTreeMap<u64, (f64, f64)>> = HashMap::new();
     for sample in scrape.samples.iter().filter(|s| s.metric == metric) {
         let Value::Histogram(counts) = &sample.value else {
             continue;
         };
-        let key = match by {
+        let value = match by {
             Some(label) => match sample.labels.get(label) {
                 Some(value) => value,
                 None => continue,
             },
             None => "",
         };
-        if !keep(key) {
+        let Some(key) = key(value) else {
             continue;
-        }
-        let buckets = merged.entry(key.to_owned()).or_default();
+        };
+        let buckets = merged.entry(key).or_default();
         for count in counts {
             let entry = buckets
                 .entry(count.less_than.to_bits())
@@ -100,7 +100,7 @@ pub fn histograms(
         .map(|(key, buckets)| {
             let mut buckets: Buckets = buckets.into_values().collect();
             buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
-            (key, buckets)
+            (key.to_owned(), buckets)
         })
         .collect()
 }
@@ -153,7 +153,7 @@ caddy_http_request_duration_seconds_count{code=\"404\",handler=\"static_response
             &scrape,
             "caddy_http_request_duration_seconds",
             Some("host"),
-            |_| true,
+            |host| (host == "a.example").then_some("a.example"),
         );
         assert_eq!(hists["a.example"], vec![(0.1, 5.0), (f64::INFINITY, 6.0)]);
     }
@@ -165,7 +165,7 @@ caddy_http_request_duration_seconds_count{code=\"404\",handler=\"static_response
             &scrape,
             "caddy_http_request_duration_seconds",
             Some("host"),
-            |host| host != "a.example",
+            |host| (host != "a.example").then_some("kept"),
         );
         assert!(hists.is_empty(), "{hists:?}");
     }

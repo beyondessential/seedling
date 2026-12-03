@@ -1,6 +1,6 @@
 //! The proxy metrics, read from the proxy's own metrics.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use futures_util::future::{BoxFuture, FutureExt};
 use parking_lot::Mutex;
@@ -111,8 +111,14 @@ pub fn readings(
 
     // The proxy reports a series per `Host` header it is sent, which a remote
     // client chooses, so only a recorded hostname is held per host; the rest
-    // count towards the proxy's own totals and are not kept.
-    let recorded = |host: &str| hosts.contains_key(host.to_lowercase().as_str());
+    // count towards the proxy's own totals and are not kept. A header naming a
+    // recorded hostname in another case or with a port counts for that
+    // hostname, under its recorded name.
+    let recorded = |host: &str| {
+        hosts
+            .get_key_value(hostname_of(host).as_ref())
+            .map(|(hostname, _)| hostname.as_str())
+    };
     let mut proxy_classes = None::<[f64; 5]>;
     let mut host_classes: HashMap<&str, [f64; 5]> = HashMap::new();
     for (host, code, count) in scrape::pairs(&scrape, REQUESTS, "host", "code") {
@@ -122,8 +128,8 @@ pub fn readings(
         };
         let at = CLASSES.iter().position(|c| *c == class).expect("a class");
         proxy_classes[at] += count;
-        if recorded(host) {
-            host_classes.entry(host).or_default()[at] += count;
+        if let Some(hostname) = recorded(host) {
+            host_classes.entry(hostname).or_default()[at] += count;
         }
     }
     // A scrape with no request sample at all says nothing of the classes, so
@@ -136,7 +142,7 @@ pub fn readings(
         ));
     }
     for (host, classes) in &host_classes {
-        let app = &hosts[host.to_lowercase().as_str()];
+        let app = &hosts[*host];
         for (class, total) in CLASSES.iter().zip(classes) {
             readings.push(Reading::new(
                 INGRESS_REQUESTS_TOTAL,
@@ -155,7 +161,7 @@ pub fn readings(
 
     let histograms = scrape::histograms(&scrape, LATENCY, Some("host"), recorded);
     for (host, values) in latency.advance(histograms) {
-        let app = &hosts[host.to_lowercase().as_str()];
+        let app = &hosts[&host];
         let labels = [("app", app.as_str()), ("hostname", host.as_str())]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -167,6 +173,25 @@ pub fn readings(
         ));
     }
     Ok(readings)
+}
+
+/// The hostname a `Host` header names, in lower case and without its port.
+fn hostname_of(host: &str) -> Cow<'_, str> {
+    let name = match host.rsplit_once(':') {
+        Some((name, port))
+            if !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (name.starts_with('[') || !name.contains(':')) =>
+        {
+            name
+        }
+        _ => host,
+    };
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
 #[cfg(test)]
@@ -312,12 +337,25 @@ caddy_http_request_size_bytes_sum{code=\"200\",host=\"web.example\"} 0
 
     // spec: MTR#ingress-metrics
     #[test]
-    fn a_hostname_is_matched_whatever_its_case() {
+    fn a_hostname_is_matched_whatever_its_case_or_port_under_its_recorded_name() {
         let mut latency = Percentiles::default();
         let hosts = HashMap::from([("web.example".to_owned(), "shop".to_owned())]);
-        let text = text(1, 0, 0, 1, 0).replace("host=\"web.example\"", "host=\"Web.Example\"");
+        let text = text(3, 0, 0, 3, 0).replace(
+            "code=\"200\",host=\"web.example\"",
+            "code=\"200\",host=\"Web.Example\"",
+        );
+        let text = format!(
+            "{text}caddy_http_request_duration_seconds_count{{code=\"200\",host=\"web.example:8443\"}} 4\n"
+        );
         let r = readings(&text, &hosts, &mut latency).unwrap();
-        assert!(value(&r, INGRESS_REQUESTS_TOTAL, &[("hostname", "Web.Example")]).is_some());
+        let ok = [("hostname", "web.example"), ("class", "2xx")];
+        assert_eq!(value(&r, INGRESS_REQUESTS_TOTAL, &ok), Some(7.0));
+        assert!(!r.iter().any(|r| {
+            r.labels
+                .get("hostname")
+                .is_some_and(|host| host != "web.example")
+        }));
+        assert_eq!(latency.tracked(), ["web.example".to_owned()]);
     }
 
     // spec: MTR#ingress-metrics
