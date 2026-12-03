@@ -71,6 +71,7 @@ mod gates;
 mod images;
 mod ingresses;
 mod key_mgmt;
+mod metrics;
 mod params;
 pub mod registries;
 mod restarts;
@@ -193,6 +194,10 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/server/host" => status::get_host(state),
         // spec: STS#web-interface-listeners
         "/server/web-listeners" => status::report_web_listeners(state, params.parse()?, ctx),
+        // spec: MTRM#metric-listing
+        "/metrics/list" => metrics::list(),
+        // spec: MTRM#range-queries
+        "/metrics/query" => metrics::query(state, params.parse()?),
         // spec: APPS#listing
         "/apps/list" => apps::list_apps(state),
         // spec: APPS#description

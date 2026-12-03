@@ -140,6 +140,7 @@ fn fact_rows(facts: &HostFacts) -> Vec<[String; 3]> {
                 .map(|tags| joined(tags.iter().map(|(key, value)| format!("{key}={value}")))),
         ),
         ("Munin", yes_no(facts.munin)),
+        ("Metrics URL", facts.metrics_url.clone()),
     ];
     facts
         .into_iter()

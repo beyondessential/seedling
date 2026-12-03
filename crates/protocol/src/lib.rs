@@ -6,6 +6,7 @@ pub mod error;
 pub mod events;
 pub mod host;
 pub mod keys;
+pub mod metrics;
 pub mod names;
 pub mod relay;
 
