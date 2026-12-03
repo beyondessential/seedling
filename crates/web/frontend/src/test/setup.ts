@@ -44,7 +44,8 @@ for (const name of ["localStorage", "sessionStorage"] as const) {
 }
 
 if (typeof globalThis.ResizeObserver === "undefined") {
-  globalThis.ResizeObserver = class {
+  globalThis.ResizeObserver = class implements ResizeObserver {
+    constructor(_callback: ResizeObserverCallback) {}
     observe(): void {}
     unobserve(): void {}
     disconnect(): void {}
