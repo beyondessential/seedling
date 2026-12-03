@@ -180,6 +180,7 @@ The runtime MUST clear the fault when Canopy next accepts or refuses a request a
 
 On a [deregistration](canopy.md#deregistration), the runtime MUST discard every accepted name, every refusal and every failure it has recorded, together with the waits they set, and MUST NOT withdraw any name.
 It MUST keep the DNS addresses and DNS publishing.
+While the runtime [cannot read the registration](canopy.md#unreadable-registration), it MUST keep every accepted name, refusal and failure it has recorded.
 
 > [!NOTE]
 > Names published under the discarded registration stay in Canopy, where they belong to that machine's applications, and an administrator there decides what becomes of them, as when a host is handed to another party who still needs its names for a while.

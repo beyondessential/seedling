@@ -267,7 +267,7 @@ The console MUST show an export's passphrase only until the operator leaves the 
 ### Canopy DNS names
 
 The Canopy view MUST show the [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
-It MUST show the DNS status whether or not the host is enrolled, and MUST say that nothing is registered while the host is not enrolled.
+It MUST show the DNS status whether or not the host is enrolled, MUST say that nothing is registered while the host is not enrolled, and MUST say that DNS requests are held while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
 
 The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode.
 Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-address-suggestions) public addresses and local addresses, each as a control that fills the addresses being edited with that suggestion, which the operator then saves or discards.

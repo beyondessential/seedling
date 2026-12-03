@@ -81,7 +81,7 @@ An `applications` entry carries `app`, the app's name, and `type`, its Canopy ap
 ## DNS names
 
 The methods below manage how the runtime [publishes DNS names](../runtime/canopy-dns.md) through Canopy.
-They work whether or not the host is enrolled.
+They work whether or not the host is enrolled, and while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
 
 ### DNS status
 
@@ -109,7 +109,7 @@ The result MUST give each hostname as its `state` the first of these that applie
 
 | `state` | applies when |
 | --- | --- |
-| `off` | the host is not enrolled, or DNS publishing is off and the hostname is not an accepted name |
+| `off` | the host is not enrolled and the runtime can read the registration, or DNS publishing is off and the hostname is not an accepted name |
 | `withdrawing` | the hostname is to be [withdrawn](../runtime/canopy-dns.md#withdrawing) and its withdrawal has not been accepted |
 | `refused` | Canopy refused the latest registration of the hostname |
 | `unavailable` | the latest registration of the hostname could not be answered |
