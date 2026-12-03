@@ -101,7 +101,7 @@ A `names` entry carries:
 | `hostname` | string | the hostname |
 | `apps` | array of string | the apps relying on Canopy that declare it, ordered by name, empty when it is no longer a candidate |
 | `state` | string | the hostname's state, from the table below |
-| `accepted` | object or null | the accepted name's record: `addresses`, `application_type` (string or null), `at`, and `published` and `last_error` as Canopy last answered; `null` when the hostname is not an accepted name |
+| `accepted` | object or null | the accepted name's record: `addresses`, `application_type` (string or null), `at`, and `published` as Canopy last answered; `null` when the hostname is not an accepted name |
 | `last_attempt` | object or null | the latest request about the hostname: `at`, `withdrawal` (boolean), `outcome` (`accepted`, `refused` or `unavailable`), and `reason` (string or null) for a refusal or unavailable; `null` when none has been made |
 | `next_attempt` | string or null | the earliest time the runtime will ask about the hostname again after a refusal, `null` when none is set |
 

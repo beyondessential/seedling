@@ -112,13 +112,8 @@ A tick that stops early SHOULD resume, on the next tick, after the last hostname
 
 ## Answers
 
-An answer Canopy gives with a success status is a JSON object, of which the runtime reads these members.
-
-| member | type | meaning |
-| --- | --- | --- |
-| `addresses` | array of string | the addresses Canopy will publish |
-| `published` | boolean | whether the addresses Canopy has published match those registered |
-| `last_error` | string or null | why Canopy's last attempt to publish failed, if one did |
+An answer Canopy gives with a success status is a JSON object, of which the runtime reads only `published`, a boolean saying whether the addresses Canopy has published match those registered.
+The runtime MUST classify a success answer it cannot read, or that lacks `published`, as unavailable.
 
 The runtime MUST classify an answer with an error status by its status and the problem details `type` member, of the form `/errors/<cause>`:
 
@@ -132,7 +127,7 @@ A failure to make [contact](canopy.md#contact) with Canopy MUST be classified as
 
 The runtime MUST act on each answer:
 
-- accepted, for a candidate: record the hostname as an accepted name, with the addresses and application type sent, and record `published` and `last_error`;
+- accepted, for a candidate: record the hostname as an accepted name, with the addresses and application type sent, and record `published`;
 - accepted, for a withdrawal: the hostname stops being an accepted name;
 - refusal: record the refusal and its reason, and register the hostname again no sooner than an hour later, or withdraw it again no sooner than an hour later after a refused withdrawal;
 - unavailable: record the reason, and ask again on the next report tick.
