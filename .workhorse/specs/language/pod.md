@@ -20,6 +20,10 @@ Every method in this spec is a [builder method](overview.md#builder-method) avai
 The runtime MUST make a mounted Service Port reachable at the hostname `localmount`, on the Service Port's port number, as [pod service mounts](../runtime/infrastructure.md#mount-endpoint-addressing) specifies.
 Mounting a Service Port whose port number matches a Service Port the pod already mounts MUST throw, and MUST leave the earlier mount as it was.
 
+## Identity tokens
+
+`pod.id_tokens()` declares that the pod may obtain Canopy identity tokens for its app from the [metadata endpoint](../runtime/metadata-endpoint.md#identity-tokens).
+
 ## Port bindings
 
 A script binds a port of the pod to a service with these methods, where `port` is a [port number](overview.md#ports) inside the pod:

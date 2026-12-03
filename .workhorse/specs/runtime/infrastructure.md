@@ -27,6 +27,10 @@ The IPv6 bridge network, with its own /64 prefix within the host prefix, to whic
 
 The address at which a pod reaches the services it [mounts](../language/pod.md#service-mounts).
 
+### Metadata endpoint
+
+The address at which a pod reaches the runtime itself, to ask it for what the runtime holds on the pod's behalf, such as [identity tokens](metadata-endpoint.md#identity-tokens).
+
 ## Unavailable backends
 
 If the container runtime or the process supervisor cannot be reached when the runtime starts, the runtime MUST NOT exit or restart repeatedly.
@@ -130,11 +134,21 @@ Where a mounted service has several backends, the runtime MUST distribute new co
 The runtime MUST translate traffic from a shell session's container to the services its job mounts as it does for a pod, scoped to the session's pod network.
 The runtime MUST have those translations in place before the session's container starts, and MUST keep them until the session ends.
 
+## Metadata endpoint addressing
+
+The metadata endpoint MUST be the address `<host prefix>:fffe::2`, the same for every pod on the host.
+The runtime MUST resolve the hostname `localmeta` to the metadata endpoint in every pod, and in the container of every shell session.
+The runtime MUST make the metadata endpoint reachable from every pod network at TCP port 80, and from nowhere else.
+The runtime MUST have the metadata endpoint reachable from a pod network before the first container on it starts, and MUST keep it reachable while any container on it runs.
+
+> [!NOTE]
+> Like the mount endpoint, the metadata endpoint is reached through translation, so no network interface needs to carry the address.
+
 ## Service addresses
 
 The runtime MUST NOT give two services on a host the same address.
 A service's address MUST lie outside every pod network prefix.
-A service's address MUST differ from every address the runtime reserves for its own infrastructure, including the mount endpoint.
+A service's address MUST differ from every address the runtime reserves for its own infrastructure, including the mount endpoint and the metadata endpoint.
 
 ## Service translation
 
