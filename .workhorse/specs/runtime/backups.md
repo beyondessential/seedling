@@ -92,12 +92,15 @@ The runtime MUST change the version in `FORMAT` whenever it changes the layout o
 
 A `seedling-logs` snapshot MUST hold the [audit log](audit-log.md#storage)'s live file and the files an external tool has rotated it into, and nothing else.
 A rotated file is a file in the live file's directory whose name is the live file's name followed by `.` or `-` and a suffix, such as `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`.
+The snapshot MUST hold the live file as it stood at the snapshot moment, up to its last complete entry, even as entries are written during the run.
 A run MUST fail when the live file's directory cannot be read, and MUST NOT fail only because the live file is absent.
 
 > [!NOTE]
 > The live file can be briefly absent between a rotation and the next entry, so its absence alone is not a failure.
 >
 > Other files an operator keeps beside the audit log are not Seedling's to back up.
+>
+> An entry still being written at the snapshot moment is in the next snapshot instead, so no snapshot holds a part of an entry.
 
 ## Registration
 

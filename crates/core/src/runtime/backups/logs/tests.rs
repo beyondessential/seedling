@@ -78,7 +78,7 @@ fn a_copy_keeps_the_originals_contents_and_modification_time() {
         .set_modified(past)
         .unwrap();
 
-    copy(&from, &to).unwrap();
+    copy(&from, &to, false).unwrap();
 
     assert_eq!(std::fs::read_to_string(&to).unwrap(), "rotated\n");
     assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), past);
@@ -113,4 +113,54 @@ fn an_absent_live_file_stages_whatever_rotations_there_are() {
 
     assert!(dest.join("audit.log.1").exists());
     assert!(!dest.join("audit.log").exists());
+}
+
+// spec: BKP#log-contents
+#[test]
+fn the_live_file_is_copied_up_to_its_last_complete_entry_and_rotated_files_linked() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    let dest = dir.path().join("dest");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    let live = logs.join("audit.log");
+    std::fs::write(&live, "{\"a\":1}\n{\"b\":").unwrap();
+    std::fs::write(logs.join("audit.log.1"), "{\"z\":0}\n").unwrap();
+
+    stage(&live, &dest).unwrap();
+    std::fs::write(&live, "{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n").unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(dest.join("audit.log")).unwrap(),
+        "{\"a\":1}\n",
+        "fixed at the copy, without the entry still being written"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::metadata(dest.join("audit.log.1")).unwrap().ino(),
+            std::fs::metadata(logs.join("audit.log.1")).unwrap().ino(),
+            "a rotated file is linked"
+        );
+    }
+}
+
+#[test]
+fn the_complete_length_ends_after_the_last_line_ending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f");
+    let long = "x".repeat(20_000);
+    for (body, len) in [
+        (String::new(), 0),
+        ("partial".to_owned(), 0),
+        ("one\n".to_owned(), 4),
+        ("one\ntw".to_owned(), 4),
+        (format!("one\n{long}"), 4),
+        (format!("{long}\n"), 20_001),
+    ] {
+        std::fs::write(&path, &body).unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(complete_len(&file).unwrap(), len, "{body:.10}");
+    }
 }

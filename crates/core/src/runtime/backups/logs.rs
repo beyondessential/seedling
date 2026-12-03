@@ -1,6 +1,11 @@
 //! What a `seedling-logs` snapshot holds.
 
-use std::{ffi::OsStr, fs::File, io, path::Path};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::Path,
+};
 
 /// The directory the audit log at `audit_log` is in.
 fn directory(audit_log: &Path) -> &Path {
@@ -50,31 +55,70 @@ pub fn stage(audit_log: &Path, dest: &Path) -> Result<(), String> {
         }
         let from = entry.path();
         let to = dest.join(&name);
-        place(&from, &to)
-            .map_err(|e| format!("cannot stage {} for the backup: {e}", from.display()))?;
+        let placed = if name == live {
+            freeze(&from, &to)
+        } else {
+            place(&from, &to)
+        };
+        placed.map_err(|e| format!("cannot stage {} for the backup: {e}", from.display()))?;
     }
     Ok(())
 }
 
-/// Link `from` to `to`, or copy it where it cannot be linked, as when the two
-/// are on different filesystems.
+/// Link the rotated file `from` to `to`, or copy it where it cannot be linked,
+/// as when the two are on different filesystems. A rotated file is no longer
+/// written to, so a link to it is as fixed as a copy.
 fn place(from: &Path, to: &Path) -> io::Result<()> {
     if std::fs::hard_link(from, to).is_ok() {
         return Ok(());
     }
-    match copy(from, to) {
-        // Rotated away between listing and copying: nothing to back up.
+    vanished_is_nothing(copy(from, to, false))
+}
+
+// spec: BKP#log-contents
+/// Copy the live audit log `from` to `to` up to its last complete entry. It is
+/// copied rather than linked, since entries keep being appended to it while
+/// the snapshot is uploaded.
+fn freeze(from: &Path, to: &Path) -> io::Result<()> {
+    vanished_is_nothing(copy(from, to, true))
+}
+
+/// A file rotated away between listing and copying has nothing to back up.
+fn vanished_is_nothing(copied: io::Result<()>) -> io::Result<()> {
+    match copied {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
 }
 
-/// Copy `from` to `to`, keeping the original's modification time so that kopia
+/// Copy `from` to `to`, cut after its last complete entry when
+/// `whole_entries`, keeping the original's modification time so that kopia
 /// does not read an unchanged file afresh on every run.
-fn copy(from: &Path, to: &Path) -> io::Result<()> {
+fn copy(from: &Path, to: &Path, whole_entries: bool) -> io::Result<()> {
     let modified = std::fs::metadata(from)?.modified()?;
     std::fs::copy(from, to)?;
-    File::options().write(true).open(to)?.set_modified(modified)
+    let file = File::options().read(true).write(true).open(to)?;
+    if whole_entries {
+        file.set_len(complete_len(&file)?)?;
+    }
+    file.set_modified(modified)
+}
+
+/// The length of `file` up to and including its last line ending.
+fn complete_len(mut file: &File) -> io::Result<u64> {
+    let mut chunk = [0u8; 8192];
+    let mut end = file.metadata()?.len();
+    while end > 0 {
+        let start = end.saturating_sub(chunk.len() as u64);
+        let buf = &mut chunk[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(buf)?;
+        if let Some(i) = buf.iter().rposition(|&b| b == b'\n') {
+            return Ok(start + i as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 #[cfg(test)]
