@@ -102,7 +102,7 @@ A name registration is a `POST` to `/names/register` over the runtime's [Canopy 
 | `addresses` | array of string | yes | the DNS addresses, to publish; empty, to [withdraw](#withdrawing) |
 | `application_type` | string | no | the Canopy application type |
 
-A registration publishing a candidate MUST carry `application_type` when the apps relying on Canopy that declare the hostname share exactly one type, and MUST omit it otherwise.
+A registration publishing a candidate MUST carry `application_type` when the apps that make the hostname a candidate share exactly one type, and MUST omit it otherwise.
 
 ### Schedule
 
