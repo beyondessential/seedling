@@ -27,11 +27,11 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 ## Addressing and packet rules
 
-- [ ] `crates/core/src/system/translate/proxy.rs`: add `node_metadata_addr(prefix)` (`fffe::2`) beside `node_mount_addr`, with a test that it differs from the mount endpoint, the resolver address and every service and pod prefix.
-- [ ] `crates/core/src/system/translate/container.rs`: inject `localmeta` into every workload container's hosts, keeping `localmount` conditional on mounts. Do the same for shell session containers.
-- [ ] `crates/linux`: hold the metadata address on a host interface, ensured on each tick, with the failure reported for the reconciler to file.
-- [ ] `crates/linux/src/data_plane/isolation.rs`: in `to_host_rules`, accept TCP to the metadata address on port 80 from pod bridges, ahead of the blanket drop, and drop traffic to the address arriving on any other interface. Cite INFRA#pod-traffic-to-the-host and INFRA#metadata-endpoint-addressing.
-- [ ] `crates/linux/src/data_plane/tests.rs`: rule rendering for the new isolation rules.
+- [x] `crates/core/src/system/translate/proxy.rs`: add `node_metadata_addr(prefix)` (`fffe::2`) beside `node_mount_addr`, with a test that it differs from the mount endpoint, the resolver address and every service and pod prefix.
+- [x] `crates/core/src/system/translate/container.rs`: inject `localmeta` into every workload container's hosts, keeping `localmount` conditional on mounts. Do the same for shell session containers.
+- [x] `crates/linux`: hold the metadata address on a host interface, ensured on each tick, with the failure reported for the reconciler to file.
+- [x] `crates/linux/src/data_plane/isolation.rs`: in `to_host_rules`, accept TCP to the metadata address on port 80 from pod bridges, ahead of the blanket drop, and drop traffic to the address arriving on any other interface. Cite INFRA#pod-traffic-to-the-host and INFRA#metadata-endpoint-addressing.
+- [x] `crates/linux/src/data_plane/tests.rs`: rule rendering for the new isolation rules.
 
 ## Endpoint
 
