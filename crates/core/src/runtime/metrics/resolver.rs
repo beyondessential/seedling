@@ -77,25 +77,29 @@ pub fn readings(text: &str, latency: &mut Percentiles<String>) -> Result<Vec<Rea
     let scrape = scrape::parse(text)?;
     let mut readings = Vec::new();
 
+    // A scrape with no response sample at all says nothing of the response
+    // codes, so they are left out rather than read as zero.
     let by_rcode = scrape::sum_by(&scrape, RESPONSES, "rcode");
-    for rcode in NAMED_RCODES {
-        let count = by_rcode.get(rcode).copied().unwrap_or(0.0);
+    if !by_rcode.is_empty() {
+        for rcode in NAMED_RCODES {
+            let count = by_rcode.get(rcode).copied().unwrap_or(0.0);
+            readings.push(Reading::new(
+                SEEDLING_DNS_QUERIES_TOTAL,
+                [("rcode", rcode)],
+                count,
+            ));
+        }
+        let other: f64 = by_rcode
+            .iter()
+            .filter(|(rcode, _)| !NAMED_RCODES.contains(&rcode.as_str()))
+            .map(|(_, count)| count)
+            .sum();
         readings.push(Reading::new(
             SEEDLING_DNS_QUERIES_TOTAL,
-            [("rcode", rcode)],
-            count,
+            [("rcode", "other")],
+            other,
         ));
     }
-    let other: f64 = by_rcode
-        .iter()
-        .filter(|(rcode, _)| !NAMED_RCODES.contains(&rcode.as_str()))
-        .map(|(_, count)| count)
-        .sum();
-    readings.push(Reading::new(
-        SEEDLING_DNS_QUERIES_TOTAL,
-        [("rcode", "other")],
-        other,
-    ));
 
     if let Some(hits) = scrape::total(&scrape, CACHE_HITS) {
         readings.push(Reading::new(SEEDLING_DNS_CACHE_HITS_TOTAL, [], hits));
@@ -158,6 +162,19 @@ coredns_dns_request_duration_seconds_count{{server=\"dns://:53\",zone=\".\"}} {t
         assert_eq!(rcode("SERVFAIL"), Some(0.0));
         assert_eq!(rcode("REFUSED"), Some(0.0));
         assert_eq!(rcode("other"), Some(2.0));
+    }
+
+    // spec: MTR#sampling
+    #[test]
+    fn a_scrape_with_no_response_sample_records_no_response_code() {
+        let mut latency = Percentiles::default();
+        let idle = "\
+# TYPE coredns_cache_hits_total counter
+coredns_cache_hits_total{server=\"dns://:53\",type=\"success\"} 0
+";
+        let r = readings(idle, &mut latency).unwrap();
+        assert!(!r.iter().any(|r| r.metric == SEEDLING_DNS_QUERIES_TOTAL));
+        assert_eq!(value(&r, SEEDLING_DNS_CACHE_HITS_TOTAL, &[]), Some(0.0));
     }
 
     // spec: MTR#seedling-metrics

@@ -113,9 +113,10 @@ pub fn readings(
     // client chooses, so only a recorded hostname is held per host; the rest
     // count towards the proxy's own totals and are not kept.
     let recorded = |host: &str| hosts.contains_key(host.to_lowercase().as_str());
-    let mut proxy_classes = [0.0f64; 5];
+    let mut proxy_classes = None::<[f64; 5]>;
     let mut host_classes: HashMap<&str, [f64; 5]> = HashMap::new();
     for (host, code, count) in scrape::pairs(&scrape, REQUESTS, "host", "code") {
+        let proxy_classes = proxy_classes.get_or_insert_default();
         let Some(class) = scrape::status_class(code) else {
             continue;
         };
@@ -125,7 +126,9 @@ pub fn readings(
             host_classes.entry(host).or_default()[at] += count;
         }
     }
-    for (class, total) in CLASSES.iter().zip(proxy_classes) {
+    // A scrape with no request sample at all says nothing of the classes, so
+    // they are left out rather than read as zero.
+    for (class, total) in CLASSES.iter().zip(proxy_classes.into_iter().flatten()) {
         readings.push(Reading::new(
             SEEDLING_PROXY_REQUESTS_TOTAL,
             [("class", class)],
@@ -252,6 +255,22 @@ caddy_http_response_size_bytes_sum{{code=\"200\",host=\"web.example\"}} 900
             Some(100.0)
         );
         assert_eq!(value(&r, SEEDLING_PROXY_SENT_BYTES_TOTAL, &[]), Some(900.0));
+    }
+
+    // spec: MTR#sampling
+    #[test]
+    fn a_scrape_with_no_request_sample_records_no_request_class() {
+        let mut latency = Percentiles::default();
+        let idle = "\
+# TYPE caddy_http_request_size_bytes histogram
+caddy_http_request_size_bytes_sum{code=\"200\",host=\"web.example\"} 0
+";
+        let r = readings(idle, &hosts(), &mut latency).unwrap();
+        assert!(!r.iter().any(|r| r.metric == SEEDLING_PROXY_REQUESTS_TOTAL));
+        assert_eq!(
+            value(&r, SEEDLING_PROXY_RECEIVED_BYTES_TOTAL, &[]),
+            Some(0.0)
+        );
     }
 
     /// The scrape of a proxy sent `flood` requests, each under a hostname of
