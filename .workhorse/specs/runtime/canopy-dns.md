@@ -29,7 +29,7 @@ A hostname, other than an [internal name](tls/certificates.md#internal-name), de
 
 ### Accepted name
 
-A hostname for which Canopy accepted the runtime's last name registration naming addresses, recorded with those addresses, the application type it was sent under, if any, and when Canopy accepted it.
+A hostname for which Canopy has accepted a name registration naming addresses that no [withdrawal](#withdrawing) or [refusal](#answers) has since ended, recorded with the addresses, the application type it was sent under, if any, and the time of the latest such registration Canopy accepted.
 
 ## Settings
 
