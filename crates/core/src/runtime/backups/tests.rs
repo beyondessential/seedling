@@ -753,6 +753,31 @@ async fn the_configuration_is_staged_for_the_run_and_gone_when_it_ends() {
     assert!(!source.exists(), "removed after a run that failed too");
 }
 
+// spec: BKP#configuration-consistency
+// spec: BKP#configuration-secrets
+#[tokio::test(start_paused = true)]
+async fn a_configuration_that_cannot_be_decrypted_fails_the_run_and_leaves_nothing_staged() {
+    let h = Harness::enrolled().await;
+    h.db.call(|db| {
+        db.conn
+            .execute(
+                "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
+                 VALUES ('broken', 'cloudflare', x'00010203', 0, 0)",
+                [],
+            )
+            .unwrap()
+    });
+    h.backups.run_now("seedling-config", None).unwrap();
+    h.idle().await;
+
+    assert!(h.runner.sources().is_empty(), "nothing was snapshotted");
+    assert!(!h.paths.staging.join("seedling-config").exists());
+    let last = h.status(OwnType::Config).last_run.unwrap();
+    assert_eq!(last.outcome, Outcome::Failure);
+    let error = last.error.unwrap();
+    assert!(error.contains("broken"), "{error}");
+}
+
 // spec: BKP#configuration-secrets
 #[tokio::test(start_paused = true)]
 async fn staging_left_behind_by_a_killed_daemon_is_removed_when_it_starts() {

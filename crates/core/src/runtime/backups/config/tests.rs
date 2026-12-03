@@ -487,21 +487,17 @@ fn the_tables_a_snapshot_reads_are_the_tables_whose_changes_start_one() {
 
 // spec: BKP#configuration-consistency
 #[test]
-fn a_secret_that_cannot_be_decrypted_fails_the_export_naming_it_and_writes_nothing() {
+fn a_secret_that_cannot_be_decrypted_fails_the_export_naming_it() {
     let oi = oi_with_app();
     sql(
         &oi,
         "UPDATE secret_params SET ciphertext = x'00010203' WHERE param_name = 'api-key'",
     );
-    let (result, dest) = export(&oi);
+    let (result, _dest) = export(&oi);
     let error = result.expect_err("the export fails").to_string();
     assert!(
         error.contains("demo") && error.contains("api-key"),
         "{error}"
-    );
-    assert!(
-        std::fs::read_dir(dest.path()).unwrap().next().is_none(),
-        "nothing was written"
     );
 }
 

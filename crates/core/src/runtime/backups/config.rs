@@ -5,8 +5,8 @@
 //! in one transaction, so what is written is one consistent view of the
 //! configuration, and secret values, seeds and keys are written decrypted,
 //! protected by the repository's own encryption and not by the host's secret
-//! key. Nothing is written until everything has been read: a part that cannot
-//! be read or decrypted fails the export, naming it.
+//! key. Nothing is written until everything has been read, and a part that
+//! cannot be read or decrypted fails the export, naming it.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -203,19 +203,16 @@ pub fn read(db: &Db) -> Result<Export, ExportError> {
 impl Export {
     // spec: BKP#configuration-layout
     // spec: BKP#configuration-secrets
-    /// Decrypt what needs it, then write the configuration into `dest`, which
-    /// must be an empty folder. Nothing is written unless everything decrypts.
+    /// Write the configuration into `dest`, which must be an empty folder,
+    /// decrypting each file as it is written. A file that cannot be decrypted
+    /// stops the export part-way, leaving what was written for the caller to
+    /// remove.
     pub fn write(self, cipher: &Cipher, dest: &Path) -> Result<(), ExportError> {
-        let files = self
-            .tree
-            .0
-            .into_iter()
-            .map(|(path, contents)| match contents {
-                Contents::Plain(bytes) => Ok((path, bytes)),
-                Contents::Sealed(open) => open(cipher).map(|bytes| (path, bytes)),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (path, contents) in files {
+        for (path, contents) in self.tree.0 {
+            let contents = match contents {
+                Contents::Plain(bytes) => bytes,
+                Contents::Sealed(open) => open(cipher)?,
+            };
             let target = dest.join(&path);
             if let Some(parent) = target.parent() {
                 part(
