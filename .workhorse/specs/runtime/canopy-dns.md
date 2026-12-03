@@ -33,7 +33,7 @@ A hostname for which Canopy has accepted a name registration naming addresses th
 
 ## Settings
 
-The runtime MUST store the DNS addresses and DNS publishing durably, apart from the [Canopy registration](canopy.md#registration), so that they survive a [deregistration](canopy.md#deregistration).
+The runtime MUST store the DNS addresses and DNS publishing durably, with when an operator last changed either, apart from the [Canopy registration](canopy.md#registration), so that they survive a [deregistration](canopy.md#deregistration).
 DNS publishing MUST be off until an operator turns it on.
 An operator MAY set the DNS addresses, and turn DNS publishing on or off, whether or not the host is [enrolled](canopy.md#enrolled).
 

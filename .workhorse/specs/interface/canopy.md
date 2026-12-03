@@ -129,7 +129,7 @@ The result MUST give each hostname as its `state` the first of these that applie
 The server MUST refuse with `requirements_invalid`, changing nothing, a request whose `addresses` holds a string that is not an IPv4 or IPv6 address or that the runtime [refuses](../runtime/canopy-dns.md#addresses), or that would leave DNS publishing on with no DNS addresses, and its `message` MUST name each offending address or say that publishing needs an address.
 The server MUST apply both members together, so that a request may set the addresses and turn publishing on at once.
 The result is the [DNS status](#dns-status).
-On a change, the server MUST emit a `CanopyDnsChanged` [event](events.md#server-events).
+When the request changes the DNS addresses or DNS publishing, the server MUST emit a `CanopyDnsChanged` [event](events.md#server-events); a request that leaves both as they were MUST NOT move `updated_at` or emit an event.
 
 ### Retrying a DNS name
 
