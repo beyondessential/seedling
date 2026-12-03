@@ -6,9 +6,9 @@ export function useMetricsQuery(params: MetricsQueryParams): OiQueryState<Metric
   return useOiQuery<MetricsQueryResult>("/metrics/query", params);
 }
 
-/** Runs one query per entry of `params`. The entries' number must not change
- *  over the life of the calling component, so that the hooks it runs keep
- *  their order. */
+/** Runs one query per entry of `params`. Hooks must keep their order across
+ *  renders, so a caller must not change the entries' number while mounted:
+ *  remount it instead, keyed on that number. */
 export function useMetricsQueries(
   params: MetricsQueryParams[],
 ): OiQueryState<MetricsQueryResult>[] {

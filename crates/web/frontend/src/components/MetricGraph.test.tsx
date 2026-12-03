@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import type uPlot from "uplot";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { GraphSpec } from "../lib/metricGraphs";
@@ -133,6 +134,37 @@ describe("MetricGraph", () => {
     mount([SINGLE], { "/metrics/query": () => answer([{ labels: {}, points: [] }]) });
     expect(await screen.findByText("No samples in this range.")).toBeTruthy();
     expect(plots).toHaveLength(0);
+  });
+
+  it("queries every source when its sources change in number", async () => {
+    function Growing() {
+      const [spec, setSpec] = useState(SINGLE);
+      return (
+        <>
+          <button onClick={() => setSpec({ ...MEMORY, title: SINGLE.title })}>more</button>
+          <MetricGraph {...spec} />
+        </>
+      );
+    }
+    const { request } = renderWithSession(
+      <MetricsSection>
+        <Growing />
+      </MetricsSection>,
+      {
+        fixtures: {
+          "/metrics/query": (p: MetricsQueryParams) =>
+            answer([{ labels: {}, points: [pt(0, 1)] }], p.metric),
+        },
+      },
+    );
+    await waitFor(() => expect(plots).toHaveLength(1));
+    fireEvent.click(screen.getByText("more"));
+    await waitFor(() =>
+      expect(queriesTo(request).map((p) => p.metric)).toEqual(
+        expect.arrayContaining(["busy", "used", "total"]),
+      ),
+    );
+    expect(await screen.findByText("total")).toBeTruthy();
   });
 });
 

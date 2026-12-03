@@ -46,7 +46,13 @@ function Legend({ data }: { data: GraphData }) {
 // spec: UI#metric-graphs
 /** One graph over the page's shared range, from the range queries of its
  *  sources. A query that fails shows its error where the graph would be. */
-export function MetricGraph({ title, subject, unit, sources }: GraphSpec) {
+export function MetricGraph(spec: GraphSpec) {
+  // A graph runs a query per source, so one whose sources change in number is
+  // a different graph and is mounted afresh.
+  return <Graph key={spec.sources.length} {...spec} />;
+}
+
+function Graph({ title, subject, unit, sources }: GraphSpec) {
   const range = useMetricsRange();
   const from = new Date(range.fromMs).toISOString();
   const to = new Date(range.toMs).toISOString();
