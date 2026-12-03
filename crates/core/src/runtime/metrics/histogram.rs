@@ -2,6 +2,8 @@
 
 use std::{collections::HashMap, hash::Hash};
 
+use parking_lot::Mutex;
+
 use super::{Labels, Reading};
 
 /// The percentiles the runtime samples, as the label value and the quantile.
@@ -101,6 +103,36 @@ impl<K: Hash + Eq + Clone> Percentiles<K> {
     }
 }
 
+/// The readings `read` takes from one scrape of `source`'s metrics, with the
+/// histograms `latency` holds from the scrape before. A scrape that could not
+/// be fetched or read yields no reading and drops the held histograms, so the
+/// next percentiles do not span the gap.
+// spec: MTR#sampling
+pub fn scrape_readings<K: Hash + Eq + Clone>(
+    source: &str,
+    text: Result<String, String>,
+    latency: &Mutex<Percentiles<K>>,
+    read: impl FnOnce(&str, &mut Percentiles<K>) -> Result<Vec<Reading>, String>,
+) -> Vec<Reading> {
+    let mut latency = latency.lock();
+    let text = match text {
+        Ok(text) => text,
+        Err(why) => {
+            tracing::debug!(%source, error = %why, "the metrics cannot be fetched");
+            latency.advance(HashMap::new());
+            return Vec::new();
+        }
+    };
+    match read(&text, &mut latency) {
+        Ok(readings) => readings,
+        Err(why) => {
+            tracing::warn!(%source, error = %why, "cannot read the scraped metrics");
+            latency.advance(HashMap::new());
+            Vec::new()
+        }
+    }
+}
+
 /// The three percentile readings of one histogram as the gauge `metric`
 /// carries them, under `labels` and a `quantile` label.
 pub fn readings(metric: &'static str, labels: &Labels, values: [f64; 3]) -> Vec<Reading> {
@@ -123,6 +155,29 @@ mod tests {
     use super::*;
 
     const INF: f64 = f64::INFINITY;
+
+    // spec: MTR#sampling
+    #[test]
+    fn a_scrape_that_cannot_be_read_drops_the_held_histograms() {
+        let latency = Mutex::new(Percentiles::default());
+        latency
+            .lock()
+            .advance(HashMap::from([("a", vec![(1.0, 1.0), (INF, 1.0)])]));
+        let readings = scrape_readings("test", Ok("garbled".to_owned()), &latency, |_, _| {
+            Err("unreadable".to_owned())
+        });
+        assert!(readings.is_empty());
+        assert!(latency.lock().tracked().is_empty());
+
+        latency
+            .lock()
+            .advance(HashMap::from([("a", vec![(1.0, 1.0), (INF, 1.0)])]));
+        let readings = scrape_readings("test", Err("refused".to_owned()), &latency, |_, _| {
+            unreachable!("nothing was fetched")
+        });
+        assert!(readings.is_empty());
+        assert!(latency.lock().tracked().is_empty());
+    }
 
     // spec: MTR#ingress-metrics
     #[test]

@@ -81,22 +81,15 @@ impl MetricSource for ProxySource {
         let latency = Arc::clone(&self.latency);
         let hosts = self.hostnames();
         async move {
-            let text = match state.driver.proxy.metrics_text().await {
-                Ok(text) => text,
-                Err(e) => {
-                    tracing::debug!(error = %e, "the proxy's metrics cannot be read");
-                    latency.lock().advance(HashMap::new());
-                    return Vec::new();
-                }
-            };
-            match readings(&text, &hosts, &mut latency.lock()) {
-                Ok(readings) => readings,
-                Err(why) => {
-                    tracing::warn!(error = %why, "cannot read the proxy's metrics");
-                    latency.lock().advance(HashMap::new());
-                    Vec::new()
-                }
-            }
+            let text = state
+                .driver
+                .proxy
+                .metrics_text()
+                .await
+                .map_err(|e| e.to_string());
+            histogram::scrape_readings("proxy", text, &latency, |text, latency| {
+                readings(text, &hosts, latency)
+            })
         }
         .boxed()
     }

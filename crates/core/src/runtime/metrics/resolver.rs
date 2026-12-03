@@ -56,22 +56,8 @@ impl MetricSource for ResolverSource {
         let client = self.client.clone();
         let latency = Arc::clone(&self.latency);
         async move {
-            let text = match scrape_text(&client, &url).await {
-                Ok(text) => text,
-                Err(why) => {
-                    tracing::debug!(error = %why, "the resolver's metrics cannot be read");
-                    latency.lock().advance(HashMap::new());
-                    return Vec::new();
-                }
-            };
-            match readings(&text, &mut latency.lock()) {
-                Ok(readings) => readings,
-                Err(why) => {
-                    tracing::warn!(error = %why, "cannot read the resolver's metrics");
-                    latency.lock().advance(HashMap::new());
-                    Vec::new()
-                }
-            }
+            let text = scrape_text(&client, &url).await;
+            histogram::scrape_readings("resolver", text, &latency, readings)
         }
         .boxed()
     }
