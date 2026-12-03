@@ -26,7 +26,7 @@ A connection from a shell session's container is attributed to the session's [jo
 
 ## Request guard
 
-The runtime MUST refuse a request that does not carry the header `Metadata-Flavor` with the value `Seedling`, or that carries a `Forwarded` or `X-Forwarded-For` header, as [refusals](#refusals) gives.
+The runtime MUST refuse a request that does not carry the header `Metadata-Flavor` with exactly the value `Seedling`, matched with its case, or that carries a `Forwarded` or `X-Forwarded-For` header, as [refusals](#refusals) gives.
 
 > [!NOTE]
 > A workload that can be made to fetch a URL of an attacker's choosing cannot set a header on that fetch, and a proxy forwarding a request on another's behalf marks it as forwarded, so neither can obtain what the endpoint serves.
