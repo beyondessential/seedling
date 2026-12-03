@@ -89,10 +89,10 @@ They work whether or not the host is enrolled.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `enabled` | boolean | whether [DNS registration](../runtime/canopy-dns.md#dns-registration) is on |
+| `enabled` | boolean | whether [DNS publishing](../runtime/canopy-dns.md#dns-publishing) is on |
 | `addresses` | array | the [DNS addresses](../runtime/canopy-dns.md#dns-addresses), in order, as objects with `address`, a string, and `mismatched`, a boolean saying whether the runtime reports it as [mismatched](../runtime/canopy-dns.md#address-mismatch) |
-| `updated_at` | string or null | when the DNS addresses or DNS registration were last changed, `null` when they never have been |
-| `names` | array | one object per hostname that is a [candidate](../runtime/canopy-dns.md#candidate) or holds an [accepted registration](../runtime/canopy-dns.md#accepted-registration), ordered by hostname |
+| `updated_at` | string or null | when the DNS addresses or DNS publishing were last changed, `null` when they never have been |
+| `names` | array | one object per hostname that is a [candidate](../runtime/canopy-dns.md#candidate) or an [accepted name](../runtime/canopy-dns.md#accepted-name), ordered by hostname |
 
 A `names` entry carries:
 
@@ -101,20 +101,20 @@ A `names` entry carries:
 | `hostname` | string | the hostname |
 | `apps` | array of string | the apps relying on Canopy that declare it, ordered by name, empty when it is no longer a candidate |
 | `state` | string | the hostname's state, from the table below |
-| `accepted` | object or null | the accepted registration: `addresses`, `application_type` (string or null), `at`, and `published` and `last_error` as Canopy last answered; `null` when there is none |
+| `accepted` | object or null | the accepted name's record: `addresses`, `application_type` (string or null), `at`, and `published` and `last_error` as Canopy last answered; `null` when the hostname is not an accepted name |
 | `last_attempt` | object or null | the latest request about the hostname: `at`, `withdrawal` (boolean), `outcome` (`accepted`, `refused` or `unavailable`), and `reason` (string or null) for a refusal or unavailable; `null` when none has been made |
 | `next_attempt` | string or null | the earliest time the runtime will ask about the hostname again after a refusal, `null` when none is set |
 
 | `state` | meaning |
 | --- | --- |
-| `off` | DNS registration is off, or the host is not enrolled |
+| `off` | the host is not enrolled, or DNS publishing is off and the hostname is not an accepted name |
 | `pending` | the runtime is to register the hostname and has not had an answer since it became due |
-| `registered` | the accepted registration's addresses are the DNS addresses |
+| `registered` | the hostname is an accepted name whose addresses are the DNS addresses |
 | `refused` | Canopy refused the latest request about the hostname |
 | `unavailable` | the latest request about the hostname could not be answered |
-| `withdrawing` | the hostname is not a candidate and its withdrawal has not been accepted |
+| `withdrawing` | the hostname is to be [withdrawn](../runtime/canopy-dns.md#withdrawing) and its withdrawal has not been accepted |
 
-The result MUST give `state` from the request about the hostname the runtime would make next, so that a hostname registered at addresses since changed is `pending`, not `registered`.
+The result MUST give `state` from the request about the hostname the runtime would make next, so that a hostname published at addresses since changed is `pending`, not `registered`.
 
 ### Changing DNS settings
 
@@ -123,10 +123,10 @@ The result MUST give `state` from the request about the hostname the runtime wou
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `addresses` | array of string | no | the new DNS addresses |
-| `enabled` | boolean | no | whether DNS registration is to be on |
+| `enabled` | boolean | no | whether DNS publishing is to be on |
 
-The server MUST refuse with `requirements_invalid`, changing nothing, a request whose `addresses` holds a string that is not an IPv4 or IPv6 address or that the runtime [refuses](../runtime/canopy-dns.md#addresses), or that would leave DNS registration on with no DNS addresses, and its `message` MUST name each offending address or say that registration needs an address.
-The server MUST apply both members together, so that a request may set the addresses and turn registration on at once.
+The server MUST refuse with `requirements_invalid`, changing nothing, a request whose `addresses` holds a string that is not an IPv4 or IPv6 address or that the runtime [refuses](../runtime/canopy-dns.md#addresses), or that would leave DNS publishing on with no DNS addresses, and its `message` MUST name each offending address or say that publishing needs an address.
+The server MUST apply both members together, so that a request may set the addresses and turn publishing on at once.
 The result is the [DNS status](#dns-status).
 On a change, the server MUST emit a `CanopyDnsChanged` [event](events.md#server-events).
 

@@ -179,7 +179,7 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 `reason` in `ServerBusy` is `"stream concurrency limit reached"`.
 `via` in `CanopyEnrolled` is `"enrol"` or `"import"`, naming how the registration was made.
 `server_id` in `CanopyUnenrolled` is that of the registration discarded.
-`enabled` and `addresses` in `CanopyDnsChanged` are the DNS registration and DNS addresses after the change.
+`enabled` and `addresses` in `CanopyDnsChanged` are DNS publishing and the DNS addresses after the change.
 
 ## Ordering
 

@@ -363,5 +363,6 @@ After setting them, it MUST show the DNS addresses as set.
 
 `canopy dns suggest` MUST show the suggested public and local addresses, and the commands that would set each.
 
-`canopy dns enable` and `canopy dns disable` MUST turn [DNS registration](canopy.md#changing-dns-settings) on and off.
-`canopy dns disable` MUST say that the names already registered stay registered with Canopy.
+`canopy dns enable` MUST turn [DNS publishing](canopy.md#changing-dns-settings) on.
+`canopy dns disable` MUST turn DNS publishing off only when given `--yes`.
+Without it, the CLI MUST send no request, and MUST report that every name the host published will be withdrawn from Canopy.

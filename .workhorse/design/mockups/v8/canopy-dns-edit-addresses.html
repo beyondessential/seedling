@@ -185,6 +185,7 @@ a.chip { text-decoration: none; }
 .btn.outlined.write { border: 1px solid rgba(237,108,2,0.5); color: #ed6c02; } /* write tier */
 .btn.outlined.dangerous { border: 1px solid rgba(211,47,47,0.5); color: #d32f2f; }
 .btn.contained.write { border: 0; background: #ed6c02; color: #fff; box-shadow: 0 3px 1px -2px rgba(0,0,0,0.2), 0 2px 2px 0 rgba(0,0,0,0.14), 0 1px 5px 0 rgba(0,0,0,0.12); }
+.btn.contained.dangerous { border: 0; background: #d32f2f; color: #fff; box-shadow: 0 3px 1px -2px rgba(0,0,0,0.2), 0 2px 2px 0 rgba(0,0,0,0.14), 0 1px 5px 0 rgba(0,0,0,0.12); } /* dangerous tier */
 .btn.sm.contained { padding: 4px 10px; }
 .btn.md.contained { padding: 6px 16px; }
 .btn.text { border: 0; color: #2e7d32; } /* primary */
@@ -245,7 +246,7 @@ a.chip { text-decoration: none; }
 
 <!-- New for this card: the DNS names section -->
 <div>
-<div class="sechead"><h6 class="sub1">DNS names</h6><span class="chip success">on</span><span class="btn sm outlined write">Turn off</span></div>
+<div class="sechead"><h6 class="sub1">DNS names</h6><span class="chip success">on</span><span class="btn sm tier-off">Turn off</span></div>
 <div class="paper pad" style="margin-bottom:16px"><div class="settings"><div class="grow">
 <span class="caption">Addresses</span>
 <div class="addr">203.0.113.24 <span class="chip o warning">public address is 198.51.100.7</span></div>
