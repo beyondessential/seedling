@@ -17,6 +17,7 @@ use crate::{
     runtime::identity::{InstanceId, InstanceVariant, ResourceInstance},
     system::{
         pod_bridge_name,
+        translate::container::metadata_host,
         types::{ContainerSpec, Mount, MountSource},
     },
 };
@@ -374,7 +375,8 @@ pub(crate) async fn open_volume_shell_session(
             m
         },
         health: None,
-        hosts: vec![],
+        // spec: INFRA#metadata-endpoint-addressing
+        hosts: vec![metadata_host(&net_prefix)],
         dns_servers: state.dns_servers.clone(),
         memory: None,
         cpus: None,

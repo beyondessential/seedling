@@ -21,7 +21,7 @@ use crate::{
         secrets::KeyDigest,
     },
     system::{
-        translate::proxy::node_mount_addr,
+        translate::proxy::{node_metadata_addr, node_mount_addr},
         types::{
             APP_LABEL, ContainerSpec, HealthCheckSpec, Mount, MountSource, ResolvedExternalMount,
             SPEC_HASH_LABEL,
@@ -308,6 +308,16 @@ pub fn spec_hash(spec: &ContainerSpec) -> String {
     hex
 }
 
+/// The hosts entry resolving `localmeta` to the metadata endpoint, for a
+/// container on the pod network holding `pod_prefix`.
+// spec: INFRA#metadata-endpoint-addressing
+pub fn metadata_host(pod_prefix: &Ipv6Net) -> (String, IpAddr) {
+    (
+        "localmeta".to_string(),
+        IpAddr::V6(node_metadata_addr(pod_prefix)),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Shared pod → spec logic
 // ---------------------------------------------------------------------------
@@ -424,15 +434,13 @@ fn spec_from_pod(
     // ensuring all running containers pick up new systemd unit properties.
     labels.insert("seedling.unit-gen".to_string(), "1".to_string());
 
-    // Inject the mount endpoint host entry so that containers can reach
-    // mounted services via `localmount:<port>`. The ::2 address lives on
-    // the host side of the pod bridge.
-    let hosts = if mounts.is_empty() {
-        vec![]
-    } else {
+    // spec: INFRA#metadata-endpoint-addressing
+    let mut hosts = vec![metadata_host(&network.1)];
+    // spec: INFRA#mount-endpoint-addressing
+    if !mounts.is_empty() {
         let mount_endpoint = node_mount_addr(&network.1);
-        vec![("localmount".to_string(), IpAddr::V6(mount_endpoint))]
-    };
+        hosts.push(("localmount".to_string(), IpAddr::V6(mount_endpoint)));
+    }
 
     let health = container.healthcheck.as_ref().map(|hc| {
         let HealthcheckKind::Command { cmd } = &hc.kind;

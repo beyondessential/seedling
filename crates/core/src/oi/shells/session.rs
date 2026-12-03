@@ -1688,5 +1688,52 @@ mod tests {
                 );
             });
         }
+
+        // spec: INFRA#metadata-endpoint-addressing
+        // spec: INFRA#mount-endpoint-addressing
+        #[test]
+        fn a_sessions_container_resolves_localmeta_and_localmount_only_where_it_mounts() {
+            let StubRig {
+                oi,
+                container,
+                _dir,
+                ..
+            } = stub_rig();
+            let state = Arc::clone(&oi.state);
+
+            oi.block_on(async {
+                let link = loopback().await;
+                for mounts in ["", ".mount(db.port(5432))"] {
+                    let (mut io, _client_recv) = open_streams(&link).await;
+                    let (target, _) = target(mounts);
+                    let _ = host(&state, &StopSignal::new())
+                        .run_job(target, &mut io)
+                        .await;
+                }
+            });
+
+            let hosts: Vec<Vec<String>> = container
+                .exec_specs()
+                .iter()
+                .map(|spec| {
+                    spec.hosts
+                        .iter()
+                        .map(|(h, ip)| format!("{h} {ip}"))
+                        .collect()
+                })
+                .collect();
+            let localmeta = format!(
+                "localmeta {}",
+                crate::system::translate::proxy::node_metadata_addr(&state.node_prefix)
+            );
+            let localmount = format!(
+                "localmount {}",
+                crate::system::translate::proxy::node_mount_addr(&state.node_prefix)
+            );
+            assert_eq!(
+                hosts,
+                [vec![localmeta.clone()], vec![localmeta, localmount]]
+            );
+        }
     }
 }

@@ -87,8 +87,8 @@ pub struct StubContainerRuntime {
     refuse_network_listing: std::sync::atomic::AtomicBool,
     /// Images whose pulls do not succeed, and how each goes instead.
     pull_faults: Mutex<HashMap<String, PullFault>>,
-    /// How many shell session containers were asked for.
-    exec_attempts: AtomicUsize,
+    /// The shell session containers asked for, in order.
+    execs: Mutex<Vec<ContainerSpec>>,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -141,13 +141,18 @@ impl StubContainerRuntime {
             refuse_volume_removal: std::sync::atomic::AtomicBool::new(false),
             refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
-            exec_attempts: AtomicUsize::new(0),
+            execs: Mutex::default(),
         }
     }
 
     /// How many shell session containers were asked for, though none starts.
     pub fn exec_attempts(&self) -> usize {
-        self.exec_attempts.load(Ordering::SeqCst)
+        self.execs.lock().len()
+    }
+
+    /// The shell session containers asked for, in order.
+    pub fn exec_specs(&self) -> Vec<ContainerSpec> {
+        self.execs.lock().clone()
     }
 
     /// Make every later volume removal fail, or succeed again.
@@ -560,8 +565,8 @@ impl ContainerRuntime for StubContainerRuntime {
         .boxed()
     }
 
-    fn exec<'a>(&'a self, _spec: ContainerSpec) -> BoxFuture<'a, Result<ExecHandle, BoxError>> {
-        self.exec_attempts.fetch_add(1, Ordering::SeqCst);
+    fn exec<'a>(&'a self, spec: ContainerSpec) -> BoxFuture<'a, Result<ExecHandle, BoxError>> {
+        self.execs.lock().push(spec);
         async move {
             // The shell-session OI handlers reach this when an operator opens
             // a shell. UI tests that exercise the shell page need an actual
