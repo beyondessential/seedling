@@ -90,10 +90,7 @@ pub fn adopt(inherited: Vec<InheritedSocket>, want: SocketAddrV6) -> Option<TcpL
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::Write as _,
-        net::{Ipv6Addr, TcpStream},
-    };
+    use std::net::{Ipv6Addr, TcpStream};
 
     use super::*;
 
@@ -109,11 +106,10 @@ mod tests {
     #[test]
     fn an_accepted_connection_sends_with_a_hop_limit_of_one() {
         let listener = bind(loopback()).unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (accepted, _) = listener.accept().unwrap();
         assert_eq!(SockRef::from(&listener).unicast_hops_v6().unwrap(), 1);
         assert_eq!(SockRef::from(&accepted).unicast_hops_v6().unwrap(), 1);
-        client.write_all(b"x").unwrap();
     }
 
     // spec: INFRA#metadata-endpoint-addressing
