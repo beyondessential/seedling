@@ -99,7 +99,9 @@ pub(super) fn console_address(
 }
 
 /// Whether a Tailscale Serve proxy `target` is one of `listeners`, an HTTP
-/// listener, with `localhost` standing for any loopback address on its port.
+/// listener, with `localhost` standing for any loopback address on its port
+/// and a wildcard listener accepting any loopback target on its port.
+// spec: HOST#console-address
 fn proxies_to(target: &str, listeners: &BTreeSet<SocketAddr>) -> bool {
     let authority = match target.split_once("://") {
         Some(("http", rest)) => rest,
@@ -113,9 +115,11 @@ fn proxies_to(target: &str, listeners: &BTreeSet<SocketAddr>) -> bool {
         return false;
     }
     if let Ok(address) = authority.parse::<SocketAddr>() {
-        return listeners
-            .iter()
-            .any(|l| l.ip() == address.ip() && l.port() == address.port());
+        return listeners.iter().any(|l| {
+            l.port() == address.port()
+                && (l.ip() == address.ip()
+                    || (l.ip().is_unspecified() && is_loopback(address.ip())))
+        });
     }
     let Some((host, port)) = authority.rsplit_once(':') else {
         return false;
@@ -126,7 +130,7 @@ fn proxies_to(target: &str, listeners: &BTreeSet<SocketAddr>) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return listeners
             .iter()
-            .any(|l| is_loopback(l.ip()) && l.port() == port);
+            .any(|l| (is_loopback(l.ip()) || l.ip().is_unspecified()) && l.port() == port);
     }
     false
 }
@@ -263,7 +267,7 @@ mod tests {
         for listeners in [
             &["127.0.0.1:7895"][..],
             &["100.64.0.5:7894"],
-            &["0.0.0.0:7894"],
+            &["0.0.0.0:7895"],
             &[],
         ] {
             assert_eq!(
@@ -272,6 +276,30 @@ mod tests {
                 "{listeners:?}"
             );
         }
+    }
+
+    // spec: HOST#console-address
+    #[test]
+    fn a_wildcard_listener_matches_a_loopback_target_on_its_port() {
+        for target in [
+            "http://localhost:7894",
+            "http://127.0.0.1:7894",
+            "http://[::1]:7894",
+        ] {
+            let config = https_on_443(&[("/", target)]);
+            for listeners in [&["0.0.0.0:7894"][..], &["[::]:7894"]] {
+                assert_eq!(
+                    console_address(&config, NAME, &addrs(listeners)),
+                    Some("https://host.tailnet.ts.net:443".to_owned()),
+                    "{target} {listeners:?}"
+                );
+            }
+        }
+        let elsewhere = https_on_443(&[("/", "http://100.64.0.5:7894")]);
+        assert_eq!(
+            console_address(&elsewhere, NAME, &addrs(&["0.0.0.0:7894"])),
+            None
+        );
     }
 
     // spec: HOST#console-address

@@ -170,6 +170,7 @@ The console address is the URL at which Tailscale Serve exposes the [web interfa
 The runtime MUST determine it from the HTTP listener addresses each connected web interface [reports](../interface/status.md#web-interface-listeners), and from Tailscale Serve's configuration.
 A Tailscale Serve HTTPS handler whose proxy target is one of those addresses gives the console address `https://<name>:<port><path>`, where `<name>` is the host's name on the tailnet, `<port>` the port the handler serves on, and `<path>` the path it is mounted at, without a trailing `/`.
 A proxy target naming `localhost` MUST match a reported loopback address on the same port.
+A reported wildcard address MUST match a proxy target naming `localhost` or a loopback address on the same port.
 Where several handlers match, the runtime MUST take the one whose URL is first in byte order.
 
 The runtime MUST leave the console address out while no web interface is connected, while no handler matches, and while it cannot read Tailscale Serve's configuration, and MUST then leave out every fact and detail member derived from it.
