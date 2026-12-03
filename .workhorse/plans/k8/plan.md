@@ -5,7 +5,7 @@ Builds the backup path Seedling's later backup cards run on: two own types regis
 ## Tech notes
 
 - **Reuse bestool's library crates wherever they already do the job.** `bestool-canopy` for the backup endpoints' typed client and target handling, over the connection Seedling already holds. `bestool-kopia` for building kopia commands, the S3 environment, the loopback re-signing proxy that refreshes short-lived credentials, progress-line parsing, cache limits and cache sweeping, and snapshot output parsing.
-- **The run driver comes from bestool card C5**, shipping in bestool-kopia 0.6.0 behind its `canopy` feature, with bestool-canopy 0.8.1 (Seedling is on 0.7.24). `bestool_kopia::canopy::BackupRun<T: CanopyTransport>`:
+- **The run driver comes from bestool card C5**, merged in bestool, built here from a git pin of bestool-kopia at the C5 merge (crate version 0.6.0 there, with no `canopy` feature on crates.io's 0.6.0), with a `[patch.crates-io]` for bestool-canopy so one copy is used. bestool-canopy is 0.8.1, whose errors are snafu rather than miette. `bestool_kopia::canopy::BackupRun<T: CanopyTransport>`:
   - `start(Arc<CanopyClient<T>>, RunIdentity { backup_type, server_id, device_id, run_id, rotation_retry })` fetches the target and starts the proxy and a progress reporter that samples every 30 s. It returns `Start::Started(run)`, or `Start::Dormant(Dormant { status, title, detail })` from Canopy's problem details on a 409 or 412.
   - `set_taken_at` records the snapshot moment.
   - `snapshot(Source { path, tags, ignore, run_as }, lines)` connects and snapshots.
@@ -26,8 +26,9 @@ Five changes, all on C5's branch: a generic transport, the caller's choice of ac
 
 ### Dependencies
 
-- [ ] Wait for C5 to merge and release bestool-kopia 0.6.0 and bestool-canopy 0.8.1
-- [ ] `cargo add bestool-canopy@0.8.1 -p seedling-core` and `cargo add bestool-kopia@0.6.0 -p seedling-core -F canopy`, overriding the publish age for these internal crates; fix whatever the bestool-canopy bump breaks in `runtime/canopy`, `tls/canopy` and their tests
+- [x] Wait for C5 to merge
+- [ ] Replace the git pin and `[patch.crates-io]` with `bestool-kopia = "0.6.1"` once bestool releases it
+- [x] `cargo add bestool-canopy@0.8.1 -p seedling-core` and `cargo add bestool-kopia@0.6.0 -p seedling-core -F canopy`, overriding the publish age for these internal crates; fix whatever the bestool-canopy bump breaks in `runtime/canopy`, `tls/canopy` and their tests
 
 ### Specs settled
 
@@ -35,49 +36,49 @@ Five changes, all on C5's branch: a generic transport, the caller's choice of ac
 
 ### Database
 
-- [ ] `crates/core/src/runtime/db/migrations/v88.sql`, registered as `SQL_V88` in `db.rs`: a `backup_types` table keyed by type (latest run id, start, end, trigger, outcome, snapshot id, snapshot moment, error; last success; consecutive failures; retry-after), a `backup_unsent_reports` table (run id, registration id, report JSON), and a single-row `backup_config_state` (changed-at, settled-at, under-registration)
-- [ ] In the same migration, triggers on every configuration table BKP lists (`registered_apps`, `definition_bundles`, `script_bodies`, `params`, `secret_params`, `app_seeds`, `app_priorities`, `scaling_decisions`, `stopped_resources`, `action_schedules`, `image_pins`, `templates`, `site_volumes`, `site_services`, `site_service_endpoints`, `site_ingresses`, `site_ingress_attachments`, `external_volume_mappings`, `external_service_mappings`, `tls_policies`, `tls_settings`, `tls_dns_providers`, the operator-supplied and CSR rows of `tls_certificates`, `allowed_registries`, `authorized_keys`, `revoked_keys`), checking each table's columns for runtime-only writes that need `UPDATE OF`
-- [ ] Migration tests in `db/tests.rs`: a write to each listed table sets changed-at; a write to a runtime table (`resource_instances`, `faults`, `world_observations`) does not
+- [x] `crates/core/src/runtime/db/migrations/v88.sql`, registered as `SQL_V88` in `db.rs`: a `backup_types` table keyed by type (latest run id, start, end, trigger, outcome, snapshot id, snapshot moment, error; last success; consecutive failures; retry-after), a `backup_unsent_reports` table (run id, registration id, report JSON), and a single-row `backup_config_state` (changed-at, settled-at, under-registration)
+- [x] In the same migration, triggers on every configuration table BKP lists (`registered_apps`, `definition_bundles`, `script_bodies`, `params`, `secret_params`, `app_seeds`, `app_priorities`, `scaling_decisions`, `stopped_resources`, `action_schedules`, `image_pins`, `templates`, `site_volumes`, `site_services`, `site_service_endpoints`, `site_ingresses`, `site_ingress_attachments`, `external_volume_mappings`, `external_service_mappings`, `tls_policies`, `tls_settings`, `tls_dns_providers`, the operator-supplied and CSR rows of `tls_certificates`, `allowed_registries`, `authorized_keys`, `revoked_keys`), checking each table's columns for runtime-only writes that need `UPDATE OF`
+- [x] Migration tests in `db/tests.rs`: a write to each listed table sets changed-at; a write to a runtime table (`resource_instances`, `faults`, `world_observations`) does not
 
 ### Runtime module
 
-- [ ] `crates/core/src/runtime/backups.rs` with `backups/` submodules: `OwnBackupType` (`seedling-config`, `seedling-logs`), `Trigger` (`canopy`, `change`, `operator`), and the durable store over the v88 tables
-- [ ] Registration: post both types to `/backup-capabilities` after each new registration and at start while enrolled, retrying with the crate's back-off helper until accepted (`runtime/retry.rs`)
-- [ ] Scheduler task, spawned beside the Canopy report loop: one in-flight run per type, starts from `backup_now`, operator requests and settled configuration changes, a back-off of 1 minute doubling to 1 hour from consecutive failures kept in the store, and the operator path ignoring the back-off
-- [ ] Configuration settling: watch changed-at, start a `seedling-config` run 5 minutes after the last change, queue exactly one follow-up when a change lands mid-run, keep a change pending while not enrolled or unreachable, and count configuration as changed until a run succeeds under the current registration
-- [ ] Run driver glue: mint a v4 run id, `BackupRun::start` over `CanopyClient<Session>` with `RotationRetry::default()`, stage, `set_taken_at`, `snapshot` from the type's fixed source path with `RunAs::CurrentUser`, `into_report`, send it, record the outcome, emit the events; `Start::Dormant` ends the run skipped with the `Dormant`'s text as its reason, no report and no fault, and counts towards the back-off
-- [ ] Unsent reports: store the `ReportArgs` as JSON when sending it fails, resend it after the next contact, and drop it on deregistration
-- [ ] Deregistration: cancel runs through the session's cancellation token, discard unsent reports and per-registration state, clear `backup_failed`, and reset configuration to changed; hook into the existing deregistration commit in `canopy/registration.rs`
+- [x] `crates/core/src/runtime/backups.rs` with `backups/` submodules: `OwnBackupType` (`seedling-config`, `seedling-logs`), `Trigger` (`canopy`, `change`, `operator`), and the durable store over the v88 tables
+- [x] Registration: post both types to `/backup-capabilities` after each new registration and at start while enrolled, retrying with the crate's back-off helper until accepted (`runtime/retry.rs`)
+- [x] Scheduler task, spawned beside the Canopy report loop: one in-flight run per type, starts from `backup_now`, operator requests and settled configuration changes, a back-off of 1 minute doubling to 1 hour from consecutive failures kept in the store, and the operator path ignoring the back-off
+- [x] Configuration settling: watch changed-at, start a `seedling-config` run 5 minutes after the last change, queue exactly one follow-up when a change lands mid-run, keep a change pending while not enrolled or unreachable, and count configuration as changed until a run succeeds under the current registration
+- [x] Run driver glue: mint a v4 run id, `BackupRun::start` over `CanopyClient<Session>` with `RotationRetry::default()`, stage, `set_taken_at`, `snapshot` from the type's fixed source path with `RunAs::CurrentUser`, `into_report`, send it, record the outcome, emit the events; `Start::Dormant` ends the run skipped with the `Dormant`'s text as its reason, no report and no fault, and counts towards the back-off
+- [x] Unsent reports: store the `ReportArgs` as JSON when sending it fails, resend it after the next contact, and drop it on deregistration
+- [x] Deregistration: cancel runs through the session's cancellation token, discard unsent reports and per-registration state, clear `backup_failed`, and reset configuration to changed; hook into the existing deregistration commit in `canopy/registration.rs`
 
 ### Staging
 
-- [ ] Configuration export in `backups/config.rs`: one read transaction over the listed tables, writing `FORMAT`, `apps/<app>/definition/`, `apps/<app>/seed` (raw bytes), and the per-app and `host/` JSON and PEM files; secret values, seeds, DNS provider credentials and certificate keys decrypted through `runtime/secrets`; any unreadable or undecryptable part fails the run naming it
-- [ ] Log source in `backups/logs.rs`: snapshot the audit log's directory (the parent of the daemon's `--audit-log` path) in place, recording the moment the snapshot starts as the snapshot moment
-- [ ] The configuration staging folder at a fixed path under the data directory, readable by root only, removed at the end of every run, and left-overs removed at start
+- [x] Configuration export in `backups/config.rs`: one read transaction over the listed tables, writing `FORMAT`, `apps/<app>/definition/`, `apps/<app>/seed` (raw bytes), and the per-app and `host/` JSON and PEM files; secret values, seeds, DNS provider credentials and certificate keys decrypted through `runtime/secrets`; any unreadable or undecryptable part fails the run naming it
+- [x] Log source in `backups/logs.rs`: snapshot the audit log's directory (the parent of the daemon's `--audit-log` path) in place, recording the moment the snapshot starts as the snapshot moment
+- [x] The configuration staging folder at a fixed path under the data directory, readable by root only, removed at the end of every run, and left-overs removed at start
 
 ### Canopy reporting and faults
 
-- [ ] `runtime/canopy.rs`: hand the host report response's `backup_now` to the backups scheduler, ignoring types that aren't own types, and replace the comment that says it is not acted on
-- [ ] `backup_failed` in `runtime/faults.rs` against `seedling` with the type as subject, filed through `file_once` with the latest failure and logged, cleared on the type's next success and on deregistration; check whether it needs a place in the fault kind tables in `seedling-protocol`
+- [x] `runtime/canopy.rs`: hand the host report response's `backup_now` to the backups scheduler, ignoring types that aren't own types, and replace the comment that says it is not acted on
+- [x] `backup_failed` in `runtime/faults.rs` against `seedling` with the type as subject, filed through `file_once` with the latest failure and logged, cleared on the type's next success and on deregistration; check whether it needs a place in the fault kind tables in `seedling-protocol`
 
 ### Operator interface
 
-- [ ] `seedling-protocol`: the `/backups/status` result types, `/backups/run` params and result, and the `BackupStarted` and `BackupEnded` events with their emitters in `events.rs` and shape tests in `events/tests.rs`
-- [ ] `crates/core/src/oi/handler/backups.rs` with `status` and `run`, routed in `oi/handler.rs`; `run` refuses an unknown type with `requirements_invalid`, `not_enrolled`, and `operation_in_progress` naming the running run; handler tests beside it
-- [ ] `crates/ctl/src/backups.rs`: `backups status` and `backups run <type>`, wired in `main.rs`, with tests in `crates/ctl/tests/backups.rs`
+- [x] `seedling-protocol`: the `/backups/status` result types, `/backups/run` params and result, and the `BackupStarted` and `BackupEnded` events with their emitters in `events.rs` and shape tests in `events/tests.rs`
+- [x] `crates/core/src/oi/handler/backups.rs` with `status` and `run`, routed in `oi/handler.rs`; `run` refuses an unknown type with `requirements_invalid`, `not_enrolled`, and `operation_in_progress` naming the running run; handler tests beside it
+- [x] `crates/ctl/src/backups.rs`: `backups status` and `backups run <type>`, wired in `main.rs`, with tests in `crates/ctl/tests/backups.rs`
 
 ### Console
 
-- [ ] `crates/web/frontend/src/routes/Backups.tsx` and its route in `App.tsx`, with a Navbar entry beside Canopy: each type's latest run, progress while running, back-off end and pending change; following `BackupStarted` and `BackupEnded`, and polling status while a run is in flight; "Back up now" in `write` mode while enrolled and idle; the not-enrolled state linking to `/canopy`; read errors shown as errors
-- [ ] `Backups.test.tsx`, plus the Navbar test and `e2e/tests/navigation.spec.ts` entries G5 removed
+- [x] `crates/web/frontend/src/routes/Backups.tsx` and its route in `App.tsx`, with a Navbar entry beside Canopy: each type's latest run, progress while running, back-off end and pending change; following `BackupStarted` and `BackupEnded`, and polling status while a run is in flight; "Back up now" in `write` mode while enrolled and idle; the not-enrolled state linking to `/canopy`; read errors shown as errors
+- [x] `Backups.test.tsx`, plus the Navbar test and `e2e/tests/navigation.spec.ts` entries G5 removed
 
 ### Packaging and docs
 
-- [ ] `.github/workflows/release.yml`: add `kopia` to the deb's `Recommends`
-- [ ] `docs/`: describe the two backup types, what configuration holds, how to start a run and read its status, and that restoring is by kopia by hand until the restore card lands, in the deployment and runtime overview docs
+- [x] `.github/workflows/release.yml`: add `kopia` to the deb's `Recommends`
+- [x] `docs/`: describe the two backup types, what configuration holds, how to start a run and read its status, and that restoring is by kopia by hand until the restore card lands, in the deployment and runtime overview docs
 
 ### Tests and checks
 
-- [ ] Put the calls into `BackupRun` behind a small runner trait in `backups/`, so the scheduler, staging and outcome code is tested with a fake runner; C5's driver always connects to S3 through its proxy, so it can't be pointed at a local filesystem repository
-- [ ] Automated tests for the cases in `.workhorse/test-cases/k8/overview.md` that don't need a real Canopy, against a fake Canopy over `link/testing.rs` and the fake runner, ticking each case as it is covered
+- [x] Put the calls into `BackupRun` behind a small runner trait in `backups/`, so the scheduler, staging and outcome code is tested with a fake runner; C5's driver always connects to S3 through its proxy, so it can't be pointed at a local filesystem repository
+- [x] Automated tests for the cases in `.workhorse/test-cases/k8/overview.md` that don't need a real Canopy, against a fake Canopy over `link/testing.rs` and the fake runner, ticking each case as it is covered
 - [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh` and the other `etc/ci/` greps clean
