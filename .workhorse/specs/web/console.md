@@ -49,7 +49,7 @@ The host page MUST also show the [host facts and checks](../interface/status.md#
 The host page MUST graph the [host metrics](../runtime/metrics.md#host-metrics), the [Seedling metrics](../runtime/metrics.md#seedling-metrics) and the ingress metrics of site ingresses' hostnames, and the app detail view MUST graph the app's [metrics](../runtime/metrics.md#app-metrics) and the [ingress metrics](../runtime/metrics.md#ingress-metrics) of its hostnames, each as [graphs](#metric-graphs) specifies.
 
 The operator MUST be able to collapse and expand each section of the host page and of the app detail view under its heading.
-The console MUST remember in that browser which sections the operator collapsed, a section collapsed on one app's detail view being collapsed on every app's, and MUST show every other section expanded.
+Every section MUST be expanded when the page loads.
 
 The console MUST show the operator the error of each request that fails.
 It MUST NOT present a read that failed as an empty result.

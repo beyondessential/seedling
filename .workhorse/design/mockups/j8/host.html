@@ -582,13 +582,9 @@ mxRender(document.getElementById("host-metrics"), [
 </style>
 <script>
 (function () {
-  const page = "host";
-  const key = "console.collapsedSections." + page;
   const heads = [...document.querySelectorAll("main h6.MuiTypography-subtitle1")];
   const isBoundary = (el) => el.tagName === "HR" || heads.some((h) => el === h.parentElement || el.contains(h));
-  let collapsed;
-  try { collapsed = new Set(JSON.parse(localStorage.getItem(key) || "[]")); } catch { collapsed = new Set(); }
-  const save = () => { try { localStorage.setItem(key, JSON.stringify([...collapsed])); } catch {} };
+  const collapsed = new Set();
   heads.forEach((h, i) => {
     const header = h.parentElement;
     const slug = h.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -611,7 +607,7 @@ mxRender(document.getElementById("host-metrics"), [
       body.hidden = c;
       btn.setAttribute("aria-expanded", String(!c));
     };
-    btn.addEventListener("click", () => { collapsed.has(slug) ? collapsed.delete(slug) : collapsed.add(slug); save(); apply(); });
+    btn.addEventListener("click", () => { collapsed.has(slug) ? collapsed.delete(slug) : collapsed.add(slug); apply(); });
     apply();
   });
 })();
