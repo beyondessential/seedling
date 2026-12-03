@@ -4,7 +4,7 @@ id: META
 
 # Metadata endpoint
 
-Applies to the HTTP service the [runtime](../overview.md#runtime) serves to pods at the [metadata endpoint](infrastructure.md#metadata-endpoint), how it tells which app is calling, and the Canopy identity tokens it obtains for apps.
+Applies to the HTTP service the [runtime](../overview.md#runtime) serves to pods at the [metadata endpoint](infrastructure.md#metadata-endpoint), how it tells which app is calling, the sessions a caller holds with it, and the Canopy identity tokens it obtains for apps.
 
 ## Borrowed terms
 
@@ -12,6 +12,7 @@ Applies to the HTTP service the [runtime](../overview.md#runtime) serves to pods
 | --- | --- |
 | identity token, audience | a token Canopy signs naming a machine or one of its applications, and the relying party it is for, per Canopy's [identity tokens](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/identity-tokens.md) (IDT) |
 | problem details | the HTTP error body of [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) |
+| hop limit | the count in an IPv6 packet's header of how many more times it may be forwarded, per [RFC 8200](https://www.rfc-editor.org/rfc/rfc8200) |
 | `Forwarded` | the HTTP header of [RFC 7239](https://www.rfc-editor.org/rfc/rfc7239) by which a proxy discloses the request it forwards, and `X-Forwarded-For` its older, unstandardised form |
 
 ## Callers
@@ -21,8 +22,14 @@ The runtime MUST attribute each connection to the pod instance, or [shell sessio
 The runtime MUST refuse a connection whose source address lies outside the prefix of the pod network it arrives on.
 A connection from a shell session's container is attributed to the session's [job](../language/job.md), and so to the job's app.
 
+The runtime MUST send every packet it sends from the metadata endpoint with a hop limit of 1, so that it reaches the containers of the pod network and no further.
+
 > [!NOTE]
 > The calling app is known from where the request comes from, so a container holds no credential of its own to present, and none that could leak.
+
+> [!NOTE]
+> A container that forwards others' traffic, as a VPN or a NAT gateway does, would otherwise lend them its pod's identity, since their connections arrive from its address.
+> Packets that cannot be forwarded beyond it keep those connections from being established.
 
 ## Requests
 
@@ -30,20 +37,35 @@ The runtime MUST check every request against these conditions in order, before a
 
 | order | condition | status | problem type |
 | --- | --- | --- | --- |
-| 1 | the request does not carry the header `Metadata-Flavor` with exactly the value `Seedling`, matched with its case | 403 | `/errors/metadata-flavor-missing` |
-| 2 | the request carries a `Forwarded` or `X-Forwarded-For` header | 403 | `/errors/forwarded` |
-| 3 | the endpoint serves no such path | 404 | `/errors/not-found` |
-| 4 | the path is served under another method | 405 | `/errors/method-not-allowed` |
+| 1 | the request carries a `Forwarded` or `X-Forwarded-For` header | 403 | `/errors/forwarded` |
+| 2 | the endpoint serves no such path | 404 | `/errors/not-found` |
+| 3 | the path is served under another method | 405 | `/errors/method-not-allowed` |
+| 4 | the request is not for a [session](#sessions), and does not carry a `Metadata-Token` header naming a session token that is valid for the pod network the connection arrives on | 401 | `/errors/session-required` |
 | 5 | the runtime cannot determine which pod instance or shell session the connection belongs to | 503 | `/errors/caller-undetermined` |
 | 6 | the connection belongs to neither a pod instance of a registered app nor a live shell session | 403 | `/errors/caller-unknown` |
 
 A refusal as method not allowed MUST carry an `Allow` header naming the methods the path is served under.
+A refusal for want of a session MUST carry a `WWW-Authenticate` header with the challenge `Metadata-Token`.
 
 > [!NOTE]
-> A workload that can be made to fetch a URL of an attacker's choosing cannot set a header on that fetch, and a proxy forwarding a request on another's behalf marks it as forwarded, so neither can obtain what the endpoint serves.
+> A workload that can be made to fetch a URL of an attacker's choosing, even with headers of the attacker's choosing, cannot make the `PUT` a session needs, and a proxy forwarding a request on another's behalf marks it as forwarded, so neither can obtain what the endpoint serves.
 
 > [!NOTE]
 > A failure to look the caller up is not taken for a caller the runtime does not know, so a transient fault in the runtime is reported as one rather than as a refusal the caller cannot act on.
+
+## Sessions
+
+A caller obtains a session token with `PUT /session`, carrying the header `Metadata-Token-TTL` with the number of seconds the token is to last.
+The runtime MUST refuse a request for a session token whose `Metadata-Token-TTL` is absent, is not a whole number, or lies outside 1 to 21600, with status 400 and the problem type `/errors/session-ttl-invalid`, as [refusals](#refusals) describes.
+The runtime MUST check this after the conditions every request is checked against.
+
+The runtime MUST answer a request it does not refuse with status 200, a new session token alone as a `text/plain` body, and `Cache-Control: no-store`.
+A session token MUST be valid only for the pod network the connection that obtained it arrived on, and only until the number of seconds it was asked to last has passed.
+A session token MAY stop being valid sooner, when the runtime restarts.
+
+> [!NOTE]
+> A caller refused for want of a session obtains a new session token and asks again, so a token the runtime no longer honours costs the caller one request.
+> A caller may hold one session token for many requests, until it is refused.
 
 ## Identity tokens
 

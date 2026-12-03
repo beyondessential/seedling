@@ -141,8 +141,11 @@ The runtime MUST resolve the hostname `localmeta` to the metadata endpoint in ev
 The runtime MUST make the metadata endpoint reachable from every pod network at TCP port 80, and from nowhere else.
 The runtime MUST have the metadata endpoint reachable from a pod network before the first container on it starts, and MUST keep it reachable while any container on it runs.
 
+While the runtime cannot serve the metadata endpoint, it MUST file a [`metadata_endpoint_failed`](faults.md#host-faults) fault, and MUST try again with successive attempts spaced by an increasing delay up to a fixed maximum, for as long as it cannot.
+
 > [!NOTE]
-> Like the mount endpoint, the metadata endpoint is reached through translation, so no network interface needs to carry the address.
+> Unlike the mount endpoint, the metadata endpoint is the runtime's own, so it is one of the host's own addresses and [pod traffic to the host](#pod-traffic-to-the-host) excepts it.
+> Workloads hold off starting while it cannot be served, as they do for the rules that keep pod networks apart, so no container finds it missing at start-up.
 
 ## Service addresses
 

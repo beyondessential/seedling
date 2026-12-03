@@ -1,21 +1,21 @@
 # Serve identity tokens to app containers
 
-The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to pods, works out the calling pod from the source address, and mints a Canopy identity token for pods declaring `pod.canopy_oidc`. Specs: META (new), INFRA (metadata endpoint addressing, pod traffic to the host), POD (identity tokens).
+The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to pods, guarded by sessions, works out the calling pod from the source address, and mints a Canopy identity token for pods declaring `pod.canopy_oidc`. Specs: META (new), INFRA (metadata endpoint addressing, pod traffic to the host), POD (identity tokens).
 
 ## Tech notes
 
-- **Listener shape (to confirm).** The runtime holds `<host prefix>:fffe::2` on a host interface and binds its HTTP listener to `[fffe::2]:80` directly. A static rule in the isolation table accepts TCP port 80 to that address from pod bridges, and drops traffic to it arriving on any other interface. This needs no translation-table rule, keeps the caller's source address and arrival bridge intact, and depends on the host prefix alone, like the resolver's forwarding exception. The alternative is a prerouting `redirect` from pod bridges to a runtime port on the wildcard address, marked as translated so the to-host chain accepts it. That leaves a host-wide port to guard, and puts a runtime-chosen port into both tables. If the address shape is confirmed, INFRA's note saying no interface carries the address gets reworded.
+- **Listener shape.** The runtime holds `<host prefix>:fffe::2` on a host interface and binds its HTTP listener to `[fffe::2]:80` directly. A static rule in the isolation table accepts TCP port 80 to that address from pod bridges, and drops traffic to it arriving on any other interface. This needs no translation-table rule, keeps the caller's source address intact, and depends on the host prefix alone, like the resolver's forwarding exception. Reachability is open to every pod. The per-pod opt-in is enforced in the handler, after the caller is attributed by source address, so the listener shape has no bearing on it.
+- **Endpoint readiness gates starts.** Mirrors the isolation gate: `System::ensure_metadata_endpoint` holds the address and binds the listener, with the same `RetryGate` back-off as `system/isolation.rs`. `iterate` reasserts it each tick beside `reassert_isolation`, files or clears `metadata_endpoint_failed` (subject none, `_system`), and skips workload actuation while it is down. Shell sessions (`oi/shells/session.rs`, `volume_session.rs`) refuse to start on it as they do on `ensure_isolation`.
+- **Across a runtime restart** the listener goes down with the runtime while containers keep running, so INFRA's "keep it reachable while any container on it runs" isn't met for that gap. Check whether the service unit can pass the socket in (socket activation, so connections queue in the backlog across the restart). If it can't, raise the gap before building around it.
 - **Caller attribution.** The pod-source rule (INFRA#pod-network-sources) already guarantees that a source address in a pod network's prefix arrived on that network's bridge. So the peer address alone maps to a pod network, and from there to a pod instance or shell session. A caller table maps each pod network prefix to the caller's app and where its declaration comes from. It's rebuilt each reconcile iteration from the desired state, the running instances and the live shell sessions. Lookups return found, unknown or undetermined (undetermined until the first build, or when a build fails), so a failed build never reads as an unknown caller.
+- **Sessions.** Stateless: a session token is an HMAC, under a key generated at each runtime start and held only in memory, over the pod network prefix and the expiry, with both carried in the token. Verification recomputes it for the prefix the connection arrives from, so no session table exists and a restart invalidates every token, as META allows. Compare MACs in constant time.
+- **Hop limit.** Set `IPV6_UNICAST_HOPS` to 1 on the listening socket (`socket2`), which accepted sockets and the SYN-ACK inherit. Test it by reading the option back from an accepted socket.
 - **Governing declaration.** Static pods read `canopy_oidc` from the app's current definition. Jobs started in an action closure, and shell sessions' jobs, carry the declaration from their own evaluation, recorded with the job.
 - **Canopy call.** `bes-canopy-api`'s `IdentityTokenArgs` through the `CanopyLink` session, with Canopy's status and problem body passed through as they came. Where the typed client hides the error body, build the request raw over the session instead. `CanopyLink::standing()` covers the unreadable-registration and not-enrolled refusals. A session cancelled by deregistration answers as not enrolled.
 - **Application key.** Canopy card X7 adds the key member. Until a `bes-canopy-api` release carries it, the request sends the type alone, and Canopy refuses an ambiguous type with its own 404. Internal crates skip the publish-age wait.
 - **Rate limit.** `governor`, keyed by app name, checked only at the point a request would go to Canopy. The quota is a constant in code, loose enough that no well-behaved app meets it.
 - **Hosts entry.** Adding `localmeta` to every container's hosts changes every container's spec hash, so every workload restarts once on upgrade. That's acceptable while Seedling is unshipped.
 - **No new faults for refusals.** A refusal reaches its caller. Canopy being unreachable, or the host not enrolled, is already faulted by CNPY. Runtime-side lookup failures are logged at warn, per request.
-
-## Spec follow-ups
-
-- [ ] Settle what happens while the endpoint can't be served (address not held, or the listener not bound). INFRA requires it to be reachable before a pod network's first container starts, which reads as holding container starts behind it, with a fault naming why.
 
 ## BSL
 
@@ -35,14 +35,18 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 ## Endpoint
 
-- [ ] `crates/core/src/runtime/metadata.rs`: bind the listener once the address is held, before the reconcile loop starts containers. Serve HTTP/1.1 with axum and expose the peer address to handlers. Retry a failed bind with doubling back-off up to a cap, per the spec follow-up above.
+- [ ] `crates/core/src/runtime/metadata.rs`: bind the listener once the address is held. Serve HTTP/1.1 with axum and expose the peer address to handlers.
+- [ ] Readiness gate: `ensure_metadata_endpoint` with `RetryGate` back-off, reasserted in `iterate`, holding workload actuation and shell session starts while down. File `metadata_endpoint_failed`, naming the failure and saying no workloads or shell sessions will start, and clear it once served. Cite INFRA#metadata-endpoint-addressing and FLT#host-faults.
+- [ ] Runtime restart: socket activation for the listener if the service unit supports it (see tech notes).
 - [ ] `crates/core/src/runtime/metadata/callers.rs`: the caller table and its three-way lookup, rebuilt from the reconcile iteration's state and the shell session records.
-- [ ] Request pipeline for META#requests: the `Metadata-Flavor` guard (exact value), the `Forwarded`/`X-Forwarded-For` refusal, 404 for an unknown path, 405 with `Allow`, then caller undetermined (503) and unknown (403).
+- [ ] Request pipeline for META#requests: the `Forwarded`/`X-Forwarded-For` refusal, 404 for an unknown path, 405 with `Allow`, the session check (401 with `WWW-Authenticate: Metadata-Token`, skipped for `PUT /session`), then caller undetermined (503) and unknown (403).
+- [ ] `crates/core/src/runtime/metadata/sessions.rs`: `PUT /session` with the `Metadata-Token-TTL` check (400 outside 1 to 21600 whole seconds), minting and verifying tokens per the tech note. Cite META#sessions.
+- [ ] Hop limit 1 on the listener. Cite META#callers.
 - [ ] `crates/core/src/runtime/metadata/identity_tokens.rs`: `GET /identity-token`, running META#identity-token-refusals in order and applying META#governing-declaration. Answer success as `text/plain` with `Cache-Control: no-store`.
 - [ ] Canopy call with a bounded wait (504 when exceeded), unreadable registration (503), not enrolled (503), cancellation by deregistration (not enrolled), and Canopy refusals passed through verbatim.
 - [ ] Per-app `governor` limiter, consulted only for requests about to go to Canopy. Answer 429 with `Retry-After`.
 - [ ] Problem-details bodies for every refusal the runtime makes itself, each with a `detail` telling the caller what to do.
-- [ ] Tests: each row of both refusal tables, with a fake `Upstream`; Canopy passthrough; success headers; the governing declaration across a definition change; caller lookup returning found, unknown and undetermined; rate limiting not counting locally refused requests.
+- [ ] Tests: session minting, a token refused from another pod network, after expiry, with a key from another boot, and when malformed; the TTL bounds; the listener's hop limit; no workload or shell session starts while the endpoint can't be served, and the fault files and clears; each row of both refusal tables, with a fake `Upstream`; Canopy passthrough; success headers; the governing declaration across a definition change; caller lookup returning found, unknown and undetermined; rate limiting not counting locally refused requests.
 
 ## Canopy key
 
@@ -50,9 +54,9 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 ## Docs
 
-- [ ] `docs/networking.md`: the metadata endpoint, its address and hostname, and the isolation exception.
-- [ ] `docs/threat-model.md`: caller attribution by source, the SSRF guard, per-pod declaration and audience lists.
-- [ ] `docs/bsl-scripting.md`: `pod.canopy_oidc`.
+- [ ] `docs/networking.md`: the metadata endpoint, its address and hostname, the isolation exception, the hop limit, and `metadata_endpoint_failed`.
+- [ ] `docs/threat-model.md`: caller attribution by source, sessions and the hop limit as the SSRF and relay guard, per-pod declaration and audience lists.
+- [ ] `docs/bsl-scripting.md`: `pod.canopy_oidc`, with the two-request shell example for fetching a token.
 
 ## Finish
 

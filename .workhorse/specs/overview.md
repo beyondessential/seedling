@@ -97,6 +97,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) | DNS names and resource records, under [ING](language/ingress.md), [DNS](runtime/resolver.md), [SITE](runtime/site-resources.md) |
 | [RFC 1123](https://www.rfc-editor.org/rfc/rfc1123) | host name labels, under [ING](language/ingress.md) |
 | [RFC 3596](https://www.rfc-editor.org/rfc/rfc3596) | AAAA records, under [SITE](runtime/site-resources.md) |
+| [RFC 8200](https://www.rfc-editor.org/rfc/rfc8200) | the IPv6 hop limit, under [META](runtime/metadata-endpoint.md) |
 | [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291) | IPv6 addressing, under [NAT64](runtime/nat64.md), [SVCM](interface/services.md), [IP](language/ip.md) |
 | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) | CIDR prefix notation, under [IP](language/ip.md) |
 | [RFC 5952](https://www.rfc-editor.org/rfc/rfc5952) | canonical IPv6 text, under [IP](language/ip.md) |
