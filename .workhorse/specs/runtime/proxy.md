@@ -49,6 +49,12 @@ A request path with duplicate `/` separators collapsed, dot segments removed as 
 The runtime MUST serve an ingress on the port it was declared on and on no other.
 The runtime MUST route a request to an ingress's target only when the request arrives on that ingress's port, whatever hostname the request names.
 
+The runtime MUST route a request only when its `Host` header names the ingress's hostname with no port, or with the port the request arrived on.
+
+> [!NOTE]
+> The proxy labels its per-host metrics with the header as sent.
+> A route that matched the hostname under any port would let a client create a series for each of 65,535 ports on every hostname the proxy serves.
+
 Two ingresses for the same hostname on different ports MUST be served independently, each port serving the routes of the ingress declared on it.
 A redirect an ingress declares MUST answer only on the port it names.
 

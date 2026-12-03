@@ -2639,3 +2639,87 @@ fn an_https_server_answers_only_to_the_names_it_serves() {
         "a name served on another port is not answered here"
     );
 }
+
+/// Whether the route matcher `matcher` lets a request through whose `Host`
+/// header is `host`, by its header pattern as the proxy applies it.
+fn host_header_passes(matcher: &serde_json::Value, host: &str) -> bool {
+    let pattern = matcher["header_regexp"]["Host"]["pattern"]
+        .as_str()
+        .unwrap();
+    regex_automata::meta::Regex::new(pattern)
+        .unwrap()
+        .is_match(host)
+}
+
+// spec: PRX#port-scope
+#[test]
+fn a_route_matches_a_host_header_with_no_port_or_the_listeners_port_only() {
+    let matcher = super::config::host_match("Web.example", 8443, []);
+    for host in ["web.example", "WEB.Example", "web.example:8443"] {
+        assert!(host_header_passes(&matcher, host), "{host}");
+    }
+    for host in [
+        "web.example:8444",
+        "web.example:",
+        "web.example:84430",
+        "web.example:0",
+        "xweb.example",
+        "web.example.evil.example",
+        "webxexample",
+        "web.example:8443:8443",
+    ] {
+        assert!(!host_header_passes(&matcher, host), "{host}");
+    }
+    assert_eq!(matcher["host"][0], "Web.example");
+}
+
+// spec: PRX#port-scope
+#[test]
+fn an_ip_literal_hostname_matches_with_or_without_brackets() {
+    let matcher = super::config::host_match("2001:db8::1", 443, []);
+    for host in ["[2001:db8::1]", "[2001:db8::1]:443", "2001:db8::1"] {
+        assert!(host_header_passes(&matcher, host), "{host}");
+    }
+    assert!(!host_header_passes(&matcher, "[2001:db8::1]:444"));
+}
+
+// spec: PRX#port-scope
+#[test]
+fn every_emitted_route_applies_the_host_port_check() {
+    let mut shop = https_vhost("shop.example", "10.0.0.1:80");
+    shop.routes.push(ProxyRoute {
+        prefix: "/api".to_string(),
+        handler: shop.routes[0].handler.clone(),
+    });
+    let config = ProxyConfig {
+        listeners: vec![
+            ProxyListener {
+                port: 80,
+                proto: ProxyListenerProto::Http,
+            },
+            ProxyListener {
+                port: 443,
+                proto: ProxyListenerProto::Https,
+            },
+        ],
+        virtual_hosts: vec![shop, http_vhost("plain.example", "10.0.0.2:80")],
+        ..Default::default()
+    };
+    let json = build_caddy_config(&config);
+    let mut checked = 0;
+    for server in json["apps"]["http"]["servers"]
+        .as_object()
+        .unwrap()
+        .values()
+    {
+        for route in server["routes"].as_array().unwrap() {
+            for set in route["match"].as_array().into_iter().flatten() {
+                if set.get("host").is_some() {
+                    assert!(set["header_regexp"]["Host"]["pattern"].is_string(), "{set}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 0);
+}
