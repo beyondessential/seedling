@@ -11,7 +11,7 @@ use futures_util::TryStreamExt;
 use ipnet::{Ipv4Net, Ipv6Net};
 use rtnetlink::packet_route::{
     address::{AddressAttribute, AddressMessage},
-    link::{InfoKind, LinkAttribute, LinkInfo, LinkMessage},
+    link::{InfoKind, LinkAttribute, LinkFlags, LinkInfo, LinkMessage},
 };
 use seedling_core::system::{proxy_ipv4_subnet, resolver::resolver_ipv4_subnet};
 
@@ -60,7 +60,7 @@ fn is_link_local(addr: IpAddr) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Bridge,
     /// A link that only ever joins a container or a virtual machine to the
     /// host: a veth pair's end, or a tun or tap device.
@@ -69,19 +69,23 @@ enum Kind {
 }
 
 #[derive(Debug, Clone)]
-struct Link {
-    index: u32,
-    kind: Kind,
+pub(crate) struct Link {
+    pub(crate) index: u32,
+    pub(crate) name: String,
+    pub(crate) loopback: bool,
+    pub(crate) kind: Kind,
     /// The bridge or bond the link is a port of.
-    controller: Option<u32>,
+    pub(crate) controller: Option<u32>,
 }
 
 impl Link {
     fn from_message(message: &LinkMessage) -> Self {
         let mut kind = Kind::Other;
         let mut controller = None;
+        let mut name = String::new();
         for attribute in &message.attributes {
             match attribute {
+                LinkAttribute::IfName(link_name) => name = link_name.clone(),
                 LinkAttribute::LinkInfo(infos) => {
                     for info in infos {
                         if let LinkInfo::Kind(info_kind) = info {
@@ -99,6 +103,8 @@ impl Link {
         }
         Self {
             index: message.header.index,
+            name,
+            loopback: message.header.flags.contains(LinkFlags::Loopback),
             kind,
             controller,
         }
@@ -122,7 +128,7 @@ fn address_of(message: &AddressMessage) -> Option<(u32, IpAddr)> {
 /// Whether `link` is a virtual link of containers, or a bridge whose ports
 /// are all such links, as every container bridge's are, and a bridge carrying
 /// the host's own network's are not.
-fn of_containers(link: &Link, links: &[Link]) -> bool {
+pub(crate) fn of_containers(link: &Link, links: &[Link]) -> bool {
     match link.kind {
         Kind::Virtual => true,
         Kind::Bridge => links
@@ -158,21 +164,30 @@ fn select(links: &[Link], addresses: &[(u32, IpAddr)], own: &OwnNetworks) -> Vec
         .collect()
 }
 
-/// The host's local addresses, as its network interfaces hold them now.
-// spec: HOST#local-addresses
-pub async fn local_addresses(own: &OwnNetworks) -> Result<Vec<IpAddr>, String> {
+/// The host's network interfaces, as the kernel lists them now.
+pub(crate) async fn links() -> Result<Vec<Link>, String> {
     let (connection, handle, _) = rtnetlink::new_connection()
-        .map_err(|e| format!("cannot open rtnetlink to read the host's addresses: {e}"))?;
+        .map_err(|e| format!("cannot open rtnetlink to read the host's interfaces: {e}"))?;
     tokio::spawn(connection);
 
-    let links: Vec<Link> = handle
+    handle
         .link()
         .get()
         .execute()
         .map_ok(|message| Link::from_message(&message))
         .try_collect()
         .await
-        .map_err(|e| format!("cannot list the host's interfaces: {e}"))?;
+        .map_err(|e| format!("cannot list the host's interfaces: {e}"))
+}
+
+/// The host's local addresses, as its network interfaces hold them now.
+// spec: HOST#local-addresses
+pub async fn local_addresses(own: &OwnNetworks) -> Result<Vec<IpAddr>, String> {
+    let links = links().await?;
+    let (connection, handle, _) = rtnetlink::new_connection()
+        .map_err(|e| format!("cannot open rtnetlink to read the host's addresses: {e}"))?;
+    tokio::spawn(connection);
+
     let addresses: Vec<(u32, IpAddr)> = handle
         .address()
         .get()
@@ -309,6 +324,8 @@ mod tests {
     fn link(index: u32, kind: Kind, controller: Option<u32>) -> Link {
         Link {
             index,
+            name: String::new(),
+            loopback: false,
             kind,
             controller,
         }
