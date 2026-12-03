@@ -104,6 +104,10 @@ pub fn instance_ipv6(node_prefix: &Ipv6Net, instance: &ResourceInstance) -> Ipv6
     Ipv6Addr::from(addr)
 }
 
+/// The length of every pod network's prefix.
+// spec: INFRA#pod-networks
+pub const POD_NETWORK_PREFIX_LEN: u8 = 64;
+
 /// The pod network /64 prefix for the pod network allocated `slot` of `kind`.
 ///
 /// Prefix layout: `fd5e:edXX:XXXX:KKSS::/64`, where `KK` is the resource kind
@@ -118,7 +122,8 @@ pub fn pod_network_prefix(node_prefix: &Ipv6Net, kind: ResourceKind, slot: u8) -
     bytes[..6].copy_from_slice(&node_prefix.network().octets()[..6]);
     bytes[6] = kind as u8;
     bytes[7] = slot;
-    Ipv6Net::new(Ipv6Addr::from(bytes), 64).expect("64 is a valid IPv6 prefix length")
+    Ipv6Net::new(Ipv6Addr::from(bytes), POD_NETWORK_PREFIX_LEN)
+        .expect("a pod network's prefix length is a valid IPv6 prefix length")
 }
 
 /// Returns the node-wide mount endpoint address: `prefix[0..6]:fffe::1`.

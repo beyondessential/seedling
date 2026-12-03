@@ -28,6 +28,7 @@ pub mod host;
 pub mod identity;
 pub mod images;
 pub mod lifecycle;
+pub mod metadata;
 pub(crate) mod local_socket;
 pub mod metrics;
 pub mod nat64_prefix;
