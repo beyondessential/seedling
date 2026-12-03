@@ -294,7 +294,7 @@ impl Backups {
             }
             Err(e) => return Err(Refusal::Unavailable(e.to_string())),
         };
-        self.start(ty, Trigger::Operator, session, actor, false)
+        self.start(ty, Trigger::Operator, session, actor)
     }
 
     // spec: BKP#starting-a-run
@@ -308,7 +308,7 @@ impl Backups {
             let Some(ty) = OwnType::parse(name) else {
                 continue;
             };
-            match self.start(ty, Trigger::Canopy, session.clone(), None, true) {
+            match self.start(ty, Trigger::Canopy, session.clone(), None) {
                 Ok(run_id) => {
                     tracing::info!(backup_type = ty.as_str(), %run_id, "Canopy asked for a backup")
                 }

@@ -81,17 +81,19 @@ fn transient(error: &bestool_canopy::Error) -> bool {
 impl Backups {
     // spec: BKP#starting-a-run
     // spec: BKP#running-a-backup
-    /// Start a run of `ty`, unless one is in progress or, when asked to
-    /// respect it, a back-off is in force. Returns the run's identifier
-    /// without waiting for it to end.
+    /// Start a run of `ty`, unless one is in progress or a back-off is in
+    /// force for it, which an operator's run is not held back by. Returns the
+    /// run's identifier without waiting for it to end.
     pub(super) fn start(
         self: &Arc<Self>,
         ty: OwnType,
         trigger: Trigger,
         session: Session,
         actor: Option<Arc<Actor>>,
-        respect_backoff: bool,
     ) -> Result<String, Refusal> {
+        // spec: BKP#starting-a-run
+        // An operator's run starts whatever back-off is in force.
+        let respect_backoff = trigger != Trigger::Operator;
         let run_id = Uuid::new_v4();
         let started_at = self.now();
         let progress = Arc::new(Mutex::new(Progress::default()));

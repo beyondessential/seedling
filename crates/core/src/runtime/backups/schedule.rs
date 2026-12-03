@@ -138,13 +138,7 @@ impl Backups {
         if !reachable(&self.link.quiet_of(active), self.now()) {
             return;
         }
-        match self.start(
-            OwnType::Config,
-            Trigger::Change,
-            session.clone(),
-            None,
-            true,
-        ) {
+        match self.start(OwnType::Config, Trigger::Change, session.clone(), None) {
             Ok(run_id) => {
                 tracing::info!(%run_id, "the configuration changed, and a backup of it has started")
             }

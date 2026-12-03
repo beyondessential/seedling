@@ -49,11 +49,10 @@ pub(crate) fn run(state: &Arc<OiState>, params: RunParams, ctx: &RequestCtx) -> 
                 params.backup_type
             ),
         )),
+        // An operator's request is not held back by a back-off, so no other
+        // refusal reaches here.
         Err(Refusal::Unavailable(why)) => Err(OiError::internal(why)),
-        // An operator's request is not held back by a back-off.
-        Err(Refusal::BackingOff) => Err(OiError::internal(
-            "a back-off held back a backup an operator asked for",
-        )),
+        Err(refusal) => Err(OiError::internal(format!("{refusal:?}"))),
     }
 }
 
