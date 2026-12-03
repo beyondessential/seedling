@@ -30,6 +30,9 @@ A pod that never calls it MUST NOT obtain identity tokens.
 `pod.canopy_oidc` MUST throw when given an empty array, or an array holding an element that is not a string or that is empty once leading and trailing whitespace is removed.
 The runtime MUST hold each listed audience with its leading and trailing whitespace removed.
 
+Evaluation of the definition MUST fail once the definition has evaluated, with an error naming the pod, where a pod declares identity tokens and the app declares no [Canopy type](app.md#canopy-type).
+In the action context, `pod.canopy_oidc` MUST throw where the app's definition declares no Canopy type.
+
 > [!NOTE]
 > Canopy grants relying parties to an application as a whole, so a list narrows what one pod of the app may ask for below what the app is granted.
 > A list that falls out of step with Canopy's grants only refuses more.

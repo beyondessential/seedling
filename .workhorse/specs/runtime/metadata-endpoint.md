@@ -39,6 +39,7 @@ The runtime MUST match the audience with its leading and trailing whitespace rem
 For each request it does not refuse, the runtime MUST request a new identity token from Canopy over its [connection](canopy.md#connection), naming the audience, the app's [Canopy application type](../language/app.md#canopy-type), and the app's name as the application's key.
 The runtime MUST NOT reuse a token it obtained for an earlier request.
 The runtime MUST bound how long it waits for Canopy to answer.
+The runtime MUST limit, for each app, the rate at which it requests identity tokens from Canopy, so that one app asking too often leaves Canopy's limit for the host's other apps.
 
 The runtime MUST answer a token Canopy issues with status 200, the token alone as a `text/plain` body, and `Cache-Control: no-store`.
 
@@ -62,10 +63,13 @@ The runtime MUST check a request against these conditions in order, and MUST ref
 | 5 | the calling pod declares audiences, and not this one | 403 | `/errors/audience-not-declared` |
 | 6 | the calling app is not [relying on Canopy](canopy-reporting.md#relying-on-canopy) | 403 | `/errors/not-relying-on-canopy` |
 | 7 | the host is not [enrolled](canopy.md#enrolled) | 503 | `/errors/canopy-not-enrolled` |
-| 8 | Canopy does not answer, within the bound the runtime sets or at all | 504 | `/errors/canopy-unreachable` |
+| 8 | the calling app asks faster than the runtime accepts | 429 | `/errors/rate-limited` |
+| 9 | Canopy does not answer, within the bound the runtime sets or at all | 504 | `/errors/canopy-unreachable` |
 
 Where Canopy refuses the token, the runtime MUST answer with Canopy's status and problem details as Canopy gave them.
+A refusal as rate-limited SHOULD carry a `Retry-After` header.
 Each refusal the runtime makes itself MUST carry, in its problem details, a `detail` saying what the caller can do about it.
 
 > [!NOTE]
 > A pod declaring no identity tokens is refused before its app's Canopy standing is considered, so a pod with no business asking learns nothing about the app's enrolment or grants.
+> Only requests that would reach Canopy count towards an app's rate, so a pod retrying a request refused for its own declaration holds back nothing.
