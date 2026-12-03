@@ -174,7 +174,7 @@ The runtime MUST NOT give DNS provider credentials to the ingress proxy or write
 The runtime MUST publish each challenge record at the name RFC 8555 §8.4 specifies.
 The runtime MUST remove every challenge record it published for an issuance once the CA no longer needs it, whether the issuance succeeded or failed at any step.
 
-The runtime MUST generate a new key pair for each issuance, and SHOULD generate an ECDSA key on curve P-256.
+The runtime MUST generate a new key pair for each issuance, and SHOULD generate an ECDSA key on curve P-384.
 
 The runtime SHOULD NOT run two ACME orders at once.
 
