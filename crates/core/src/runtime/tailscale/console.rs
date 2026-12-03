@@ -386,6 +386,7 @@ mod tests {
 
     /// A stand-in for tailscaled's local API on a Unix socket, answering the
     /// status and serve configuration reads with the given bodies.
+    #[cfg(unix)]
     mod local_api {
         use std::path::Path;
 
@@ -435,10 +436,12 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     const STATUS: &str = r#"{
         "BackendState": "Running",
         "Self": { "ID": "n-1", "DNSName": "host.tailnet.ts.net." }
     }"#;
+    #[cfg(unix)]
     const SERVE: &str = r#"{
         "TCP": { "443": { "HTTPS": true } },
         "Web": { "host.tailnet.ts.net:443": { "Handlers": {
@@ -447,6 +450,7 @@ mod tests {
     }"#;
 
     // spec: HOST#console-address
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_live_read_names_the_host_by_its_tailnet_name_and_finds_the_handler() {
         let dir = tempfile::tempdir().unwrap();
@@ -476,7 +480,7 @@ mod tests {
 
     // spec: HOST#console-address
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_local_api_that_cannot_be_read_is_an_error_not_an_absent_address() {
+    async fn a_local_api_that_cannot_be_reached_is_an_error_not_an_absent_address() {
         let dir = tempfile::tempdir().unwrap();
         let source = TailscaleConsole::new(dir.path().join("no-such.sock"));
         assert!(
@@ -485,7 +489,13 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
 
+    // spec: HOST#console-address
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_local_api_that_cannot_be_read_is_an_error_not_an_absent_address() {
+        let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("broken.sock");
         let api = local_api::serve(&socket, STATUS, "not json");
         let source = TailscaleConsole::new(socket);
@@ -499,6 +509,7 @@ mod tests {
     }
 
     // spec: HOST#console-address
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_logged_out_node_has_no_console_address() {
         let dir = tempfile::tempdir().unwrap();
