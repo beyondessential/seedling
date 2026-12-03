@@ -6,6 +6,12 @@ id: POD
 
 Applies to the BSL `Pod` interface: the builder methods and semantics every workload with its own network namespace shares.
 
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| identity token, audience | a token Canopy signs naming a machine or one of its applications, and the relying party it is for, per Canopy's [identity tokens](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/identity-tokens.md) (IDT) |
+
 ## Pod interface
 
 `Pod` is an interface, and no value has the type `Pod`.
