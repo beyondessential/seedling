@@ -9,14 +9,9 @@ use seedling_protocol::{
     backups::{RunParams, RunResult},
     error::{ErrorCode, OiError},
 };
-use serde_json::to_value;
 
-use super::{HandlerResult, RequestCtx};
+use super::{HandlerResult, RequestCtx, result};
 use crate::{oi::state::OiState, runtime::backups::Refusal};
-
-fn result<T: serde::Serialize>(value: T) -> HandlerResult {
-    to_value(value).map_err(|e| OiError::internal(format!("cannot encode the result: {e}")))
-}
 
 // spec: BKPM#status
 pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {

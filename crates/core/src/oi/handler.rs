@@ -10,6 +10,12 @@ use seedling_protocol::{
 
 use super::state::OiState;
 
+/// Encode a method's result.
+pub(super) fn result<T: serde::Serialize>(value: T) -> HandlerResult {
+    serde_json::to_value(value)
+        .map_err(|e| OiError::internal(format!("cannot encode the result: {e}")))
+}
+
 /// Reject port 0.
 ///
 /// These arrive as plain `u16`, so 0 deserialises happily — but it is not a

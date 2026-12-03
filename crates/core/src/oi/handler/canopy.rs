@@ -17,9 +17,8 @@ use seedling_protocol::{
     error::{ErrorCode, OiError},
     events::CanopyEnrolledVia,
 };
-use serde_json::to_value;
 
-use super::{HandlerResult, RequestCtx, definition::block_on};
+use super::{HandlerResult, RequestCtx, definition::block_on, result};
 use crate::{
     oi::state::OiState,
     runtime::canopy::{
@@ -48,10 +47,6 @@ fn refusal(error: CanopyError) -> OiError {
         CanopyError::Internal(_) => ErrorCode::Internal,
     };
     OiError::new(code, error.to_string())
-}
-
-fn result<T: serde::Serialize>(value: T) -> HandlerResult {
-    to_value(value).map_err(|e| OiError::internal(format!("cannot encode the result: {e}")))
 }
 
 // spec: CNPM#enrolling
