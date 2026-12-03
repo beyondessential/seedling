@@ -273,7 +273,7 @@ impl TestOi {
             event_tx.clone(),
             Paths {
                 staging: data_dir.path().join("backup-staging"),
-                logs: data_dir.path().join("logs"),
+                audit_log: data_dir.path().join("logs").join("audit.log"),
             },
             Arc::clone(&backup_runner) as _,
             Arc::new(jiff::Timestamp::now),

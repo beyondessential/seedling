@@ -43,8 +43,10 @@ Most cases run against a fake Canopy that records requests and can be told to re
 
 ## Log snapshot
 
-- [x] A `seedling-logs` snapshot holds the live audit log and the files a rotation renamed beside it (verifies spec: BKP, AUD)
-- [x] With `--audit-log` set to another path, the snapshot holds that path's directory instead (verifies spec: BKP, AUD)
+- [x] A `seedling-logs` snapshot holds the live audit log and the files a rotation made of it (`audit.log.1.gz`, `audit.log-20261203`), and not other files beside them such as `unrelated.log` or `audit.logger` (verifies spec: BKP, AUD)
+- [x] With the live audit log absent between a rotation and the next entry, the run stages the rotated files and succeeds; with its directory missing, the run fails naming it (verifies spec: BKP)
+- [x] A rotated file that cannot be hard-linked is copied with its modification time kept (verifies spec: BKP)
+- [ ] With `--audit-log` set to a path in another directory, the snapshot holds that log's files and is filed under the same source as before (verifies spec: BKP, AUD)
 
 ## Running a backup
 

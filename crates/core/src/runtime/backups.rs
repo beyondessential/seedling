@@ -108,11 +108,10 @@ impl OwnType {
 /// Where the runtime puts what it backs up.
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// Where the configuration is staged for a run: a folder at a fixed place,
-    /// so every run files its snapshot under one source.
+    /// Where what a type holds is staged for a run.
     pub staging: PathBuf,
-    /// The directory the audit log is in.
-    pub logs: PathBuf,
+    /// The audit log's configured path.
+    pub audit_log: PathBuf,
 }
 
 /// The wall clock, replaceable so back-offs are tested without waiting.

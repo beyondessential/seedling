@@ -522,7 +522,7 @@ when the report that ends them is put together. Unenrolling clears both.
 Once the host is enrolled in a Canopy group whose backup configuration is ready, Seedling backs up its own state to the group's repository, as two backup types that Canopy schedules like any other. Install `kopia`, which the package recommends but does not require, since backups only run while the host is enrolled.
 
 - `seedling-config` is what you asked of the host: each app's definition with where it came from, its parameter values, secret ones included, its seed, its priority, scale, stopped resources, schedules and image pins; and the host's templates, site volumes, services and ingresses, TLS policies, DNS providers with their credentials, ACME settings, the certificates you supplied with their keys, the registry allowlist, the authorised and revoked keys and the crash-loop settings. It is backed up five minutes after the last change to it, and whenever Canopy asks.
-- `seedling-logs` is the directory the audit log is in, rotated files included. It is backed up when Canopy asks, which is on the schedule you set for it in Canopy.
+- `seedling-logs` is the audit log and the files a rotation made of it: those named like `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`. Other files in the audit log's directory are not backed up. It is backed up when Canopy asks, which is on the schedule you set for it in Canopy.
 
 Secret values and seeds are in the repository in plain form, protected by the repository's own encryption, so the host's secret key never leaves the host. Canopy decides which types a machine runs, and on what schedule, so enable each type for the machine there. The runtime's state and the Canopy registration are not backed up.
 

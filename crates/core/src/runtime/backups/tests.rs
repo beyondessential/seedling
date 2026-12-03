@@ -49,11 +49,15 @@ impl Harness {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             staging: dir.path().join("staging"),
-            logs: dir.path().join("logs"),
+            audit_log: dir.path().join("logs").join("audit.log"),
         };
-        std::fs::create_dir_all(&paths.logs).unwrap();
-        std::fs::write(paths.logs.join("audit.log"), "live\n").unwrap();
-        std::fs::write(paths.logs.join("audit.log.1.gz"), "rotated\n").unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(&paths.audit_log, "live\n").unwrap();
+        std::fs::write(logs.join("audit.log.1.gz"), "rotated\n").unwrap();
+        std::fs::write(logs.join("audit.log-20261203"), "dated\n").unwrap();
+        std::fs::write(logs.join("unrelated.log"), "not ours\n").unwrap();
+        std::fs::write(logs.join("audit.logger"), "not ours\n").unwrap();
 
         let answers = Arc::new(Mutex::new(Answers {
             capabilities: 200,
@@ -758,37 +762,67 @@ async fn staging_left_behind_by_a_killed_daemon_is_removed_when_it_starts() {
 
 // spec: BKP#log-contents
 #[tokio::test(start_paused = true)]
-async fn the_logs_are_snapshotted_from_the_audit_logs_directory_with_its_rotated_files() {
+async fn the_logs_snapshot_holds_the_audit_log_and_its_rotated_files_alone() {
     let h = Harness::enrolled().await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     h.runner.inspecting({
         let seen = Arc::clone(&seen);
         move |source| {
-            let mut names: Vec<_> = std::fs::read_dir(source)
+            let mut files: Vec<_> = std::fs::read_dir(source)
                 .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .map(|e| {
+                    let e = e.unwrap();
+                    let body = std::fs::read_to_string(e.path()).unwrap();
+                    (e.file_name().to_string_lossy().into_owned(), body)
+                })
                 .collect();
-            names.sort();
-            *seen.lock() = names;
+            files.sort();
+            *seen.lock() = files;
         }
     });
     h.ask(&["seedling-logs"]).await;
-    assert_eq!(*seen.lock(), ["audit.log", "audit.log.1.gz"]);
-    assert_eq!(h.runner.sources(), std::slice::from_ref(&h.paths.logs));
+    let file = |name: &str, body: &str| (name.to_owned(), body.to_owned());
+    assert_eq!(
+        *seen.lock(),
+        [
+            file("audit.log", "live\n"),
+            file("audit.log-20261203", "dated\n"),
+            file("audit.log.1.gz", "rotated\n"),
+        ]
+    );
+    let staged = h.paths.staging.join("seedling-logs");
+    assert_eq!(h.runner.sources(), std::slice::from_ref(&staged));
+    assert!(
+        !staged.exists(),
+        "the staged logs are removed when the run ends"
+    );
+    assert_eq!(
+        h.status(OwnType::Logs).last_run.unwrap().outcome,
+        Outcome::Success
+    );
 }
 
 // spec: BKP#log-contents
 #[tokio::test(start_paused = true)]
 async fn a_missing_audit_log_directory_fails_the_run_naming_it() {
     let h = Harness::enrolled().await;
-    std::fs::remove_dir_all(&h.paths.logs).unwrap();
+    let logs = h.paths.audit_log.parent().unwrap().to_path_buf();
+    std::fs::remove_dir_all(&logs).unwrap();
     h.ask(&["seedling-logs"]).await;
     let last = h.status(OwnType::Logs).last_run.unwrap();
     assert_eq!(last.outcome, Outcome::Failure);
-    assert!(
-        last.error
-            .unwrap()
-            .contains(&h.paths.logs.display().to_string())
+    assert!(last.error.unwrap().contains(&logs.display().to_string()));
+}
+
+// spec: BKP#log-contents
+#[tokio::test(start_paused = true)]
+async fn an_absent_live_audit_log_does_not_fail_the_run() {
+    let h = Harness::enrolled().await;
+    std::fs::remove_file(&h.paths.audit_log).unwrap();
+    h.ask(&["seedling-logs"]).await;
+    assert_eq!(
+        h.status(OwnType::Logs).last_run.unwrap().outcome,
+        Outcome::Success
     );
 }
 

@@ -782,7 +782,7 @@ async fn main() {
         event_tx.clone(),
         seedling_core::runtime::backups::Paths {
             staging: data_dir.join("backup-staging"),
-            logs: seedling_core::runtime::backups::logs::directory(&args.audit_log),
+            audit_log: args.audit_log.clone(),
         },
     );
 

@@ -9,14 +9,14 @@ use crate::runtime::private_files;
 
 /// What a run snapshots, and what it knew when it froze it.
 pub(super) struct Staged {
-    /// The directory to snapshot.
+    /// The staged directory to snapshot.
     pub source: PathBuf,
     /// The moment what is snapshotted was frozen.
     pub taken_at: Timestamp,
     /// For the configuration, the value of the change counter in the view it
     /// was read from.
     pub config_seq: Option<i64>,
-    _guard: Option<Cleanup>,
+    _guard: Cleanup,
 }
 
 /// Removes a staged folder when the run that made it is over, however it
@@ -77,19 +77,22 @@ impl Backups {
     /// Freeze what `ty` holds and put it where it is snapshotted from, or say
     /// why that cannot be done.
     pub(super) async fn stage(&self, ty: OwnType) -> Result<Staged, String> {
-        match ty {
+        let root = &self.paths.staging;
+        // At a fixed place, so every run of the type files its snapshot under
+        // one source.
+        // spec: BKP#snapshot-identity
+        let dir = root.join(ty.as_str());
+        private_files::create_private_dir_all(root)
+            .map_err(|e| format!("cannot make {}: {e}", root.display()))?;
+        remove(&dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
+        private_files::create_private_dir_all(&dir)
+            .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        // Removed on every way out, including this one failing.
+        let guard = Cleanup(dir.clone());
+        let (taken_at, config_seq) = match ty {
             OwnType::Config => {
-                let root = self.paths.staging.clone();
-                let dir = root.join(ty.as_str());
                 let cipher = std::sync::Arc::clone(&self.cipher);
                 let clock = std::sync::Arc::clone(&self.clock);
-                private_files::create_private_dir_all(&root)
-                    .map_err(|e| format!("cannot make {}: {e}", root.display()))?;
-                remove(&dir).map_err(|e| format!("cannot clear {}: {e}", dir.display()))?;
-                private_files::create_private_dir_all(&dir)
-                    .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-                // Removed on every way out, including this one failing.
-                let guard = Cleanup(dir.clone());
                 // Only the read is on the database thread: writing the files
                 // out, which is the long part, would hold every other database
                 // user up for as long as the export took.
@@ -101,22 +104,19 @@ impl Backups {
                 })?;
                 let config_seq = export.change_seq;
                 export.write(&dir).map_err(|e| e.to_string())?;
-                Ok(Staged {
-                    source: dir,
-                    taken_at,
-                    config_seq: Some(config_seq),
-                    _guard: Some(guard),
-                })
+                (taken_at, Some(config_seq))
             }
             OwnType::Logs => {
-                logs::check(&self.paths.logs)?;
-                Ok(Staged {
-                    source: self.paths.logs.clone(),
-                    taken_at: self.now(),
-                    config_seq: None,
-                    _guard: None,
-                })
+                let taken_at = self.now();
+                logs::stage(&self.paths.audit_log, &dir)?;
+                (taken_at, None)
             }
-        }
+        };
+        Ok(Staged {
+            source: dir,
+            taken_at,
+            config_seq,
+            _guard: guard,
+        })
     }
 }
