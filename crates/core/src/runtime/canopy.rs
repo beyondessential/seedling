@@ -557,7 +557,11 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
     // spec: MTR#seedling-metrics
     *state.metrics.seedling_checks.write() = health
         .iter()
-        .filter_map(|c| c.get("result").and_then(Value::as_str).map(str::to_owned))
+        .filter_map(|c| {
+            serde_json::to_value(c.result)
+                .ok()
+                .and_then(|r| r.as_str().map(str::to_owned))
+        })
         .collect();
 
     let active_faults = active_fault_count(state);
@@ -1007,7 +1011,7 @@ mod tests {
 
         let linked =
             TestOi::with_console_source(Arc::new(Serving(Some("https://host.tailnet.ts.net:443"))));
-        let before_any_tick = linked.block_on(build_payload(&linked.state)).unwrap();
+        let before_any_tick = wire(linked.block_on(build_payload(&linked.state)).unwrap());
         assert!(
             before_any_tick["machine"]["detail"]
                 .get("consoleUrl")
@@ -1016,7 +1020,7 @@ mod tests {
         web(&linked);
         let state = Arc::clone(&linked.state);
         linked.block_on(async move { host::run_tick(&state, false).await });
-        let payload = linked.block_on(build_payload(&linked.state)).unwrap();
+        let payload = wire(linked.block_on(build_payload(&linked.state)).unwrap());
         assert_eq!(
             payload["machine"]["detail"]["consoleUrl"],
             "https://host.tailnet.ts.net:443"
@@ -1026,7 +1030,7 @@ mod tests {
         web(&unlinked);
         let state = Arc::clone(&unlinked.state);
         unlinked.block_on(async move { host::run_tick(&state, false).await });
-        let payload = unlinked.block_on(build_payload(&unlinked.state)).unwrap();
+        let payload = wire(unlinked.block_on(build_payload(&unlinked.state)).unwrap());
         assert!(payload["machine"]["detail"].get("consoleUrl").is_none());
     }
 
@@ -1043,12 +1047,12 @@ mod tests {
         let state = Arc::clone(&oi.state);
         let snapshot = oi.block_on(async move { host::run_tick(&state, false).await });
 
-        let payload = build_host_payload(&snapshot).unwrap();
+        let payload = wire(build_host_payload(&snapshot).unwrap());
         assert_eq!(
             payload["machine"]["detail"]["metricsUrl"],
             "https://host.tailnet.ts.net:443/console/host"
         );
-        let without = build_host_payload(&host::HostSnapshot::default()).unwrap();
+        let without = wire(build_host_payload(&host::HostSnapshot::default()).unwrap());
         assert!(without["machine"]["detail"].get("metricsUrl").is_none());
     }
 
