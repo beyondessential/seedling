@@ -24,19 +24,33 @@ A connection from a shell session's container is attributed to the session's [jo
 > [!NOTE]
 > The calling app is known from where the request comes from, so a container holds no credential of its own to present, and none that could leak.
 
-## Request guard
+## Requests
 
-The runtime MUST refuse a request that does not carry the header `Metadata-Flavor` with exactly the value `Seedling`, matched with its case, or that carries a `Forwarded` or `X-Forwarded-For` header, as [refusals](#refusals) gives.
+The runtime MUST check every request against these conditions in order, before any condition of the path it names, and MUST refuse it for the first that holds, as [refusals](#refusals) describes:
+
+| order | condition | status | problem type |
+| --- | --- | --- | --- |
+| 1 | the request does not carry the header `Metadata-Flavor` with exactly the value `Seedling`, matched with its case | 403 | `/errors/metadata-flavor-missing` |
+| 2 | the request carries a `Forwarded` or `X-Forwarded-For` header | 403 | `/errors/forwarded` |
+| 3 | the endpoint serves no such path | 404 | `/errors/not-found` |
+| 4 | the path is served under another method | 405 | `/errors/method-not-allowed` |
+| 5 | the runtime cannot determine which pod instance or shell session the connection belongs to | 503 | `/errors/caller-undetermined` |
+| 6 | the connection belongs to neither a pod instance of a registered app nor a live shell session | 403 | `/errors/caller-unknown` |
+
+A refusal as method not allowed MUST carry an `Allow` header naming the methods the path is served under.
 
 > [!NOTE]
 > A workload that can be made to fetch a URL of an attacker's choosing cannot set a header on that fetch, and a proxy forwarding a request on another's behalf marks it as forwarded, so neither can obtain what the endpoint serves.
+
+> [!NOTE]
+> A failure to look the caller up is not taken for a caller the runtime does not know, so a transient fault in the runtime is reported as one rather than as a refusal the caller cannot act on.
 
 ## Identity tokens
 
 A pod asks for an identity token with `GET /identity-token?audience=<audience>`, where `<audience>` is the audience of the relying party the token is for.
 The runtime MUST match the audience with its leading and trailing whitespace removed.
 
-For each request it does not refuse, the runtime MUST request a new identity token from Canopy over its [connection](canopy.md#connection), naming the audience, the app's [Canopy application type](../language/app.md#canopy-type), and the app's name as the application's key.
+For each request it does not [refuse](#identity-token-refusals), the runtime MUST request a new identity token from Canopy over its [connection](canopy.md#connection), naming the audience, the app's [Canopy application type](../language/app.md#canopy-type), and the app's name as the application's key.
 The runtime MUST NOT reuse a token it obtained for an earlier request.
 The runtime MUST bound how long it waits for Canopy to answer.
 The runtime MUST limit, for each app, the rate at which it requests identity tokens from Canopy.
@@ -55,25 +69,28 @@ The runtime MUST answer a token Canopy issues with status 200, the token alone a
 > Canopy limits the rate of token requests from each device, and the host is one device, so an app asking too often would otherwise use up the limit for every app on the host.
 > A pod retrying a request the runtime refuses itself costs Canopy nothing, so it holds back no other app.
 
-## Refusals
+### Identity token refusals
 
-The runtime MUST check a request against these conditions in order, and MUST refuse it for the first that holds, with the status beside it and a problem details body whose `type` is the problem type beside it:
+The runtime MUST check a request for an identity token against these conditions in order, after those every request is checked against, and MUST refuse it for the first that holds, as [refusals](#refusals) describes:
 
 | order | condition | status | problem type |
 | --- | --- | --- | --- |
-| 1 | the request lacks `Metadata-Flavor: Seedling` | 403 | `/errors/metadata-flavor-missing` |
-| 2 | the request carries `Forwarded` or `X-Forwarded-For` | 403 | `/errors/forwarded` |
-| 3 | `audience` is absent, or empty once leading and trailing whitespace is removed | 400 | `/errors/audience-missing` |
-| 4 | the calling pod does not [declare identity tokens](../language/pod.md#identity-tokens) | 403 | `/errors/identity-tokens-not-declared` |
-| 5 | the calling pod declares audiences, and not this one | 403 | `/errors/audience-not-declared` |
-| 6 | the calling app is not [relying on Canopy](canopy-reporting.md#relying-on-canopy) | 403 | `/errors/not-relying-on-canopy` |
-| 7 | the host is not [enrolled](canopy.md#enrolled) | 503 | `/errors/canopy-not-enrolled` |
-| 8 | the calling app asks faster than the runtime accepts | 429 | `/errors/rate-limited` |
-| 9 | Canopy does not answer, within the bound the runtime sets or at all | 504 | `/errors/canopy-unreachable` |
+| 1 | `audience` is absent, or empty once leading and trailing whitespace is removed | 400 | `/errors/audience-missing` |
+| 2 | the calling pod does not [declare identity tokens](../language/pod.md#identity-tokens) | 403 | `/errors/identity-tokens-not-declared` |
+| 3 | the calling pod declares audiences, and not this one | 403 | `/errors/audience-not-declared` |
+| 4 | the calling app is not [relying on Canopy](canopy-reporting.md#relying-on-canopy) | 403 | `/errors/not-relying-on-canopy` |
+| 5 | the runtime cannot read its [registration](canopy.md#unreadable-registration) | 503 | `/errors/canopy-registration-unreadable` |
+| 6 | the host is not [enrolled](canopy.md#enrolled) | 503 | `/errors/canopy-not-enrolled` |
+| 7 | the calling app asks faster than the runtime accepts | 429 | `/errors/rate-limited` |
+| 8 | Canopy does not answer, within the bound the runtime sets or at all | 504 | `/errors/canopy-unreachable` |
 
+The runtime MUST refuse as not enrolled a request whose Canopy request a [deregistration](canopy.md#deregistration) cancels.
 Where Canopy refuses the token, the runtime MUST answer with Canopy's status and problem details as Canopy gave them.
-A refusal as rate-limited SHOULD carry a `Retry-After` header.
-Each refusal the runtime makes itself MUST carry, in its problem details, a `detail` saying what the caller can do about it.
 
 > [!NOTE]
 > A pod declaring no identity tokens is refused before its app's Canopy standing is considered, so a pod with no business asking learns nothing about the app's enrolment or grants.
+
+## Refusals
+
+The runtime MUST answer each refusal it makes itself with the status its condition gives, and a problem details body whose `type` is the problem type its condition gives and whose `detail` says what the caller can do about it.
+A refusal as rate-limited SHOULD carry a `Retry-After` header.
