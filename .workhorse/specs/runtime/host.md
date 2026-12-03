@@ -139,10 +139,11 @@ The runtime MUST determine the host facts on each [report tick](canopy-reporting
 | `wanIpv6` | string | the host's [public](#public-addresses) IPv6 address |
 | `instanceTags` | object | the tags of the cloud instance the host runs as, where its provider's instance metadata gives them, as strings keyed by tag name |
 | `munin` | boolean | whether Munin's node agent is installed on the host |
+| `metricsUrl` | string | the URL of the console's host page, where the host's [metrics](metrics.md) are graphed: the [console address](#console-address) followed by `/host` |
 
 The `filesystems` fact MUST list each filesystem once, at the mount point that would key its instance.
 
-The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from, how the addresses on the host's tailnet are recognised, and how Munin's node agent is detected.
+The [Linux platform](../platform/linux.md#host-reporting) settles where the operating system's name, version and kernel release, and the virtualisation technology, come from, how the addresses on the host's tailnet are recognised, how Munin's node agent is detected, and where Tailscale Serve's configuration is read.
 
 The runtime MUST leave out a host fact it cannot determine, and MUST NOT report it as empty, as zero or as `false`.
 While whether the host has IPv4 egress, whether it has IPv6 egress, the host's local time zone, or whether its network provides NAT64 is undetermined, the runtime MUST leave out `ipv4`, `ipv6`, `osTimezone` or `nat64` respectively, and MUST NOT report the value the host constants or NAT64 detection take meanwhile.
@@ -162,3 +163,18 @@ A public address is the address of the host as a service outside the host sees i
 While the host is enrolled, the runtime MUST look up the public address of each address family once an hour.
 The runtime MUST leave a family's public address out while the host has no egress in that family.
 While the host has egress in a family and the lookups of its public address fail or run past their bound, the runtime MUST report the address it last found, and MUST leave the address out if it has found none.
+
+### Console address
+
+The console address is the URL at which Tailscale Serve exposes the [web interface](../overview.md#web-interface)'s HTTP listener on the host's tailnet.
+The runtime MUST determine it from the HTTP listener addresses each connected web interface [reports](../interface/status.md#web-interface-listeners), and from Tailscale Serve's configuration.
+A Tailscale Serve HTTPS handler whose proxy target is one of those addresses gives the console address `https://<name>:<port><path>`, where `<name>` is the host's name on the tailnet, `<port>` the port the handler serves on, and `<path>` the path it is mounted at, without a trailing `/`.
+A proxy target naming `localhost` MUST match a reported loopback address on the same port.
+A reported wildcard address MUST match a proxy target naming `localhost` or a loopback address on the same port.
+Where several handlers match, the runtime MUST take the one whose URL is first in byte order.
+
+The runtime MUST leave the console address out while no web interface is connected, while no handler matches, and while it cannot read Tailscale Serve's configuration, and MUST then leave out every fact and detail member derived from it.
+
+> [!NOTE]
+> The web interface and the daemon are separate processes, and only Tailscale Serve knows where it exposes the web interface, so neither can name the console address alone.
+> A console reached by password login on an address of the operator's own has no console address, and Canopy offers no link to it.

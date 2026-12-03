@@ -84,6 +84,10 @@ pub struct HostFacts {
     pub instance_tags: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub munin: Option<bool>,
+    /// The URL of the console's host page, the console address followed by
+    /// `/host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_url: Option<String>,
 }
 
 /// A check's or an instance's result, as Canopy names it.
@@ -205,6 +209,23 @@ mod tests {
         let read: HostFacts = serde_json::from_value(json!({ "ipv4": false })).unwrap();
         assert_eq!(read.ipv4, Some(false));
         assert_eq!(read.ipv6, None);
+    }
+
+    // spec: HOST#host-facts
+    #[test]
+    fn the_metrics_url_is_named_metrics_url_and_left_out_while_absent() {
+        let facts = HostFacts {
+            metrics_url: Some("https://host.tailnet.ts.net:443/host".to_owned()),
+            ..HostFacts::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&facts).unwrap(),
+            json!({ "metricsUrl": "https://host.tailnet.ts.net:443/host" })
+        );
+        assert_eq!(
+            serde_json::to_value(HostFacts::default()).unwrap(),
+            json!({})
+        );
     }
 
     fn instance(result: CheckResult) -> CheckInstance {

@@ -25,6 +25,10 @@ use crate::runtime::{
     site_ingresses::{self, DiscoveryProvider, SiteIngressDef, SiteIngressSource, TlsProvider},
 };
 
+mod console;
+
+pub use console::TailscaleConsole;
+
 /// Default Tailscale local API socket path. Operators on non-standard
 /// installations can configure this via [`TailscaleConfig::socket_path`].
 pub const DEFAULT_SOCKET_PATH: &str = "/var/run/tailscale/tailscaled.sock";
@@ -260,38 +264,8 @@ impl TailscaleProvider {
     /// section), `Ok(Some(identity))` on success, and `Err` on transport /
     /// API errors.
     pub async fn poll_once(&self) -> Result<Option<DiscoveredIdentity>, TailscaleError> {
-        let client = build_client(&self.config.socket_path)?;
-        let raw = match client
-            .get("http://local-tailscaled.sock/localapi/v0/status")
-            .header("Sec-Tailscale", "localapi")
-            .send()
-            .await
-        {
-            Ok(resp) => resp,
-            Err(e) => {
-                if let Some(io_err) = io_error(&e)
-                    && matches!(
-                        io_err.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                    )
-                {
-                    return Err(TailscaleError::Unreachable(io_err.to_string()));
-                }
-                return Err(TailscaleError::Unreachable(e.to_string()));
-            }
-        };
-        let status = raw.status();
-        if !status.is_success() {
-            let body = raw.text().await.unwrap_or_default();
-            return Err(TailscaleError::Api {
-                status: status.as_u16(),
-                body,
-            });
-        }
-        let payload: StatusPayload = raw
-            .json()
-            .await
-            .map_err(|e| TailscaleError::Decode(e.to_string()))?;
+        let payload: StatusPayload =
+            get_json(&self.config.socket_path, "/localapi/v0/status").await?;
         Ok(parse_identity(&payload))
     }
 
@@ -420,6 +394,44 @@ impl TailscaleProvider {
             }
         });
     }
+}
+
+/// Read `path` from the local API at `socket` and decode its JSON body.
+async fn get_json<T: serde::de::DeserializeOwned>(
+    socket: &std::path::Path,
+    path: &str,
+) -> Result<T, TailscaleError> {
+    let client = build_client(socket)?;
+    let raw = match client
+        .get(format!("http://local-tailscaled.sock{path}"))
+        .header("Sec-Tailscale", "localapi")
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            if let Some(io_err) = io_error(&e)
+                && matches!(
+                    io_err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                )
+            {
+                return Err(TailscaleError::Unreachable(io_err.to_string()));
+            }
+            return Err(TailscaleError::Unreachable(e.to_string()));
+        }
+    };
+    let status = raw.status();
+    if !status.is_success() {
+        let body = raw.text().await.unwrap_or_default();
+        return Err(TailscaleError::Api {
+            status: status.as_u16(),
+            body,
+        });
+    }
+    raw.json()
+        .await
+        .map_err(|e| TailscaleError::Decode(e.to_string()))
 }
 
 fn build_client(socket: &std::path::Path) -> Result<reqwest::Client, TailscaleError> {

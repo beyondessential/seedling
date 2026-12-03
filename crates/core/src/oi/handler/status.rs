@@ -1,6 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
-use seedling_protocol::error::OiError;
+use seedling_protocol::error::{ErrorCode, OiError};
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
     system::types::ContainerStatus,
 };
 
-use super::HandlerResult;
+use super::{HandlerResult, RequestCtx};
 
 /// Whether any of the component's containers is running, or `None` when a
 /// container could not be inspected and none was seen running.
@@ -99,6 +100,45 @@ pub(crate) fn get_host(state: &OiState) -> HandlerResult {
         .map_err(|e| OiError::internal(format!("cannot encode the host checks and facts: {e}")))
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct WebListenersParams {
+    addresses: Vec<String>,
+}
+
+// spec: STS#web-interface-listeners
+pub(crate) fn report_web_listeners(
+    state: &OiState,
+    params: WebListenersParams,
+    ctx: &RequestCtx,
+) -> HandlerResult {
+    let kind = ctx.events.actor.kind.as_deref();
+    if kind != Some("web") {
+        return Err(OiError::new(
+            ErrorCode::RequirementsInvalid,
+            format!(
+                "only a web interface reports its listeners, not a client of kind {}",
+                kind.map_or_else(|| "none".to_owned(), |kind| format!("{kind:?}"))
+            ),
+        ));
+    }
+    let mut addresses = Vec::with_capacity(params.addresses.len());
+    let mut malformed = Vec::new();
+    for (index, value) in params.addresses.iter().enumerate() {
+        match value.parse::<SocketAddr>() {
+            Ok(address) => addresses.push(address),
+            Err(_) => malformed.push(format!("addresses[{index}] ({value:?})")),
+        }
+    }
+    if !malformed.is_empty() {
+        return Err(OiError::new(
+            ErrorCode::RequirementsInvalid,
+            format!("not a socket address: {}", malformed.join(", ")),
+        ));
+    }
+    state.web_listeners.report(ctx.connection, addresses);
+    Ok(json!({}))
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -110,7 +150,7 @@ mod tests {
     };
 
     use futures_util::FutureExt as _;
-    use seedling_protocol::host::HostFacts;
+    use seedling_protocol::{actor::Actor, host::HostFacts};
     use serde_json::json;
 
     use crate::{
@@ -216,6 +256,114 @@ mod tests {
         );
         assert_eq!(host["checks"][0]["result"], "skipped");
         assert!(host["checks"][0]["detail"]["summary"].is_string());
+    }
+
+    fn web() -> Actor {
+        Actor {
+            kind: Some("web".into()),
+            id: Some("abcd1234".into()),
+            display: Some("seedling-web".into()),
+            session: None,
+        }
+    }
+
+    fn reported(oi: &TestOi) -> Vec<String> {
+        oi.state
+            .web_listeners
+            .addresses()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    // spec: STS#web-interface-listeners
+    #[test]
+    fn a_web_interface_reports_its_listeners_and_a_later_report_replaces_them() {
+        let oi = TestOi::new();
+        let result = oi
+            .call_from(
+                web(),
+                1,
+                "/server/web-listeners",
+                json!({ "addresses": ["127.0.0.1:7894", "[::1]:7894"] }),
+            )
+            .unwrap();
+        assert_eq!(result, json!({}));
+        assert_eq!(reported(&oi), ["127.0.0.1:7894", "[::1]:7894"]);
+
+        oi.call_from(
+            web(),
+            1,
+            "/server/web-listeners",
+            json!({ "addresses": ["127.0.0.1:8000"] }),
+        )
+        .unwrap();
+        assert_eq!(reported(&oi), ["127.0.0.1:8000"]);
+    }
+
+    // spec: STS#web-interface-listeners
+    #[test]
+    fn the_reports_of_connections_are_held_apart_and_dropped_when_each_closes() {
+        let oi = TestOi::new();
+        for (connection, address) in [(1, "127.0.0.1:7894"), (2, "127.0.0.1:9000")] {
+            oi.call_from(
+                web(),
+                connection,
+                "/server/web-listeners",
+                json!({ "addresses": [address] }),
+            )
+            .unwrap();
+        }
+        assert_eq!(reported(&oi), ["127.0.0.1:7894", "127.0.0.1:9000"]);
+        oi.state.web_listeners.close(1);
+        assert_eq!(reported(&oi), ["127.0.0.1:9000"]);
+    }
+
+    // spec: STS#web-interface-listeners
+    #[test]
+    fn a_client_that_is_not_a_web_interface_is_refused() {
+        let oi = TestOi::new();
+        let params = json!({ "addresses": ["127.0.0.1:7894"] });
+        let none = Actor::default();
+        let ctl = Actor {
+            kind: Some("ctl".into()),
+            ..Actor::default()
+        };
+        for actor in [none, ctl] {
+            let (code, _) = oi
+                .call_from(actor, 1, "/server/web-listeners", params.clone())
+                .unwrap_err();
+            assert_eq!(code, "requirements_invalid");
+        }
+        assert!(reported(&oi).is_empty());
+    }
+
+    // spec: STS#web-interface-listeners
+    #[test]
+    fn a_value_that_is_not_a_socket_address_is_refused_and_replaces_nothing() {
+        let oi = TestOi::new();
+        oi.call_from(
+            web(),
+            1,
+            "/server/web-listeners",
+            json!({ "addresses": ["127.0.0.1:7894"] }),
+        )
+        .unwrap();
+        for bad in [
+            json!({ "addresses": ["127.0.0.1"] }),
+            json!({ "addresses": ["localhost:7894"] }),
+            json!({ "addresses": ["127.0.0.1:7894", "::1:7894x"] }),
+            json!({ "addresses": [7894] }),
+            json!({ "addresses": "127.0.0.1:7894" }),
+            json!({}),
+            json!(null),
+        ] {
+            let (code, _) = oi
+                .call_from(web(), 1, "/server/web-listeners", bad.clone())
+                .unwrap_err();
+            assert_eq!(code, "requirements_invalid", "{bad}");
+        }
+        assert_eq!(reported(&oi), ["127.0.0.1:7894"]);
     }
 
     // spec: STS#server-status

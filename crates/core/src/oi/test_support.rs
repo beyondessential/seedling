@@ -150,6 +150,20 @@ impl TestOi {
         )
     }
 
+    /// A harness whose console address is read from `console` rather than from
+    /// Tailscale.
+    pub fn with_console_source(console: Arc<dyn crate::runtime::host::ConsoleSource>) -> Self {
+        Self::build_with_console(
+            None,
+            None,
+            None,
+            ScriptLimits::default(),
+            None,
+            None,
+            Some(console),
+        )
+    }
+
     /// A harness whose OI reaches containers through `container_runtime`
     /// rather than the stub system's.
     pub fn with_container_runtime(
@@ -175,6 +189,29 @@ impl TestOi {
             Arc<dyn crate::runtime::canopy::enrolment::Enroller>,
         )>,
         host_source: Option<Arc<dyn crate::system::host_report::HostSource>>,
+    ) -> Self {
+        Self::build_with_console(
+            driver,
+            container_runtime,
+            tailscale_provider,
+            script_limits,
+            canopy,
+            host_source,
+            None,
+        )
+    }
+
+    fn build_with_console(
+        driver: Option<Arc<System>>,
+        container_runtime: Option<Arc<dyn crate::system::ContainerRuntime>>,
+        tailscale_provider: Option<Arc<crate::runtime::tailscale::TailscaleProvider>>,
+        script_limits: ScriptLimits,
+        canopy: Option<(
+            Arc<dyn crate::runtime::canopy::link::Connector>,
+            Arc<dyn crate::runtime::canopy::enrolment::Enroller>,
+        )>,
+        host_source: Option<Arc<dyn crate::system::host_report::HostSource>>,
+        console: Option<Arc<dyn crate::runtime::host::ConsoleSource>>,
     ) -> Self {
         let data_dir = tempfile::tempdir().expect("create temp data dir");
         let driver = driver.unwrap_or_else(|| {
@@ -222,6 +259,7 @@ impl TestOi {
             trusted_keys: crate::oi::auth::new_trusted_keys(),
             shells: crate::oi::shells::ShellRegistry::new(),
             forwards: crate::oi::forwards::ForwardRegistry::new(),
+            web_listeners: crate::oi::web_listeners::WebListeners::new(),
             canopy: Arc::new(match canopy {
                 Some((connector, enroller)) => crate::runtime::canopy::link::CanopyLink::load_with(
                     db.clone(),
@@ -250,8 +288,14 @@ impl TestOi {
             site_resolver: None,
             definition_registry: Arc::clone(&registry) as _,
             gate_runtime: Arc::clone(&engine.gate_runtime),
+            metrics: Arc::new(crate::runtime::metrics::MetricsState::in_memory()),
             host: crate::runtime::host::HostReporting::new(
                 host_source.unwrap_or_else(|| Arc::new(crate::system::stub::StubHostSource)),
+                console.unwrap_or_else(|| {
+                    Arc::new(crate::runtime::tailscale::TailscaleConsole::new(
+                        crate::runtime::tailscale::DEFAULT_SOCKET_PATH.into(),
+                    ))
+                }),
                 Arc::new(crate::runtime::host::RuntimeVolumeRecords::new(
                     engine.db.clone(),
                     Arc::clone(&engine.driver),
@@ -269,6 +313,7 @@ impl TestOi {
 
         let ctx = RequestCtx {
             events: EventSenderWithActor::new(event_tx, actor),
+            connection: 0,
         };
 
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -321,11 +366,32 @@ impl TestOi {
         self.call_raw(&request)
     }
 
+    /// [`TestOi::call`] as `actor`, on connection `connection`.
+    pub fn call_from(
+        &self,
+        actor: Actor,
+        connection: usize,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, (String, String)> {
+        let ctx = RequestCtx {
+            events: EventSenderWithActor::new(self.state.event_tx.clone(), Arc::new(actor)),
+            connection,
+        };
+        let request = serde_json::to_vec(&json!({ "method": method, "params": params }))
+            .expect("request serialisation never fails");
+        self.call_raw_with(&request, &ctx)
+    }
+
     /// Dispatch a raw request payload (possibly malformed) through the same
     /// path the QUIC server uses.
     pub fn call_raw(&self, request: &[u8]) -> Result<Value, (String, String)> {
+        self.call_raw_with(request, &self.ctx)
+    }
+
+    fn call_raw_with(&self, request: &[u8], ctx: &RequestCtx) -> Result<Value, (String, String)> {
         let _guard = self.rt.enter();
-        let response = dispatch(&self.state, request, &self.ctx);
+        let response = dispatch(&self.state, request, ctx);
         let mut response: Value =
             serde_json::from_slice(&response).expect("response is valid JSON");
         if let Some(error) = response.get("error") {

@@ -6,8 +6,8 @@
 //! from an earlier tick is not started again until it finishes.
 
 use std::{
-    collections::HashSet,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    collections::{BTreeSet, HashSet},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -53,6 +53,10 @@ pub struct HostSnapshot {
     pub checked_at: Option<Timestamp>,
     pub facts: HostFacts,
     pub checks: Vec<Check>,
+    /// Where Tailscale Serve exposes the web interface on the tailnet, as of
+    /// the tick; the root of the console. `None` while there is none.
+    // spec: HOST#console-address
+    pub console_address: Option<String>,
 }
 
 impl HostSnapshot {
@@ -102,6 +106,20 @@ fn result(result: schema::CheckResult) -> CheckResult {
         schema::CheckResult::Broken => CheckResult::Broken,
         schema::CheckResult::Skipped => CheckResult::Skipped,
     }
+}
+
+/// Where the console address is read from.
+pub trait ConsoleSource: Send + Sync + 'static {
+    /// The console address, given the HTTP listener addresses the connected web
+    /// interfaces report.
+    ///
+    /// `Ok(None)` where Tailscale Serve exposes none of them, and `Err` where
+    /// its configuration cannot be read.
+    // spec: HOST#console-address
+    fn console_address(
+        &self,
+        listeners: BTreeSet<SocketAddr>,
+    ) -> BoxFuture<'static, Result<Option<String>, String>>;
 }
 
 /// The host paths of the volumes the runtime holds records of.
@@ -396,30 +414,45 @@ struct Lookups {
     machine: Slot<HostFacts>,
     munin: Slot<Result<bool, String>>,
     local_addresses: Slot<Result<Vec<IpAddr>, String>>,
+    console: Slot<Result<Option<String>, String>>,
     wan_ipv4: PublicAddress<Ipv4Addr>,
     wan_ipv6: PublicAddress<Ipv6Addr>,
 }
 
 impl Lookups {
+    /// The host facts, and the console address they were derived with.
     // spec: HOST#host-facts
     async fn tick(
         &mut self,
         source: &Arc<dyn HostSource>,
+        console: &Arc<dyn ConsoleSource>,
+        listeners: BTreeSet<SocketAddr>,
         system: &SystemFacts,
         enrolled: bool,
         now: Instant,
-    ) -> HostFacts {
+    ) -> (HostFacts, Option<String>) {
         let Self {
             machine,
             munin,
             local_addresses,
+            console: console_slot,
             wan_ipv4,
             wan_ipv6,
         } = self;
-        let (machine, munin, local_addresses, wan_ipv4, wan_ipv6) = tokio::join!(
+        let (machine, munin, local_addresses, console_address, wan_ipv4, wan_ipv6) = tokio::join!(
             machine.run(HOST_FACT_LIMIT, || source.machine_facts()),
             munin.run(HOST_FACT_LIMIT, || source.munin()),
             local_addresses.run(HOST_FACT_LIMIT, || source.local_addresses()),
+            async {
+                // spec: HOST#console-address
+                if listeners.is_empty() {
+                    return None;
+                }
+                let ran = console_slot
+                    .run(HOST_FACT_LIMIT, || console.console_address(listeners))
+                    .await;
+                determined(ran.finished("the console address"), "the console address").flatten()
+            },
             wan_ipv4.tick(
                 enrolled,
                 system.ipv4_egress,
@@ -446,7 +479,11 @@ impl Lookups {
         // spec: HOST#public-addresses
         facts.wan_ipv4 = wan_ipv4;
         facts.wan_ipv6 = wan_ipv6;
-        facts
+        // spec: HOST#console-address
+        facts.metrics_url = console_address
+            .as_ref()
+            .map(|console_address| format!("{console_address}/host"));
+        (facts, console_address)
     }
 }
 
@@ -472,15 +509,21 @@ struct Tasks {
 /// the latest tick's results.
 pub struct HostReporting {
     source: Arc<dyn HostSource>,
+    console: Arc<dyn ConsoleSource>,
     records: Arc<dyn VolumeRecordSource>,
     tasks: tokio::sync::Mutex<Tasks>,
     latest: RwLock<Arc<HostSnapshot>>,
 }
 
 impl HostReporting {
-    pub fn new(source: Arc<dyn HostSource>, records: Arc<dyn VolumeRecordSource>) -> Self {
+    pub fn new(
+        source: Arc<dyn HostSource>,
+        console: Arc<dyn ConsoleSource>,
+        records: Arc<dyn VolumeRecordSource>,
+    ) -> Self {
         Self {
             source,
+            console,
             records,
             tasks: tokio::sync::Mutex::new(Tasks::default()),
             latest: RwLock::new(Arc::new(HostSnapshot::default())),
@@ -497,7 +540,12 @@ impl HostReporting {
     /// concurrently, then hold the results in place of the last tick's.
     // spec: HOST#host-checks
     // spec: HOST#host-facts
-    pub async fn tick(&self, system: &SystemFacts, enrolled: bool) -> Arc<HostSnapshot> {
+    pub async fn tick(
+        &self,
+        system: &SystemFacts,
+        enrolled: bool,
+        web_listeners: BTreeSet<SocketAddr>,
+    ) -> Arc<HostSnapshot> {
         let mut tasks = self.tasks.lock().await;
         let Tasks {
             checks,
@@ -523,8 +571,8 @@ impl HostReporting {
                     .await,
             )
         };
-        let facts = lookups.tick(source, system, enrolled, now);
-        let (mut checks, btrfs, facts) = tokio::join!(each_check, btrfs, facts);
+        let facts = lookups.tick(source, &self.console, web_listeners, system, enrolled, now);
+        let (mut checks, btrfs, (facts, console_address)) = tokio::join!(each_check, btrfs, facts);
         let before_time_sync = HostCheck::ALL
             .iter()
             .position(|check| *check == HostCheck::TimeSync)
@@ -535,6 +583,7 @@ impl HostReporting {
             checked_at: Some(Timestamp::now()),
             facts,
             checks,
+            console_address,
         });
         // spec: STS#host-checks
         *self.latest.write() = Arc::clone(&snapshot);
@@ -548,5 +597,8 @@ impl HostReporting {
 // spec: HOST#host-checks
 // spec: HOST#host-facts
 pub async fn run_tick(state: &OiState, enrolled: bool) -> Arc<HostSnapshot> {
-    state.host.tick(&sysconst::get(), enrolled).await
+    state
+        .host
+        .tick(&sysconst::get(), enrolled, state.web_listeners.addresses())
+        .await
 }

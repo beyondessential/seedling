@@ -51,6 +51,8 @@ import {
   OutlinedActionButton,
   SolidActionButton,
 } from "../components/ActionButton";
+import { AppMetrics } from "../components/AppMetrics";
+import { CollapsibleSection } from "../components/CollapsibleSection";
 import { DefinitionSection } from "../components/DefinitionSection";
 import {
   ImageReferencesCell,
@@ -59,6 +61,7 @@ import {
 import { GenerationHistory } from "../components/GenerationHistory";
 import { Markdown } from "../components/Markdown";
 import { MapVolumeDialog } from "../components/MapVolumeDialog";
+import { MetricsSection } from "../components/MetricsSection";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { PlanParamDialog } from "../components/PlanParamDialog";
 import { KindInput, hasKindInput } from "../components/KindInput";
@@ -2282,18 +2285,9 @@ function AppImagesSection({
     // Show just the discover button so operators have a way to find
     // handler-only images even when no static/pinned images are present.
     return (
-      <>
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            mb: 1,
-            gap: 1,
-          }}
-        >
-          <Typography variant="h6" sx={{ flexGrow: 1 }}>
-            Images
-          </Typography>
+      <CollapsibleSection
+        title="Images"
+        action={
           <Tooltip title="Run handler probe to discover images that actions might pull">
             <span>
               <Button
@@ -2306,152 +2300,155 @@ function AppImagesSection({
               </Button>
             </span>
           </Tooltip>
-        </Box>
+        }
+      >
         {mutateError && <OiErrorAlert error={mutateError} />}
-      </>
+      </CollapsibleSection>
     );
   }
 
   return (
     <>
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          mb: 1,
-          gap: 1,
-          flexWrap: "wrap",
-        }}
-      >
-        <Typography variant="h6" sx={{ flexGrow: 1 }}>
-          Images
-        </Typography>
-        {/* spec: UI#images */}
-        {discoveredExtras.length > 0 && (
-          <SolidActionButton
-            safety="write"
-            tooltip={`Warm ${discoveredExtras.length} discovered image${discoveredExtras.length === 1 ? "" : "s"}`}
-            size="small"
-            onClick={warmAllDiscovered}
-            disabled={mutating || warmingAll}
-          >
-            {warmingAll ? "Warming…" : "Warm all discovered"}
-          </SolidActionButton>
-        )}
-        <OutlinedActionButton
-          safety="read"
-          tooltip="Run handler probe to discover images that actions might pull"
-          size="small"
-          onClick={runDiscover}
-          disabled={mutating || discovering}
-        >
-          {discovering ? "Discovering…" : "Discover from handlers"}
-        </OutlinedActionButton>
-        {pins.length > 0 && (
-          <OutlinedActionButton
-            safety="dangerous"
-            tooltip={`Clear all ${pins.length} pin${pins.length === 1 ? "" : "s"} for this app`}
-            size="small"
-            onClick={() => {
-              clearError();
-              setClearAllOpen(true);
+      <CollapsibleSection
+        title="Images"
+        action={
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: 1,
+              flexWrap: "wrap",
             }}
-            disabled={mutating}
           >
-            Clear all pins
-          </OutlinedActionButton>
-        )}
-      </Box>
-      {imagesError && <OiErrorAlert error={imagesError} />}
-      {pinsError && <OiErrorAlert error={pinsError} />}
-      {mutateError && <OiErrorAlert error={mutateError} />}
-      {discoverResult && <DiscoverSummary result={discoverResult} />}
-      <TableContainer component={Paper} variant="outlined">
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Reference</TableCell>
-              <TableCell>Size</TableCell>
-              <TableCell>State</TableCell>
-              <TableCell width={80} align="right" />
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {rows.map((img) => (
-              <TableRow key={img.image_id} hover>
-                <TableCell>
-                  <ImageReferencesCell image={img} />
-                </TableCell>
-                <TableCell>{humanBytes(img.size_bytes)}</TableCell>
-                <TableCell>
-                  <Stack direction="row" spacing={0.5}>
-                    {img.in_use && (
-                      <Chip label="in use" size="small" color="success" />
-                    )}
-                    {img.pinned_by.includes(appName) && (
-                      <Chip
-                        label="pinned"
-                        size="small"
-                        color="primary"
-                        variant="outlined"
-                      />
-                    )}
-                  </Stack>
-                </TableCell>
-                <TableCell align="right">
-                  <IconActionButton
-                    safety="dangerous"
-                    tooltip={
-                      img.in_use ? "Cannot remove: image is in use" : "Remove"
-                    }
-                    onClick={() => {
-                      clearError();
-                      setRemoving(img);
-                    }}
-                    disabled={img.in_use}
-                  >
-                    <DeleteOutlineIcon fontSize="small" />
-                  </IconActionButton>
-                </TableCell>
-              </TableRow>
-            ))}
             {/* spec: UI#images */}
-            {discoveredExtras.map((ref) => (
-              <TableRow key={`discovered::${ref}`} hover>
-                <TableCell>
-                  <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
-                    {ref}
-                  </Typography>
-                </TableCell>
-                <TableCell>
-                  <Typography variant="caption" sx={{ color: "text.disabled" }}>
-                    not present
-                  </Typography>
-                </TableCell>
-                <TableCell>
-                  <Chip
-                    label="potentially used"
-                    size="small"
-                    color="warning"
-                    variant="outlined"
-                  />
-                </TableCell>
-                <TableCell align="right">
-                  <OutlinedActionButton
-                    safety="write"
-                    tooltip="Pull and pin to this app"
-                    size="small"
-                    onClick={() => warmReference(ref)}
-                    disabled={mutating}
-                  >
-                    Warm
-                  </OutlinedActionButton>
-                </TableCell>
+            {discoveredExtras.length > 0 && (
+              <SolidActionButton
+                safety="write"
+                tooltip={`Warm ${discoveredExtras.length} discovered image${discoveredExtras.length === 1 ? "" : "s"}`}
+                size="small"
+                onClick={warmAllDiscovered}
+                disabled={mutating || warmingAll}
+              >
+                {warmingAll ? "Warming…" : "Warm all discovered"}
+              </SolidActionButton>
+            )}
+            <OutlinedActionButton
+              safety="read"
+              tooltip="Run handler probe to discover images that actions might pull"
+              size="small"
+              onClick={runDiscover}
+              disabled={mutating || discovering}
+            >
+              {discovering ? "Discovering…" : "Discover from handlers"}
+            </OutlinedActionButton>
+            {pins.length > 0 && (
+              <OutlinedActionButton
+                safety="dangerous"
+                tooltip={`Clear all ${pins.length} pin${pins.length === 1 ? "" : "s"} for this app`}
+                size="small"
+                onClick={() => {
+                  clearError();
+                  setClearAllOpen(true);
+                }}
+                disabled={mutating}
+              >
+                Clear all pins
+              </OutlinedActionButton>
+            )}
+          </Box>
+        }
+      >
+        {imagesError && <OiErrorAlert error={imagesError} />}
+        {pinsError && <OiErrorAlert error={pinsError} />}
+        {mutateError && <OiErrorAlert error={mutateError} />}
+        {discoverResult && <DiscoverSummary result={discoverResult} />}
+        <TableContainer component={Paper} variant="outlined">
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>Reference</TableCell>
+                <TableCell>Size</TableCell>
+                <TableCell>State</TableCell>
+                <TableCell width={80} align="right" />
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </TableContainer>
+            </TableHead>
+            <TableBody>
+              {rows.map((img) => (
+                <TableRow key={img.image_id} hover>
+                  <TableCell>
+                    <ImageReferencesCell image={img} />
+                  </TableCell>
+                  <TableCell>{humanBytes(img.size_bytes)}</TableCell>
+                  <TableCell>
+                    <Stack direction="row" spacing={0.5}>
+                      {img.in_use && (
+                        <Chip label="in use" size="small" color="success" />
+                      )}
+                      {img.pinned_by.includes(appName) && (
+                        <Chip
+                          label="pinned"
+                          size="small"
+                          color="primary"
+                          variant="outlined"
+                        />
+                      )}
+                    </Stack>
+                  </TableCell>
+                  <TableCell align="right">
+                    <IconActionButton
+                      safety="dangerous"
+                      tooltip={
+                        img.in_use ? "Cannot remove: image is in use" : "Remove"
+                      }
+                      onClick={() => {
+                        clearError();
+                        setRemoving(img);
+                      }}
+                      disabled={img.in_use}
+                    >
+                      <DeleteOutlineIcon fontSize="small" />
+                    </IconActionButton>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {/* spec: UI#images */}
+              {discoveredExtras.map((ref) => (
+                <TableRow key={`discovered::${ref}`} hover>
+                  <TableCell>
+                    <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
+                      {ref}
+                    </Typography>
+                  </TableCell>
+                  <TableCell>
+                    <Typography variant="caption" sx={{ color: "text.disabled" }}>
+                      not present
+                    </Typography>
+                  </TableCell>
+                  <TableCell>
+                    <Chip
+                      label="potentially used"
+                      size="small"
+                      color="warning"
+                      variant="outlined"
+                    />
+                  </TableCell>
+                  <TableCell align="right">
+                    <OutlinedActionButton
+                      safety="write"
+                      tooltip="Pull and pin to this app"
+                      size="small"
+                      onClick={() => warmReference(ref)}
+                      disabled={mutating}
+                    >
+                      Warm
+                    </OutlinedActionButton>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      </CollapsibleSection>
 
       {/* spec: UI#images */}
       <Dialog
@@ -2659,21 +2656,9 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <Box>
-      <Box
-        sx={{
-          mb: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 1,
-        }}
-      >
-        <Typography variant="h6">{title}</Typography>
-        {action}
-      </Box>
+    <CollapsibleSection title={title} action={action}>
       {children}
-    </Box>
+    </CollapsibleSection>
   );
 }
 
@@ -2779,6 +2764,7 @@ export default function AppDetail() {
     "/apps/show",
     { app: name },
   );
+  const [metricsRefresh, setMetricsRefresh] = useState(0);
   const { data: mappings, error: mappingsError, refetch: refetchMappings } = useOiQuery<
     ExternalMapping[]
   >("/volumes/external/list", { app: name });
@@ -2862,7 +2848,10 @@ export default function AppDetail() {
         <IconActionButton
           safety="read"
           tooltip="Refresh"
-          onClick={refetch}
+          onClick={() => {
+            refetch();
+            setMetricsRefresh((n) => n + 1);
+          }}
           disabled={loading}
         >
           <RefreshIcon />
@@ -3183,6 +3172,12 @@ export default function AppDetail() {
                     onRefresh={refetch}
                   />
                 </Section>
+
+                <Divider sx={{ my: 3 }} />
+
+                <MetricsSection refreshKey={metricsRefresh}>
+                  <AppMetrics app={name!} resources={data.resources} />
+                </MetricsSection>
 
                 {data.resources.some(
                   (r) => r.def?.kind === "ingress" && r.def.tls,

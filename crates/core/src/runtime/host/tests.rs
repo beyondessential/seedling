@@ -1,6 +1,6 @@
 use std::{
-    collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    collections::{BTreeSet, HashMap},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     sync::{
         Arc,
@@ -36,6 +36,10 @@ struct Script {
     /// The public IPv4 address a lookup finds; it fails where `None`.
     public_ipv4: Mutex<Option<Ipv4Addr>>,
     ipv4_lookups: AtomicUsize,
+    /// What reading the console address gives; it fails where `None`.
+    console: Mutex<Option<Option<String>>>,
+    /// The listeners each read of the console address was given.
+    console_reads: Mutex<Vec<BTreeSet<SocketAddr>>>,
 }
 
 #[derive(Clone, Default)]
@@ -57,6 +61,7 @@ impl Scripted {
 
     fn reporting(&self) -> HostReporting {
         HostReporting::new(
+            Arc::new(self.clone()),
             Arc::new(self.clone()),
             Arc::new(Recorded(Arc::new(Mutex::new(Ok(VolumeRecords::default()))))),
         )
@@ -123,6 +128,21 @@ impl HostSource for Scripted {
 
     fn public_ipv6(&self) -> BoxFuture<'static, Result<Ipv6Addr, String>> {
         async { Err("no service answered".to_owned()) }.boxed()
+    }
+}
+
+impl ConsoleSource for Scripted {
+    fn console_address(
+        &self,
+        listeners: BTreeSet<SocketAddr>,
+    ) -> BoxFuture<'static, Result<Option<String>, String>> {
+        let script = Arc::clone(&self.0);
+        async move {
+            script.console_reads.lock().push(listeners);
+            let read = script.console.lock().clone();
+            read.ok_or_else(|| "tailscaled is unreachable".to_owned())
+        }
+        .boxed()
     }
 }
 
@@ -380,7 +400,7 @@ async fn a_check_past_its_limit_is_broken_that_tick() {
     host.delay(HostCheck::Memory, Duration::from_secs(30));
     let reporting = host.reporting();
 
-    let snapshot = reporting.tick(&egress(), false).await;
+    let snapshot = reporting.tick(&egress(), false, BTreeSet::new()).await;
 
     let memory = wire(check(&snapshot, "memory"));
     assert_eq!(memory["result"], "broken", "{memory}");
@@ -400,9 +420,9 @@ async fn a_check_still_running_is_not_started_again() {
     let host = Scripted::default();
     host.delay(HostCheck::Memory, Duration::from_secs(30));
     let reporting = host.reporting();
-    reporting.tick(&egress(), false).await;
+    reporting.tick(&egress(), false, BTreeSet::new()).await;
 
-    let snapshot = reporting.tick(&egress(), false).await;
+    let snapshot = reporting.tick(&egress(), false, BTreeSet::new()).await;
 
     assert_eq!(host.started(HostCheck::Memory), 1);
     assert_eq!(host.started(HostCheck::Load), 2);
@@ -418,11 +438,11 @@ async fn a_check_runs_again_once_its_earlier_run_finished() {
     let host = Scripted::default();
     host.delay(HostCheck::Memory, Duration::from_secs(30));
     let reporting = host.reporting();
-    reporting.tick(&egress(), false).await;
+    reporting.tick(&egress(), false, BTreeSet::new()).await;
     tokio::time::sleep(Duration::from_secs(15)).await;
     host.delay(HostCheck::Memory, Duration::ZERO);
 
-    let snapshot = reporting.tick(&egress(), false).await;
+    let snapshot = reporting.tick(&egress(), false, BTreeSet::new()).await;
 
     assert_eq!(host.started(HostCheck::Memory), 2);
     assert_eq!(wire(check(&snapshot, "memory"))["result"], "passed");
@@ -434,12 +454,12 @@ async fn each_tick_replaces_the_held_results_whole() {
     let host = Scripted::default();
     *host.0.os_name.lock() = Some("first".to_owned());
     let reporting = host.reporting();
-    reporting.tick(&egress(), false).await;
+    reporting.tick(&egress(), false, BTreeSet::new()).await;
     let first = reporting.latest();
 
     *host.0.os_name.lock() = Some("second".to_owned());
     host.delay(HostCheck::Memory, Duration::from_secs(30));
-    let second = reporting.tick(&egress(), false).await;
+    let second = reporting.tick(&egress(), false, BTreeSet::new()).await;
 
     assert!(Arc::ptr_eq(&second, &reporting.latest()));
     assert_eq!(first.facts.os_name.as_deref(), Some("first"));
@@ -453,7 +473,10 @@ async fn each_tick_replaces_the_held_results_whole() {
 // spec: HOST#host-checks
 #[tokio::test(start_paused = true)]
 async fn every_check_is_held_btrfs_among_them() {
-    let snapshot = Scripted::default().reporting().tick(&egress(), false).await;
+    let snapshot = Scripted::default()
+        .reporting()
+        .tick(&egress(), false, BTreeSet::new())
+        .await;
     let names: Vec<&str> = snapshot.checks.iter().map(|check| check.name).collect();
     assert_eq!(
         names,
@@ -477,7 +500,10 @@ async fn a_fact_past_its_limit_is_left_out() {
     *host.0.os_name.lock() = Some("Debian".to_owned());
     *host.0.machine_delay.lock() = Duration::from_secs(30);
 
-    let snapshot = host.reporting().tick(&egress(), false).await;
+    let snapshot = host
+        .reporting()
+        .tick(&egress(), false, BTreeSet::new())
+        .await;
 
     assert_eq!(snapshot.facts.os_name, None);
     assert_eq!(snapshot.facts.cpu_cores, None);
@@ -495,7 +521,10 @@ async fn undetermined_reachability_time_zone_and_nat64_are_left_out() {
         nat64_active: true,
         ..SystemFacts::default()
     };
-    let snapshot = Scripted::default().reporting().tick(&system, false).await;
+    let snapshot = Scripted::default()
+        .reporting()
+        .tick(&system, false, BTreeSet::new())
+        .await;
 
     let facts = serde_json::to_value(&snapshot.facts).unwrap();
     for left_out in ["ipv4", "ipv6", "osTimezone", "nat64"] {
@@ -509,7 +538,10 @@ async fn public_addresses_are_not_looked_up_while_not_enrolled() {
     let host = Scripted::default();
     *host.0.public_ipv4.lock() = Some(Ipv4Addr::new(203, 0, 113, 7));
 
-    let snapshot = host.reporting().tick(&egress(), false).await;
+    let snapshot = host
+        .reporting()
+        .tick(&egress(), false, BTreeSet::new())
+        .await;
 
     assert_eq!(host.0.ipv4_lookups.load(Ordering::SeqCst), 0);
     assert_eq!(snapshot.facts.wan_ipv4, None);
@@ -523,17 +555,17 @@ async fn a_public_address_is_held_across_a_failed_lookup_and_looked_up_hourly() 
     *host.0.public_ipv4.lock() = Some(address);
     let reporting = host.reporting();
 
-    let found = reporting.tick(&egress(), true).await;
+    let found = reporting.tick(&egress(), true, BTreeSet::new()).await;
     assert_eq!(found.facts.wan_ipv4, Some(address));
 
     *host.0.public_ipv4.lock() = None;
     tokio::time::advance(Duration::from_secs(60)).await;
-    let within_the_hour = reporting.tick(&egress(), true).await;
+    let within_the_hour = reporting.tick(&egress(), true, BTreeSet::new()).await;
     assert_eq!(host.0.ipv4_lookups.load(Ordering::SeqCst), 1);
     assert_eq!(within_the_hour.facts.wan_ipv4, Some(address));
 
     tokio::time::advance(PUBLIC_ADDRESS_INTERVAL).await;
-    let failed = reporting.tick(&egress(), true).await;
+    let failed = reporting.tick(&egress(), true, BTreeSet::new()).await;
     assert_eq!(host.0.ipv4_lookups.load(Ordering::SeqCst), 2);
     assert_eq!(failed.facts.wan_ipv4, Some(address));
     assert_eq!(failed.facts.wan_ipv6, None);
@@ -545,13 +577,13 @@ async fn a_public_address_is_cleared_without_egress() {
     let host = Scripted::default();
     *host.0.public_ipv4.lock() = Some(Ipv4Addr::new(203, 0, 113, 7));
     let reporting = host.reporting();
-    reporting.tick(&egress(), true).await;
+    reporting.tick(&egress(), true, BTreeSet::new()).await;
 
     let without = SystemFacts {
         ipv4_egress: Some(false),
         ..egress()
     };
-    let snapshot = reporting.tick(&without, true).await;
+    let snapshot = reporting.tick(&without, true, BTreeSet::new()).await;
 
     assert_eq!(snapshot.facts.wan_ipv4, None);
     assert_eq!(
@@ -591,6 +623,7 @@ fn the_operator_interface_gives_each_check_as_the_host_report_carries_it() {
             ..HostFacts::default()
         },
         checks: checks.clone(),
+        console_address: None,
     };
     let result = snapshot.to_result();
 
@@ -600,4 +633,77 @@ fn the_operator_interface_gives_each_check_as_the_host_report_carries_it() {
     for (given, check) in result.checks.iter().zip(&checks) {
         assert_eq!(serde_json::to_value(given).unwrap(), wire(check));
     }
+}
+
+fn listeners(list: &[&str]) -> BTreeSet<SocketAddr> {
+    list.iter().map(|a| a.parse().unwrap()).collect()
+}
+
+// spec: HOST#console-address
+#[tokio::test(start_paused = true)]
+async fn the_metrics_url_is_the_console_address_followed_by_host() {
+    let host = Scripted::default();
+    *host.0.console.lock() = Some(Some("https://host.tailnet.ts.net:443".to_owned()));
+    let web = listeners(&["127.0.0.1:7894"]);
+
+    let snapshot = host.reporting().tick(&egress(), false, web.clone()).await;
+
+    assert_eq!(
+        snapshot.console_address.as_deref(),
+        Some("https://host.tailnet.ts.net:443")
+    );
+    assert_eq!(
+        snapshot.facts.metrics_url.as_deref(),
+        Some("https://host.tailnet.ts.net:443/host")
+    );
+    let facts = serde_json::to_value(&snapshot.facts).unwrap();
+    assert_eq!(facts["metricsUrl"], "https://host.tailnet.ts.net:443/host");
+    assert_eq!(*host.0.console_reads.lock(), [web]);
+}
+
+// spec: HOST#console-address
+#[tokio::test(start_paused = true)]
+async fn the_console_address_is_left_out_while_no_web_interface_is_connected() {
+    let host = Scripted::default();
+    *host.0.console.lock() = Some(Some("https://host.tailnet.ts.net:443".to_owned()));
+
+    let snapshot = host
+        .reporting()
+        .tick(&egress(), false, BTreeSet::new())
+        .await;
+
+    assert_eq!(snapshot.console_address, None);
+    assert_eq!(snapshot.facts.metrics_url, None);
+    assert!(
+        serde_json::to_value(&snapshot.facts)
+            .unwrap()
+            .get("metricsUrl")
+            .is_none()
+    );
+    assert!(host.0.console_reads.lock().is_empty());
+}
+
+// spec: HOST#console-address
+#[tokio::test(start_paused = true)]
+async fn the_console_address_is_left_out_while_no_handler_matches_or_the_read_fails() {
+    let host = Scripted::default();
+    let reporting = host.reporting();
+    let web = listeners(&["127.0.0.1:7894"]);
+
+    *host.0.console.lock() = Some(None);
+    let unmatched = reporting.tick(&egress(), false, web.clone()).await;
+    assert_eq!(unmatched.console_address, None);
+    assert_eq!(unmatched.facts.metrics_url, None);
+
+    *host.0.console.lock() = Some(Some("https://host.tailnet.ts.net:443".to_owned()));
+    let matched = reporting.tick(&egress(), false, web.clone()).await;
+    assert!(matched.facts.metrics_url.is_some());
+
+    *host.0.console.lock() = None;
+    let unreadable = reporting.tick(&egress(), false, web).await;
+    assert_eq!(
+        unreadable.console_address, None,
+        "an unreadable configuration is not the address last found"
+    );
+    assert_eq!(unreadable.facts.metrics_url, None);
 }

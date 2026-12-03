@@ -198,12 +198,12 @@ pub fn spawn(state: Arc<OiState>) -> tokio::task::JoinHandle<()> {
 }
 
 // spec: CNR#report-schedule
-/// One report tick: the host checks, the Seedling and host reports, the
-/// certificate work the Seedling report enables, and the enrolment faults
-/// brought into line.
+/// One report tick: the Seedling and host checks, the Seedling and host
+/// reports, the certificate work the Seedling report enables, and the
+/// enrolment faults brought into line.
 ///
-/// Runs whether or not the host is enrolled, since the host checks run on
-/// every tick; only the reports wait on a registration.
+/// Runs whether or not the host is enrolled, since the checks run on every
+/// tick; only the reports wait on a registration.
 pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     let link = &state.canopy;
     link.reload_if_unreadable().await;
@@ -217,12 +217,12 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     // Neither report waits on the other, and one failing to be put together
     // or sent leaves the other to go out.
     let seedling = async {
-        let outcome = send_report(
-            state,
-            session.clone(),
-            ReportKind::Seedling,
-            build_payload(state),
-        )
+        // spec: CNR#seedling-checks
+        let checks = run_seedling_checks(state).await;
+        record_seedling_checks(state, checks.as_ref().ok());
+        let outcome = send_report(state, session.clone(), ReportKind::Seedling, async {
+            build_payload(state, checks)
+        })
         .await;
         // Whatever the outcome: these faults describe hostnames, and a
         // hostname's condition does not wait for Canopy. One that was filed
@@ -530,10 +530,17 @@ fn check(name: &str, result: Result_, detail: Map<String, Value>) -> HealthCheck
         .build()
 }
 
+/// One tick's Seedling checks, with the app sweep the report also draws on.
+struct SeedlingChecks {
+    statuses: Vec<(AppName, AppStatus)>,
+    health: Vec<HealthCheck>,
+    apps_total: usize,
+    apps_by_status: HashMap<&'static str, usize>,
+}
+
 // spec: CNR#seedling-checks
-// spec: CNR#seedling-detail
-// spec: CNR#applications
-async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
+/// Run the Seedling checks, failing when the apps' status cannot be read.
+async fn run_seedling_checks(state: &Arc<OiState>) -> Result<SeedlingChecks, String> {
     // One sweep serves the health check, the totals and the applications.
     let statuses = status::all(&state.registry, &state.scheduler, &state.db)
         .map_err(|e| format!("could not read the apps' status: {e}"))?;
@@ -551,8 +558,47 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
         &["seedling-resolver-blue", "seedling-resolver-green"],
     )
     .await;
+    Ok(SeedlingChecks {
+        statuses,
+        health: vec![apps_check, faults_check, proxy, resolver],
+        apps_total,
+        apps_by_status,
+    })
+}
 
-    let health = vec![apps_check, faults_check, proxy, resolver];
+// spec: MTR#seedling-metrics
+/// Keep this tick's Seedling check results for the metrics. Checks that could
+/// not be run leave none, so the metric has no sample rather than the counts
+/// of an earlier tick.
+fn record_seedling_checks(state: &Arc<OiState>, checks: Option<&SeedlingChecks>) {
+    *state.metrics.seedling_checks.write() = checks
+        .map(|checks| {
+            checks
+                .health
+                .iter()
+                .filter_map(|c| {
+                    c.result.as_ref().map(|result| {
+                        crate::runtime::metrics::seedling::result_name(result).to_owned()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+}
+
+// spec: CNR#seedling-checks
+// spec: CNR#seedling-detail
+// spec: CNR#applications
+fn build_payload(
+    state: &Arc<OiState>,
+    checks: Result<SeedlingChecks, String>,
+) -> Result<StatusPayload, String> {
+    let SeedlingChecks {
+        statuses,
+        health,
+        apps_total,
+        apps_by_status,
+    } = checks?;
     let healthy = overall_healthy(&health);
 
     let active_faults = active_fault_count(state);
@@ -568,7 +614,7 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
     // What describes Seedling, and nothing that describes the host: the
     // hostname, the host's uptime, and any managed application's version
     // belong to the agent that owns them.
-    let detail = detail!(
+    let mut detail = detail!(
         "seedlingVersion": env!("CARGO_PKG_VERSION"),
         "seedlingUptimeSecs": state.start_time.elapsed().as_secs(),
         "appsTotal": apps_total,
@@ -576,6 +622,12 @@ async fn build_payload(state: &Arc<OiState>) -> Result<StatusPayload, String> {
         "activeOperations": active_operations(state),
         "activeFaults": active_faults,
     );
+    // spec: CNR#seedling-detail
+    // The console address of the latest host tick, which is left out while
+    // there is none.
+    if let Some(console_address) = state.host.latest().console_address.as_deref() {
+        detail.insert("consoleUrl".to_owned(), console_address.into());
+    }
     Ok(StatusPayload::builder()
         .health(Vec::new())
         .healthy(healthy)
@@ -814,6 +866,12 @@ mod tests {
         serde_json::to_value(value).expect("a report serialises")
     }
 
+    /// The Seedling report as a tick would put it together.
+    fn seedling_payload(oi: &TestOi) -> Result<StatusPayload, String> {
+        let checks = oi.block_on(run_seedling_checks(&oi.state));
+        build_payload(&oi.state, checks)
+    }
+
     fn minimal_report() -> StatusPayload {
         StatusPayload::builder()
             .health(Vec::new())
@@ -953,7 +1011,7 @@ mod tests {
     #[test]
     fn the_report_names_seedling_as_its_source_and_describes_only_seedling() {
         let oi = TestOi::new();
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
 
         assert_eq!(payload["source"], SOURCE);
         let detail = &payload["machine"]["detail"];
@@ -973,6 +1031,74 @@ mod tests {
         );
     }
 
+    struct Serving(Option<&'static str>);
+
+    impl host::ConsoleSource for Serving {
+        fn console_address(
+            &self,
+            _listeners: std::collections::BTreeSet<std::net::SocketAddr>,
+        ) -> crate::system::BoxFuture<'static, Result<Option<String>, String>> {
+            let address = self.0.map(str::to_owned);
+            Box::pin(async move { Ok(address) })
+        }
+    }
+
+    // spec: CNR#seedling-detail
+    #[test]
+    fn the_console_url_is_the_console_address_and_is_left_out_while_there_is_none() {
+        let web = |oi: &TestOi| {
+            oi.state
+                .web_listeners
+                .report(1, vec!["127.0.0.1:7894".parse().unwrap()]);
+        };
+
+        let linked =
+            TestOi::with_console_source(Arc::new(Serving(Some("https://host.tailnet.ts.net:443"))));
+        let before_any_tick = wire(seedling_payload(&linked).unwrap());
+        assert!(
+            before_any_tick["machine"]["detail"]
+                .get("consoleUrl")
+                .is_none()
+        );
+        web(&linked);
+        let state = Arc::clone(&linked.state);
+        linked.block_on(async move { host::run_tick(&state, false).await });
+        let payload = wire(seedling_payload(&linked).unwrap());
+        assert_eq!(
+            payload["machine"]["detail"]["consoleUrl"],
+            "https://host.tailnet.ts.net:443"
+        );
+
+        let unlinked = TestOi::with_console_source(Arc::new(Serving(None)));
+        web(&unlinked);
+        let state = Arc::clone(&unlinked.state);
+        unlinked.block_on(async move { host::run_tick(&state, false).await });
+        let payload = wire(seedling_payload(&unlinked).unwrap());
+        assert!(payload["machine"]["detail"].get("consoleUrl").is_none());
+    }
+
+    // spec: HOST#console-address
+    // spec: CNR#host-report
+    #[test]
+    fn the_host_report_carries_the_metrics_url_while_there_is_a_console_address() {
+        let oi = TestOi::with_console_source(Arc::new(Serving(Some(
+            "https://host.tailnet.ts.net:443/console",
+        ))));
+        oi.state
+            .web_listeners
+            .report(1, vec!["127.0.0.1:7894".parse().unwrap()]);
+        let state = Arc::clone(&oi.state);
+        let snapshot = oi.block_on(async move { host::run_tick(&state, false).await });
+
+        let payload = wire(build_host_payload(&snapshot).unwrap());
+        assert_eq!(
+            payload["machine"]["detail"]["metricsUrl"],
+            "https://host.tailnet.ts.net:443/console/host"
+        );
+        let without = wire(build_host_payload(&host::HostSnapshot::default()).unwrap());
+        assert!(without["machine"]["detail"].get("metricsUrl").is_none());
+    }
+
     // spec: CNR#seedling-checks
     // The report graded a status that stops short of the health rollup, so
     // an installed app whose deployment is not running passed.
@@ -981,7 +1107,7 @@ mod tests {
         let oi = TestOi::with_app("demo");
         oi.install("demo");
 
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
         let apps = find(&payload, "health/apps");
         assert_eq!(result_of(apps), "warning", "{apps}");
         assert_eq!(apps["detail"]["degraded"], serde_json::json!(["demo"]));
@@ -991,7 +1117,7 @@ mod tests {
     #[test]
     fn the_report_carries_the_fixed_check_set() {
         let oi = TestOi::new();
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
 
         let names: Vec<&str> = payload["machine"]["health"]
             .as_array()
@@ -1019,7 +1145,7 @@ mod tests {
             .db
             .call(|db| store::sync_app_type(db, "central", Some("tamanu-central")))
             .unwrap();
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
 
         let machine = payload["machine"]["health"].as_array().unwrap();
         let app = payload["applications"]["central"]["health"]
@@ -1048,7 +1174,7 @@ mod tests {
             .db
             .call(|db| store::sync_app_type(db, "central", Some("tamanu-central")))
             .unwrap();
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
 
         assert!(
             payload["machine"].is_object(),
@@ -1066,7 +1192,7 @@ mod tests {
     #[test]
     fn a_host_with_no_typed_apps_reports_an_empty_applications_section() {
         let oi = TestOi::with_app("plain");
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
         assert_eq!(payload["applications"], json!({}));
     }
 
@@ -1074,7 +1200,7 @@ mod tests {
     #[test]
     fn no_faults_passes_the_faults_check() {
         let oi = TestOi::new();
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "passed");
         assert_eq!(entry["detail"]["count"], 0);
@@ -1097,7 +1223,7 @@ mod tests {
             .expect("file a fault");
         });
 
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "failed");
         assert_eq!(entry["detail"]["count"], 1);
@@ -1133,7 +1259,7 @@ mod tests {
         });
 
         let entry = find(
-            &wire(oi.block_on(build_payload(&oi.state)).expect("a payload")),
+            &wire(seedling_payload(&oi).expect("a payload")),
             "health/faults",
         )
         .clone();
@@ -1223,7 +1349,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "passed", "{entry}");
         assert_eq!(entry["detail"]["count"], 0);
@@ -1241,7 +1367,7 @@ mod tests {
             )
             .unwrap();
         });
-        let payload = wire(oi.block_on(build_payload(&oi.state)).expect("a payload"));
+        let payload = wire(seedling_payload(&oi).expect("a payload"));
         let entry = find(&payload, "health/faults");
         assert_eq!(result_of(entry), "failed");
         assert_eq!(entry["detail"]["count"], 1);
@@ -1385,6 +1511,45 @@ mod tests {
         every.push(BTRFS_CHECK);
         every.sort_unstable();
         assert_eq!(ran, every, "every host check ran");
+    }
+
+    // spec: CNR#seedling-checks
+    // spec: MTR#seedling-metrics
+    #[test]
+    fn a_host_that_is_not_enrolled_records_its_seedling_checks() {
+        let oi = TestOi::new();
+        assert!(oi.state.metrics.seedling_checks.read().is_empty());
+
+        tick(&oi);
+        let mut recorded = oi.state.metrics.seedling_checks.read().clone();
+        recorded.sort();
+        let checks = oi
+            .block_on(run_seedling_checks(&oi.state))
+            .expect("the checks run");
+        let mut expected: Vec<String> = checks
+            .health
+            .iter()
+            .map(|c| wire(c.result).as_str().unwrap().to_owned())
+            .collect();
+        expected.sort();
+        assert_eq!(recorded, expected);
+        assert_eq!(recorded.len(), 4, "every Seedling check is recorded");
+    }
+
+    // spec: MTR#seedling-metrics
+    #[test]
+    fn checks_that_cannot_run_leave_no_results_rather_than_the_last_ones() {
+        let oi = TestOi::with_app("demo");
+        oi.install("demo");
+        tick(&oi);
+        assert!(!oi.state.metrics.seedling_checks.read().is_empty());
+
+        // An installed app's status reads its faults.
+        oi.state
+            .db
+            .call(|db| db.conn.execute_batch("DROP TABLE faults;").unwrap());
+        tick(&oi);
+        assert!(oi.state.metrics.seedling_checks.read().is_empty());
     }
 
     // spec: CNR#report-schedule

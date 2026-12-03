@@ -25,6 +25,28 @@ pub(crate) fn exposed_mode(_path: &Path) -> io::Result<Option<u32>> {
     todo!("private file modes on a platform without Unix permissions")
 }
 
+/// Ready the database file at `path` for opening: create it empty and private
+/// when it does not exist, and refuse it when it does and is exposed.
+// spec: INFRA#file-permissions
+pub(crate) fn prepare_private_database(path: &Path) -> io::Result<()> {
+    if !path.try_exists()? {
+        // SQLite creates the journal, WAL and shared-memory files with the
+        // database file's own mode, so creating it owner-only here makes them
+        // owner-only from creation too.
+        return seedling_protocol::keys::write_new_private_file(path, &[]);
+    }
+    match exposed_mode(path)? {
+        Some(mode) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "database file {} has insecure permissions (0{mode:o}); expected 0600",
+                path.display()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Give the directory at `path` to its owner, and let its group read it.
 #[cfg(unix)]
 pub(crate) fn restrict_dir(path: &Path) -> io::Result<()> {

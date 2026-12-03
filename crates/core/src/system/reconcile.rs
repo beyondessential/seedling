@@ -433,6 +433,7 @@ struct AppSnapshot {
 
 /// Single global reconciler that processes all installed apps each tick.
 pub struct Reconciler {
+    stats: Arc<crate::runtime::metrics::ReconcileStats>,
     driver: Arc<System>,
     node_prefix: Ipv6Net,
     observer: Observer,
@@ -631,6 +632,14 @@ fn units_possibly_of<'a>(
 }
 
 impl Reconciler {
+    /// This reconciler, counting its iterations and the time they take in
+    /// `stats`.
+    // spec: MTR#seedling-metrics
+    pub fn with_stats(mut self, stats: Arc<crate::runtime::metrics::ReconcileStats>) -> Self {
+        self.stats = stats;
+        self
+    }
+
     /// This reconciler, for a host with facts still to determine: it looks for
     /// them again on each iteration, and files a fault for each until it finds
     /// them.
@@ -839,6 +848,7 @@ impl Reconciler {
             event_tx.clone(),
         );
         Self {
+            stats: Arc::default(),
             driver,
             node_prefix,
             observer,
@@ -1463,7 +1473,10 @@ impl Reconciler {
     // spec: FLT#filing-and-clearing
     #[tracing::instrument(skip_all, level = "debug")]
     pub async fn tick(&mut self) -> bool {
+        let started = std::time::Instant::now();
         let more = self.iterate().await;
+        // spec: MTR#seedling-metrics
+        self.stats.record(started.elapsed());
         self.settle_teardown_identities_read();
         more
     }

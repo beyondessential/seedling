@@ -95,6 +95,20 @@ used for 30 days, once per collection interval (`--gc-interval-secs`, default
 `--gc-retain-restart-records` (the 50 most recent restart records of each
 resource instance).
 
+### Metrics and volume use
+
+Seedling samples metrics every minute into `metrics.db` in the data directory, kept for up to 450 days at decreasing resolution.
+Nothing needs configuring.
+
+Volume use (`app_volume_used_bytes` and `seedling_site_volume_used_bytes`) is sampled only where BTRFS quotas are already enabled on the filesystem holding the data directory, because Seedling never turns them on and never measures a volume by reading its files.
+Enabling quotas is the operator's choice, as it changes how the whole filesystem performs.
+With simple quotas (`btrfs quota enable --simple`) a volume made from a snapshot counts only what has changed since; with full quotas (`btrfs quota enable`) it counts everything it references, at a cost that grows as snapshots accumulate.
+Without quotas the filesystem metrics still show a filesystem filling up, and the volumes have no series.
+
+### Resolver restart on upgrade
+
+Sampling the resolver adds CoreDNS's `prometheus` plugin to its configuration, so each host's resolver restarts once on the first start of a Seedling that has it.
+
 ### Script limits
 
 The `--script-max-*` options bound each evaluation of an app's script, and take 0 to remove a limit (other than the call depth). `--script-max-evaluation-time` (default 10 seconds of processor time) is the one most likely to need raising, on a slow host evaluating a large definition; a breaker tripped under the old limit is reset by the new one. See [Script engine limits](../.workhorse/specs/runtime/engine-limits.md) for the full set.
@@ -595,6 +609,17 @@ it is safe to leave enabled. To stop exposing the interface,
 
 Only loopback and the local `tailscale serve` reach the HTTP port, so the trusted
 identity headers cannot be spoofed by tailnet peers.
+
+Seedling finds this link by itself. Each seedling-web connection reports the
+addresses its HTTP listener binds to the daemon, and the daemon matches them
+against the HTTPS handlers in `tailscale serve`'s configuration (a proxy target
+of `localhost` matches a loopback listener on the same port). The result, the
+console address, is reported to Canopy as `consoleUrl`, and `<console
+address>/host` is the host's `metricsUrl` fact, which links Canopy to the
+console's host page. While seedling-web is not connected, `tailscale serve`
+does not proxy to it, or Tailscale cannot be read, both are left out. A console
+reached any other way, such as by password login on an address of your own, has
+no link.
 
 WebTransport (used for the live session) is HTTP/3 over QUIC and **cannot** be
 carried by `tailscale serve` (a TCP HTTP proxy), so the browser connects to it

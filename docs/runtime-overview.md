@@ -173,6 +173,34 @@ If the runtime process restarts (cleanly or due to a crash, including full node 
 This works because BSL closures' side effects are confined to `rt.*` calls — every filesystem write or in-container command runs through `rt.write` or `rt.exec`, both of which the action log captures for replay. Closures otherwise have no out-of-band side effects: no direct filesystem access, no network calls, no randomness.
 Re-execution is deterministic given the same AppDef and parameters.
 
+## Metrics
+
+Every minute the runtime samples the host (processor, memory, swap, load, filesystems, disks and network interfaces), each app's Deployments and Jobs (processor, memory, storage I/O and pod network traffic), the volumes whose use the filesystem already accounts for, the proxy's and resolver's traffic, and a few figures about Seedling itself.
+Metric names and kinds follow bestool's, so they match those a bestool host sends to Canopy.
+
+Samples go in `metrics.db`, a database of its own beside `seedling.db`, so sampling writes never contend with the runtime's.
+A counter is recorded as a rate per second from the start: the sampler keeps each counter's previous total in memory, so the first tick after a start, and the tick after a reset or a failed read, has no point.
+Gauges and counters are kept at one minute for a day, then rolled up to five minutes for nine days, one hour for 45 days and one day for 450 days, each point holding the minimum, maximum and average of what it covers.
+An app's points outlive the app for as long as points of their age are kept.
+
+The sources:
+
+- The host's figures come through the platform (`/proc`, `/sys` and `statvfs` on Linux).
+- An app's containers are read from their units' control groups, and their network traffic from the host side of each instance's pod network link, with receive and send swapped.
+  Instances are found through recorded identity, never by the shape of a unit's name.
+- A volume's use is read from the BTRFS quota group of its subvolume, where full or simple quotas are already on.
+  The runtime never turns quotas on and never walks a volume's files.
+- The proxy's and ingresses' figures are Caddy's own metrics, with `per_host` set, read from its admin socket.
+  A hostname is matched to an app through the ingress hostnames the runtime holds, and a hostname of a site ingress has an empty `app`.
+- The resolver's figures are CoreDNS's `prometheus` plugin, read over the resolver bridge.
+- Percentiles come from the change in a histogram's buckets between two ticks.
+
+Each source is read under its own time limit inside a 50 second bound on the run, and a source that fails or times out leaves no sample for that tick.
+A run that cannot store, roll up or expire its points files a `metrics_unrecorded` fault, which clears when a later run succeeds.
+The store is opened on the first run that can, so a store that cannot be opened does not stop the daemon.
+
+`seedling-ctl metrics list` and `seedling-ctl metrics query` read the store over the operator interface, and the console graphs it on the host and app pages.
+
 ## Fault Handling
 
 When the reconciler determines that convergence is impossible or that a persistent failure pattern exists, it files a fault.

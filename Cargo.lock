@@ -144,7 +144,7 @@ dependencies = [
  "diceware_wordlists",
  "futures",
  "indicatif",
- "itertools",
+ "itertools 0.15.0",
  "jiff 0.2.46",
  "pinentry",
  "rand 0.10.4",
@@ -3280,6 +3280,15 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itertools"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba291022dbbd398a455acf126c1e341954079855bc60dfdda641363bd6922569"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
@@ -4562,6 +4571,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "prometheus-parse"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "811031bea65e5a401fb2e1f37d802cca6601e204ac463809a3189352d13b78a5"
+dependencies = [
+ "chrono",
+ "itertools 0.12.1",
+ "once_cell",
+ "regex",
+]
+
+[[package]]
 name = "psm"
 version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5389,6 +5410,7 @@ dependencies = [
  "parking_lot",
  "pem 4.0.0",
  "percent-encoding",
+ "prometheus-parse",
  "purl",
  "quinn",
  "rand 0.10.4",
@@ -5452,6 +5474,7 @@ dependencies = [
  "seedling-core",
  "seedling-protocol",
  "semver",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -7571,7 +7594,7 @@ checksum = "9a4c3078ad169d1dd76ffb4558d0ab04fe8768eccd85e58a4b691103f9950a56"
 dependencies = [
  "derive_builder",
  "fancy-regex",
- "itertools",
+ "itertools 0.15.0",
  "lazy_static",
  "regex",
  "time",

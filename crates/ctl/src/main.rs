@@ -17,6 +17,7 @@ mod host;
 mod ingresses;
 mod known_hosts;
 mod logs;
+mod metrics;
 mod op;
 mod restarts;
 mod services;
@@ -158,6 +159,11 @@ enum Command {
     },
     /// Clear all active faults for an app, or for `_system` or `seedling`
     ClearFaults { app: String },
+    /// The metrics the server samples
+    Metrics {
+        #[command(subcommand)]
+        command: metrics::MetricsCommand,
+    },
     /// Container restart history and the crash-loop rate derived from it
     Restarts {
         #[command(subcommand)]
@@ -446,6 +452,7 @@ async fn main() {
                     .await,
             );
         }
+        Command::Metrics { command } => metrics::dispatch(&client, command).await,
         Command::Restarts { command } => restarts::dispatch(&client, command).await,
         Command::Events => {
             op::dispatch_events(

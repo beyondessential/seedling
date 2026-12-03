@@ -24,6 +24,7 @@ pub mod backends;
 pub mod host_probes;
 pub mod host_report;
 pub mod isolation;
+pub mod metrics;
 pub mod nat64;
 pub mod observer;
 pub mod priority;
@@ -296,6 +297,12 @@ pub trait NetworkProxy: Send + Sync + 'static {
     fn dtls_refusals<'a>(
         &'a self,
     ) -> BoxFuture<'a, Result<std::collections::BTreeMap<String, jiff::Timestamp>, BoxError>>;
+
+    /// The proxy's own metrics, in the Prometheus text exposition format.
+    // spec: MTR#ingress-metrics
+    fn metrics_text<'a>(&'a self) -> BoxFuture<'a, Result<String, BoxError>> {
+        Box::pin(async { Err("this proxy reports no metrics".into()) })
+    }
 }
 
 pub trait DataPlane: Send + Sync + 'static {

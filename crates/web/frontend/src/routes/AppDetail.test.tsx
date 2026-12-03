@@ -59,7 +59,7 @@ describe("AppDetail page", () => {
     // Schedules table shows the cron expression.
     expect(screen.getByText("0 3 * * *")).toBeTruthy();
     // Resources: deployment with scale bounds and instance state.
-    expect(screen.getByText("web")).toBeTruthy();
+    expect(screen.getAllByText("web").length).toBeGreaterThan(0);
     expect(screen.getByText("web-0")).toBeTruthy();
     expect(screen.getByText("[1–5]")).toBeTruthy();
     expect(screen.getByText("ready")).toBeTruthy();

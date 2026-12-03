@@ -23,6 +23,7 @@ lloggs.workspace = true
 quinn.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tempfile = "3.27.0"
 tokio.workspace = true

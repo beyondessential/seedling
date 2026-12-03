@@ -201,6 +201,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `nat64_setup_failed` | setting up the NAT64 translator fails | the translator is next set up | condition |
 | `nat64_detection_failed` | [detecting](nat64.md#detection) existing NAT64 is undetermined | detection succeeds | condition |
 | `nat64_teardown_failed` | tearing down the NAT64 translator fails | a teardown succeeds, or the translator is next set up | condition |
+| `metrics_unrecorded` | the runtime cannot store a sampling run's samples, roll them up or remove expired points | a later sampling run's samples are stored and its roll-ups and removals succeed | condition |
 | `ipv6_egress_undetermined` | whether the host has [IPv6 egress](nat64.md#ipv6-egress) cannot be determined | the determination succeeds | condition |
 | `ipv4_egress_undetermined` | whether the host has [IPv4 egress](../language/constants.md#host-constants) cannot be determined | the determination succeeds | condition |
 | `timezone_undetermined` | the host's [local time zone](../language/constants.md#host-constants) cannot be determined | the determination succeeds | condition |

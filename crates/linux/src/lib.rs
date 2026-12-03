@@ -8,6 +8,7 @@ pub mod host;
 pub mod host_report;
 pub mod jool;
 pub mod journal;
+pub mod metrics;
 pub mod netinfo;
 pub mod podman;
 pub mod systemd;

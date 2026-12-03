@@ -256,7 +256,8 @@ pub(crate) fn render(config: &ProxyConfig) -> Rendered {
     all_subjects.sort();
     all_subjects.dedup();
 
-    let mut apps = json!({ "http": { "servers": servers } });
+    // spec: MTR#ingress-metrics
+    let mut apps = json!({ "http": { "servers": servers, "metrics": { "per_host": true } } });
 
     if !all_subjects.is_empty() {
         // spec: RT#certificate-warming
@@ -486,6 +487,55 @@ fn build_policy(
     policy
 }
 
+/// The matcher for a request to `hostname` that arrived on `port`, within
+/// `paths` where any are given.
+///
+/// The proxy labels its per-host metrics with the `Host` header as sent, port
+/// included, while its host matcher ignores the port. So a request is matched
+/// only where the header names the hostname with no port or with `port`, and a
+/// client cannot make the proxy hold a series for each port it names.
+///
+/// TODO: move the proxy image to the first Caddy release that contains
+/// caddyserver/caddy commit fe69f5da2d74668dad4e7242debac48a99fdf26d
+/// ("caddyhttp: enforce bounded host metric labels on HTTPS"); the pinned
+/// 2.11.9 does not. That commit strips the port and lower-cases the label, and
+/// on HTTPS stops labelling hosts no host matcher names. Once the image runs
+/// it, drop the header check here and the port folding in the proxy metrics
+/// source (`hostname_of`), and decide whether the Port scope criterion on the
+/// `Host` header should stay as routing behaviour. Moving the pin means both
+/// `FROM` tags in docker/caddy/Containerfile, the plugins' minimum versions,
+/// and the image tag.
+// spec: PRX#port-scope
+pub(super) fn host_match<'a>(
+    hostname: &str,
+    port: u16,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Value {
+    let mut name = String::new();
+    for c in hostname.chars() {
+        if !c.is_ascii() || c.is_ascii_alphanumeric() || c == '_' {
+            name.push(c);
+        } else {
+            name.push('\\');
+            name.push(c);
+        }
+    }
+    let name = if hostname.contains(':') {
+        format!(r"\[?{name}\]?")
+    } else {
+        name
+    };
+    let mut matcher = json!({
+        "host": [hostname],
+        "header_regexp": { "Host": { "pattern": format!("(?i)^{name}(?::{port})?$") } },
+    });
+    let paths: Vec<&str> = paths.into_iter().collect();
+    if !paths.is_empty() {
+        matcher["path"] = json!(paths);
+    }
+    matcher
+}
+
 fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
     // spec: PRX#route-emission
     // Caddy evaluates routes within a server in order and a `/` matcher
@@ -507,13 +557,14 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                 // the caller chose rather than the app.
                 crate::system::types::ProxyRouteHandler::RouteRedirect { .. } => {
                     let prefix = redirect_prefix(&route.prefix);
-                    json!({
-                        "host": [&vh.hostname],
-                        "path": [prefix, format!("{prefix}/*")],
-                    })
+                    host_match(&vh.hostname, vh.port, [prefix, &format!("{prefix}/*")])
                 }
-                _ if route.prefix == "/" => json!({ "host": [&vh.hostname] }),
-                _ => json!({ "host": [&vh.hostname], "path": [format!("{}*", route.prefix)] }),
+                _ if route.prefix == "/" => host_match(&vh.hostname, vh.port, []),
+                _ => host_match(
+                    &vh.hostname,
+                    vh.port,
+                    [format!("{}*", route.prefix).as_str()],
+                ),
             };
 
             let handle = match &route.handler {
@@ -857,7 +908,7 @@ fn redirect_route(hostname: &str, redirect: &HttpRedirect) -> Value {
     };
 
     json!({
-        "match": [{ "host": [hostname] }],
+        "match": [host_match(hostname, redirect.from_port, [])],
         "handle": [{
             "handler": "static_response",
             "status_code": redirect.code,

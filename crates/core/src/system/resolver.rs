@@ -24,6 +24,10 @@ pub fn resolver_network_prefix(node_prefix: &Ipv6Net) -> Ipv6Net {
     Ipv6Net::new(Ipv6Addr::from(addr), 64).expect("64 is a valid IPv6 prefix length")
 }
 
+/// The port the resolver serves its metrics on.
+// spec: MTR#seedling-metrics
+pub const METRICS_PORT: u16 = 9153;
+
 /// Returns the static IPv6 address assigned to the resolver container.
 ///
 /// This is a well-known address at `::53` (hexadecimal) within the resolver

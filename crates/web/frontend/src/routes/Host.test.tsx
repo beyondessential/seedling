@@ -1,7 +1,8 @@
-import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import type { HostStatus } from "../lib/types";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { HostStatus, MetricsQueryParams } from "../lib/types";
 import { renderWithSession } from "../test/harness";
+import { plots } from "../test/uplotMock";
 import Host, { formatBytes, formatUptime } from "./Host";
 
 const status = (secret_key: string) => ({
@@ -59,7 +60,11 @@ const fixtures = (secret_key = "sealed", hostStatus: unknown = host) => ({
   "/server/host": hostStatus,
 });
 
-const rowOf = (text: string) => screen.getByText(text).closest("tr")!;
+const rowOf = (text: string) =>
+  screen
+    .getAllByText(text)
+    .map((el) => el.closest("tr"))
+    .find((row) => row !== null)!;
 
 describe("Host", () => {
   // spec: UI#operator-capabilities
@@ -210,5 +215,140 @@ describe("Host checks and facts", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KiB");
     expect(formatBytes(31.3 * 1024 ** 3)).toBe("31.3 GiB");
+  });
+});
+
+const series = (labels: Record<string, string>, avg = 1) => ({
+  labels,
+  points: [{ at: "2026-12-03T00:00:00Z", min: avg, max: avg, avg }],
+});
+
+const metrics = (
+  answers: Record<string, ReturnType<typeof series>[] | { ok: false; error: unknown }>,
+) => ({
+  "/metrics/query": (p: MetricsQueryParams) => {
+    const answer = answers[p.metric] ?? [];
+    if (!Array.isArray(answer)) return answer;
+    return { metric: p.metric, kind: "gauge", step: 60, series: answer };
+  },
+});
+
+describe("Host sections", () => {
+  // spec: UI#operator-capabilities
+  it("expands every section when it loads", async () => {
+    renderWithSession(<Host />, { fixtures: fixtures() });
+    await screen.findByText("Operating system");
+    for (const name of ["Checks", "Metrics", "Facts"]) {
+      expect(screen.getByRole("button", { name }).getAttribute("aria-expanded")).toBe("true");
+    }
+  });
+
+  // spec: UI#operator-capabilities
+  it("puts Metrics between Checks and Facts", async () => {
+    renderWithSession(<Host />, { fixtures: fixtures() });
+    await screen.findByText("Operating system");
+    const order = screen
+      .getAllByRole("button", { expanded: true })
+      .map((b) => b.textContent)
+      .filter((t) => ["Checks", "Metrics", "Facts"].includes(t ?? ""));
+    expect(order).toEqual(["Checks", "Metrics", "Facts"]);
+  });
+
+  // spec: UI#operator-capabilities
+  it("collapses a section under its heading", async () => {
+    renderWithSession(<Host />, { fixtures: fixtures() });
+    const os = await screen.findByText("Operating system");
+    fireEvent.click(screen.getByRole("button", { name: "Facts" }));
+    expect(os.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Facts" }));
+    expect(os.closest("[hidden]")).toBeNull();
+  });
+
+  // spec: UI#metric-graphs
+  it("hides the range buttons with the Metrics section", async () => {
+    renderWithSession(<Host />, { fixtures: fixtures() });
+    expect(await screen.findByRole("button", { name: "450d" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Metrics" }));
+    expect(screen.queryByRole("button", { name: "450d" })).toBeNull();
+  });
+});
+
+// spec: UI#operator-capabilities
+describe("Host metrics", () => {
+  beforeEach(() => {
+    plots.length = 0;
+  });
+
+  it("groups the graphs as Host, Seedling and a site ingress per hostname", async () => {
+    renderWithSession(<Host />, {
+      fixtures: {
+        ...fixtures(),
+        ...metrics({
+          host_disk_read_bytes_total: [series({ device: "nvme0n1" })],
+          host_network_received_bytes_total: [series({ interface: "eth0" })],
+          ingress_requests_total: [
+            series({ app: "", hostname: "intranet.site.internal", class: "2xx" }),
+            series({ app: "wiki", hostname: "wiki.example.internal", class: "2xx" }),
+          ],
+        }),
+      },
+    });
+    expect(await screen.findByText("Site ingress")).toBeTruthy();
+    expect(screen.getByText("Host", { selector: "p" })).toBeTruthy();
+    expect(screen.getByText("Seedling", { selector: "p" })).toBeTruthy();
+    expect(screen.getByText("intranet.site.internal")).toBeTruthy();
+    expect(screen.queryByText("wiki.example.internal")).toBeNull();
+    expect(screen.getAllByText("nvme0n1").length).toBe(3);
+    expect(screen.getByText("eth0")).toBeTruthy();
+    for (const title of ["Processor", "Memory", "Swap", "Load", "Filesystem free", "DNS latency"]) {
+      expect(screen.getByText(title, { selector: "p" })).toBeTruthy();
+    }
+  });
+
+  it("queries a site ingress's hostname without an app", async () => {
+    const { request } = renderWithSession(<Host />, {
+      fixtures: {
+        ...fixtures(),
+        ...metrics({
+          ingress_requests_total: [series({ app: "", hostname: "intranet.site.internal", class: "2xx" })],
+        }),
+      },
+    });
+    await waitFor(() => {
+      const queries = request.mock.calls
+        .filter((c) => c[0] === "/metrics/query")
+        .map((c) => c[1] as MetricsQueryParams);
+      expect(
+        queries.some(
+          (q) =>
+            q.metric === "ingress_latency_seconds" &&
+            q.labels?.hostname === "intranet.site.internal" &&
+            q.labels.app === undefined,
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("draws the graphs that have samples", async () => {
+    renderWithSession(<Host />, {
+      fixtures: {
+        ...fixtures(),
+        ...metrics({ host_load: [series({ period: "1m" }, 2), series({ period: "5m" }, 3)] }),
+      },
+    });
+    await waitFor(() => expect(plots).toHaveLength(1));
+    expect(plots[0].options.series).toHaveLength(7);
+  });
+
+  it("shows the error of a failed query among the graphs", async () => {
+    renderWithSession(<Host />, {
+      fixtures: {
+        ...fixtures(),
+        ...metrics({
+          host_swap_used_bytes: { ok: false, error: { code: "internal", message: "swap unreadable" } },
+        }),
+      },
+    });
+    expect(await screen.findByText(/swap unreadable/)).toBeTruthy();
   });
 });
