@@ -113,7 +113,7 @@ The result MUST give each hostname as its `state` the first of these that applie
 | `withdrawing` | the hostname is to be [withdrawn](../runtime/canopy-dns.md#withdrawing) and its withdrawal has not been accepted |
 | `refused` | Canopy refused the latest registration of the hostname |
 | `unavailable` | the latest registration of the hostname could not be answered |
-| `pending` | the hostname is not an accepted name, or the addresses or application type it would be registered with differ from those it was accepted at |
+| `pending` | the hostname is not an accepted name, or the addresses it would be registered with differ, as a set, from those it was accepted at, or the application type differs |
 | `publishing` | Canopy last answered that it has not yet published the hostname's addresses |
 | `published` | Canopy last answered that it has published the hostname's addresses |
 

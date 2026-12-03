@@ -40,7 +40,8 @@ An operator MAY set the DNS addresses, and turn DNS publishing on or off, whethe
 ### Addresses
 
 The DNS addresses are a list of IPv4 and IPv6 addresses, in any mix, in the order the operator gave them.
-The runtime MUST refuse a list holding an unspecified, loopback, multicast or link-local address, an IPv4 broadcast address, or the same address twice.
+The runtime MUST store each address in its canonical text form, an IPv4-mapped IPv6 address as the IPv4 address it maps, and MUST compare addresses by value.
+The runtime MUST refuse a list holding an unspecified, loopback, multicast or link-local address, the IPv4 broadcast address `255.255.255.255`, or the same address twice.
 The runtime MUST accept any other address, whether or not the host holds it.
 
 > [!NOTE]
@@ -60,7 +61,7 @@ The runtime MUST ask about every candidate, and MUST NOT withhold a request on t
 > [!NOTE]
 > Canopy records a request for a name it cannot place as one an administrator can declare, so asking is how a name comes to be published.
 
-The runtime MUST register a candidate when it is not an accepted name, when its accepted addresses differ from the DNS addresses, when a day has passed since Canopy last accepted it, and, while Canopy last answered that it has not yet published the addresses, when an hour has passed since that answer.
+The runtime MUST register a candidate when it is not an accepted name, when its accepted addresses differ, as a set, from the DNS addresses, when a day has passed since Canopy last accepted it, and, while Canopy last answered that it has not yet published the addresses, when an hour has passed since that answer.
 
 > [!NOTE]
 > Registering a name again at the addresses Canopy already holds changes nothing in Canopy, and its answer is how the host learns whether the name has since been published.
