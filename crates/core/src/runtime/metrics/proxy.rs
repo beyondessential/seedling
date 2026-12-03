@@ -175,7 +175,8 @@ pub fn readings(
     Ok(readings)
 }
 
-/// The hostname a `Host` header names, in lower case and without its port.
+/// The hostname a `Host` header names, in lower case and without its port or
+/// the brackets round an IPv6 literal.
 fn hostname_of(host: &str) -> Cow<'_, str> {
     let name = match host.rsplit_once(':') {
         Some((name, port))
@@ -187,6 +188,10 @@ fn hostname_of(host: &str) -> Cow<'_, str> {
         }
         _ => host,
     };
+    let name = name
+        .strip_prefix('[')
+        .and_then(|name| name.strip_suffix(']'))
+        .unwrap_or(name);
     if name.bytes().any(|b| b.is_ascii_uppercase()) {
         Cow::Owned(name.to_ascii_lowercase())
     } else {
@@ -333,6 +338,21 @@ caddy_http_request_size_bytes_sum{code=\"200\",host=\"web.example\"} 0
                 .is_some_and(|host| host.ends_with("flood.example"))
         }));
         assert_eq!(latency.tracked(), ["web.example".to_owned()]);
+    }
+
+    // spec: MTR#ingress-metrics
+    #[test]
+    fn an_ipv6_literal_hostname_is_matched_without_its_brackets() {
+        let mut latency = Percentiles::default();
+        let hosts = HashMap::from([("2001:db8::1".to_owned(), "shop".to_owned())]);
+        let text = "\
+# TYPE caddy_http_request_duration_seconds histogram
+caddy_http_request_duration_seconds_count{code=\"200\",host=\"[2001:db8::1]\"} 2
+caddy_http_request_duration_seconds_count{code=\"200\",host=\"[2001:db8::1]:8443\"} 3
+";
+        let r = readings(text, &hosts, &mut latency).unwrap();
+        let ok = [("hostname", "2001:db8::1"), ("class", "2xx")];
+        assert_eq!(value(&r, INGRESS_REQUESTS_TOTAL, &ok), Some(5.0));
     }
 
     // spec: MTR#ingress-metrics

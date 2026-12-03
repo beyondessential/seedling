@@ -258,13 +258,6 @@ impl Store {
             .collect();
         Ok(QueryResult { step, series: out })
     }
-
-    /// The metrics that have a series in the store.
-    pub fn recorded_metrics(&self) -> rusqlite::Result<Vec<String>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT name FROM metrics ORDER BY name")?;
-        stmt.query_map([], |row| row.get(0))?.collect()
-    }
 }
 
 /// The finest resolution still kept for `from`.

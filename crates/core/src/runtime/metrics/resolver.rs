@@ -11,11 +11,10 @@ use super::{
     registry::name::*,
     scrape,
 };
-use crate::{oi::state::OiState, system::resolver::resolver_addr};
-
-/// The port the resolver serves its metrics on.
-// spec: MTR#seedling-metrics
-pub const METRICS_PORT: u16 = 9153;
+use crate::{
+    oi::state::OiState,
+    system::resolver::{METRICS_PORT, resolver_addr},
+};
 
 const RESPONSES: &str = "coredns_dns_responses_total";
 const CACHE_HITS: &str = "coredns_cache_hits_total";

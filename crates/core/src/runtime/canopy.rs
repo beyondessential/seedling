@@ -577,9 +577,9 @@ fn record_seedling_checks(state: &Arc<OiState>, checks: Option<&SeedlingChecks>)
                 .health
                 .iter()
                 .filter_map(|c| {
-                    serde_json::to_value(c.result)
-                        .ok()
-                        .and_then(|r| r.as_str().map(str::to_owned))
+                    c.result.as_ref().map(|result| {
+                        crate::runtime::metrics::seedling::result_name(result).to_owned()
+                    })
                 })
                 .collect()
         })

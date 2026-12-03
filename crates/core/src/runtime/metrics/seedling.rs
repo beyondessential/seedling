@@ -33,7 +33,8 @@ impl SeedlingSource {
     }
 }
 
-fn result_name(result: &CheckResult) -> &'static str {
+/// The name a check's result has as a label of the `seedling_checks` metric.
+pub(crate) fn result_name(result: &CheckResult) -> &'static str {
     match result {
         CheckResult::Passed => "passed",
         CheckResult::Warning => "warning",
