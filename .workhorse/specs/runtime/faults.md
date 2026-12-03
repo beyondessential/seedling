@@ -174,7 +174,7 @@ The runtime MUST file and clear the faults below against the app owning the ingr
 An `ingress_conflict` fault MUST identify the other party, the port and transport, and each claim's hostname where it has one.
 A `proxy_apply_failed` fault MUST carry the most recent apply error.
 A withheld apply, as [RCN](reconciliation.md#applying-absolute-state) specifies, MUST neither file nor clear `proxy_apply_failed`.
-The runtime MUST file `canopy_dns_failed` against each app relying on Canopy that declares the hostname, and against `_system` while it withdraws a hostname no app declares.
+The runtime MUST file `canopy_dns_failed` against each app that makes the hostname a [candidate](canopy-dns.md#candidate), and against `_system` while no app does, and MUST clear it from an app, or from `_system`, once that no longer holds.
 A site service fault MUST name the failing endpoints, and an unroutable one MUST state whether each needs NAT64 or IPv6 egress.
 
 ## Certificate faults
