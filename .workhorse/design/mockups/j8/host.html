@@ -556,4 +556,50 @@ mxRender(document.getElementById("host-metrics"), [
   ] },
 ]);
 </script>
+<style>
+/* Collapsible sections */
+.sx-toggle { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; margin-left: -6px; padding: 0 6px 0 2px; border-radius: 4px; cursor: pointer; }
+.sx-toggle:hover { background-color: rgba(0, 0, 0, 0.04); /* action.hover */ }
+.sx-toggle:focus-visible { outline: 2px solid #2e7d32; /* primary */ outline-offset: 1px; }
+.sx-toggle svg { width: 20px; height: 20px; fill: rgba(0, 0, 0, 0.54); /* action.active */ transition: transform 150ms; flex: none; }
+.sx-collapsed .sx-toggle svg { transform: rotate(-90deg); }
+.sx-collapsed .mx-range { display: none; }
+.sx-body[hidden] { display: none; }
+</style>
+<script>
+(function () {
+  const page = "host";
+  const key = "console.collapsedSections." + page;
+  const heads = [...document.querySelectorAll("main h6.MuiTypography-subtitle1")];
+  const isBoundary = (el) => el.tagName === "HR" || heads.some((h) => el === h.parentElement || el.contains(h));
+  let collapsed;
+  try { collapsed = new Set(JSON.parse(localStorage.getItem(key) || "[]")); } catch { collapsed = new Set(); }
+  const save = () => { try { localStorage.setItem(key, JSON.stringify([...collapsed])); } catch {} };
+  heads.forEach((h, i) => {
+    const header = h.parentElement;
+    const slug = h.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const body = document.createElement("div");
+    body.className = "sx-body";
+    body.id = "sx-" + slug;
+    let next = header.nextElementSibling;
+    while (next && !isBoundary(next)) { const n = next.nextElementSibling; body.appendChild(next); next = n; }
+    header.after(body);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sx-toggle";
+    btn.setAttribute("aria-controls", body.id);
+    btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg>';
+    btn.append(...h.childNodes);
+    h.appendChild(btn);
+    const apply = () => {
+      const c = collapsed.has(slug);
+      header.classList.toggle("sx-collapsed", c);
+      body.hidden = c;
+      btn.setAttribute("aria-expanded", String(!c));
+    };
+    btn.addEventListener("click", () => { collapsed.has(slug) ? collapsed.delete(slug) : collapsed.add(slug); save(); apply(); });
+    apply();
+  });
+})();
+</script>
 </body></html>
