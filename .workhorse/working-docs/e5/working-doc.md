@@ -45,7 +45,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 - Seedling performs backups of its apps' data itself, with kopia, against the target and credentials Canopy hands out.
 - An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optionally closures that quiesce and resume the app around the snapshot.
-- Seedling registers those types to Canopy as its own capabilities, and Canopy sends their `backup_now`, and their credentials, to Seedling.
+- Seedling registers those types to Canopy as its own capabilities. Seedling's host report is Canopy's `alertd` source, which `backup_now` and backup credentials already go to, so this needs no change in Canopy.
 - A `backup_now` that arrives while the app is in a lifecycle operation waits for the operation to finish, then runs. If it is still waiting at a deadline, Seedling reports the run to Canopy as failed.
 - Restores are operator-run on the host (ctl, OI, web) for a backup type and snapshot, within the restore window an operator opens in Canopy. Seedling stops the app, swaps the data in, and keeps the previous data aside.
 
@@ -68,7 +68,8 @@ Seedling takes the part bestool's daemon plays in L4 for the Postgres clusters i
 
 - Seedling backs up two types of its own, which no app declares:
   - **Configuration:** what the operator asked for and would find annoying to recreate. App definitions with their provenance, parameter values including secrets, each app's [seed](../../specs/runtime/secrets.md#app-seeds), operator settings, and certificates an operator supplied. Backed up whenever it changes.
-  - **Investigation material:** logs and the audit log. Backed up frequently.
+  - **Audit log:** the audit log's directory, rotated files included. Backed up frequently.
+- The logs Seedling and its apps write to the host's journal are backed up as well, exported by the journal fields Seedling attaches to its units, on the backup path the state backups build.
 - Runtime state is not backed up: instance and container identities, network state, operations and their journal, observations, and certificates the runtime obtained itself. A rebuilt host derives it again from configuration.
 - Secret values and app seeds travel in the configuration backup decrypted, protected by the repository's own encryption. The host's secret key never leaves the host; a restoring host encrypts the values under its own key.
 - The Canopy registration is not backed up.
@@ -109,12 +110,12 @@ Seedling keeps its own metrics in place of Munin, graphs them in the console, an
 
 ## Implementation options
 
-- **Reuse bestool's crates.** `bestool-canopy`'s transport replaces Seedling's relay transport under the same typed client, so the existing reporting and certificate code changes transport and little else. Enrolment and the export format come from the same crate. Its transport takes the device key and API address as values, so the registration can live in Seedling's database rather than bestool's file, and the crate's passphrase functions work on the registration itself. Backups run kopia through `bestool-kopia`, re-signing proxy included.
+- **Reuse bestool's crates.** `bestool-canopy`'s transport replaces Seedling's relay transport under the same typed client, so the existing reporting and certificate code changes transport and little else. Enrolment and the export format come from the same crate. Its transport takes the device key and API address as values, so the registration can live in Seedling's database rather than bestool's file, and the crate's passphrase functions work on the registration itself. Backups run through bestool's Canopy backup run driver, which bestool card C5 lifts into a library crate so both agents share it, and kopia through `bestool-kopia`, re-signing proxy included.
 - **Token endpoint address.** The node-wide mount endpoint (`<host prefix>:fffe::1`, `localmount`) already shows the pattern: an address no interface holds, intercepted by nftables prerouting and gated on the caller's pod prefix and bridge interface. A sibling address in the `fffe` subnet, translated to a runtime listener, gives the same per-pod source identity: pod to pod instance to app. Y7 also opens a second shape: a listener on each permitted pod's gateway address, bound to that pod's bridge.
 - **WAL hand-off.** Postgres's `archive_command` and `restore_command` reach the endpoint with an HTTP client the app's image carries, posting the segment named by `%p` and `%f` and fetching one back. The barman layout, compression and the never-overwrite check come from `bestool-kopia`'s `barman` feature, which the app backups card already depends on. The endpoint serves identity tokens too, so whichever of the two cards lands first builds it.
 - **Metrics store.** A database file of its own beside Seedling's, so sampling writes never contend with the runtime's and the main database stays small. Container figures come from each pod's resource-control group; volume use from btrfs quota groups where the store has quotas on, otherwise from a periodic walk at a slower interval. Ingress figures come from Seedling's own proxy. The console's charts render from the query method, so the CLI and console read the same figures.
 - **Enrolment card first.** Seedling's own identity and connection, with reporting and certificates moved onto it. After that the strands (backups, DNS names, identity tokens) are independent and can run in parallel.
-- **State backups first within the backup strand.** Seedling's own configuration and log backups build the shared path: registering types, taking `backup_now`, fetching the target and credentials, running kopia and reporting the outcome. App backups then add BSL declarations, volume bindings, quiescing and lifecycle waits on top of a path already proven against Canopy.
+- **State backups first within the backup strand.** Seedling's own configuration and audit log backups build the shared path: registering types, taking `backup_now`, fetching the target and credentials, running kopia and reporting the outcome. App backups then add BSL declarations, volume bindings, quiescing and lifecycle waits on top of a path already proven against Canopy.
 
 ## Trade-offs
 
@@ -141,7 +142,7 @@ Seedling keeps its own metrics in place of Munin, graphs them in the console, an
 - **A kopia passthrough command.**
 - **Generic closures returning a backup's tags and archive state.** Every Postgres app would reimplement the same Canopy contract in its own script, with nothing checking it.
 - **Backing up Seedling's whole state to restore a host from.** Most of the state describes a running host: restored onto a blank one, every restart path would reconcile against records of containers, units and networks that do not exist. Restoring configuration and reconciling from it is how Seedling brings a host up anyway.
-
+- **Per-source backup ownership in Canopy.** Seedling's host report is the `alertd` source and bestool's daemon never runs beside it, so a host has no second source to route backups between.
 - **Integrating Munin**, including serving `/metrics` in Munin format for the node agent to scrape during the changeover.
 ## Follow-on work
 
@@ -165,8 +166,8 @@ Each has an entry in the card's breakdown.
 - [x] What happens to the relay and offers? Removed.
 - [x] Which of bestool's other functions Seedling takes on? Host facts, host-level checks, and registration export and import.
 - [x] How the conflict with bestool's daemon is enforced? In Seedling's deb and its systemd units, on the packaging card; Seedling itself does not look for the daemon.
-- [x] What Canopy needs for backups now that Seedling is the only source on the host? Canopy Q5: per-type owning source, with operator reassignment for converting an existing bestool host, extended so M7's cluster list, archive naming and `archive` credentials follow the owner of the cluster's base backup type.
-- [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as two types of its own: configuration, and investigation material. Runtime state is not backed up.
+- [x] What Canopy needs for backups now that Seedling is the only source on the host? Nothing: Seedling's host report is the `alertd` source, which Canopy sends `backup_now`, backup credentials, and M7's archive naming and `archive` credentials to. (Earlier answer, per-type source ownership on Canopy card Q5, cancelled once the host report card made Seedling the `alertd` source.)
+- [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as two types of its own: configuration, and the audit log. Journal logs, Seedling's and its apps', are backed up on a card of their own. Runtime state is not backed up.
 - [x] Where Seedling keeps its registration? In its database, the device key under the secret key, as for its other secrets. It is not backed up.
 - [x] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault? Not enrolled: a fault on each relying app at once. Unreachable: one host fault after 15 minutes, touching no app status and left out of `health/faults`.
 - [x] Can an operator re-issue enrolment for an existing Canopy server record, so a recovered host keeps its application grants? Yes: Canopy mints a fresh ticket for any machine that is not archived, and enrolling a new box replaces the machine's device and deactivates the old keys. Applications and their grants belong to the machine, so they carry over.
