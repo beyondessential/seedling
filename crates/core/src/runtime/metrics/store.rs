@@ -4,7 +4,7 @@
 use std::{collections::HashMap, path::Path};
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::{Labels, counters::Sample, registry};
 
@@ -283,14 +283,18 @@ fn canonical(labels: &Labels) -> String {
     serde_json::to_string(labels).expect("labels are strings")
 }
 
+/// Bring the store's schema up to [`SCHEMA_VERSION`] in one transaction, so
+/// a crash part way through leaves the schema as it was rather than tables
+/// without the version row that records them.
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS store_version (version INTEGER NOT NULL)")?;
-    let version: Option<i64> = conn
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS store_version (version INTEGER NOT NULL)")?;
+    let version: Option<i64> = tx
         .query_row("SELECT version FROM store_version", [], |row| row.get(0))
         .optional()?;
     match version {
         None => {
-            conn.execute_batch(
+            tx.execute_batch(
                 "CREATE TABLE metrics (
                      name TEXT PRIMARY KEY,
                      kind TEXT NOT NULL
@@ -313,13 +317,13 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
                  ) WITHOUT ROWID;
                  CREATE INDEX points_by_resolution ON points (resolution, at);",
             )?;
-            conn.execute(
+            tx.execute(
                 "INSERT INTO store_version (version) VALUES (?1)",
                 [SCHEMA_VERSION],
             )?;
-            Ok(())
+            tx.commit()
         }
-        Some(v) if v == SCHEMA_VERSION => Ok(()),
+        Some(v) if v == SCHEMA_VERSION => tx.commit(),
         Some(v) => Err(rusqlite::Error::InvalidParameterName(format!(
             "the metrics store is at schema version {v}, which this runtime does not know"
         ))),
@@ -608,6 +612,25 @@ mod tests {
         conn.execute("UPDATE store_version SET version = 99", [])
             .unwrap();
         assert!(migrate(&conn).is_err());
+    }
+
+    #[test]
+    fn a_migration_that_fails_part_way_leaves_nothing_behind() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE points (x)").unwrap();
+        assert!(migrate(&conn).is_err());
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE name IN ('store_version', 'metrics', 'series')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        conn.execute_batch("DROP TABLE points").unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
     }
 
     #[test]
