@@ -265,17 +265,23 @@ fn resolution_for(now: i64, from: i64) -> i64 {
 }
 
 /// The interval a query's points cover: the smallest multiple of `resolution`
-/// no shorter than `step`, made longer where the range would otherwise give
-/// more than [`MAX_POINTS`].
+/// no shorter than `step`, made longer where the intervals of it overlapping
+/// the range would otherwise number more than [`MAX_POINTS`].
 // spec: MTRM#range-queries
 fn combined_step(resolution: i64, from: i64, to: i64, step: Option<i64>) -> i64 {
     let mut factor = step.map_or(1, |step| ceil_div(step.max(1), resolution).max(1));
     let span = (to - from).max(1);
     factor = factor.max(ceil_div(span, MAX_POINTS * resolution));
-    while ceil_div(span, resolution * factor) > MAX_POINTS {
+    while intervals(from, to, resolution * factor) > MAX_POINTS {
         factor += 1;
     }
     resolution * factor
+}
+
+/// How many intervals of `step`, each starting at a multiple of it, overlap
+/// the range from `from` up to `to`.
+fn intervals(from: i64, to: i64, step: i64) -> i64 {
+    (to - 1).max(from).div_euclid(step) - from.div_euclid(step) + 1
 }
 
 fn ceil_div(a: i64, b: i64) -> i64 {
@@ -548,6 +554,40 @@ mod tests {
         );
         assert_eq!(combined_step(60, 0, 2000 * 60, None), 60);
         assert_eq!(combined_step(60, 0, 2000 * 60 + 1, None), 120);
+    }
+
+    // spec: MTRM#range-queries
+    #[test]
+    fn a_range_starting_just_before_a_boundary_is_combined_to_fit_once_aligned() {
+        let from = T0 + 60 - 1;
+        let to = from + MAX_POINTS * 60;
+        let step = combined_step(60, from, to, None);
+        assert_eq!(step, 120);
+        assert!(intervals(from, to, step) <= MAX_POINTS);
+
+        let store = store();
+        let from = T0 + 300 - 1;
+        let to = from + MAX_POINTS * 300;
+        {
+            let conn = store.conn.lock();
+            conn.execute_batch(
+                "INSERT INTO metrics VALUES ('host_load', 'gauge');
+                 INSERT INTO series (id, metric, labels) VALUES (1, 'host_load', '{\"period\":\"1m\"}');",
+            )
+            .unwrap();
+            let mut at = T0;
+            while at < to {
+                conn.execute(
+                    "INSERT INTO points VALUES (1, 300, ?1, 1.0, 1.0, 1.0, 1)",
+                    [at],
+                )
+                .unwrap();
+                at += 300;
+            }
+        }
+        let result = read(&store, to, from, to, Some(300));
+        assert_eq!(result.step, 600);
+        assert_eq!(points(&result).len(), 1001);
     }
 
     // spec: MTRM#range-queries
