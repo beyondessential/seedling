@@ -213,6 +213,7 @@ The runtime MUST drop packets arriving from a pod network and addressed to any o
 
 - packets of a connection already accepted, or related to one;
 - packets of a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote;
+- packets addressed to the [metadata endpoint](#metadata-endpoint-addressing) at TCP port 80;
 - neighbour discovery messages.
 
 The runtime MUST count as the host's own addresses every address the host holds when the packet arrives, on any interface, including the multicast addresses it listens on.
