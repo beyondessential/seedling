@@ -130,7 +130,7 @@ BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
 CREATE TRIGGER backup_config_image_pins_insert AFTER INSERT ON image_pins
 BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
 
-CREATE TRIGGER backup_config_image_pins_update AFTER UPDATE ON image_pins
+CREATE TRIGGER backup_config_image_pins_update AFTER UPDATE OF app, reference ON image_pins
 BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
 
 CREATE TRIGGER backup_config_image_pins_delete AFTER DELETE ON image_pins

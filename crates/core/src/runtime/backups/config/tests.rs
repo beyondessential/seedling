@@ -207,7 +207,7 @@ fn an_apps_provenance_and_operator_settings_are_each_in_its_folder() {
     );
     assert_eq!(
         settings["image_pins"],
-        json!([{ "reference": "docker.io/library/nginx:1.29", "pinned_at": 7, "expires_at": null }])
+        json!([{ "reference": "docker.io/library/nginx:1.29", "pinned_at": 7 }])
     );
 }
 

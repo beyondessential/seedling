@@ -1097,7 +1097,8 @@ fn a_write_to_runtime_state_leaves_configuration_unchanged() {
             "INSERT INTO registered_apps (name) VALUES ('a');
              INSERT INTO action_schedules (app, action, cronexpr) VALUES ('a', 'x', '* * * * *');
              INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
-                VALUES ('i', 'h', 'manual', 'none', 't');",
+                VALUES ('i', 'h', 'manual', 'none', 't');
+             INSERT INTO image_pins (app, reference, pinned_at) VALUES ('a', 'r', 0);",
         )
         .expect("seed configuration");
     let before = change_seq(&db);
@@ -1105,6 +1106,8 @@ fn a_write_to_runtime_state_leaves_configuration_unchanged() {
         "UPDATE registered_apps SET installed = 1, uninstalling = 1, set_up = 1 WHERE name = 'a'",
         "UPDATE action_schedules SET last_fired_at = 't' WHERE app = 'a'",
         "UPDATE site_ingresses SET stale = 1 WHERE name = 'i'",
+        "UPDATE image_pins SET expires_at = 9 WHERE app = 'a'",
+        "UPDATE image_pins SET expires_at = NULL WHERE app = 'a'",
         "INSERT INTO resource_instances (id, app, kind, display_name, created_at)
          VALUES ('r', 'a', 'container', 'r', 0)",
         "INSERT INTO tls_certificates

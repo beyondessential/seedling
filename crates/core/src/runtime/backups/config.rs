@@ -303,10 +303,13 @@ fn apps(db: &Db, cipher: &Cipher, tree: &mut Tree) -> Result<(), ExportError> {
             "SELECT action, cronexpr FROM action_schedules WHERE app = ?1 ORDER BY action, cronexpr",
             &[&name],
         )?;
+        // The expiry a pin carries is the runtime's own reckoning of whether
+        // the image is still wanted, not what the operator asked for, so it
+        // is left out: the pin itself is the configuration.
         let pins = rows(
             db,
             &format!("{at}: its image pins"),
-            "SELECT reference, pinned_at, expires_at FROM image_pins WHERE app = ?1 ORDER BY reference",
+            "SELECT reference, pinned_at FROM image_pins WHERE app = ?1 ORDER BY reference",
             &[&name],
         )?;
         tree.json(
