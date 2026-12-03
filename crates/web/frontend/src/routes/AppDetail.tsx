@@ -2764,6 +2764,7 @@ export default function AppDetail() {
     "/apps/show",
     { app: name },
   );
+  const [metricsRefresh, setMetricsRefresh] = useState(0);
   const { data: mappings, error: mappingsError, refetch: refetchMappings } = useOiQuery<
     ExternalMapping[]
   >("/volumes/external/list", { app: name });
@@ -2847,7 +2848,10 @@ export default function AppDetail() {
         <IconActionButton
           safety="read"
           tooltip="Refresh"
-          onClick={refetch}
+          onClick={() => {
+            refetch();
+            setMetricsRefresh((n) => n + 1);
+          }}
           disabled={loading}
         >
           <RefreshIcon />
@@ -3171,7 +3175,7 @@ export default function AppDetail() {
 
                 <Divider sx={{ my: 3 }} />
 
-                <MetricsSection>
+                <MetricsSection refreshKey={metricsRefresh}>
                   <AppMetrics app={name!} resources={data.resources} />
                 </MetricsSection>
 

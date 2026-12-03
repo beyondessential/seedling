@@ -120,6 +120,29 @@ describe("AppDetail metrics", () => {
     await waitFor(() => expect(plots.length).toBeGreaterThan(0));
   });
 
+  it("moves the graphs' range to the present when the page is refreshed", async () => {
+    const { request } = mount({
+      ...detail([makeWebDeployment()]),
+      "/metrics/query": (p: MetricsQueryParams) => ({
+        metric: p.metric,
+        kind: "gauge",
+        step: 60,
+        series: [],
+      }),
+    });
+    await screen.findByText("gen 4");
+    const ends = () =>
+      new Set(
+        request.mock.calls
+          .filter((c) => c[0] === "/metrics/query")
+          .map((c) => (c[1] as MetricsQueryParams).to),
+      );
+    await waitFor(() => expect(ends().size).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(ends().size).toBe(2));
+  });
+
   it("shows the error of a failed query among the graphs", async () => {
     mount({
       ...detail([makeWebDeployment()]),
