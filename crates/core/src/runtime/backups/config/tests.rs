@@ -447,6 +447,7 @@ fn a_seed_that_cannot_be_read_fails_the_export_naming_it() {
 }
 
 // spec: BKP#configuration-secrets
+#[cfg(unix)]
 #[test]
 fn staged_files_are_readable_by_their_owner_alone() {
     use std::os::unix::fs::PermissionsExt;

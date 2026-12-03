@@ -685,6 +685,7 @@ fn a_change_waits_while_canopy_has_not_been_contacted_for_a_while() {
 
 // spec: BKP#configuration-secrets
 // spec: BKP#running-a-backup
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn the_configuration_is_staged_for_the_run_and_gone_when_it_ends() {
     use std::os::unix::fs::PermissionsExt;
