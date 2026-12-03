@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bestool_canopy::{CanopyClient, schema::ReportArgs};
 use jiff::Timestamp;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use seedling_protocol::{
     actor::Actor,
     backups::{Outcome, Progress, Trigger},
@@ -68,7 +68,9 @@ struct Slot {
 impl Drop for Slot {
     // spec: BKP#starting-a-run
     fn drop(&mut self) {
-        self.backups.live.lock().runs.remove(&self.ty);
+        let mut live = self.backups.live.lock();
+        live.runs.remove(&self.ty);
+        *live.ended.entry(self.ty).or_default() += 1;
     }
 }
 
@@ -114,22 +116,36 @@ impl Backups {
         let started_at = self.now();
         let progress = Arc::new(Mutex::new(Progress::default()));
         {
-            // The store is read with the lock held, so a run that has just
-            // recorded a failure cannot be followed by one that did not see it.
             let mut live = self.live.lock();
-            if let Some(run) = live.runs.get(&ty) {
-                return Err(Refusal::InProgress {
-                    run_id: run.run_id.clone(),
-                });
-            }
-            if respect_backoff {
-                let record = self
-                    .db
-                    .call(move |db| store::load(db, ty.as_str()))
-                    .map_err(|e| Refusal::Unavailable(format!("cannot read the back-off: {e}")))?;
+            loop {
+                if let Some(run) = live.runs.get(&ty) {
+                    return Err(Refusal::InProgress {
+                        run_id: run.run_id.clone(),
+                    });
+                }
+                if !respect_backoff {
+                    break;
+                }
+                // The back-off is read without the lock, so that the database
+                // thread being busy holds up nothing else that needs it. A run
+                // records its outcome before it gives its type back, so if no
+                // run of the type ended while the read was under way, the read
+                // saw the outcome of every run that had.
+                let seen = live.ended.get(&ty).copied().unwrap_or_default();
+                let record = MutexGuard::unlocked(&mut live, || {
+                    self.db.call(move |db| store::load(db, ty.as_str()))
+                })
+                .map_err(|e| Refusal::Unavailable(format!("cannot read the back-off: {e}")))?;
+                // A run started or ended while the lock was let go: look again.
+                if live.runs.contains_key(&ty)
+                    || live.ended.get(&ty).copied().unwrap_or_default() != seen
+                {
+                    continue;
+                }
                 if record.retry_after.is_some_and(|after| after > started_at) {
                     return Err(Refusal::BackingOff);
                 }
+                break;
             }
             live.runs.insert(
                 ty,

@@ -135,6 +135,9 @@ struct Settle {
 /// What the runtime holds in memory about its backups.
 struct Live {
     runs: BTreeMap<OwnType, LiveRun>,
+    /// How many runs of each type have ended, so a start that read the
+    /// back-off without the lock can tell whether a run ended meanwhile.
+    ended: BTreeMap<OwnType, u64>,
     /// The registration the types were last registered with Canopy under.
     registered: Option<String>,
     registration_gate: RetryGate,
@@ -211,6 +214,7 @@ impl Backups {
             clock,
             live: Mutex::new(Live {
                 runs: BTreeMap::new(),
+                ended: BTreeMap::new(),
                 registered: None,
                 registration_gate: RetryGate::new(Duration::from_secs(5), Duration::from_secs(300)),
                 settle: None,
