@@ -5,6 +5,7 @@ import { SafetyModeProvider } from "./components/SafetyModeProvider";
 import { SessionProvider } from "./components/SessionProvider";
 import AppDetail from "./routes/AppDetail";
 import Apps from "./routes/Apps";
+import Backups from "./routes/Backups";
 import Canopy from "./routes/Canopy";
 import Certificates from "./routes/Certificates";
 import CreateApp from "./routes/CreateApp";
@@ -50,6 +51,7 @@ export const routes: RouteObject[] = [
       { path: "certificates", element: <Certificates /> },
       { path: "keys", element: <Keys /> },
       { path: "registries", element: <Registries /> },
+      { path: "backups", element: <Backups /> },
       { path: "canopy", element: <Canopy /> },
       { path: "images", element: <Images /> },
       { path: "apps/:name/logs", element: <Logs /> },

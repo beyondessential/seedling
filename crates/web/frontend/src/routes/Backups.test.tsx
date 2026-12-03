@@ -1,0 +1,363 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SafetyModeProvider } from "../components/SafetyModeProvider";
+import { SessionContext } from "../components/SessionProvider";
+import type {
+  BackupLastRun,
+  BackupsStatus,
+  BackupTypeStatus,
+  CanopyStatus,
+  SeedlingEvent,
+} from "../lib/types";
+import { makeFakeClient, renderWithSession } from "../test/harness";
+import Backups from "./Backups";
+
+const RUN = "3c1f0a52-9d8e-4b6a-8f41-7e2d5c6b9a10";
+
+const enrolled: CanopyStatus = {
+  state: "enrolled",
+  server_id: "5f0c2a9e-7d41-4b8e-9a63-2c1e0f8b7d52",
+  device_id: "0d9a3f2c-1b4e-4c8a-9e7f-6a5b4c3d2e1f",
+  api_url: "https://canopy.example.invalid",
+  enrolled_at: "2026-11-30T09:42:00Z",
+  last_contact: "2026-11-30T10:58:00Z",
+  last_reports: null,
+  applications: [],
+};
+
+const notEnrolled: CanopyStatus = {
+  ...enrolled,
+  state: "not_enrolled",
+  server_id: null,
+  device_id: null,
+  api_url: null,
+  enrolled_at: null,
+  last_contact: null,
+};
+
+const idle = (type: string, extra: Partial<BackupTypeStatus> = {}): BackupTypeStatus => ({
+  type,
+  running: null,
+  last_run: null,
+  last_success: null,
+  retry_after: null,
+  change_pending: type === "seedling-config" ? false : null,
+  ...extra,
+});
+
+const success: BackupLastRun = {
+  run_id: RUN,
+  started_at: "2026-11-30T10:00:00Z",
+  ended_at: "2026-11-30T10:02:00Z",
+  trigger: "change",
+  outcome: "success",
+  snapshot_id: "k8f3a91c2d7",
+  snapshot_taken_at: "2026-11-30T10:00:05Z",
+};
+
+const quiet: BackupsStatus = {
+  types: [idle("seedling-config"), idle("seedling-logs")],
+};
+
+const section = (type: string) => screen.getByText(type).closest("div")!.parentElement!;
+
+const backUpNow = async (type: string) =>
+  (await within(await screen.findByText(type).then(() => section(type))).findByRole("button", {
+    name: "Back up now",
+  })) as HTMLButtonElement;
+
+function callsTo(request: { mock: { calls: unknown[][] } }, method: string) {
+  return request.mock.calls.filter(([m]) => m === method).length;
+}
+
+describe("Backups", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // spec: UI#backups
+  it("shows each type with its latest run, outcome, snapshot and when it was taken", async () => {
+    const status: BackupsStatus = {
+      types: [
+        idle("seedling-config", { last_run: success, last_success: success.ended_at }),
+        idle("seedling-logs", {
+          last_run: {
+            run_id: RUN,
+            started_at: "2026-11-30T10:00:00Z",
+            ended_at: "2026-11-30T10:01:00Z",
+            trigger: "canopy",
+            outcome: "failure",
+            error: "kopia: connection reset",
+          },
+          retry_after: "2026-11-30T10:03:00Z",
+        }),
+      ],
+    };
+    renderWithSession(<Backups />, {
+      fixtures: { "/backups/status": status, "/canopy/status": enrolled },
+    });
+    await screen.findByText("seedling-config");
+
+    const config = within(section("seedling-config"));
+    expect(config.getByText("succeeded")).toBeTruthy();
+    const latest = config.getByText("Latest run").closest("tr")!;
+    expect(within(latest).getByText(new Date(success.ended_at).toLocaleString())).toBeTruthy();
+    expect(config.getByText("k8f3a91c2d7")).toBeTruthy();
+
+    const logs = within(section("seedling-logs"));
+    expect(logs.getByText("failed")).toBeTruthy();
+    expect(logs.getByText("kopia: connection reset")).toBeTruthy();
+    expect(
+      logs.getByText(`Not before ${new Date("2026-11-30T10:03:00Z").toLocaleString()}`),
+    ).toBeTruthy();
+  });
+
+  // spec: UI#backups
+  it("gives a skipped run's reason and says whether a configuration change is waiting", async () => {
+    const status: BackupsStatus = {
+      types: [
+        idle("seedling-config", {
+          change_pending: true,
+          last_run: {
+            ...success,
+            outcome: "skipped",
+            snapshot_id: undefined,
+            snapshot_taken_at: undefined,
+            error: "canopy answered 409: Machine has no group",
+          },
+        }),
+        idle("seedling-logs"),
+      ],
+    };
+    renderWithSession(<Backups />, {
+      fixtures: { "/backups/status": status, "/canopy/status": enrolled },
+    });
+    await screen.findByText("seedling-config");
+    const config = within(section("seedling-config"));
+    expect(config.getByText("skipped")).toBeTruthy();
+    expect(config.getByText("Reason")).toBeTruthy();
+    expect(config.getByText("canopy answered 409: Machine has no group")).toBeTruthy();
+    expect(config.getByText("A change is waiting for a run")).toBeTruthy();
+    expect(within(section("seedling-logs")).queryByText("Configuration")).toBeNull();
+  });
+
+  // spec: UI#backups
+  it("shows what a run in progress has uploaded against what it expects", async () => {
+    const status: BackupsStatus = {
+      types: [
+        idle("seedling-config"),
+        idle("seedling-logs", {
+          running: {
+            run_id: RUN,
+            started_at: "2026-11-30T10:00:00Z",
+            trigger: "operator",
+            progress: { bytes_uploaded: 12_500_000, bytes_estimated: 50_000_000 },
+          },
+        }),
+      ],
+    };
+    renderWithSession(<Backups />, {
+      fixtures: { "/backups/status": status, "/canopy/status": enrolled },
+    });
+    await screen.findByText("running");
+    const logs = within(section("seedling-logs"));
+    expect(logs.getByText("12.5 MB of 50.0 MB")).toBeTruthy();
+    expect(logs.getByText(/started by operator/)).toBeTruthy();
+    expect(logs.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
+    expect(logs.queryByRole("button", { name: /Back up/ })).toBeNull();
+  });
+
+  // spec: UI#backups
+  it("says so when a run has measured nothing yet", async () => {
+    const status: BackupsStatus = {
+      types: [
+        idle("seedling-config", {
+          running: {
+            run_id: RUN,
+            started_at: "2026-11-30T10:00:00Z",
+            trigger: "change",
+            progress: { bytes_uploaded: null, bytes_estimated: null },
+          },
+        }),
+        idle("seedling-logs"),
+      ],
+    };
+    renderWithSession(<Backups />, {
+      fixtures: { "/backups/status": status, "/canopy/status": enrolled },
+    });
+    expect(await screen.findByText("Starting")).toBeTruthy();
+  });
+
+  // spec: UI#backups
+  it("follows a run starting and ending without a reload", async () => {
+    let status: BackupsStatus = quiet;
+    const { client, request } = makeFakeClient({
+      "/backups/status": () => status,
+      "/canopy/status": enrolled,
+    });
+    const ev = (type: string, id: string): SeedlingEvent => ({
+      type,
+      timestamp: "2026-11-30T10:00:00Z",
+      id,
+    });
+    const ui = (events: SeedlingEvent[]) => (
+      <MemoryRouter>
+        <SafetyModeProvider>
+          <SessionContext.Provider
+            value={
+              {
+                session: { token: "t", actor: {}, client, wt: {} },
+                events,
+              } as unknown as React.ContextType<typeof SessionContext>
+            }
+          >
+            <Backups />
+          </SessionContext.Provider>
+        </SafetyModeProvider>
+      </MemoryRouter>
+    );
+    const view = render(ui([]));
+    await screen.findByText("seedling-logs");
+    expect(screen.queryByText("running")).toBeNull();
+
+    // Started from the CLI.
+    status = {
+      types: [
+        idle("seedling-config"),
+        idle("seedling-logs", {
+          running: {
+            run_id: RUN,
+            started_at: "2026-11-30T10:00:00Z",
+            trigger: "operator",
+            progress: { bytes_uploaded: null, bytes_estimated: null },
+          },
+        }),
+      ],
+    };
+    view.rerender(ui([ev("BackupStarted", "e1")]));
+    expect(await screen.findByText("running")).toBeTruthy();
+
+    status = {
+      types: [
+        idle("seedling-config"),
+        idle("seedling-logs", { last_run: success, last_success: success.ended_at }),
+      ],
+    };
+    view.rerender(ui([ev("BackupEnded", "e2"), ev("BackupStarted", "e1")]));
+    await waitFor(() => expect(screen.queryByText("running")).toBeNull());
+    await waitFor(() => expect(screen.getByText("succeeded")).toBeTruthy());
+    expect(callsTo(request, "/backups/status")).toBeGreaterThanOrEqual(3);
+  });
+
+  // spec: UI#backups
+  it("reads the status again while a run is in progress, so its upload advances", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let uploaded = 1_000_000;
+    const running = () => ({
+      types: [
+        idle("seedling-config"),
+        idle("seedling-logs", {
+          running: {
+            run_id: RUN,
+            started_at: "2026-11-30T10:00:00Z",
+            trigger: "canopy" as const,
+            progress: { bytes_uploaded: uploaded, bytes_estimated: 10_000_000 },
+          },
+        }),
+      ],
+    });
+    renderWithSession(<Backups />, {
+      fixtures: { "/backups/status": () => running(), "/canopy/status": enrolled },
+    });
+    expect(await screen.findByText("1.0 MB of 10.0 MB")).toBeTruthy();
+    uploaded = 4_000_000;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(await screen.findByText("4.0 MB of 10.0 MB")).toBeTruthy();
+  });
+
+  // spec: UI#backups
+  it.each([
+    ["read", true],
+    ["write", false],
+    ["dangerous", false],
+  ] as const)(
+    "in %s mode, backing up now is disabled: %s",
+    async (safetyMode, disabled) => {
+      renderWithSession(<Backups />, {
+        safetyMode,
+        fixtures: { "/backups/status": quiet, "/canopy/status": enrolled },
+      });
+      for (const type of ["seedling-config", "seedling-logs"]) {
+        expect((await backUpNow(type)).disabled).toBe(disabled);
+      }
+    },
+  );
+
+  // spec: UI#backups
+  it("runs the type the operator picks, and reads the status again", async () => {
+    const { request } = renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: {
+        "/backups/status": quiet,
+        "/canopy/status": enrolled,
+        "/backups/run": { run_id: RUN },
+      },
+    });
+    const button = await backUpNow("seedling-logs");
+    const before = callsTo(request, "/backups/status");
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(request.mock.calls).toContainEqual(["/backups/run", { type: "seedling-logs" }]),
+    );
+    expect(callsTo(request, "/backups/run")).toBe(1);
+    await waitFor(() => expect(callsTo(request, "/backups/status")).toBeGreaterThan(before));
+  });
+
+  // spec: UI#backups
+  it("shows why a run was refused", async () => {
+    renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: {
+        "/backups/status": quiet,
+        "/canopy/status": enrolled,
+        "/backups/run": {
+          ok: false,
+          error: { code: "operation_in_progress", message: "a backup of seedling-logs is already running" },
+        },
+      },
+    });
+    fireEvent.click(await backUpNow("seedling-logs"));
+    expect(await screen.findByText(/already running/)).toBeTruthy();
+  });
+
+  // spec: UI#backups
+  it("says the host is not enrolled and links to Canopy, offering no backup", async () => {
+    renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: { "/backups/status": quiet, "/canopy/status": notEnrolled },
+    });
+    expect(await screen.findByText(/not enrolled in Canopy/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Canopy" }).getAttribute("href")).toBe("/canopy");
+    expect(screen.getAllByText(/^seedling-/)).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Back up/ })).toBeNull();
+  });
+
+  // spec: UI#backups
+  it("shows the error when the status cannot be read, not an empty list", async () => {
+    renderWithSession(<Backups />, {
+      fixtures: {
+        "/backups/status": {
+          ok: false,
+          error: { code: "internal", message: "cannot read the backups" },
+        },
+        "/canopy/status": enrolled,
+      },
+    });
+    expect(await screen.findByText(/cannot read the backups/)).toBeTruthy();
+    expect(screen.queryByText("seedling-config")).toBeNull();
+    expect(screen.queryByText("None yet")).toBeNull();
+  });
+});

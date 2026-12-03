@@ -1,4 +1,5 @@
 import AltRouteIcon from "@mui/icons-material/AltRoute";
+import BackupIcon from "@mui/icons-material/Backup";
 import CloudQueueIcon from "@mui/icons-material/CloudQueue";
 import DescriptionIcon from "@mui/icons-material/Description";
 import DnsIcon from "@mui/icons-material/Dns";
@@ -192,6 +193,16 @@ export function Navbar() {
             sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
           >
             <CloudQueueIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="Backups">
+          <IconButton
+            size="small"
+            component={Link}
+            to="/backups"
+            sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
+          >
+            <BackupIcon fontSize="small" />
           </IconButton>
         </Tooltip>
         <Tooltip title="Canopy enrolment and reporting">

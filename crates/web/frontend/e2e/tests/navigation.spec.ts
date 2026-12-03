@@ -18,6 +18,7 @@ import { expect, test } from "../test-fixtures";
 const PAGES: Array<{ tooltip: RegExp; url: string; heading: RegExp }> = [
   { tooltip: /Authorised OI keys/i, url: "/keys", heading: /OI keys/i },
   { tooltip: /Container registry allowlist/i, url: "/registries", heading: /Registry/i },
+  { tooltip: /^Backups$/, url: "/backups", heading: /Backups/i },
   { tooltip: /Container images/i, url: "/images", heading: /Images/i },
   { tooltip: /^Services$/, url: "/services", heading: /Services/i },
   { tooltip: /Site ingresses/i, url: "/ingresses", heading: /Ingresses/i },
