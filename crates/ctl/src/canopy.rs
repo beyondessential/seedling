@@ -1,4 +1,5 @@
-//! Enrolling the host in Canopy, and moving its registration between hosts.
+//! Enrolling the host in Canopy, moving its registration between hosts, and
+//! publishing its DNS names through Canopy.
 //!
 //! The runtime makes every Canopy request itself, under the registration these
 //! commands give it.
@@ -7,9 +8,12 @@ use std::io::{self, IsTerminal, Read, Write};
 
 use algae_cli::passphrases::{ExposeSecret, PassphraseArgs};
 use bes_errors::one_line;
-use clap::Subcommand;
+use clap::{ArgGroup, Subcommand};
 use seedling_protocol::{
-    canopy::{EnrolParams, ExportResult, ImportParams, RegistrationState, StatusResult},
+    canopy::{
+        DnsSetParams, DnsStatus, DnsSuggestions, EnrolParams, ExportResult, ImportParams,
+        RegistrationState, StatusResult,
+    },
     client::OiClient,
 };
 use serde_json::json;
@@ -52,21 +56,115 @@ pub(super) enum CanopyCommand {
     },
     /// Export the host's registration, to import it on another host
     Export,
+    /// Publish the host's DNS names through Canopy
+    Dns {
+        #[command(subcommand)]
+        command: DnsCommand,
+    },
 }
 
-/// Refuse, before anything connects, a command that needs a confirmation it
-/// was not given.
-pub(super) fn refuse_unconfirmed(command: &CanopyCommand) {
-    if let CanopyCommand::Unenrol { yes: false } = command {
-        // spec: CLI#canopy
-        eprintln!("{UNENROL_NOTICE}");
-        std::process::exit(1);
-    }
+#[derive(Subcommand)]
+pub(super) enum DnsCommand {
+    /// Show the DNS addresses, whether publishing is on, and each hostname's
+    /// state
+    Status,
+    /// Set the addresses the host's DNS names are published at
+    #[command(group(
+        ArgGroup::new("source")
+            .required(true)
+            .args(["addresses", "public", "local", "clear"])
+    ))]
+    Addresses {
+        /// The addresses, IPv4 or IPv6, in order
+        addresses: Vec<String>,
+        /// Set them to the host's public addresses, as suggested
+        #[arg(long)]
+        public: bool,
+        /// Set them to the host's local addresses, as suggested
+        #[arg(long)]
+        local: bool,
+        /// Set no addresses
+        #[arg(long)]
+        clear: bool,
+        /// Move the names already published; without it, nothing is sent while
+        /// publishing is on
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Show the host's public and local addresses, to set as DNS addresses
+    Suggest,
+    /// Ask Canopy about a hostname on the next report tick, without waiting
+    /// out a refusal
+    Retry {
+        /// The hostname
+        hostname: String,
+    },
+    /// Turn DNS publishing on
+    Enable,
+    /// Turn DNS publishing off, withdrawing every name published
+    Disable {
+        /// Withdraw them; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 const UNENROL_NOTICE: &str = "Unenrolling faults each app relying on Canopy, and no certificate \
-     will be obtained or renewed through Canopy until the host is enrolled again. \
-     Run again with --yes to unenrol.";
+     will be obtained or renewed through Canopy until the host is enrolled again.";
+
+/// What an unenrolment or a new registration leaves of the names published.
+// spec: CLI#canopy
+fn stays_published(status: &Result<DnsStatus, String>) -> Option<String> {
+    match status {
+        Ok(status) => {
+            let names = accepted_names(status);
+            (!names.is_empty()).then(|| {
+                format!(
+                    "These DNS names stay published in Canopy, and this host will neither \
+                     refresh nor withdraw them: {}.",
+                    names.join(", ")
+                )
+            })
+        }
+        Err(e) => Some(format!(
+            "Cannot tell whether DNS names published in Canopy would be left there ({e})."
+        )),
+    }
+}
+
+/// The hostnames Canopy has accepted a registration of.
+fn accepted_names(status: &DnsStatus) -> Vec<&str> {
+    status
+        .names
+        .iter()
+        .filter(|n| n.accepted.is_some())
+        .map(|n| n.hostname.as_str())
+        .collect()
+}
+
+async fn fetch<T: serde::de::DeserializeOwned>(
+    client: &OiClient,
+    method: &str,
+    what: &str,
+) -> Result<T, String> {
+    client
+        .request(method, json!({}))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|value| {
+            serde_json::from_value::<T>(value)
+                .map_err(|e| format!("unreadable {what} from the server: {e}"))
+        })
+}
+
+async fn dns_status(client: &OiClient) -> Result<DnsStatus, String> {
+    fetch(client, "/canopy/dns/status", "DNS status").await
+}
+
+fn refuse(notice: &str) -> ! {
+    eprintln!("{notice}");
+    std::process::exit(1);
+}
 
 pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
     match cmd {
@@ -107,8 +205,14 @@ pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
             );
         }
         // spec: CLI#canopy
-        // Unconfirmed, it never got this far: see `refuse_unconfirmed`.
-        CanopyCommand::Unenrol { .. } => {
+        CanopyCommand::Unenrol { yes } => {
+            if !yes {
+                let mut notice = UNENROL_NOTICE.to_owned();
+                if let Some(names) = stays_published(&dns_status(client).await) {
+                    notice = format!("{notice} {names}");
+                }
+                refuse(&format!("{notice} Run again with --yes to unenrol."));
+            }
             print_result(client.request("/canopy/unenrol", json!({})).await);
         }
         // spec: CLI#canopy
@@ -126,7 +230,188 @@ pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
                     .map_err(|e| format!("writing the export: {e}")),
             );
         }
+        CanopyCommand::Dns { command } => dispatch_dns(client, command).await,
     }
+}
+
+async fn dispatch_dns(client: &OiClient, cmd: DnsCommand) {
+    match cmd {
+        // spec: CLI#canopy-dns-names
+        DnsCommand::Status => {
+            print_result(client.request("/canopy/dns/status", json!({})).await);
+        }
+        // spec: CLI#canopy-dns-names
+        DnsCommand::Addresses {
+            addresses,
+            public,
+            local,
+            clear,
+            yes,
+        } => {
+            let addresses = if public || local {
+                let suggested: DnsSuggestions =
+                    or_exit(fetch(client, "/canopy/dns/suggest", "suggestions").await);
+                let (list, which) = if public {
+                    (suggested.public, "public")
+                } else {
+                    (suggested.local, "local")
+                };
+                if list.is_empty() {
+                    refuse(&format!("No {which} address is known to suggest."));
+                }
+                list
+            } else if clear {
+                Vec::new()
+            } else {
+                addresses
+            };
+            if !yes {
+                let status = or_exit(dns_status(client).await.map_err(|e| {
+                    format!(
+                        "cannot tell whether DNS publishing is on ({e}); \
+                         run again with --yes to set the addresses anyway"
+                    )
+                }));
+                if let Some(notice) = moving_notice(&status, &addresses) {
+                    refuse(&notice);
+                }
+            }
+            let params = DnsSetParams {
+                addresses: Some(addresses),
+                enabled: None,
+            };
+            let status = or_exit(
+                client
+                    .request("/canopy/dns/set", serde_json::to_value(params).unwrap())
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|v| {
+                        serde_json::from_value::<DnsStatus>(v)
+                            .map_err(|e| format!("unreadable DNS status from the server: {e}"))
+                    }),
+            );
+            println!("{}", addresses_as_set(&status));
+        }
+        // spec: CLI#canopy-dns-names
+        DnsCommand::Suggest => {
+            let suggested: DnsSuggestions =
+                or_exit(fetch(client, "/canopy/dns/suggest", "suggestions").await);
+            println!("{}", suggestions_text(&suggested));
+        }
+        // spec: CLI#canopy-dns-names
+        DnsCommand::Retry { hostname } => {
+            print_result(
+                client
+                    .request("/canopy/dns/retry", json!({ "hostname": hostname }))
+                    .await,
+            );
+        }
+        // spec: CLI#canopy-dns-names
+        DnsCommand::Enable => {
+            print_result(
+                client
+                    .request("/canopy/dns/set", json!({ "enabled": true }))
+                    .await,
+            );
+        }
+        // spec: CLI#canopy-dns-names
+        DnsCommand::Disable { yes } => {
+            if !yes {
+                let notice = match dns_status(client).await {
+                    Ok(status) => withdrawal_notice(&status),
+                    Err(e) => format!(
+                        "Cannot tell which DNS names turning publishing off would withdraw ({e})."
+                    ),
+                };
+                refuse(&format!(
+                    "{notice} Run again with --yes to turn DNS publishing off."
+                ));
+            }
+            print_result(
+                client
+                    .request("/canopy/dns/set", json!({ "enabled": false }))
+                    .await,
+            );
+        }
+    }
+}
+
+/// What setting `addresses` would do to the names published, when publishing
+/// is on and it needs confirming.
+// spec: CLI#canopy-dns-names
+fn moving_notice(status: &DnsStatus, addresses: &[String]) -> Option<String> {
+    if !status.enabled {
+        return None;
+    }
+    let names = accepted_names(status);
+    let to = if addresses.is_empty() {
+        "no address".to_owned()
+    } else {
+        addresses.join(", ")
+    };
+    let moving = if names.is_empty() {
+        "No DNS name is published in Canopy yet, so none moves".to_owned()
+    } else {
+        format!("These DNS names will move to {to}: {}", names.join(", "))
+    };
+    Some(format!(
+        "DNS publishing is on. {moving}. Run again with --yes to set the addresses."
+    ))
+}
+
+/// What turning publishing off would withdraw.
+// spec: CLI#canopy-dns-names
+fn withdrawal_notice(status: &DnsStatus) -> String {
+    let names = accepted_names(status);
+    if names.is_empty() {
+        return "No DNS name is published in Canopy, so none is withdrawn.".to_owned();
+    }
+    format!(
+        "These DNS names will be withdrawn from Canopy, which will stop publishing them, and \
+         will no longer resolve in public DNS unless something other than Canopy publishes \
+         them: {}.",
+        names.join(", ")
+    )
+}
+
+/// The DNS addresses as set, each mismatched one marked.
+// spec: CLI#canopy-dns-names
+fn addresses_as_set(status: &DnsStatus) -> String {
+    if status.addresses.is_empty() {
+        return "DNS addresses: none".to_owned();
+    }
+    let lines: Vec<String> = status
+        .addresses
+        .iter()
+        .map(|a| {
+            if a.mismatched {
+                format!("  {} (mismatched)", a.address)
+            } else {
+                format!("  {}", a.address)
+            }
+        })
+        .collect();
+    format!("DNS addresses:\n{}", lines.join("\n"))
+}
+
+/// The suggested addresses, each with the command that sets them.
+// spec: CLI#canopy-dns-names
+fn suggestions_text(suggested: &DnsSuggestions) -> String {
+    let mut out = Vec::new();
+    for (label, list, flag) in [
+        ("Public", &suggested.public, "--public"),
+        ("Local", &suggested.local, "--local"),
+    ] {
+        if list.is_empty() {
+            out.push(format!("{label}: none known"));
+        } else {
+            out.push(format!(
+                "{label}: {}\n  seedling-ctl canopy dns addresses {flag}",
+                list.join(", ")
+            ));
+        }
+    }
+    out.join("\n")
 }
 
 /// The export alone on `out`, and the passphrase with its advice on `err`.
@@ -166,8 +451,11 @@ async fn refuse_replacing_unconfirmed(client: &OiClient, yes: bool, doing: &str)
         )),
     };
     if let Some(refusal) = refusal {
-        eprintln!("{refusal}");
-        std::process::exit(1);
+        // spec: CLI#canopy
+        match stays_published(&dns_status(client).await) {
+            Some(names) => refuse(&format!("{refusal} {names}")),
+            None => refuse(&refusal),
+        }
     }
 }
 
@@ -445,6 +733,102 @@ mod tests {
         assert!(err.contains("seven words of passphrase"), "{err}");
         assert!(err.contains("separate channels"), "{err}");
         assert!(!err.contains("ZXhwb3J0"), "{err}");
+    }
+
+    fn dns(args: &[&str]) -> Result<DnsCommand, clap::Error> {
+        TestCli::try_parse_from(["t", "dns"].iter().chain(args)).map(|cli| match cli.cmd {
+            CanopyCommand::Dns { command } => command,
+            _ => panic!("not dns"),
+        })
+    }
+
+    // spec: CLI#canopy-dns-names
+    #[test]
+    fn addresses_come_from_exactly_one_source() {
+        assert!(dns(&["addresses", "203.0.113.7", "2001:db8::7"]).is_ok());
+        assert!(dns(&["addresses", "--public"]).is_ok());
+        assert!(dns(&["addresses", "--local", "--yes"]).is_ok());
+        assert!(dns(&["addresses", "--clear"]).is_ok());
+        assert!(dns(&["addresses"]).is_err(), "nothing to set");
+        assert!(dns(&["addresses", "--public", "203.0.113.7"]).is_err());
+        assert!(dns(&["addresses", "--public", "--local"]).is_err());
+        assert!(dns(&["addresses", "--clear", "203.0.113.7"]).is_err());
+    }
+
+    fn dns_status(enabled: bool, accepted: &[&str]) -> DnsStatus {
+        use seedling_protocol::canopy::{DnsAccepted, DnsName, DnsNameState};
+        DnsStatus {
+            enabled,
+            addresses: vec![],
+            updated_at: None,
+            names: ["other.example.com"]
+                .iter()
+                .chain(accepted)
+                .map(|h| DnsName {
+                    hostname: (*h).to_owned(),
+                    apps: vec![],
+                    state: DnsNameState::Published,
+                    accepted: (*h != "other.example.com").then(|| DnsAccepted {
+                        addresses: vec![],
+                        application_type: None,
+                        at: jiff::Timestamp::UNIX_EPOCH,
+                        published: true,
+                    }),
+                    last_attempt: None,
+                    next_attempt: None,
+                })
+                .collect(),
+        }
+    }
+
+    // spec: CLI#canopy-dns-names
+    #[test]
+    fn setting_addresses_while_publishing_needs_confirming_and_names_what_moves() {
+        let addresses = vec!["198.51.100.1".to_owned()];
+        assert_eq!(
+            moving_notice(&dns_status(false, &["a.example.com"]), &addresses),
+            None
+        );
+        let notice = moving_notice(&dns_status(true, &["a.example.com"]), &addresses).unwrap();
+        assert!(notice.contains("a.example.com"), "{notice}");
+        assert!(notice.contains("198.51.100.1"), "{notice}");
+        assert!(!notice.contains("other.example.com"), "{notice}");
+        assert!(notice.contains("--yes"), "{notice}");
+    }
+
+    // spec: CLI#canopy-dns-names
+    #[test]
+    fn turning_publishing_off_names_each_name_withdrawn() {
+        let notice = withdrawal_notice(&dns_status(true, &["a.example.com", "b.example.com"]));
+        assert!(notice.contains("a.example.com, b.example.com"), "{notice}");
+        assert!(
+            notice.contains("no longer resolve in public DNS"),
+            "{notice}"
+        );
+        assert!(!notice.contains("other.example.com"), "{notice}");
+        assert!(withdrawal_notice(&dns_status(true, &[])).contains("none is withdrawn"));
+    }
+
+    // spec: CLI#canopy
+    #[test]
+    fn unenrolling_or_replacing_says_the_names_stay_published() {
+        let notice = stays_published(&Ok(dns_status(true, &["a.example.com"]))).unwrap();
+        assert!(notice.contains("stay published in Canopy"), "{notice}");
+        assert!(notice.contains("a.example.com"), "{notice}");
+        assert_eq!(stays_published(&Ok(dns_status(true, &[]))), None);
+        assert!(stays_published(&Err("down".into())).is_some());
+    }
+
+    // spec: CLI#canopy-dns-names
+    #[test]
+    fn suggestions_carry_the_command_that_sets_them() {
+        let text = suggestions_text(&DnsSuggestions {
+            public: vec!["203.0.113.7".into()],
+            local: vec![],
+        });
+        assert!(text.contains("203.0.113.7"), "{text}");
+        assert!(text.contains("canopy dns addresses --public"), "{text}");
+        assert!(text.contains("Local: none known"), "{text}");
     }
 
     #[test]

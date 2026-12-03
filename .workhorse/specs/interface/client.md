@@ -346,10 +346,10 @@ Given neither, they MUST ask for the passphrase on the controlling terminal with
 > These are the passphrase options bestool's commands take.
 
 While the host is enrolled, or the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration), `canopy enrol` and `canopy import` MUST send their request only when given `--yes`.
-Without it, the CLI MUST send no request, and MUST report the server identifier the new registration would replace, or that it would replace a registration that cannot be read, and, while the host has [accepted names](../runtime/canopy-dns.md#accepted-name), that they will stay published in Canopy and that this host will neither refresh nor withdraw them.
+Without it, the CLI MUST send no request that changes anything, and MUST report the server identifier the new registration would replace, or that it would replace a registration that cannot be read, and, while the host has [accepted names](../runtime/canopy-dns.md#accepted-name), that they will stay published in Canopy and that this host will neither refresh nor withdraw them.
 
 `canopy unenrol` MUST send an [unenrolment](canopy.md#unenrolling) request only when given `--yes`.
-Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again, and, while the host has accepted names, that they will stay published in Canopy and that this host will neither refresh nor withdraw them.
+Without it, the CLI MUST send no request that changes anything, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again, and, while the host has accepted names, that they will stay published in Canopy and that this host will neither refresh nor withdraw them.
 
 `canopy export` MUST [export](canopy.md#exporting) the registration, writing the export alone to standard output, and the passphrase to standard error, saying to carry the two to the other host by separate channels.
 
