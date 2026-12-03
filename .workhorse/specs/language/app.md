@@ -87,7 +87,7 @@ The description MUST NOT affect how the runtime treats the app.
 `app.canopy_type(type: string)` MUST declare the Canopy application type of the app, such as `tamanu-central`, and MUST return `app`.
 Calling `app.canopy_type` again MUST replace the previous type.
 A definition that never calls it declares no Canopy type.
-How the runtime reports an app with a Canopy type is specified in [CNR](../runtime/canopy-reporting.md).
+How the runtime reports an app with a Canopy type is specified in [CNR](../runtime/canopy-reporting.md), and how it publishes the app's hostnames in [CDNS](../runtime/canopy-dns.md).
 
 A Canopy type MUST begin with a lowercase ASCII letter, and MUST consist of one or more segments of lowercase ASCII letters and digits joined by single hyphens, as the regular expression `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` gives.
 `app.canopy_type` MUST throw when given any other value.

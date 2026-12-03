@@ -4,7 +4,7 @@ id: CNPM
 
 # Canopy management
 
-Applies to the [Operator Interface](../overview.md#operator-interface) methods by which an operator enrols the [host](../overview.md#host) in [Canopy](../overview.md#canopy), moves its registration between hosts, and observes its Canopy state.
+Applies to the [Operator Interface](../overview.md#operator-interface) methods by which an operator enrols the [host](../overview.md#host) in [Canopy](../overview.md#canopy), moves its registration between hosts, observes its Canopy state, and sets how it [publishes DNS names](../runtime/canopy-dns.md) through Canopy.
 
 ## Enrolling
 
