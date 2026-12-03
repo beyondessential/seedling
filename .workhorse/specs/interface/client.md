@@ -359,6 +359,7 @@ Without it, the CLI MUST send no request, and MUST report that each app relying 
 
 `canopy dns addresses <address>...` MUST set the [DNS addresses](canopy.md#changing-dns-settings) to the addresses given, in order.
 Given `--public` or `--local` in place of addresses, it MUST set them to the [suggested](canopy.md#dns-address-suggestions) public or local addresses, and MUST refuse to run when given addresses as well, or when the suggestion is empty.
+While DNS publishing is on, it MUST send its request only when given `--yes`; without it, the CLI MUST send no request that changes anything, and MUST report that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the addresses it would set.
 After setting them, it MUST show the DNS addresses as set.
 
 `canopy dns suggest` MUST show the suggested public and local addresses, and the commands that would set each.
