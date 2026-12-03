@@ -190,7 +190,7 @@ While the runtime [cannot read the registration](canopy.md#unreadable-registrati
 ## Address suggestions
 
 The runtime MUST offer an operator suggestions for the DNS addresses: the host's [public addresses](host.md#public-addresses) and its [local addresses](host.md#local-addresses).
-The public addresses suggested MUST be those the runtime last found, and the runtime MUST look them up afresh, whether or not the host is enrolled, when it has found none for a family in which the host has egress.
+The public addresses suggested MUST be those the runtime last found, and the runtime MUST look them up afresh, whether or not the host is enrolled, and wait for that lookup within its bound before suggesting, when it has found none for a family in which the host has egress or the address it last found is more than an hour old.
 The runtime MUST NOT set the DNS addresses from a suggestion unless an operator chooses it.
 
 ## Address mismatch
