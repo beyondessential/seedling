@@ -629,7 +629,6 @@ describe("Certificates", () => {
     await waitFor(() => {
       expect(request).toHaveBeenCalledWith("/tls/certificates/csr/begin", {
         hostnames: ["csr2.example.com", "www.csr2.example.com"],
-        key_type: "ecdsa_p256",
       });
     });
     expect(await screen.findByText("Pending CSR #9")).toBeTruthy();
@@ -662,7 +661,6 @@ describe("Certificates", () => {
     await waitFor(() => {
       expect(request).toHaveBeenCalledWith("/tls/certificates/csr/begin", {
         hostnames: ["*.example.com", "example.com"],
-        key_type: "ecdsa_p256",
       });
     });
   });
@@ -740,7 +738,6 @@ describe("Certificates", () => {
       expect(request).toHaveBeenCalledWith("/tls/certificates/csr/begin", {
         hostnames: ["*.doma.in", "doma.in", "a.doma.in", "b.doma.in"],
         renews: 20,
-        key_type: "ecdsa_p256",
       });
     });
   });
