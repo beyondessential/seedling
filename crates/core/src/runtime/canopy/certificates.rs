@@ -26,6 +26,7 @@ use crate::{
     oi::state::OiState,
     runtime::{
         canopy::{
+            budget::Budget,
             link::{self, Session},
             store as canopy_store,
         },
@@ -44,48 +45,6 @@ use crate::{
     },
 };
 
-/// The most hostnames one tick asks Canopy about.
-///
-/// Requests are made one after another so that a burst of them cannot be what
-/// makes Canopy slow. A tick that reaches its fill leaves the rest to the next
-/// one, which decides again from what is recorded.
-const MOST_ASKED_PER_TICK: usize = 8;
-
-/// The longest a tick spends before it stops starting new requests.
-///
-/// The count alone does not bound the time: a request may take its whole
-/// timeout, so eight of them could hold the reporting loop for that eight times
-/// over. The loop's other work — the app statuses, the enrolment faults, the
-/// certificate faults — waits behind it, so no request is started once this has
-/// passed. One already in flight is let finish, since stopping it between
-/// Canopy's answer and the recording of it could lose the order it opened, so a
-/// tick holds the loop for at most this and one request's timeout.
-const LONGEST_ASKING: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// What one tick may still spend on requests to Canopy.
-///
-/// One budget for the whole tick: the replacements for revoked certificates and
-/// the ordinary asking draw on the same count and the same clock, since either
-/// can be what holds the reporting loop. What is left unasked is decided again
-/// on the next tick from what is recorded.
-struct Budget {
-    started: std::time::Instant,
-    asked: usize,
-}
-
-impl Budget {
-    fn new() -> Self {
-        Self {
-            started: std::time::Instant::now(),
-            asked: 0,
-        }
-    }
-
-    fn spent(&self) -> bool {
-        self.asked >= MOST_ASKED_PER_TICK || self.started.elapsed() >= LONGEST_ASKING
-    }
-}
-
 /// The fault kind for a Canopy certificate that cannot be had.
 // spec: TCAN#faults
 pub const FAULT_KIND: &str = "canopy_certificate_failed";
@@ -100,10 +59,15 @@ pub struct Tick {
     wrote: bool,
 }
 
-/// Run one tick's worth of certificate work.
+/// Run one tick's worth of certificate work, drawing on the tick's `budget`.
 ///
 /// `None` when there was nothing to do, or when the state could not be read.
-pub async fn run(state: &Arc<OiState>, session: &Session, names: &Entitlements) -> Option<Tick> {
+pub(crate) async fn run(
+    state: &Arc<OiState>,
+    session: &Session,
+    names: &Entitlements,
+    budget: &mut Budget,
+) -> Option<Tick> {
     // Before anything is read: on an install Canopy plays no part in, the rest
     // of this walks the proxy's cache and loads every certificate row for a
     // tick that can only decide to do nothing. The fault sync asks the same
@@ -128,11 +92,11 @@ pub async fn run(state: &Arc<OiState>, session: &Session, names: &Entitlements) 
     // back on Canopy and overwrite the reason. They are asked on the next tick,
     // which decides from what the revocation recorded.
     let snapshot = snapshot(state, &managed)?;
-    let mut budget = Budget::new();
-    let replaced = replace_condemned(state, &engine, &snapshot, names, &mut budget).await;
-    ask_canopy(state, &engine, &managed, &snapshot, &replaced, &mut budget).await;
+    let asked_before = budget.asked;
+    let replaced = replace_condemned(state, &engine, &snapshot, names, budget).await;
+    ask_canopy(state, &engine, &managed, &snapshot, &replaced, budget).await;
 
-    let wrote = !replaced.is_empty() || budget.asked > 0;
+    let wrote = !replaced.is_empty() || budget.asked > asked_before;
     if wrote {
         // The decisions have moved on, and the gate and the proxy's renewal
         // points are answered from a reading of them: a revocation is exactly
@@ -673,6 +637,7 @@ mod tests {
 
     use super::*;
     use crate::oi::test_support::TestOi;
+    use crate::runtime::canopy::budget::MOST_ASKED_PER_TICK;
     use crate::runtime::tls::{
         KeyType, TlsCertOrigin, TlsCertState, chain,
         store::{self, CertMetadata, NewCertificate},
@@ -1856,8 +1821,10 @@ mod tests {
         );
         let nothing_held = revoking_all(&oi, &[]);
         assert!(
-            oi.block_on(async { run(&oi.state, &session, &nothing_held).await })
-                .is_none(),
+            oi.block_on(async {
+                run(&oi.state, &session, &nothing_held, &mut Budget::new()).await
+            })
+            .is_none(),
             "so the tick does not read the world to decide nothing"
         );
 
@@ -1869,8 +1836,10 @@ mod tests {
         .unwrap();
         assert!(canopy_is_in_play(&oi.state));
         assert!(
-            oi.block_on(async { run(&oi.state, &session, &nothing_held).await })
-                .is_some(),
+            oi.block_on(async {
+                run(&oi.state, &session, &nothing_held, &mut Budget::new()).await
+            })
+            .is_some(),
             "and it does once Canopy has something to do with the install"
         );
         oi.call(

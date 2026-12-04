@@ -594,6 +594,51 @@ async fn a_public_address_is_cleared_without_egress() {
     );
 }
 
+// spec: CDNS#address-suggestions
+// spec: HOST#public-addresses
+#[tokio::test(start_paused = true)]
+async fn a_suggestion_looks_up_while_not_enrolled_and_the_tick_keeps_what_it_found() {
+    let host = Scripted::default();
+    let address = Ipv4Addr::new(203, 0, 113, 7);
+    *host.0.public_ipv4.lock() = Some(address);
+    let reporting = host.reporting();
+
+    let suggested = reporting.suggest(&egress()).await;
+    assert_eq!(suggested.public_v4, Some(address));
+    assert_eq!(suggested.public_v6, None);
+    assert_eq!(
+        suggested.local,
+        Some(vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))])
+    );
+
+    // Taken as the address last found: an enrolled tick within the hour
+    // reports it without looking it up again.
+    let snapshot = reporting.tick(&egress(), true, BTreeSet::new()).await;
+    assert_eq!(snapshot.facts.wan_ipv4, Some(address));
+    assert_eq!(host.0.ipv4_lookups.load(Ordering::SeqCst), 1);
+
+    // A second suggestion within the hour looks nothing up.
+    reporting.suggest(&egress()).await;
+    assert_eq!(host.0.ipv4_lookups.load(Ordering::SeqCst), 1);
+    tokio::time::advance(PUBLIC_ADDRESS_INTERVAL + Duration::from_secs(1)).await;
+    reporting.suggest(&egress()).await;
+    assert_eq!(host.0.ipv4_lookups.load(Ordering::SeqCst), 2);
+}
+
+// spec: CDNS#address-suggestions
+#[tokio::test(start_paused = true)]
+async fn nothing_public_is_suggested_without_egress() {
+    let host = Scripted::default();
+    *host.0.public_ipv4.lock() = Some(Ipv4Addr::new(203, 0, 113, 7));
+    let without = SystemFacts {
+        ipv4_egress: Some(false),
+        ..egress()
+    };
+    let suggested = host.reporting().suggest(&without).await;
+    assert_eq!(suggested.public_v4, None);
+    assert_eq!(host.0.ipv4_lookups.load(Ordering::SeqCst), 0);
+}
+
 // spec: STS#host-checks
 #[test]
 fn the_operator_interface_gives_each_check_as_the_host_report_carries_it() {

@@ -177,6 +177,9 @@ const SQL_V86: &str = include_str!("db/migrations/v86.sql");
 // spec: CNR#report-outcome
 // spec: FLT#reporting-faults
 const SQL_V87: &str = include_str!("db/migrations/v87.sql");
+// spec: CDNS#settings
+// spec: CDNS#records
+const SQL_V88: &str = include_str!("db/migrations/v88.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -607,6 +610,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 87,
         sql: SQL_V87,
+        custom_run: None,
+    },
+    Migration {
+        version: 88,
+        sql: SQL_V88,
         custom_run: None,
     },
 ];

@@ -132,8 +132,8 @@ enum Command {
         #[command(subcommand)]
         command: templates::TemplatesCommand,
     },
-    /// Canopy enrolment: status, enrolling and unenrolling the host, and moving
-    /// its registration to another host
+    /// Canopy enrolment: status, enrolling and unenrolling the host, moving
+    /// its registration to another host, and publishing its DNS names
     Canopy {
         #[command(subcommand)]
         command: canopy::CanopyCommand,
@@ -269,9 +269,6 @@ async fn main() {
     }
     if let Command::Apps { command } = &top_cmd {
         apps::refuse_unconfirmed(command);
-    }
-    if let Command::Canopy { command } = &top_cmd {
-        canopy::refuse_unconfirmed(command);
     }
 
     // spec: WIRE#actor-attribution

@@ -254,15 +254,28 @@ It MUST show the outcome and time of the most recent Seedling report and the mos
 The console MUST let the operator [enrol](../interface/canopy.md#enrolling) the host with a ticket and passphrase, and [import](../interface/canopy.md#importing) a registration with an export and passphrase, whether or not the host is enrolled.
 It MUST take each passphrase in a field that does not show what is typed.
 Enrolling and importing MUST require the `write` [safety mode](#guarded-controls) while the host is not enrolled.
-While it is enrolled, they MUST require the `dangerous` mode, and the console MUST first ask the operator to confirm, naming the server identifier the new registration replaces.
+While it is enrolled, they MUST require the `dangerous` mode, and the console MUST first ask the operator to confirm, naming the server identifier the new registration replaces, and, while the host has [accepted names](../runtime/canopy-dns.md#accepted-name), saying that they stay published in Canopy and that this host will neither refresh nor withdraw them.
 While the registration cannot be read, they MUST require the `dangerous` mode, and the console MUST first ask the operator to confirm, saying that the registration the host holds will be replaced.
 
-While the host is enrolled, or the registration cannot be read, the console MUST let the operator [unenrol](../interface/canopy.md#unenrolling) it, in the `dangerous` mode, and MUST first ask the operator to confirm, saying that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
+While the host is enrolled, or the registration cannot be read, the console MUST let the operator [unenrol](../interface/canopy.md#unenrolling) it, in the `dangerous` mode, and MUST first ask the operator to confirm, saying that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again, and, while the host has accepted names, that they stay published in Canopy and that this host will neither refresh nor withdraw them.
 While the host is enrolled, it MUST let the operator [export](../interface/canopy.md#exporting) the registration, in the `dangerous` mode, and MUST show the passphrase and the export apart, each with a control to copy it.
 The console MUST show an export's passphrase only until the operator leaves the view.
 
 > [!NOTE]
 > An export changes nothing on the host, but it hands out the key material Canopy authenticates the host by, so it is guarded as a destructive control is.
+
+### Canopy DNS names
+
+The Canopy view MUST show the [DNS status](../interface/canopy.md#dns-status): whether DNS publishing is on, the DNS addresses with each mismatched one marked, and each hostname with its state, its apps, the addresses Canopy accepted for it, and the reason of its latest request where it has one.
+It MUST show the DNS status whether or not the host is enrolled, MUST say that nothing is registered while the host is not enrolled, and MUST say that DNS requests are held while the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration).
+
+The console MUST let the operator edit the DNS addresses and save them, in the `write` safety mode while DNS publishing is off, and while it is on in the `dangerous` mode, after asking the operator to confirm, saying that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the new addresses.
+Beside the addresses it MUST offer the [suggested](../interface/canopy.md#dns-address-suggestions) public addresses and local addresses, each as a control that fills the addresses being edited with that suggestion, which the operator then saves or discards.
+The console MUST offer one control for DNS publishing, labelled with the change it makes, which turns publishing on, in the `write` mode, or off, in the `dangerous` mode after asking the operator to confirm.
+The confirmation MUST say that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy, which will stop publishing them, and that they will no longer resolve in public DNS unless something other than Canopy publishes them.
+It MUST name the first five accepted names in hostname order, and how many others there are, or say that no name is accepted when there is none.
+For a hostname waiting after a refusal, the console MUST offer a control, in the `write` mode, that [retries](../interface/canopy.md#retrying-a-dns-name) it.
+The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
 
 ## Connected clients
 

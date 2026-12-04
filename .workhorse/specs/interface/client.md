@@ -346,9 +346,27 @@ Given neither, they MUST ask for the passphrase on the controlling terminal with
 > These are the passphrase options bestool's commands take.
 
 While the host is enrolled, or the runtime [cannot read the registration](../runtime/canopy.md#unreadable-registration), `canopy enrol` and `canopy import` MUST send their request only when given `--yes`.
-Without it, the CLI MUST send no request, and MUST report the server identifier the new registration would replace, or that it would replace a registration that cannot be read.
+Without it, the CLI MUST send no request that changes anything, and MUST report the server identifier the new registration would replace, or that it would replace a registration that cannot be read, and, while the host has [accepted names](../runtime/canopy-dns.md#accepted-name), that they will stay published in Canopy and that this host will neither refresh nor withdraw them.
 
 `canopy unenrol` MUST send an [unenrolment](canopy.md#unenrolling) request only when given `--yes`.
-Without it, the CLI MUST send no request, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again.
+Without it, the CLI MUST send no request that changes anything, and MUST report that each app relying on Canopy will be faulted and that no certificate will be obtained or renewed through Canopy until the host is enrolled again, and, while the host has accepted names, that they will stay published in Canopy and that this host will neither refresh nor withdraw them.
 
 `canopy export` MUST [export](canopy.md#exporting) the registration, writing the export alone to standard output, and the passphrase to standard error, saying to carry the two to the other host by separate channels.
+
+### Canopy DNS names
+
+`canopy dns status` MUST show the [DNS status](canopy.md#dns-status), with each mismatched address marked, and each hostname with its state, its apps, and the reason of its latest request where it has one.
+
+`canopy dns addresses <address>...` MUST set the [DNS addresses](canopy.md#changing-dns-settings) to the addresses given, in order.
+Given `--public` or `--local` in place of addresses, it MUST set them to the [suggested](canopy.md#dns-address-suggestions) public or local addresses, and MUST refuse to run when given addresses as well, when given both, or when the suggestion is empty.
+Given `--clear` in place of addresses, it MUST set the DNS addresses to none.
+While DNS publishing is on, it MUST send its request only when given `--yes`; without it, the CLI MUST send no request that changes anything, and MUST report that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will move to the addresses it would set.
+After setting them, it MUST show the DNS addresses as set.
+
+`canopy dns suggest` MUST show the suggested public and local addresses, and the commands that would set each.
+
+`canopy dns retry <hostname>` MUST [retry](canopy.md#retrying-a-dns-name) the hostname.
+
+`canopy dns enable` MUST turn [DNS publishing](canopy.md#changing-dns-settings) on.
+`canopy dns disable` MUST turn DNS publishing off only when given `--yes`.
+Without it, the CLI MUST send no request that changes anything, and MUST report that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy and will no longer resolve in public DNS unless something other than Canopy publishes them, naming each of them.

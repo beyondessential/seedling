@@ -274,6 +274,14 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/canopy/export" => canopy::export(state, ctx),
         // spec: CNPM#importing
         "/canopy/import" => canopy::import(state, params.parse()?, ctx),
+        // spec: CNPM#dns-status
+        "/canopy/dns/status" => canopy::dns_status(state),
+        // spec: CNPM#changing-dns-settings
+        "/canopy/dns/set" => canopy::dns_set(state, params.parse()?, ctx),
+        // spec: CNPM#retrying-a-dns-name
+        "/canopy/dns/retry" => canopy::dns_retry(state, params.parse()?),
+        // spec: CNPM#dns-address-suggestions
+        "/canopy/dns/suggest" => canopy::dns_suggest(state),
         // spec: IMGM#registry-allowlist
         "/registries/list" => registries::list_registries(state),
         // spec: IMGM#registry-allowlist

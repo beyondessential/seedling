@@ -1061,6 +1061,10 @@ fn canopy_events_wire_shape() {
         shape(|tx| tx.canopy_exported(server, None)),
         json!({"type": "CanopyExported", "server_id": server})
     );
+    assert_eq!(
+        shape(|tx| tx.canopy_dns_changed(true, vec!["203.0.113.7".to_owned()], None)),
+        json!({"type": "CanopyDnsChanged", "enabled": true, "addresses": ["203.0.113.7"]})
+    );
 
     let enrolled = shape(|tx| {
         EventSenderWithActor::new(tx.clone(), test_actor())

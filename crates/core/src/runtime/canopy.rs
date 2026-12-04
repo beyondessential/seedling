@@ -33,10 +33,13 @@ use crate::{
 };
 
 mod applications;
+pub(crate) mod budget;
 pub mod certificates;
+pub mod dns;
 pub mod enrolment;
 pub mod link;
 pub mod not_enrolled;
+pub(crate) mod problem;
 pub mod registration;
 pub mod store;
 pub mod unreachable;
@@ -199,8 +202,8 @@ pub fn spawn(state: Arc<OiState>) -> tokio::task::JoinHandle<()> {
 
 // spec: CNR#report-schedule
 /// One report tick: the Seedling and host checks, the Seedling and host
-/// reports, the certificate work the Seedling report enables, and the
-/// enrolment faults brought into line.
+/// reports, the certificate work and name registrations the Seedling report
+/// enables, and the enrolment faults brought into line.
 ///
 /// Runs whether or not the host is enrolled, since the checks run on every
 /// tick; only the reports wait on a registration.
@@ -235,11 +238,20 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
             // this server, which is what certificate requests are made
             // against.
             Outcome::Reported(session, response) => {
-                let tick = certificates::run(state, session, &response.names).await;
+                let mut budget = budget::Budget::new();
+                let tick = certificates::run(state, session, &response.names, &mut budget).await;
                 certificates::sync_faults_after(state, tick);
+                // spec: CDNS#schedule
+                // After the certificate requests, on what they left of the
+                // tick's budget, and only once the Seedling report succeeded.
+                dns::run(state, session, &mut budget).await;
             }
             Outcome::Skipped | Outcome::Failed { .. } => certificates::sync_all_faults(state),
         }
+        // spec: CDNS#failure-fault
+        // Whatever the outcome: a name no longer wanted clears its fault
+        // whether or not Canopy was reached.
+        dns::sync_faults(state);
         outcome.result()
     };
     let host = async {

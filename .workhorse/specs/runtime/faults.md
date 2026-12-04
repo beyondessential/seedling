@@ -158,7 +158,7 @@ The runtime MUST evaluate and maintain the app's definition as usual while the f
 
 ## Ingress and service faults
 
-The runtime MUST file and clear the faults below against the app owning the ingress or service, or against `_system` for a site ingress or site service.
+The runtime MUST file and clear the faults below against the app owning the ingress or service, or against `_system` for a site ingress or site service, except where this section names other apps.
 
 | kind | subject | filed when | clears when | shape |
 | --- | --- | --- | --- | --- |
@@ -169,10 +169,12 @@ The runtime MUST file and clear the faults below against the app owning the ingr
 | `service_degraded` | the service | the service's routing pool has [fallen back](lifecycle.md#routing-pool) to backends that are running but unhealthy | a backend in the pool is healthy, or the service is unscheduled | condition |
 | `site_service_endpoint_unresolvable` | the site service | an endpoint of the site service is [unresolvable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unresolvable | condition |
 | `site_service_endpoint_unroutable` | the site service | an endpoint of the site service is [unroutable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unroutable | condition |
+| `canopy_dns_failed` | the hostname | Canopy has given only errors other than refusals, failures to make contact aside, to the host's requests about the hostname for a day, as [CDNS](canopy-dns.md#failure-fault) specifies | Canopy accepts or refuses a request about the hostname, a [deregistration](canopy.md#deregistration), or the runtime has no request left to make about the hostname | condition |
 
 An `ingress_conflict` fault MUST identify the other party, the port and transport, and each claim's hostname where it has one.
 A `proxy_apply_failed` fault MUST carry the most recent apply error.
 A withheld apply, as [RCN](reconciliation.md#applying-absolute-state) specifies, MUST neither file nor clear `proxy_apply_failed`.
+The runtime MUST file `canopy_dns_failed` against each app that makes the hostname a [candidate](canopy-dns.md#candidate), and against `_system` while no app does, and MUST clear it from an app, or from `_system`, once that no longer holds.
 A site service fault MUST name the failing endpoints, and an unroutable one MUST state whether each needs NAT64 or IPv6 egress.
 
 ## Certificate faults

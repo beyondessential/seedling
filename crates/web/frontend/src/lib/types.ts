@@ -1175,6 +1175,53 @@ export interface CanopyExport {
   passphrase: string;
 }
 
+export type CanopyDnsState =
+  | "off"
+  | "withdrawing"
+  | "refused"
+  | "unavailable"
+  | "pending"
+  | "publishing"
+  | "published";
+
+/** A hostname that is a candidate or an accepted name; timestamps are
+ *  RFC 3339. */
+export interface CanopyDnsName {
+  hostname: string;
+  apps: string[];
+  state: CanopyDnsState;
+  /** An accepted name, or one counting as such while its registration went
+   *  unanswered. */
+  held: boolean;
+  accepted: {
+    addresses: string[];
+    application_type: string | null;
+    at: string;
+    published: boolean;
+  } | null;
+  last_attempt: {
+    at: string;
+    withdrawal: boolean;
+    outcome: "accepted" | "refused" | "unavailable";
+    reason: string | null;
+  } | null;
+  next_attempt: string | null;
+}
+
+/** `/canopy/dns/status`, and the result of the DNS methods that change it. */
+export interface CanopyDnsStatus {
+  enabled: boolean;
+  addresses: { address: string; mismatched: boolean }[];
+  updated_at: string | null;
+  names: CanopyDnsName[];
+}
+
+/** `/canopy/dns/suggest`. */
+export interface CanopyDnsSuggestions {
+  public: string[];
+  local: string[];
+}
+
 // ---------------------------------------------------------------------------
 // Host facts and checks
 // ---------------------------------------------------------------------------

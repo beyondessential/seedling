@@ -2,8 +2,8 @@
 //!
 //! The runtime enrols its host in Canopy and makes every Canopy request itself;
 //! these are the shapes an operator's client exchanges with it to enrol,
-//! unenrol, move a registration between hosts, and observe the host's Canopy
-//! state.
+//! unenrol, move a registration between hosts, observe the host's Canopy
+//! state, and set how it publishes DNS names through Canopy.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -134,6 +134,112 @@ pub struct Application {
     pub app: String,
     #[serde(rename = "type")]
     pub canopy_type: String,
+}
+
+// spec: CNPM#dns-status
+/// Result of `/canopy/dns/status`, and of the DNS methods that change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsStatus {
+    /// Whether DNS publishing is on.
+    pub enabled: bool,
+    /// The DNS addresses, in order.
+    pub addresses: Vec<DnsAddress>,
+    /// When the settings were last changed, `None` when they never have been.
+    pub updated_at: Option<Timestamp>,
+    /// Each hostname that is a candidate or an accepted name, by hostname.
+    pub names: Vec<DnsName>,
+}
+
+// spec: CNPM#dns-status
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsAddress {
+    pub address: String,
+    /// Whether the runtime reports the address as mismatched.
+    pub mismatched: bool,
+}
+
+// spec: CNPM#dns-status
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsName {
+    pub hostname: String,
+    /// The apps that make the hostname a candidate, by name.
+    pub apps: Vec<String>,
+    pub state: DnsNameState,
+    /// Whether the hostname is an accepted name or counts as one: a
+    /// registration naming addresses went unanswered.
+    pub held: bool,
+    pub accepted: Option<DnsAccepted>,
+    pub last_attempt: Option<DnsAttempt>,
+    /// The earliest the runtime asks again after a refusal.
+    pub next_attempt: Option<Timestamp>,
+}
+
+// spec: CNPM#dns-status
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsNameState {
+    Off,
+    Withdrawing,
+    Refused,
+    Unavailable,
+    Pending,
+    Publishing,
+    Published,
+}
+
+// spec: CNPM#dns-status
+/// An accepted name's record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsAccepted {
+    pub addresses: Vec<String>,
+    pub application_type: Option<String>,
+    pub at: Timestamp,
+    pub published: bool,
+}
+
+// spec: CNPM#dns-status
+/// The latest request about a hostname.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsAttempt {
+    pub at: Timestamp,
+    pub withdrawal: bool,
+    pub outcome: DnsOutcome,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsOutcome {
+    Accepted,
+    Refused,
+    Unavailable,
+}
+
+// spec: CNPM#changing-dns-settings
+/// Params of `/canopy/dns/set`; a member left out is left unchanged.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DnsSetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+// spec: CNPM#retrying-a-dns-name
+/// Params of `/canopy/dns/retry`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsRetryParams {
+    pub hostname: String,
+}
+
+// spec: CNPM#dns-address-suggestions
+/// Result of `/canopy/dns/suggest`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsSuggestions {
+    /// The host's public addresses, IPv4 before IPv6.
+    pub public: Vec<String>,
+    /// The host's local addresses.
+    pub local: Vec<String>,
 }
 
 #[cfg(test)]
