@@ -124,7 +124,7 @@ impl Runner for FakeRunner {
             Starting::Started => Ok(Start::Started(Box::new(FakeRun {
                 runner: self.clone(),
                 identity,
-                taken_at: None,
+                taken_at: Mutex::new(None),
             }))),
             Starting::Dormant(reason) => Ok(Start::Dormant(reason)),
             Starting::Failed(error) => Err(error),
@@ -135,12 +135,17 @@ impl Runner for FakeRunner {
 struct FakeRun {
     runner: FakeRunner,
     identity: Identity,
-    taken_at: Option<cronexpr::jiff::Timestamp>,
+    taken_at: Mutex<Option<cronexpr::jiff::Timestamp>>,
 }
 
 #[async_trait]
 impl Running for FakeRun {
-    fn set_taken_at(&self, _at: Timestamp) {}
+    fn set_taken_at(&self, at: Timestamp) {
+        let at = cronexpr::jiff::Timestamp::from_nanosecond(at.as_nanosecond())
+            .expect("a moment the driver's clock holds");
+        // Write-once, as the driver keeps it.
+        self.taken_at.lock().get_or_insert(at);
+    }
 
     async fn snapshot(
         &mut self,
@@ -169,7 +174,6 @@ impl Running for FakeRun {
             self.runner.entered.add_permits(1);
             self.runner.release.acquire().await.unwrap().forget();
         }
-        self.taken_at = None;
         next.unwrap_or_else(|| {
             Ok(Snapshot {
                 id: Some(format!("snapshot-{count}")),
@@ -182,13 +186,13 @@ impl Running for FakeRun {
         let builder = ReportArgs::builder()
             .run_id(self.identity.run_id)
             .type_(self.identity.backup_type.clone())
-            .purpose(BackupPurpose::Backup);
+            .purpose(BackupPurpose::Backup)
+            .maybe_snapshot_taken_at(*self.taken_at.lock());
         match outcome {
             Ok(snapshot) => builder
                 .outcome(RunOutcome::Success)
                 .maybe_snapshot_id(snapshot.id)
                 .maybe_bytes_uploaded(snapshot.bytes_uploaded)
-                .maybe_snapshot_taken_at(self.taken_at)
                 .build(),
             Err(error) => builder.outcome(RunOutcome::Failure).error(error).build(),
         }

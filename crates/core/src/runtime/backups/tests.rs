@@ -920,10 +920,19 @@ async fn a_skipped_configuration_run_leaves_the_change_pending() {
 #[tokio::test(start_paused = true)]
 async fn a_run_reports_once_whether_it_succeeded_or_failed() {
     let h = Harness::enrolled().await;
+    let frozen_at = *h.now.lock();
     h.ask(&["seedling-logs"]).await;
     let reports = h.requests("/backup-report");
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0]["outcome"], "success");
+    assert_eq!(
+        reports[0]["snapshot_taken_at"]
+            .as_str()
+            .and_then(|at| at.parse::<Timestamp>().ok()),
+        Some(frozen_at),
+        "{}",
+        reports[0]
+    );
     assert_eq!(reports[0]["type"], "seedling-logs");
     assert_eq!(reports[0]["snapshot_id"], "snapshot-1");
     assert_eq!(reports[0]["bytes_uploaded"], 1234);
