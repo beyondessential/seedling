@@ -100,8 +100,8 @@ export default function Keys() {
           mb: 2
         }}>
         Clients identify themselves with a 32-byte SPKI fingerprint of an
-        Ed25519 raw public key. Only fingerprints listed here may open OI
-        connections.
+        Ed25519 or P-384 raw public key. Only fingerprints listed here may
+        open OI connections.
       </Typography>
       {error && <OiErrorAlert error={error} />}
       {loading && !data && (
