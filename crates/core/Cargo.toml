@@ -11,7 +11,6 @@ seedling-protocol = { path = "../protocol", features = ["rusqlite"] }
 arc-swap = "1.9.5"
 clap.workspace = true
 cronexpr = "1.7.2"
-ed25519-dalek.workspace = true
 futures-util.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
