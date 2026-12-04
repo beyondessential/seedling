@@ -176,7 +176,7 @@ impl Connector for FakeCanopy {
 }
 
 /// The body of a status report's answer that holds nothing.
-pub const EMPTY_STATUS: &str = r#"{"backup_now":[],"check_severities":{},"names":{"certificates":[],"domains":[],"may_manage_dns":false,"may_manage_tls":false,"paused":false,"registered_names":[]},"tags":{}}"#;
+pub const EMPTY_STATUS: &str = r#"{"backup_now":[],"check_severities":{},"names":{"certificates":[],"domains":[],"may_manage_dns":false,"may_manage_tls":false,"paused":false,"registered_names":[]},"tags":{},"wal_archive":[]}"#;
 
 /// An enrolment exchange that answers each enrolment with the next of the
 /// outcomes it was given, or never answers once they run out.
