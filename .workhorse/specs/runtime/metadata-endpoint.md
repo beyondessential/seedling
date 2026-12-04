@@ -96,7 +96,7 @@ The runtime MUST answer a token Canopy issues with status 200, the token alone a
 
 The runtime MUST check a request from an instance of a pod the app's current definition declares against that pod's [declaration](../language/pod.md#identity-tokens) in the current definition, whichever definition the instance was started under, from the moment the definition becomes current, unless the instance is one of the jobs below.
 An instance of a pod the current definition does not declare MUST be treated as declaring no identity tokens.
-The runtime MUST check a request from a job started in the action context, or from a shell session's job, against the declaration the evaluation that started the job gave, for as long as the job runs, whether or not the current definition declares a job of that name.
+The runtime MUST check a request from a job an action closure or a [gate check](gates.md#checks) creates, or from a shell session's job, against the declaration the evaluation that created the job gave, for as long as the job runs, whether or not the current definition declares a job of that name.
 
 > [!NOTE]
 > A narrowed or withdrawn declaration then takes effect without restarting anything.
@@ -116,6 +116,7 @@ The runtime MUST check a request for an identity token against these conditions 
 | 6 | the host is not [enrolled](canopy.md#enrolled) | 503 | `/errors/canopy-not-enrolled` |
 | 7 | the calling app asks faster than the runtime accepts | 429 | `/errors/rate-limited` |
 | 8 | Canopy does not answer, within the bound the runtime sets or at all | 504 | `/errors/canopy-unreachable` |
+| 9 | Canopy answers with a token the runtime cannot read | 502 | `/errors/canopy-answer-unreadable` |
 
 The runtime MUST refuse as not enrolled a request whose Canopy request a [deregistration](canopy.md#deregistration) cancels.
 Where Canopy refuses the token, the runtime MUST answer with Canopy's status and problem details as Canopy gave them.
