@@ -38,6 +38,7 @@ An instance's identity consists of:
 
 The runtime MUST derive an instance's display name when it creates the instance, and MUST store it with the identity.
 A stored display name MUST NOT change.
+Two instances the runtime holds at the same time MUST NOT share a display name.
 Where a display name carries a suffix derived from the instance ID, the suffix MUST be the first eight hexadecimal digits of the instance ID.
 
 The runtime MUST match an instance by its recorded identity, never by the shape of its display name or of any name derived from it.
@@ -50,6 +51,7 @@ Each instance MUST have its own instance ID, chosen at random, so that identifie
 ## Anonymous instances
 
 An anonymous resource MUST receive an identity that is stable for the resource's lifetime and cannot equal the identity of a named resource.
+The display name of an anonymous Deployment, Job or Service instance MUST carry the suffix derived from its instance ID.
 
 ## Job instances
 

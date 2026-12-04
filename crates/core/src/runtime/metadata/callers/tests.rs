@@ -85,15 +85,7 @@ fn declared(oi: &TestOi, app: &str, kind: ResourceKind, name: &str) -> Ipv6Addr 
 
 /// A dynamic job's instance, as an action closure names it.
 fn dynamic_job(app: &str) -> ResourceInstance {
-    let id = InstanceId::generate();
-    ResourceInstance {
-        id,
-        app: AppName::new_unchecked(app),
-        kind: ResourceKind::Job,
-        name: None,
-        variant: InstanceVariant::Singleton,
-        display_name: format!("{app}-anon-job-{}", id.display_suffix()),
-    }
+    ResourceInstance::new_anonymous(AppName::new_unchecked(app), ResourceKind::Job)
 }
 
 fn job_declaring(canopy_oidc: Option<CanopyOidc>, instance: &ResourceInstance) -> Resource {

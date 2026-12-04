@@ -134,8 +134,20 @@ impl ResourceInstance {
 
     // spec: IDN#anonymous-instances
     pub fn new_anonymous(app: AppName, kind: ResourceKind) -> Self {
-        let id = InstanceId::generate();
-        let display_name = format!("{}-{}", app, kind_slug(kind));
+        Self::anonymous(InstanceId::generate(), app, kind)
+    }
+
+    /// The instance of an anonymous resource whose ID is already chosen, such
+    /// as one a closure's resource carries.
+    // spec: IDN#instance-identity
+    // spec: IDN#anonymous-instances
+    pub fn anonymous(id: InstanceId, app: AppName, kind: ResourceKind) -> Self {
+        let display_name = format!(
+            "{}-anon-{}-{}",
+            app,
+            anonymous_kind_slug(kind),
+            id.display_suffix()
+        );
         Self {
             id,
             app,
@@ -199,6 +211,16 @@ fn kind_slug(kind: ResourceKind) -> &'static str {
         ResourceKind::ExternalVolume => "ext-volume",
         ResourceKind::ExternalService => "ext-service",
         ResourceKind::Action => "action",
+    }
+}
+
+/// The kind in an anonymous instance's display name, shorter than
+/// [`kind_slug`] where the kind has an established short form.
+fn anonymous_kind_slug(kind: ResourceKind) -> &'static str {
+    match kind {
+        ResourceKind::Deployment => "dep",
+        ResourceKind::Service => "svc",
+        other => kind_slug(other),
     }
 }
 
@@ -282,7 +304,23 @@ mod tests {
     fn anonymous_has_no_name() {
         let a = ResourceInstance::new_anonymous(name("myapp"), ResourceKind::Deployment);
         assert!(a.name.is_none());
-        assert_eq!(a.display_name, "myapp-deployment");
+        assert_eq!(
+            a.display_name,
+            format!("myapp-anon-dep-{}", a.id.display_suffix())
+        );
+    }
+
+    // spec: IDN#instance-identity
+    // spec: IDN#anonymous-instances
+    #[test]
+    fn anonymous_instances_of_one_app_and_kind_have_distinct_display_names() {
+        let a = ResourceInstance::new_anonymous(name("myapp"), ResourceKind::Job);
+        let b = ResourceInstance::new_anonymous(name("myapp"), ResourceKind::Job);
+        assert_ne!(a.display_name, b.display_name);
+        assert_eq!(
+            a.display_name,
+            format!("myapp-anon-job-{}", a.id.display_suffix())
+        );
     }
 
     // spec: IDN#instance-identity
