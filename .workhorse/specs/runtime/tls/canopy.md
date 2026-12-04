@@ -33,19 +33,19 @@ The runtime MUST NOT withhold a request on the strength of the entitlements Cano
 The runtime MUST generate the key pair for a Canopy certificate itself, and SHOULD generate an ECDSA key on curve P-384.
 It MUST store the private key encrypted at rest with the [secret key](../secrets.md#secret-key) before the first request that uses it, and MUST send Canopy only a CSR.
 
-The runtime MUST reuse a hostname's key for every request until Canopy reports the key condemned or its certificate revoked, or the key is replaced at renewal.
+The runtime MUST reuse a hostname's key for every request until Canopy reports the key condemned or its certificate revoked, or asks for the key to be [replaced](#key-replacement).
 
 > [!NOTE]
 > Asking again with the same key returns the order Canopy already holds, and opens no new one.
 
-### Key replacement at renewal
+### Key replacement
 
-When a Canopy certificate serving a hostname reaches its [renewal point](certificates.md#renewal-point) and the hostname's key is not of the kind the runtime generates for a new Canopy key, the runtime MUST generate a new key and request a certificate for it, in place of collecting a renewal.
+When the runtime acts on an answer to a request made with the hostname's key, and the answer has `key_should_be_replaced` true and is not classified revoked, the runtime MUST then generate a new key, which becomes the hostname's key, and request a certificate for it.
 It MUST go on asking for the new key's certificate on every report tick until Canopy delivers or refuses, and MUST go on serving the certificate it holds until then.
 
 > [!NOTE]
-> Canopy renews with the key it already certifies, so a key generated before the kind changed would otherwise be kept indefinitely.
-> Replacing the key only when its kind differs opens one extra order per hostname, where a new key at every renewal would discard each renewal Canopy has already carried out.
+> Canopy decides which keys are too weak to keep, and spreads the replacements over a certificate's lifetime, so the threshold lives in one place.
+> A key Canopy does not ask to replace is reused, so the renewals Canopy carries out with it are collected rather than discarded.
 
 ## Requests
 
@@ -72,7 +72,7 @@ Canopy answers a first request as pending, and delivers the certificate when ask
 
 While an order is open for a hostname, the runtime MUST ask again on every report tick, whichever strategy is responsible.
 Once a Canopy certificate serving a hostname reaches its [renewal point](certificates.md#renewal-point), the runtime MUST ask again on every report tick until it has stored a certificate expiring later than the one it holds.
-The runtime MUST NOT ask Canopy about a hostname except to open an order while Canopy is the hostname's responsible strategy, to collect as this section specifies, or to request a certificate for a new key as [revocation](#revocation) or [key replacement at renewal](#key-replacement-at-renewal) specifies.
+The runtime MUST NOT ask Canopy about a hostname except to open an order while Canopy is the hostname's responsible strategy, to collect as this section specifies, or to request a certificate for a new key as [revocation](#revocation) or [key replacement](#key-replacement) specifies.
 
 > [!NOTE]
 > Asking from the renewal point is how the runtime collects a renewal Canopy has carried out.
@@ -99,6 +99,7 @@ An answer Canopy gives with a success status is a JSON object, of which the runt
 | `usable` | boolean | whether `chain` can be served |
 | `revoked` | boolean | whether the certificate has been revoked |
 | `key_must_be_replaced` | boolean | whether the key is condemned, so that a new key is needed before asking again |
+| `key_should_be_replaced` | boolean | whether Canopy asks for the key to be replaced, while its certificate stays usable |
 | `chain` | string or null | the certificate chain in PEM, once Canopy holds one |
 | `last_error` | string or null | why Canopy's last attempt to issue failed, if one did |
 
@@ -124,9 +125,12 @@ An answer with an error status, by its status and the problem details `type` mem
 | --- | --- | --- |
 | 403 | `auth-insufficient-permissions`, `name-not-entitled`, `dns-name-denied` | [refusal](chains.md#refusal) |
 | 409 | `conflict`, `dns-name-type-mismatch` | refusal |
-| 409 | `certificate-key-compromised` | revoked |
+| 409 | `certificate-key-compromised`, `certificate-key-retired` | revoked |
 | 400 | `bad-request` | CSR rejected |
 | any other | any other, or none | unavailable |
+
+> [!NOTE]
+> Canopy retires a key once a certificate for a newer key for the same name is issued, as happens to a host restored from an old backup; Canopy no longer renews its certificate, so the host needs a new key as surely as for a compromised one.
 
 A failure to make [contact](../canopy.md#contact) with Canopy, and the host not being enrolled, MUST be classified as unavailable.
 
