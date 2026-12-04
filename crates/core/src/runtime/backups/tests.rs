@@ -166,13 +166,29 @@ impl Harness {
 
     /// Wait for the runs in progress to end.
     async fn idle(&self) {
-        for _ in 0..200 {
-            if self.backups.live.lock().runs.is_empty() {
-                return;
+        self.until("a run did not end", || {
+            self.backups.live.lock().runs.is_empty()
+        })
+        .await;
+    }
+
+    /// Wait for `done` to hold, failing with `why` if it does not.
+    ///
+    /// Bounded by real time rather than the paused clock: staging runs on the
+    /// blocking pool, which takes as long as the machine makes it.
+    async fn until(&self, why: &str, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            for _ in 0..50 {
+                if done() {
+                    return;
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
+            assert!(std::time::Instant::now() < deadline, "{why}");
+            // Lets the blocking pool get on without the paused clock moving.
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        panic!("a run did not end");
     }
 
     fn session(&self) -> Session {
@@ -427,9 +443,10 @@ async fn a_back_off_survives_a_restart_and_a_success_ends_it() {
 
     h.advance(MINUTE).await;
     restarted.host_reported(&h.session(), &["seedling-logs".to_owned()]);
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-    }
+    h.until("the run after the back-off did not end", || {
+        restarted.live.lock().runs.is_empty() && h.runner.started().len() == 2
+    })
+    .await;
     let status = restarted.status().unwrap();
     let logs = &status.types[1];
     assert_eq!(logs.last_run.as_ref().unwrap().outcome, Outcome::Success);
@@ -624,9 +641,10 @@ async fn a_change_recorded_before_a_restart_starts_a_run_after_it() {
     restarted.tick().await;
     h.advance(SETTLE + Duration::from_secs(1)).await;
     restarted.tick().await;
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-    }
+    h.until("no run started after the restart", || {
+        h.runner.started().len() == 2 && restarted.live.lock().runs.is_empty()
+    })
+    .await;
     assert_eq!(h.runner.started().len(), 2);
 }
 
@@ -1026,12 +1044,10 @@ async fn a_run_is_recorded_while_another_report_is_sent_and_never_sends_one_alre
     let h = Harness::enrolled().await;
     let delivering = h.backups.delivering.lock().await;
     h.backups.run_now("seedling-logs", None).unwrap();
-    for _ in 0..200 {
-        if h.status(OwnType::Logs).last_run.is_some() {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    h.until("the run was not recorded", || {
+        h.status(OwnType::Logs).last_run.is_some()
+    })
+    .await;
     let run_id = h
         .status(OwnType::Logs)
         .last_run
