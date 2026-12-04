@@ -132,12 +132,13 @@ fn stays_published(status: &Result<DnsStatus, String>) -> Option<String> {
     }
 }
 
-/// The hostnames Canopy has accepted a registration of.
+/// The hostnames Canopy has accepted a registration of, or may have.
+// spec: CDNS#records
 fn accepted_names(status: &DnsStatus) -> Vec<&str> {
     status
         .names
         .iter()
-        .filter(|n| n.accepted.is_some())
+        .filter(|n| n.held)
         .map(|n| n.hostname.as_str())
         .collect()
 }
@@ -774,6 +775,7 @@ mod tests {
                     hostname: (*h).to_owned(),
                     apps: vec![],
                     state: DnsNameState::Published,
+                    held: *h != "other.example.com",
                     accepted: (*h != "other.example.com").then(|| DnsAccepted {
                         addresses: vec![],
                         application_type: None,

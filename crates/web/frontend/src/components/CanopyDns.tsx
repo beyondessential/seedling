@@ -53,10 +53,11 @@ const monoSx = { fontFamily: "monospace" };
 const mutedSx = { color: "text.secondary" };
 const reasonSx = { fontFamily: "monospace", fontSize: "0.75rem", color: "text.secondary", mt: 0.25 };
 
-/** The hostnames Canopy has accepted a registration of, in hostname order. */
+/** The hostnames Canopy has accepted a registration of, or may have, in hostname order. */
+// spec: CDNS#records
 export function acceptedHostnames(dns: CanopyDnsStatus | null | undefined): string[] {
   return (dns?.names ?? [])
-    .filter((n) => n.accepted !== null)
+    .filter((n) => n.held)
     .map((n) => n.hostname)
     .sort();
 }

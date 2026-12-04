@@ -165,6 +165,9 @@ pub struct DnsName {
     /// The apps that make the hostname a candidate, by name.
     pub apps: Vec<String>,
     pub state: DnsNameState,
+    /// Whether the hostname is an accepted name or counts as one: a
+    /// registration naming addresses went unanswered.
+    pub held: bool,
     pub accepted: Option<DnsAccepted>,
     pub last_attempt: Option<DnsAttempt>,
     /// The earliest the runtime asks again after a refusal.

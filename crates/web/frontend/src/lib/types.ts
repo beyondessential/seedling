@@ -1190,6 +1190,9 @@ export interface CanopyDnsName {
   hostname: string;
   apps: string[];
   state: CanopyDnsState;
+  /** An accepted name, or one counting as such while its registration went
+   *  unanswered. */
+  held: boolean;
   accepted: {
     addresses: string[];
     application_type: string | null;

@@ -161,7 +161,7 @@ Before recording a reason Canopy gave, the runtime MUST replace each control cha
 
 The runtime MUST record durably each accepted name, each refusal with the wait it sets, and the latest request about each hostname with its outcome.
 Before it sends a name registration naming addresses, the runtime MUST record durably that it is sending it.
-A hostname about which the runtime sent a name registration naming addresses, and read no answer to it, MUST count as an accepted name for [withdrawing](#withdrawing) until Canopy answers a later request about the hostname.
+A hostname about which the runtime sent a name registration naming addresses, and read no answer to it, MUST count as an accepted name for [withdrawing](#withdrawing), and wherever an operator is told which names are accepted, until Canopy answers a later request about the hostname.
 
 > [!NOTE]
 > Canopy may have committed a registration whose answer never reached the host, so a name whose fate is unknown is withdrawn as if it were published.

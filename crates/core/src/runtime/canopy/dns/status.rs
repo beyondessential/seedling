@@ -131,6 +131,7 @@ pub fn build(
                     .map(|c| c.apps.keys().map(|a| a.as_str().to_owned()).collect())
                     .unwrap_or_default(),
                 state: state_of(enrolment, candidate, candidates.complete, record, settings),
+                held: record.held(),
                 accepted: record.accepted.as_ref().map(|a| DnsAccepted {
                     addresses: a.addresses.iter().map(ToString::to_string).collect(),
                     application_type: a.app_type.clone(),
@@ -292,6 +293,8 @@ mod tests {
         let listed: Vec<&str> = status.names.iter().map(|n| n.hostname.as_str()).collect();
         assert_eq!(listed, ["gone.example.com"]);
         assert_eq!(status.names[0].state, DnsNameState::Withdrawing);
+        assert!(status.names[0].held);
+        assert_eq!(status.names[0].accepted, None);
     }
 
     // spec: CNPM#dns-status

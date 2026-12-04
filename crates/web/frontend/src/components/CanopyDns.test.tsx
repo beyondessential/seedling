@@ -32,6 +32,7 @@ function name(hostname: string, overrides: Partial<CanopyDnsName> = {}): CanopyD
     hostname,
     apps: ["shop"],
     state: "published",
+    held: true,
     accepted: {
       addresses: ["203.0.113.24"],
       application_type: "tamanu",
@@ -56,9 +57,15 @@ function dnsStatus(overrides: Partial<CanopyDnsStatus> = {}): CanopyDnsStatus {
     updated_at: AT,
     names: [
       ...sevenAccepted,
-      name("fhir.example.org", { state: "pending", accepted: null, last_attempt: null }),
+      name("fhir.example.org", {
+        state: "pending",
+        held: false,
+        accepted: null,
+        last_attempt: null,
+      }),
       name("reports.example.net", {
         state: "refused",
+        held: false,
         accepted: null,
         last_attempt: {
           at: AT,
@@ -167,11 +174,27 @@ describe("Canopy DNS names", () => {
     );
   });
 
+  // spec: CDNS#records
+  it("names a hostname whose registration went unanswered as withdrawn", async () => {
+    render({
+      safetyMode: "dangerous",
+      dns: dnsStatus({
+        names: [name("x.example.org", { held: true, accepted: null, state: "withdrawing" })],
+      }),
+    });
+    await screen.findByText("DNS names");
+    fireEvent.click(button("Turn off"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("x.example.org")).toBeTruthy();
+  });
+
   // spec: UI#canopy-dns-names
   it("says no name is accepted when turning off withdraws none", async () => {
     render({
       safetyMode: "dangerous",
-      dns: dnsStatus({ names: [name("x.example.org", { accepted: null, state: "pending" })] }),
+      dns: dnsStatus({
+        names: [name("x.example.org", { held: false, accepted: null, state: "pending" })],
+      }),
     });
     await screen.findByText("DNS names");
     fireEvent.click(button("Turn off"));
