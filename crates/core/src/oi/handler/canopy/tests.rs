@@ -459,13 +459,23 @@ fn retrying_clears_the_wait_and_an_unknown_hostname_is_not_found() {
         .unwrap();
     assert!(status["names"][0]["next_attempt"].is_null());
 
-    let (code, _) = oi
+    let (code, message) = oi
         .call(
             "/canopy/dns/retry",
             json!({ "hostname": "other.example.com" }),
         )
         .unwrap_err();
     assert_eq!(code, "not_found");
+    assert!(message.starts_with("other.example.com "), "{message}");
+
+    let (code, message) = oi
+        .call(
+            "/canopy/dns/retry",
+            json!({ "hostname": "\u{1b}]2;x\u{7}" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "not_found");
+    assert!(!message.contains('\u{1b}'), "{message}");
 }
 
 /// A host whose public IPv4 and local addresses are known.

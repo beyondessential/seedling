@@ -216,6 +216,13 @@ pub(crate) fn dns_set(
 // spec: CNPM#retrying-a-dns-name
 pub(crate) fn dns_retry(state: &Arc<OiState>, params: DnsRetryParams) -> HandlerResult {
     let hostname = params.hostname.trim().to_ascii_lowercase();
+    // Neither a candidate nor an accepted name, but not echoed as written, so
+    // that what it holds cannot drive the terminal it is shown on.
+    if !super::is_valid_dns_name(&hostname) {
+        return Err(OiError::not_found(format!(
+            "{hostname:?} is not a hostname"
+        )));
+    }
     let host = hostname.clone();
     let held = state
         .db
@@ -223,7 +230,7 @@ pub(crate) fn dns_retry(state: &Arc<OiState>, params: DnsRetryParams) -> Handler
         .map_err(|e| OiError::internal(format!("cannot read the DNS records: {e}")))?;
     if !held && !dns::read_candidates(state).known.contains_key(&hostname) {
         return Err(OiError::not_found(format!(
-            "{hostname:?} is neither published through Canopy nor to be"
+            "{hostname} is not a name this host publishes or would publish through Canopy"
         )));
     }
     let host = hostname.clone();
