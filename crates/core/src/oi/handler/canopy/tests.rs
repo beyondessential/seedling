@@ -351,6 +351,7 @@ fn dns_status_works_while_not_enrolled_and_lists_each_candidate_as_off() {
                 "hostname": "shop.example.com",
                 "apps": ["shop"],
                 "state": "off",
+                "held": false,
                 "accepted": null,
                 "last_attempt": null,
                 "next_attempt": null,
