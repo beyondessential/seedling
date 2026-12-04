@@ -39,15 +39,15 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 - [x] Readiness gate: `ensure_metadata_endpoint` with `RetryGate` back-off, reasserted in `iterate`, holding workload actuation and shell session starts while down. File `metadata_endpoint_failed`, naming the failure and saying no workloads or shell sessions will start, and clear it once served. Cite INFRA#metadata-endpoint-addressing and FLT#host-faults.
 - [x] Keep the listener across runtime restarts through the file descriptor store (see tech notes). Check the `sd-notify` crate covers sending fds and reading `LISTEN_FDNAMES` before writing it by hand.
 - [x] `services/seedling.service`: `NotifyAccess=main`, `FileDescriptorStoreMax=`, `FileDescriptorStorePreserve=yes`.
-- [ ] `crates/core/src/runtime/metadata/callers.rs`: the caller table and its three-way lookup, rebuilt from the reconcile iteration's state and the shell session records.
+- [x] `crates/core/src/runtime/metadata/callers.rs`: the caller table and its three-way lookup, rebuilt from the reconcile iteration's state and the shell session records.
 - [x] Request pipeline for META#requests: the `Forwarded`/`X-Forwarded-For` refusal, 404 for an unknown path, 405 with `Allow`, the session check (401 with `WWW-Authenticate: Metadata-Token`, skipped for `PUT /session`), then caller undetermined (503) and unknown (403).
 - [x] `crates/core/src/runtime/metadata/sessions.rs`: `PUT /session` with the `Metadata-Token-TTL` check (400 outside 1 to 21600 whole seconds), minting and verifying tokens per the tech note. Cite META#sessions.
 - [x] Hop limit 1 on the listener. Cite META#callers.
-- [ ] `crates/core/src/runtime/metadata/identity_tokens.rs`: `GET /identity-token`, running META#identity-token-refusals in order and applying META#governing-declaration. Answer success as `text/plain` with `Cache-Control: no-store`.
-- [ ] Canopy call with a bounded wait (504 when exceeded), unreadable registration (503), not enrolled (503), cancellation by deregistration (not enrolled), and Canopy refusals passed through verbatim.
-- [ ] Per-app `governor` limiter, consulted only for requests about to go to Canopy. Answer 429 with `Retry-After`.
-- [ ] Problem-details bodies for every refusal the runtime makes itself, each with a `detail` telling the caller what to do.
-- [ ] Tests: a stored socket for the current address is reused, and one for another address is replaced; session minting, a token refused from another pod network, after expiry, with a key from another boot, and when malformed; the TTL bounds; the listener's hop limit; no workload or shell session starts while the endpoint can't be served, and the fault files and clears; each row of both refusal tables, with a fake `Upstream`; Canopy passthrough; success headers; the governing declaration across a definition change; caller lookup returning found, unknown and undetermined; rate limiting not counting locally refused requests.
+- [x] `crates/core/src/runtime/metadata/identity_tokens.rs`: `GET /identity-token`, running META#identity-token-refusals in order and applying META#governing-declaration. Answer success as `text/plain` with `Cache-Control: no-store`.
+- [x] Canopy call with a bounded wait (504 when exceeded), unreadable registration (503), not enrolled (503), cancellation by deregistration (not enrolled), and Canopy refusals passed through verbatim.
+- [x] Per-app `governor` limiter, consulted only for requests about to go to Canopy. Answer 429 with `Retry-After`.
+- [x] Problem-details bodies for every refusal the runtime makes itself, each with a `detail` telling the caller what to do.
+- [x] Tests: a stored socket for the current address is reused, and one for another address is replaced; session minting, a token refused from another pod network, after expiry, with a key from another boot, and when malformed; the TTL bounds; the listener's hop limit; no workload or shell session starts while the endpoint can't be served, and the fault files and clears; each row of both refusal tables, with a fake `Upstream`; Canopy passthrough; success headers; the governing declaration across a definition change; caller lookup returning found, unknown and undetermined; rate limiting not counting locally refused requests.
 
 ## Canopy key
 
@@ -55,10 +55,10 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 ## Docs
 
-- [ ] `docs/networking.md`: the metadata endpoint, its address and hostname, the isolation exception, the hop limit, and `metadata_endpoint_failed`.
-- [ ] `docs/threat-model.md`: caller attribution by source, sessions and the hop limit as the SSRF and relay guard, per-pod declaration and audience lists.
+- [x] `docs/networking.md`: the metadata endpoint, its address and hostname, the isolation exception, the hop limit, and `metadata_endpoint_failed`.
+- [x] `docs/threat-model.md`: caller attribution by source, sessions and the hop limit as the SSRF and relay guard, per-pod declaration and audience lists.
 - [x] `docs/bsl-scripting.md`: `pod.canopy_oidc`, with the two-request shell example for fetching a token.
 
 ## Finish
 
-- [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.
+- [x] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.
