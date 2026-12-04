@@ -89,7 +89,7 @@ impl Backups {
             .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         // Removed on every way out, including this one failing.
         let guard = Cleanup(dir.clone());
-        let (taken_at, config_seq) = match ty {
+        let (taken_at, config_seq, guard) = match ty {
             OwnType::Config => {
                 let clock = std::sync::Arc::clone(&self.clock);
                 // Only the read is on the database thread: decrypting and
@@ -102,15 +102,18 @@ impl Backups {
                         .map_err(|e| e.to_string())
                 })?;
                 let config_seq = export.change_seq;
-                export
-                    .write(&self.cipher, &dir)
-                    .map_err(|e| e.to_string())?;
-                (taken_at, Some(config_seq))
+                let cipher = std::sync::Arc::clone(&self.cipher);
+                let guard = off_executor(guard, move |dir| {
+                    export.write(&cipher, dir).map_err(|e| e.to_string())
+                })
+                .await?;
+                (taken_at, Some(config_seq), guard)
             }
             OwnType::Logs => {
                 let taken_at = self.now();
-                logs::stage(&self.paths.audit_log, &dir)?;
-                (taken_at, None)
+                let audit_log = self.paths.audit_log.clone();
+                let guard = off_executor(guard, move |dir| logs::stage(&audit_log, dir)).await?;
+                (taken_at, None, guard)
             }
         };
         Ok(Staged {
@@ -120,4 +123,18 @@ impl Backups {
             _guard: guard,
         })
     }
+}
+
+/// Fill the staged folder `guard` holds with `fill` on a blocking thread, as
+/// decrypting and copying can take long enough to hold up other tasks.
+///
+/// The guard goes with the work, so a run dropped while it is under way still
+/// has the folder removed, once the work stops writing into it.
+async fn off_executor(
+    guard: Cleanup,
+    fill: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+) -> Result<Cleanup, String> {
+    tokio::task::spawn_blocking(move || fill(&guard.0).map(|()| guard))
+        .await
+        .map_err(|e| format!("staging stopped: {e}"))?
 }
