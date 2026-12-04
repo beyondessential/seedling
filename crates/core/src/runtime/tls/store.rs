@@ -1860,6 +1860,21 @@ pub fn activate_canopy_chain(
     })
 }
 
+/// Retire a Canopy key that no certificate was issued for, once a new key has
+/// replaced it as the hostname's, so it is never asked about again.
+///
+/// A key whose certificate is serving is left for activation of its
+/// replacement to supersede. Returns whether a row was changed.
+// spec: TCAN#key-replacement
+pub fn retire_pending_canopy_key(db: &Db, id: i64) -> rusqlite::Result<bool> {
+    let n = db.conn.execute(
+        "UPDATE tls_certificates SET state = 'superseded', updated_at = ?1
+         WHERE id = ?2 AND origin = 'canopy' AND state = 'csr_pending'",
+        params![now_secs(), id],
+    )?;
+    Ok(n > 0)
+}
+
 /// Mark a Canopy certificate revoked and destroy its key, so it is neither
 /// served nor usable again.
 ///
