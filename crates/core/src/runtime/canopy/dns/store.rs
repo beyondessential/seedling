@@ -525,19 +525,13 @@ pub fn record_answer(db: &Db, hostname: &str, answer: &Answered, now: i64) -> ru
 /// Forget the hostnames nothing is left to say about: neither held nor among
 /// `keep`.
 pub fn prune(db: &Db, keep: &std::collections::BTreeSet<String>) -> rusqlite::Result<()> {
-    let mut stmt = db.conn.prepare(
-        "SELECT hostname FROM canopy_dns_names
-         WHERE accepted_addresses IS NULL AND sending_addresses IS NULL",
+    let keep = serde_json::to_string(keep).expect("hostnames serialise");
+    db.conn.execute(
+        "DELETE FROM canopy_dns_names
+         WHERE accepted_addresses IS NULL AND sending_addresses IS NULL
+           AND hostname NOT IN (SELECT value FROM json_each(?1))",
+        [keep],
     )?;
-    let idle: Vec<String> = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for hostname in idle.iter().filter(|h| !keep.contains(*h)) {
-        db.conn.execute(
-            "DELETE FROM canopy_dns_names WHERE hostname = ?1",
-            [hostname],
-        )?;
-    }
     Ok(())
 }
 
