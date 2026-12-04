@@ -215,8 +215,14 @@ pub(crate) fn dns_set(
 // spec: CNPM#retrying-a-dns-name
 pub(crate) fn dns_retry(state: &Arc<OiState>, params: DnsRetryParams) -> HandlerResult {
     let hostname = params.hostname.trim().to_ascii_lowercase();
-    let status = dns_status_of(state)?;
-    if !status.names.iter().any(|n| n.hostname == hostname) {
+    let host = hostname.clone();
+    let held = state
+        .db
+        .call(move |db| {
+            dns_store::load_names(db).map(|names| names.get(&host).is_some_and(|r| r.held()))
+        })
+        .map_err(|e| OiError::internal(format!("cannot read the DNS records: {e}")))?;
+    if !held && !dns::read_candidates(state).known.contains_key(&hostname) {
         return Err(OiError::not_found(format!(
             "{hostname} is neither published through Canopy nor to be"
         )));
