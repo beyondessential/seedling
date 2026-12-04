@@ -499,7 +499,7 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
         let what = "the operator-supplied certificates";
         let mut stmt = part(what, db.conn.prepare(
             "SELECT id, hostname, state, origin, key_type, issuer, not_before, not_after, serial,
-                    self_signed, note, requested_hostnames, created_at, updated_at,
+                    self_signed, note, requested_hostnames, created_at, updated_at, renews,
                     cert_pem, csr_pem, key_ciphertext
              FROM tls_certificates WHERE origin IN ('manual', 'csr') ORDER BY id"))?;
         let rows = part(
@@ -521,6 +521,7 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
                     "requested_hostnames",
                     "created_at",
                     "updated_at",
+                    "renews",
                 ]
                 .into_iter()
                 .enumerate()
@@ -536,9 +537,9 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
                 }
                 Ok((
                     meta,
-                    r.get::<_, Option<String>>(14)?,
                     r.get::<_, Option<String>>(15)?,
-                    r.get::<_, Vec<u8>>(16)?,
+                    r.get::<_, Option<String>>(16)?,
+                    r.get::<_, Vec<u8>>(17)?,
                 ))
             }),
         )?;

@@ -330,16 +330,16 @@ fn operator_supplied_certificates_and_requests_carry_their_keys_as_pem() {
     oi.state
         .db
         .call(move |db| {
-            for (origin, state, cert, csr, key) in [
-                ("manual", "active", Some("MANUAL CERT"), None, manual_key),
-                ("csr", "csr_pending", None, Some("CSR PEM"), csr_key),
-                ("acme_dns", "active", Some("ACME CERT"), None, acme_key),
+            for (origin, state, cert, csr, key, renews) in [
+                ("manual", "active", Some("MANUAL CERT"), None, manual_key, None),
+                ("csr", "csr_pending", None, Some("CSR PEM"), csr_key, Some(1)),
+                ("acme_dns", "active", Some("ACME CERT"), None, acme_key, None),
             ] {
                 db.conn.execute(
                     "INSERT INTO tls_certificates
-                        (hostname, state, key_ciphertext, key_type, created_at, updated_at, origin, cert_pem, csr_pem)
-                     VALUES ('example.test', ?1, ?2, 'p256', 0, 0, ?3, ?4, ?5)",
-                    rusqlite::params![state, key, origin, cert, csr],
+                        (hostname, state, key_ciphertext, key_type, created_at, updated_at, origin, cert_pem, csr_pem, renews)
+                     VALUES ('example.test', ?1, ?2, 'p256', 0, 0, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![state, key, origin, cert, csr, renews],
                 )?;
             }
             Ok::<_, rusqlite::Error>(())
@@ -358,6 +358,11 @@ fn operator_supplied_certificates_and_requests_carry_their_keys_as_pem() {
     assert_eq!(
         json_at(&tree, "host/tls/certificates/1/certificate.json")["origin"],
         "manual"
+    );
+    assert_eq!(
+        json_at(&tree, "host/tls/certificates/2/certificate.json")["renews"],
+        1,
+        "a renewal request names the certificate it renews"
     );
     assert!(
         !certificates.iter().any(|k| k.contains("/3/")),
@@ -425,6 +430,95 @@ fn the_export_reads_without_changing_configuration_and_names_what_it_read() {
 /// up, or a part of the snapshot whose changes never start a run.
 #[test]
 fn the_tables_a_snapshot_reads_are_the_tables_whose_changes_start_one() {
+    let (_dir, db, reads) = snapshot_reads();
+    let triggered: BTreeSet<String> = {
+        let mut stmt = db
+            .conn
+            .prepare(
+                "SELECT DISTINCT tbl_name FROM sqlite_master
+                 WHERE type = 'trigger' AND name GLOB 'backup_config_*'",
+            )
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let mut read: BTreeSet<String> = reads.into_keys().collect();
+    // The change counter the snapshot records is read alongside.
+    read.remove("backup_config_state");
+    // A bundle is stored once under its hash and never changed: what changes
+    // is which bundle an app's generation names, and generations are watched.
+    read.remove("definition_bundles");
+    assert_eq!(read, triggered);
+}
+
+// spec: BKP#configuration-contents
+#[test]
+fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
+    let (_dir, db, mut reads) = snapshot_reads();
+    // The change counter the snapshot records is read alongside.
+    reads.remove("backup_config_state");
+    // What the runtime has done or observed, which a rebuilt host derives
+    // again, and when records were written, which is not something an
+    // operator asked for.
+    let not_configuration: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("action_schedules", &["last_fired_at"][..]),
+        ("app_priorities", &["updated_at"]),
+        ("generations", &["created_at"]),
+        // Only pin reconciliation sets an expiry, and it sets one again.
+        ("image_pins", &["expires_at"]),
+        (
+            "registered_apps",
+            &["install_seq", "installed", "set_up", "uninstalling"],
+        ),
+        ("scaling_decisions", &["updated_at"]),
+        ("site_ingresses", &["stale"]),
+        // Of certificates the runtime obtained, which are not snapshotted.
+        (
+            "tls_certificates",
+            &[
+                "acme_account_id",
+                "ari_next_poll_at",
+                "ari_polled_at",
+                "ari_window_end",
+                "ari_window_start",
+            ],
+        ),
+        // The key of a table holding one row.
+        ("restart_settings", &["singleton"]),
+        ("tls_settings", &["singleton"]),
+    ]);
+    let mut unread = BTreeMap::new();
+    for (table, read) in &reads {
+        let mut stmt = db
+            .conn
+            .prepare("SELECT name FROM pragma_table_info(?1)")
+            .unwrap();
+        let columns: BTreeSet<String> = stmt
+            .query_map([table], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let skipped = not_configuration
+            .get(table.as_str())
+            .copied()
+            .unwrap_or_default();
+        let missing: BTreeSet<String> = columns
+            .difference(read)
+            .filter(|c| !skipped.contains(&c.as_str()))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            unread.insert(table.clone(), missing);
+        }
+    }
+    assert_eq!(unread, BTreeMap::new());
+}
+
+/// The columns a snapshot of a configuration holding a row in every table
+/// reads, by table, with the copy of the database it read them from.
+fn snapshot_reads() -> (tempfile::TempDir, Db, BTreeMap<String, BTreeSet<String>>) {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
     let oi = oi_with_app();
@@ -446,12 +540,20 @@ fn the_tables_a_snapshot_reads_are_the_tables_whose_changes_start_one() {
         .unwrap();
 
     let mut conn = rusqlite::Connection::open(&copy).unwrap();
-    let read = Arc::new(Mutex::new(BTreeSet::new()));
+    let reads = Arc::new(Mutex::new(BTreeMap::<String, BTreeSet<String>>::new()));
     conn.authorizer(Some({
-        let read = Arc::clone(&read);
+        let reads = Arc::clone(&reads);
         move |ctx: AuthContext<'_>| {
-            if let AuthAction::Read { table_name, .. } = ctx.action {
-                read.lock().insert(table_name.to_owned());
+            if let AuthAction::Read {
+                table_name,
+                column_name,
+            } = ctx.action
+            {
+                reads
+                    .lock()
+                    .entry(table_name.to_owned())
+                    .or_default()
+                    .insert(column_name.to_owned());
             }
             Authorization::Allow
         }
@@ -462,27 +564,8 @@ fn the_tables_a_snapshot_reads_are_the_tables_whose_changes_start_one() {
     db.conn
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
         .unwrap();
-
-    let triggered: BTreeSet<String> = {
-        let mut stmt = db
-            .conn
-            .prepare(
-                "SELECT DISTINCT tbl_name FROM sqlite_master
-                 WHERE type = 'trigger' AND name GLOB 'backup_config_*'",
-            )
-            .unwrap();
-        stmt.query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
-    };
-    let mut read = std::mem::take(&mut *read.lock());
-    // The change counter the snapshot records is read alongside.
-    read.remove("backup_config_state");
-    // A bundle is stored once under its hash and never changed: what changes
-    // is which bundle an app's generation names, and generations are watched.
-    read.remove("definition_bundles");
-    assert_eq!(read, triggered);
+    let reads = std::mem::take(&mut *reads.lock());
+    (dir, db, reads)
 }
 
 // spec: BKP#configuration-consistency
