@@ -23,6 +23,7 @@ Within that /48, addresses are carved up as follows:
     fd5e:XXYY:ZZWW:fd00::1/128      resolver bridge gateway + in-process DNS forwarder
     fd5e:XXYY:ZZWW:fd00::53/128     CoreDNS container address
     fd5e:XXYY:ZZWW:fffe::1/128      node-wide mount endpoint
+    fd5e:XXYY:ZZWW:fffe::2/128      metadata endpoint (held on loopback)
     fd5e:XXYY:ZZWW:ff00::/64        seedling-proxy network (Caddy)
     10.89.254.0/24                   seedling-resolver IPv4 subnet (dual-stack)
     10.89.255.0/24                   seedling-proxy IPv4 subnet (dual-stack)
@@ -53,7 +54,7 @@ and can never collide with a pod or service prefix:
 | Byte  | Subnet                              |
 |-------|-------------------------------------|
 | 0xfd  | `seedling-resolver` (CoreDNS)       |
-| 0xfe  | node-wide mount endpoint (`fffe::1`) |
+| 0xfe  | node-wide mount endpoint (`fffe::1`) and metadata endpoint (`fffe::2`) |
 | 0xff  | `seedling-proxy` (Caddy)            |
 
 The NAT64 prefix `64:ff9b::/96` is not derived from the node prefix; it
@@ -233,6 +234,76 @@ translated it (see [Translated connections](#translated-connections)),
 and drops anything else between pod networks. The mount rules of running pods live in the translation
 table; those of shell sessions live in the sessions table (see [Shell
 session mounts](#shell-session-mounts)).
+
+## Metadata endpoint
+
+The runtime serves pods an HTTP endpoint of its own at
+`fd5e:XXYY:ZZWW:fffe::2`, port 80, which every pod container and shell
+session container resolves as `localmeta` (injected with `--add-host`
+beside `localmount`). It is where a pod obtains a Canopy identity token
+for its app; see [`pod.canopy_oidc`](bsl-scripting.md#identity-tokens-podcanopy_oidc).
+
+Unlike the mount endpoint, which is only ever a DNAT target, the
+metadata endpoint is one of the host's own addresses. The runtime holds
+it on the loopback interface, deprecated so the kernel never picks it as
+the source of the host's own connections, and binds its listener to it
+directly. No translation rule touches the traffic, so the listener sees
+the caller's own source address. Ingress redirection leaves it alone,
+and the isolation table makes the one exception to [pod traffic to the
+host](#pod-traffic-to-the-host) for it:
+
+    iifname != "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 drop
+    ...
+    iifname "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 tcp dport 80 accept
+
+The first rule keeps the uplinks, and the host itself over loopback,
+away from it; the second lets every pod bridge reach it. Every pod can
+connect. Which pod may obtain what is decided per request, once the
+caller is known.
+
+### Caller attribution
+
+The [pod sources](#pod-sources) chain already drops a packet whose
+source lies outside the prefix of the bridge it arrives on, so a
+connection's source address names its pod network, and the pod network
+names the caller: the pod instance it was allocated to, or the shell
+session whose job runs on it. A volume shell's session is a caller that
+belongs to no app. The runtime keeps a caller table mapping each
+recorded pod network prefix to its instance, built again on each
+reconciliation pass and whenever a lookup cannot be answered from it.
+Live shell sessions are asked directly. A lookup the runtime cannot
+complete, such as one made while the records cannot be read, or for an
+action's job before the interrupted operation is replayed, is answered
+503 rather than as an unknown caller.
+
+### Hop limit
+
+The listener sends every packet with a hop limit of 1, which the
+connections it accepts inherit, SYN-ACK included. A reply reaches the
+containers on the pod's own network and no further, so a container that
+forwards others' traffic (a VPN, a NAT gateway) cannot complete a
+connection to the endpoint on their behalf.
+
+### Across restarts
+
+The listening socket is kept in systemd's file descriptor store under the
+name `metadata`, and the next run takes it back if it still listens at
+the current endpoint address; otherwise it binds afresh and replaces the
+stored one. Connections made while the runtime restarts wait in the
+backlog. The address stays on loopback across the restart.
+
+### Readiness and faults
+
+No workload container or shell session starts until the endpoint is
+served: its address held and its listener bound. Like the isolation
+install, serving it is retried on each iteration and by each session
+start, five seconds after the first failure and doubling up to five
+minutes. Once served, the address is ensured again each iteration.
+
+While it cannot be served, the runtime holds a `metadata_endpoint_failed`
+condition fault on `_system` with an empty subject, naming the failure
+and stating that no workloads or shell sessions will start; it clears
+once the endpoint is served.
 
 ## Site service backend resolution
 
@@ -891,9 +962,11 @@ having already met the pod sources chain.
 
 #### Pod traffic to the host
 
+    iifname != "sdp-*" ip6 daddr <metadata endpoint> drop
     iifname "sdp-*" ct state { established, related } accept
     iifname "sdp-*" ct mark & 0x04000000 == 0x04000000 accept
     iifname "sdp-*" icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
+    iifname "sdp-*" ip6 daddr <metadata endpoint> tcp dport 80 accept
     iifname "sdp-*" drop
     meta nfproto ipv4 meta mark & 0x03000000 == 0x01000000 drop
 
@@ -904,7 +977,9 @@ Replies to the host's own connections into a pod, such as health probes
 and port-forward relays, are established. From a pod, only mount
 translation rewrites a destination to the host (a mount of a site
 service whose endpoint is one of the host's addresses), and a mount is a
-grant. Everything else from a pod to the host is dropped, so a pod
+grant. The [metadata endpoint](#metadata-endpoint) is the one host
+address a pod may connect to, and nothing but a pod bridge reaches it.
+Everything else from a pod to the host is dropped, so a pod
 cannot reach its gateway, the in-process DNS forwarder, or any host
 service, nor ping the host.
 

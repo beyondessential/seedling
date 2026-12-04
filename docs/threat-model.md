@@ -344,7 +344,7 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
   prefix, traffic between pod networks is dropped unless a mount
   translation admitted it, and pod traffic to the host's own addresses,
   NAT64-translated traffic included, is dropped other than replies,
-  mounts and neighbour discovery. A destination rewritten by other
+  mounts, neighbour discovery and the metadata endpoint. A destination rewritten by other
   software on the host, such as a container engine publishing a port,
   admits nothing
   ([INFRA#pod-network-sources](../.workhorse/specs/runtime/infrastructure.md#pod-network-sources),
@@ -357,6 +357,55 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
   not see the host's `/etc/resolv.conf`
   ([DNS#resolver-lifecycle](../.workhorse/specs/runtime/resolver.md#resolver-lifecycle),
   [NAT64#mode](../.workhorse/specs/runtime/nat64.md#mode)).
+
+### Metadata endpoint and identity tokens
+
+A pod obtains Canopy identity tokens for its app from the runtime's
+metadata endpoint (`localmeta`), so it holds no credential of its own to
+present, and none that could leak
+([META](../.workhorse/specs/runtime/metadata-endpoint.md)).
+
+- **Caller attribution by source.** The runtime attributes each
+  connection to the pod instance or shell session whose pod network it
+  arrives on, from its source address alone. The pod sources rule drops
+  a packet whose source lies outside its bridge's prefix, so a pod cannot
+  claim another's network. A caller the runtime cannot attribute, as
+  while its records cannot be read, is refused as undetermined, never
+  answered as some other caller
+  ([META#callers](../.workhorse/specs/runtime/metadata-endpoint.md#callers),
+  [INFRA#pod-network-sources](../.workhorse/specs/runtime/infrastructure.md#pod-network-sources)).
+- **Only pod bridges reach it.** The isolation table drops traffic to
+  the endpoint's address arriving on any other interface, the host's own
+  loopback included
+  ([INFRA#metadata-endpoint-addressing](../.workhorse/specs/runtime/infrastructure.md#metadata-endpoint-addressing)).
+- **Sessions against SSRF.** Every request but the one for a session
+  needs a session token, obtained with a `PUT` and presented in a header,
+  and valid only for the pod network that obtained it. A workload that
+  can be made to fetch an attacker's URL cannot make that `PUT`. A request
+  carrying `Forwarded` or `X-Forwarded-For` is refused, so a proxy relaying
+  for someone else gets nothing. Session tokens are MACs under a key held
+  only in memory, so a restart ends every session
+  ([META#requests](../.workhorse/specs/runtime/metadata-endpoint.md#requests),
+  [META#sessions](../.workhorse/specs/runtime/metadata-endpoint.md#sessions)).
+- **Hop limit against relays.** The endpoint sends every packet with a
+  hop limit of 1, so a container forwarding others' traffic, such as a
+  VPN or NAT gateway, cannot complete a connection for them and lend
+  them its pod's identity
+  ([META#callers](../.workhorse/specs/runtime/metadata-endpoint.md#callers)).
+- **Per-pod declaration.** Only a pod that declares `pod.canopy_oidc`
+  obtains tokens, and a pod that lists audiences obtains them for those
+  alone. A pod of the current definition is held to what that definition
+  declares now, so narrowing or withdrawing a declaration takes effect
+  without a restart; an action's job and a shell session's job keep the
+  declaration of the evaluation that started them. Canopy's own grants to
+  the app still apply, so a list can only narrow them. A pod declaring
+  nothing is refused before the app's Canopy standing is considered
+  ([META#governing-declaration](../.workhorse/specs/runtime/metadata-endpoint.md#governing-declaration),
+  [POD#identity-tokens](../.workhorse/specs/language/pod.md#identity-tokens)).
+- **Per-app rate limit.** Requests the runtime forwards to Canopy are
+  limited per app, so one app asking too often cannot use up the host's
+  device-wide Canopy limit for the others
+  ([META#identity-tokens](../.workhorse/specs/runtime/metadata-endpoint.md#identity-tokens)).
 
 ### Volume safety
 
