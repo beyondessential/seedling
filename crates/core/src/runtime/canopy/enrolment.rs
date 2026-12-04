@@ -182,7 +182,8 @@ pub fn open_export(export: &str, passphrase: SecretString) -> Result<Registratio
     Ok(registration)
 }
 
-/// Refuse a device key that is not an ECDSA P-256 private key in PKCS #8 PEM.
+/// Refuse a device key that is not an ECDSA P-256 or P-384 private key in
+/// PKCS #8 PEM.
 // spec: CNPY#import
 fn check_device_key(pem: &str) -> Result<(), String> {
     if !pem.trim_start().starts_with("-----BEGIN PRIVATE KEY-----") {
@@ -190,8 +191,9 @@ fn check_device_key(pem: &str) -> Result<(), String> {
     }
     let pair = rcgen::KeyPair::from_pem(pem)
         .map_err(|e| format!("the export's device_key cannot be read: {e}"))?;
-    if pair.algorithm() != &rcgen::PKCS_ECDSA_P256_SHA256 {
-        return Err("the export's device_key is not an ECDSA P-256 key".to_owned());
+    let algorithm = pair.algorithm();
+    if algorithm != &rcgen::PKCS_ECDSA_P256_SHA256 && algorithm != &rcgen::PKCS_ECDSA_P384_SHA384 {
+        return Err("the export's device_key is not an ECDSA P-256 or P-384 key".to_owned());
     }
     Ok(())
 }

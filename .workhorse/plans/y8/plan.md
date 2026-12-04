@@ -41,10 +41,10 @@ The WebTransport certificate, the TPM storage key and the ACME account key stay 
 
 ## Canopy device key
 
-- [ ] `crates/core/src/runtime/canopy/enrolment.rs` `check_device_key`: accept a PKCS#8 key whose algorithm is `PKCS_ECDSA_P256_SHA256` or `PKCS_ECDSA_P384_SHA384`, and update the refusal message and doc comment (`// spec: CNPY#import`)
-- [ ] `crates/core/src/runtime/canopy/enrolment/tests.rs`: replace `an_export_whose_device_key_is_not_an_ecdsa_p256_key_is_refused` with tests that a P-384 export imports, a P-256 export imports, and P-521 and Ed25519 exports are refused
-- [ ] `crates/core/src/runtime/canopy/link/testing.rs` and enrolment test doubles: mint P-384 device keys, keeping one P-256 case for an existing registration
-- [ ] Check that `BestoolEnroller` needs no change and that a registration made by enrolment now holds a P-384 key (assert it in the enrolment tests through the fake enroller's contract, or note the bestool test that covers it)
+- [x] `crates/core/src/runtime/canopy/enrolment.rs` `check_device_key`: accept a PKCS#8 key whose algorithm is `PKCS_ECDSA_P256_SHA256` or `PKCS_ECDSA_P384_SHA384`, and update the refusal message and doc comment (`// spec: CNPY#import`)
+- [x] `crates/core/src/runtime/canopy/enrolment/tests.rs`: replace `an_export_whose_device_key_is_not_an_ecdsa_p256_key_is_refused` with tests that a P-384 export imports, a P-256 export imports, and P-521 and Ed25519 exports are refused
+- [x] `crates/core/src/runtime/canopy/link/testing.rs` and enrolment test doubles: mint P-384 device keys, keeping one P-256 case for an existing registration
+- [x] Check that `BestoolEnroller` needs no change and that a registration made by enrolment now holds a P-384 key. It needs none: it passes bestool's registration through without checking the key, and bestool-canopy 0.8.3's own enrolment tests cover P-384 minting
 
 ## OI keys
 
