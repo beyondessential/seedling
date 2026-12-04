@@ -173,7 +173,7 @@ async fn admit<C: Callers>(
         )
         .into_response();
     }
-    match state.callers.lookup(peer.address) {
+    match state.callers.lookup(peer.address).await {
         Lookup::Found(caller) => {
             request.extensions_mut().insert(peer);
             request.extensions_mut().insert(caller);
@@ -224,7 +224,7 @@ mod tests {
     impl Callers for FakeCallers {
         type Caller = &'static str;
 
-        fn lookup(&self, source: Ipv6Addr) -> Lookup<&'static str> {
+        async fn lookup(&self, source: Ipv6Addr) -> Lookup<&'static str> {
             self.looked_up.lock().push(source);
             self.answer.lock().clone()
         }

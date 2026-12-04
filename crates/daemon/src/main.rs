@@ -720,6 +720,14 @@ async fn main() {
             Arc::clone(&tick_notify),
         );
 
+    // spec: META#callers
+    let callers = Arc::new(seedling_core::runtime::metadata::callers::CallerTable::new(
+        db.clone(),
+        Arc::clone(&registry),
+        Arc::clone(&shells),
+        node_prefix,
+    ));
+
     let gate_runtime = Arc::new(seedling_core::runtime::gates::GateRuntime::new());
     let reconciler = Reconciler::new(
         Arc::clone(&driver),
@@ -746,7 +754,8 @@ async fn main() {
     let reconcile_stats = Arc::new(seedling_core::runtime::metrics::ReconcileStats::default());
     let reconciler = reconciler
         .with_host_probes(host_probes)
-        .with_stats(Arc::clone(&reconcile_stats));
+        .with_stats(Arc::clone(&reconcile_stats))
+        .with_callers(Arc::clone(&callers));
 
     // The reconciler and schedule ticker are spawned below, after OiState is
     // constructed, so that scheduled-action fires can spawn lifecycle operations.
@@ -979,7 +988,7 @@ async fn main() {
         .install_service(seedling_core::runtime::metadata::service(
             seedling_core::runtime::metadata::ServiceState {
                 sessions: seedling_core::runtime::metadata::sessions::Sessions::generate(),
-                callers: Arc::new(seedling_core::runtime::metadata::callers::NoCallerTable),
+                callers,
             },
         ))
         .await;

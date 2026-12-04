@@ -520,6 +520,9 @@ pub struct Reconciler {
     // spec: NAT64#detection
     // spec: NAT64#ipv6-egress
     host_probes: crate::system::host_probes::HostProbes,
+    /// The metadata endpoint's caller table, built again on each iteration.
+    // spec: META#callers
+    callers: Option<Arc<crate::runtime::metadata::callers::CallerTable>>,
     /// Whether the faults for `host_probes` have been brought up to date since
     /// they last moved.
     host_faults_synced: bool,
@@ -637,6 +640,16 @@ impl Reconciler {
     // spec: MTR#seedling-metrics
     pub fn with_stats(mut self, stats: Arc<crate::runtime::metrics::ReconcileStats>) -> Self {
         self.stats = stats;
+        self
+    }
+
+    /// This reconciler, building `callers` again on each iteration.
+    // spec: META#callers
+    pub fn with_callers(
+        mut self,
+        callers: Arc<crate::runtime::metadata::callers::CallerTable>,
+    ) -> Self {
+        self.callers = Some(callers);
         self
     }
 
@@ -880,6 +893,7 @@ impl Reconciler {
             nat64_translator: Nat64Translator::Unknown,
             force_dns64_translation,
             host_probes: crate::system::host_probes::HostProbes::settled(false, false),
+            callers: None,
             host_faults_synced: false,
             host_facts_changed: false,
             dns_upstreams,
@@ -1474,6 +1488,10 @@ impl Reconciler {
     #[tracing::instrument(skip_all, level = "debug")]
     pub async fn tick(&mut self) -> bool {
         let started = std::time::Instant::now();
+        // spec: META#callers
+        if let Some(callers) = &self.callers {
+            callers.rebuild().await;
+        }
         let more = self.iterate().await;
         // spec: MTR#seedling-metrics
         self.stats.record(started.elapsed());
