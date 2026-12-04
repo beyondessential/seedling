@@ -523,18 +523,46 @@ async fn an_operators_run_is_refused_for_an_unknown_type_while_not_enrolled_and_
 }
 
 // spec: BKP#starting-a-run
+// spec: BKP#outcome
+// spec: BKP#failure-fault
 #[tokio::test(start_paused = true)]
-async fn a_run_that_panics_gives_its_type_back_rather_than_holding_it_for_good() {
+async fn a_run_that_panics_fails_like_any_other_and_gives_its_type_back() {
     let h = Harness::enrolled().await;
+    let mut events = h.events.subscribe();
     h.runner.inspecting(|_| panic!("the run driver fell over"));
     h.backups.run_now("seedling-logs", None).unwrap();
     h.idle().await;
 
+    let status = h.status(OwnType::Logs);
     assert_eq!(
-        h.status(OwnType::Logs).running,
-        None,
+        status.running, None,
         "the type is not left as one already running"
     );
+    let last = status.last_run.expect("the run is recorded");
+    assert_eq!(last.outcome, Outcome::Failure);
+    assert_eq!(
+        last.error.as_deref(),
+        Some("the backup run panicked: the run driver fell over")
+    );
+    assert!(status.retry_after.is_some(), "a back-off is set");
+    let reports = h.requests("/backup-report");
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["outcome"], "failure");
+    assert_eq!(
+        h.faults()
+            .into_iter()
+            .map(|(_, subject, _)| subject)
+            .collect::<Vec<_>>(),
+        ["seedling-logs"]
+    );
+    let ended: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|e| match e {
+            OiEvent::BackupEnded { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [Ending::Failure]);
+
     h.runner.inspecting(|_| ());
     h.backups
         .run_now("seedling-logs", None)

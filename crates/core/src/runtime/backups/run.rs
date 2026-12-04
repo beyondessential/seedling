@@ -1,9 +1,10 @@
 //! One run: starting it, carrying it out, telling Canopy and recording what
 //! came of it.
 
-use std::sync::Arc;
+use std::{panic::AssertUnwindSafe, sync::Arc};
 
 use bestool_canopy::{CanopyClient, schema::ReportArgs};
+use futures_util::FutureExt as _;
 use jiff::Timestamp;
 use parking_lot::{Mutex, MutexGuard};
 use seedling_protocol::{
@@ -54,6 +55,15 @@ impl Finished {
             report: Some(report),
         }
     }
+}
+
+/// What a panic said, where it said anything.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("for no reason given")
 }
 
 /// Holds the type's one run slot for as long as the run has it, and gives it
@@ -181,10 +191,22 @@ impl Backups {
             ty,
         };
         let token = session.active().token().clone();
+        // spec: BKP#outcome
+        // A run that panics has still been started, so it fails like any
+        // other rather than vanishing with nothing recorded or held back.
+        let performed = AssertUnwindSafe(self.perform(ty, &session, run_id, progress))
+            .catch_unwind()
+            .map(|performed| {
+                performed.unwrap_or_else(|panic| {
+                    let error = format!("the backup run panicked: {}", panic_message(&*panic));
+                    let report = runner::failure_report(run_id, ty.as_str(), &error);
+                    Finished::failed(error, report)
+                })
+            });
         let finished = tokio::select! {
             biased;
             () = token.cancelled() => None,
-            finished = self.perform(ty, &session, run_id, progress) => Some(finished),
+            finished = performed => Some(finished),
         };
         let run = run_id.to_string();
 
