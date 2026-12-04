@@ -11,7 +11,7 @@ use seedling_protocol::{
 };
 
 use super::{HandlerResult, RequestCtx, result};
-use crate::{oi::state::OiState, runtime::backups::Refusal};
+use crate::{oi::state::OiState, runtime::backups::OperatorRefusal};
 
 // spec: BKPM#status
 pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {
@@ -29,25 +29,22 @@ pub(crate) fn run(state: &Arc<OiState>, params: RunParams, ctx: &RequestCtx) -> 
         .run_now(&params.backup_type, Some(Arc::clone(&ctx.events.actor)));
     match started {
         Ok(run_id) => result(RunResult { run_id }),
-        Err(Refusal::UnknownType(name)) => Err(OiError::new(
+        Err(OperatorRefusal::UnknownType(name)) => Err(OiError::new(
             ErrorCode::RequirementsInvalid,
             format!("type: {name:?} is not a backup type of the runtime's own"),
         )),
-        Err(Refusal::NotEnrolled) => Err(OiError::new(
+        Err(OperatorRefusal::NotEnrolled) => Err(OiError::new(
             ErrorCode::NotEnrolled,
             "the host is not enrolled in Canopy, which backups are taken through",
         )),
-        Err(Refusal::InProgress { run_id }) => Err(OiError::new(
+        Err(OperatorRefusal::InProgress { run_id }) => Err(OiError::new(
             ErrorCode::OperationInProgress,
             format!(
                 "a backup of {} is already running, as run {run_id}",
                 params.backup_type
             ),
         )),
-        // An operator's request is not held back by a back-off, so no other
-        // refusal reaches here.
-        Err(Refusal::Unavailable(why)) => Err(OiError::internal(why)),
-        Err(refusal) => Err(OiError::internal(format!("{refusal:?}"))),
+        Err(OperatorRefusal::Unavailable(why)) => Err(OiError::internal(why)),
     }
 }
 

@@ -144,9 +144,20 @@ struct Live {
     settle: Option<Settle>,
 }
 
-/// Why a run was not started.
+/// Why a run Canopy or a change asked for was not started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
+    /// The store cannot be read.
+    Unavailable(String),
+    /// A run of the type is in progress.
+    InProgress { run_id: String },
+    /// A back-off is in force for the type.
+    BackingOff,
+}
+
+/// Why an operator's run was not started. A back-off holds none back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperatorRefusal {
     /// The type is not an own backup type.
     UnknownType(String),
     /// The host is not enrolled.
@@ -155,8 +166,6 @@ pub enum Refusal {
     Unavailable(String),
     /// A run of the type is in progress.
     InProgress { run_id: String },
-    /// A back-off is in force for the type.
-    BackingOff,
 }
 
 /// The runtime's own backups.
@@ -290,17 +299,24 @@ impl Backups {
         self: &Arc<Self>,
         backup_type: &str,
         actor: Option<Arc<Actor>>,
-    ) -> Result<String, Refusal> {
-        let ty =
-            OwnType::parse(backup_type).ok_or_else(|| Refusal::UnknownType(backup_type.into()))?;
+    ) -> Result<String, OperatorRefusal> {
+        let ty = OwnType::parse(backup_type)
+            .ok_or_else(|| OperatorRefusal::UnknownType(backup_type.into()))?;
         let session = match self.link.session() {
             Ok(session) => session,
             Err(crate::runtime::canopy::link::CanopyError::NotEnrolled) => {
-                return Err(Refusal::NotEnrolled);
+                return Err(OperatorRefusal::NotEnrolled);
             }
-            Err(e) => return Err(Refusal::Unavailable(e.to_string())),
+            Err(e) => return Err(OperatorRefusal::Unavailable(e.to_string())),
         };
         self.start(ty, Trigger::Operator, session, actor)
+            .map_err(|refusal| match refusal {
+                Refusal::Unavailable(why) => OperatorRefusal::Unavailable(why),
+                Refusal::InProgress { run_id } => OperatorRefusal::InProgress { run_id },
+                Refusal::BackingOff => {
+                    unreachable!("a back-off holds back no run an operator starts")
+                }
+            })
     }
 
     // spec: BKP#starting-a-run

@@ -504,11 +504,11 @@ async fn an_operators_run_is_refused_for_an_unknown_type_while_not_enrolled_and_
     let h = Harness::new().await;
     assert_eq!(
         h.backups.run_now("seedling-logs", None),
-        Err(Refusal::NotEnrolled)
+        Err(OperatorRefusal::NotEnrolled)
     );
     assert_eq!(
         h.backups.run_now("tamanu-postgres", None),
-        Err(Refusal::UnknownType("tamanu-postgres".into()))
+        Err(OperatorRefusal::UnknownType("tamanu-postgres".into()))
     );
 
     h.enrol(SERVER).await;
@@ -516,7 +516,7 @@ async fn an_operators_run_is_refused_for_an_unknown_type_while_not_enrolled_and_
     let run_id = h.backups.run_now("seedling-logs", None).unwrap();
     assert_eq!(
         h.backups.run_now("seedling-logs", None),
-        Err(Refusal::InProgress { run_id })
+        Err(OperatorRefusal::InProgress { run_id })
     );
     h.runner.release();
     h.idle().await;
