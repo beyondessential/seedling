@@ -224,7 +224,7 @@ pub(crate) fn dns_retry(state: &Arc<OiState>, params: DnsRetryParams) -> Handler
         .map_err(|e| OiError::internal(format!("cannot read the DNS records: {e}")))?;
     if !held && !dns::read_candidates(state).known.contains_key(&hostname) {
         return Err(OiError::not_found(format!(
-            "{hostname} is neither published through Canopy nor to be"
+            "{hostname:?} is neither published through Canopy nor to be"
         )));
     }
     let host = hostname.clone();
