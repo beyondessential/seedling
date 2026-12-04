@@ -1,7 +1,7 @@
 use bestool_canopy::enrolment::{Refusal, TicketError};
 
 use super::*;
-use crate::runtime::canopy::link::testing::registration;
+use crate::runtime::canopy::link::testing::{registration, registration_with};
 
 const SERVER: &str = "6f8a2b1c-0000-4000-8000-000000000000";
 const PASSPHRASE: &str = "correct horse battery staple";
@@ -19,7 +19,10 @@ fn export_of(portable: &portable::Registration) -> String {
 }
 
 fn valid() -> portable::Registration {
-    let r = registration(SERVER);
+    portable_of(registration(SERVER))
+}
+
+fn portable_of(r: Registration) -> portable::Registration {
     portable::Registration {
         v: EXPORT_VERSION.to_owned(),
         server_id: Some(r.server_id),
@@ -104,15 +107,35 @@ fn an_export_missing_or_emptying_a_member_is_refused() {
     }
 }
 
+/// A device key from before enrolment minted P-384 keys imports as one minted
+/// since does.
 // spec: CNPY#import
 #[test]
-fn an_export_whose_device_key_is_not_an_ecdsa_p256_key_is_refused() {
-    let p384 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-    let why = refusal_of(&portable::Registration {
-        device_key: Some(p384.serialize_pem()),
-        ..valid()
-    });
-    assert!(why.contains("P-256"), "{why}");
+fn an_export_whose_device_key_is_p256_or_p384_opens() {
+    for alg in [
+        &rcgen::PKCS_ECDSA_P384_SHA384,
+        &rcgen::PKCS_ECDSA_P256_SHA256,
+    ] {
+        let portable = portable_of(registration_with(SERVER, alg));
+        let opened = open_export(&export_of(&portable), secret(PASSPHRASE)).unwrap();
+        assert_eq!(
+            opened.device_key.expose_secret(),
+            portable.device_key.as_deref().unwrap()
+        );
+    }
+}
+
+// spec: CNPY#import
+#[test]
+fn an_export_whose_device_key_is_not_an_ecdsa_p256_or_p384_key_is_refused() {
+    for alg in [&rcgen::PKCS_ECDSA_P521_SHA512, &rcgen::PKCS_ED25519] {
+        let key = rcgen::KeyPair::generate_for(alg).unwrap();
+        let why = refusal_of(&portable::Registration {
+            device_key: Some(key.serialize_pem()),
+            ..valid()
+        });
+        assert!(why.contains("P-256 or P-384"), "{alg:?}: {why}");
+    }
 
     let why = refusal_of(&portable::Registration {
         device_key: Some("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".into()),
