@@ -427,6 +427,12 @@ fn a_refused_setting_names_each_offending_address_and_changes_nothing() {
 fn retrying_clears_the_wait_and_an_unknown_hostname_is_not_found() {
     let oi = TestOi::new();
     typed_shop(&oi);
+    // Headed for publishing, so a refused registration's wait holds it back.
+    oi.call(
+        "/canopy/dns/set",
+        json!({ "addresses": ["203.0.113.7"], "enabled": true }),
+    )
+    .unwrap();
     oi.state
         .db
         .call(|db| {
