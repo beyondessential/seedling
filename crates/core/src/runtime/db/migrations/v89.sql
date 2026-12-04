@@ -217,6 +217,15 @@ BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
 CREATE TRIGGER backup_config_restart_settings_delete AFTER DELETE ON restart_settings
 BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
 
+CREATE TRIGGER backup_config_canopy_dns_settings_insert AFTER INSERT ON canopy_dns_settings
+BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
+
+CREATE TRIGGER backup_config_canopy_dns_settings_update AFTER UPDATE OF enabled, addresses ON canopy_dns_settings
+BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
+
+CREATE TRIGGER backup_config_canopy_dns_settings_delete AFTER DELETE ON canopy_dns_settings
+BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
+
 CREATE TRIGGER backup_config_tls_policies_insert AFTER INSERT ON tls_policies
 BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
 

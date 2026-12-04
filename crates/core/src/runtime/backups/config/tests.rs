@@ -252,7 +252,9 @@ fn the_hosts_own_configuration_is_under_host() {
                  INSERT INTO allowed_registries (registry) VALUES ('registry.example.test');
                  INSERT INTO authorized_keys (fingerprint, label, added_at) VALUES ('fp1', 'felix', 1);
                  INSERT INTO revoked_keys (fingerprint, revoked_at) VALUES ('fp0', 2);
-                 UPDATE restart_settings SET threshold = 9;",
+                 UPDATE restart_settings SET threshold = 9;
+                 INSERT INTO canopy_dns_settings (singleton, enabled, addresses, updated_at)
+                    VALUES (1, 1, '[\"203.0.113.7\",\"2001:db8::7\"]', '2026-12-01T00:00:00Z');",
             )?;
             db.conn.execute(
                 "INSERT INTO tls_dns_providers (name, kind, config_ciphertext, created_at, updated_at)
@@ -309,6 +311,9 @@ fn the_hosts_own_configuration_is_under_host() {
         json_at(&tree, "host/restart-settings.json")[0]["threshold"],
         9
     );
+    let dns = json_at(&tree, "host/canopy-dns.json");
+    assert_eq!(dns["enabled"], true);
+    assert_eq!(dns["addresses"], json!(["203.0.113.7", "2001:db8::7"]));
     assert!(tree.contains_key("host/templates/starter/template.json"));
     assert!(
         tree.keys()
@@ -487,6 +492,7 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
         ),
         // The key of a table holding one row.
         ("restart_settings", &["singleton"]),
+        ("canopy_dns_settings", &["singleton"]),
         ("tls_settings", &["singleton"]),
     ]);
     let mut unread = BTreeMap::new();
@@ -529,7 +535,9 @@ fn snapshot_reads() -> (tempfile::TempDir, Db, BTreeMap<String, BTreeSet<String>
          INSERT INTO site_service_endpoints (site_service, service_port, protocol, remote_host, remote_port)
             VALUES ('mail', 25, 'tcp', 'smtp.example', 587);
          INSERT INTO site_ingresses (name, hostname, source, tls_provider, created_at)
-            VALUES ('front', 'example.test', 'manual', 'none', 't');",
+            VALUES ('front', 'example.test', 'manual', 'none', 't');
+         INSERT INTO canopy_dns_settings (singleton, enabled, addresses, updated_at)
+            VALUES (1, 0, '[]', 't');",
     );
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("copy.db");

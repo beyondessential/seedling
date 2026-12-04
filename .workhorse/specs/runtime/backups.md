@@ -49,9 +49,10 @@ It MUST also hold, for the host:
 - its [operator-supplied certificates](tls/certificates.md#operator-supplied-certificates) with their keys, and its pending [certificate signing requests](tls/certificates.md#certificate-signing-requests) with their keys;
 - its allowed image registries;
 - its authorised and revoked [keys](../interface/keys.md);
-- its [crash-loop settings](../interface/faults.md#crash-loop-settings).
+- its [crash-loop settings](../interface/faults.md#crash-loop-settings);
+- its [Canopy DNS settings](canopy-dns.md#settings).
 
-A `seedling-config` snapshot MUST NOT hold the Canopy registration, the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
+A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records of DNS names](canopy-dns.md#records), the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
 
 > [!NOTE]
 > A rebuilt host derives its running state again from its configuration, and enrols afresh rather than restoring a registration.

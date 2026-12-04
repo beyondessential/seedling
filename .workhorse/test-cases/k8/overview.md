@@ -33,7 +33,7 @@ Most cases run against a fake Canopy that records requests and can be told to re
 - [x] `apps/<app>/seed` is the app's 32-byte seed as raw bytes, and matches the seed the runtime derives values from (verifies spec: BKP, SEC)
 - [x] A secret parameter's value appears in plain form in the snapshot, and nothing in the snapshot is encrypted under the host's secret key, nor is the key itself there (verifies spec: BKP, SEC)
 - [x] An app's provenance, priority, deployment scale, stopped resources, action schedules and pinned images are each in the snapshot (verifies spec: BKP)
-- [x] Templates, site volumes, site services and site ingresses with their attachments, external mappings, TLS policies, DNS providers with their credentials, ACME settings, the registry allowlist, authorised and revoked keys and the crash-loop settings are each in the snapshot under `host/` (verifies spec: BKP)
+- [x] Templates, site volumes, site services and site ingresses with their attachments, external mappings, TLS policies, DNS providers with their credentials, ACME settings, the registry allowlist, authorised and revoked keys, the crash-loop settings and the Canopy DNS settings are each in the snapshot under `host/` (verifies spec: BKP)
 - [x] An operator-supplied certificate and its key, and a pending CSR's key, are in the snapshot as PEM (verifies spec: BKP)
 - [x] The snapshot holds no Canopy registration, generation history, gate hold, ACME account, runtime-managed certificate, instance, operation, observation or fault (verifies spec: BKP)
 - [ ] With a parameter set while the snapshot is being read, the snapshot holds either the value before or the value after for every part, never a mix, and its snapshot moment is the moment of the read (verifies spec: BKP)

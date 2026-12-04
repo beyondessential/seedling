@@ -10,7 +10,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use rusqlite::types::ValueRef;
+use rusqlite::{OptionalExtension as _, types::ValueRef};
 use seedling_protocol::names::AppName;
 use serde_json::{Map, Value, json};
 
@@ -596,6 +596,36 @@ fn host(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
             &[],
         )?),
     );
+
+    // spec: BKP#configuration-contents
+    let what = "the Canopy DNS settings";
+    let dns = part(
+        what,
+        db.conn
+            .query_row(
+                "SELECT enabled, addresses, updated_at FROM canopy_dns_settings",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, bool>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional(),
+    )?;
+    if let Some((enabled, addresses, updated_at)) = dns {
+        let addresses: Value = part(what, serde_json::from_str(&addresses))?;
+        tree.json(
+            host.join("canopy-dns.json"),
+            &json!({
+                "enabled": enabled,
+                "addresses": addresses,
+                "updated_at": updated_at,
+            }),
+        );
+    }
     Ok(())
 }
 

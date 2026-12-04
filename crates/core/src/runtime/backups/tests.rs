@@ -728,7 +728,10 @@ async fn a_change_to_runtime_state_starts_no_run() {
 
     h.db.call(|db| {
         db.conn
-            .execute_batch("INSERT INTO resource_instances (id, app, kind, display_name, created_at) VALUES ('i', 'a', 'container', 'i', 0)")
+            .execute_batch(
+                "INSERT INTO resource_instances (id, app, kind, display_name, created_at) VALUES ('i', 'a', 'container', 'i', 0);
+                 INSERT INTO canopy_dns_names (hostname, last_at, last_outcome) VALUES ('example.test', 0, 'accepted');",
+            )
             .unwrap();
         faults::file_once(
             db,
