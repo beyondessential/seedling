@@ -48,18 +48,19 @@ The WebTransport certificate, the TPM storage key and the ACME account key stay 
 
 ## OI keys
 
-- [ ] `crates/protocol/Cargo.toml`: add `rcgen` with `cargo add` (ring backend, matching the rustls provider in use) and remove `ed25519-dalek`. Remove it from `crates/core/Cargo.toml` and the workspace `Cargo.toml` once nothing uses it
-- [ ] `crates/protocol/src/keys.rs`: make `load_or_generate` read a PKCS#8 file holding either an Ed25519 or a P-384 key, refuse any other algorithm with `InvalidData` naming the file, and generate P-384 when the file is missing (`// spec: CLI#client-identity-key`, `// spec: TRN#server-identity`). Keep the permission checks as they are
-- [ ] `crates/protocol/src/keys.rs`: replace the hand-built Ed25519 `spki_der` with the key pair's own SubjectPublicKeyInfo. Make `ClientIdentity` hold the PKCS#8 DER and SPKI, so `to_certified_key` stops re-encoding. `ephemeral()` generates P-384
-- [ ] `crates/core/src/oi/server.rs` `run` and `build_tls_config`: take the key type `keys` now returns, not `ed25519_dalek::SigningKey`
-- [ ] `crates/core/src/oi/auth.rs` and `crates/protocol/src/client.rs`: no change beyond a `// spec: TRN#client-authentication` / `TRN#server-identity` citation where each verifier advertises its supported schemes, now that both kinds are required
-- [ ] `crates/protocol/src/keys.rs` tests: a missing file generates P-384, an existing Ed25519 file loads with an unchanged fingerprint, a P-384 file round-trips, and a P-256 or RSA PKCS#8 file is refused
-- [ ] `crates/core/src/oi/server.rs` tests: replace the `ed25519_dalek::SigningKey` fixtures with `ClientIdentity`. Cover a P-384 client against an Ed25519 server key and an Ed25519 client against a P-384 server key, so both directions of compatibility are exercised over a real handshake
-- [ ] Check `crates/web/src/daemon.rs`, `crates/ctl/src/{client,main,op,subscribe}.rs` and `crates/core/src/runtime/db.rs` still build against the new `keys` API, with no behaviour change needed
+- [x] `crates/protocol/Cargo.toml`: add `rcgen` with `cargo add` (ring backend, matching the rustls provider in use) and remove `ed25519-dalek`. Remove it from `crates/core/Cargo.toml` and the workspace `Cargo.toml` once nothing uses it
+- [x] `crates/protocol/src/keys.rs`: make `load_or_generate` read a PKCS#8 file holding either an Ed25519 or a P-384 key, refuse any other algorithm with `InvalidData` naming the file, and generate P-384 when the file is missing (`// spec: CLI#client-identity-key`, `// spec: TRN#server-identity`). Keep the permission checks as they are
+- [x] `crates/protocol/src/keys.rs`: replace the hand-built Ed25519 `spki_der` with the key pair's own SubjectPublicKeyInfo. `IdentityKey` holds the rustls signing key and SPKI, so a bad key is refused at load and `to_certified_key` cannot fail; `ClientIdentity` wraps it. `ephemeral()` generates P-384
+- [x] `crates/core/src/oi/server.rs` `run` and `build_tls_config`: take the key type `keys` now returns, not `ed25519_dalek::SigningKey`
+- [x] `crates/core/src/oi/auth.rs` and `crates/protocol/src/client.rs`: no change beyond a `// spec: TRN#client-authentication` / `TRN#server-identity` citation where each verifier advertises its supported schemes, now that both kinds are required
+- [x] `crates/protocol/src/keys.rs` tests: a missing file generates P-384, an existing Ed25519 file loads with an unchanged fingerprint, a P-384 file round-trips, and a P-256 or RSA PKCS#8 file is refused
+- [x] `crates/core/src/oi/server.rs` tests: replace the `ed25519_dalek::SigningKey` fixtures with `ClientIdentity`. Cover a P-384 client against an Ed25519 server key and an Ed25519 client against a P-384 server key, so both directions of compatibility are exercised over a real handshake
+- [x] Check `crates/web/src/daemon.rs`, `crates/ctl/src/{client,main,op,subscribe}.rs` and `crates/core/src/runtime/db.rs` still build against the new `keys` API, with no behaviour change needed
 
 ## Finish
 
-- [ ] Update `docs/plans/seedling-web-as-app.md` only where it states the OI key algorithm (its WebTransport P-256 line stays). Check `docs/threat-model.md` for any key-algorithm statement
-- [ ] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`, and targeted tests for `seedling-protocol` keys, `oi::server`, `oi::handler::tls`, `runtime::tls` and `runtime::canopy`
-- [ ] `grep -rn "P256\|P-256\|EcdsaP256\|ed25519"` over `crates`: what remains is deliberate (WebTransport, the CSR flow's P-256 option, P-256 import acceptance, upload classification, the TPM key, Ed25519 acceptance and its tests)
-- [ ] Set the PR title
+- [x] Update `docs/plans/seedling-web-as-app.md` only where it states the OI key algorithm (its WebTransport P-256 line stays). Check `docs/threat-model.md` for any key-algorithm statement
+- [x] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`, and targeted tests for `seedling-protocol` keys, `oi::server`, `oi::handler::tls`, `runtime::tls` and `runtime::canopy`
+- [x] `grep -rn "P256\|P-256\|EcdsaP256\|ed25519"` over `crates`: what remains is deliberate (WebTransport, the CSR flow's P-256 option, P-256 import acceptance, upload classification, the TPM key, Ed25519 acceptance and its tests)
+- [x] The web console's CSR dialog sent `ecdsa_p256` and promised a P-256 key; it now leaves the key type to the runtime's default and says P-384
+- [x] Set the PR title

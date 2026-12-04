@@ -1489,7 +1489,6 @@ function CsrBeginDialog({ open, renewing, onClose, onSubmitted }: CsrBeginDialog
       const result = (await execute("/tls/certificates/csr/begin", {
         hostnames: names,
         ...(renewing !== null && { renews: renewing.id }),
-        key_type: "ecdsa_p256",
       })) as TlsCsrBeginResponse | null;
       if (result !== null) {
         setHostnames("");
@@ -1531,7 +1530,7 @@ function CsrBeginDialog({ open, renewing, onClose, onSubmitted }: CsrBeginDialog
             multiline
             minRows={2}
             slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
-            helperText="One or more hostnames, or *.suffix wildcards, separated by commas or spaces. The runtime generates an ECDSA P-256 keypair on the server; only the CSR is returned. Get the CSR signed by your CA, then come back to upload the signed cert."
+            helperText="One or more hostnames, or *.suffix wildcards, separated by commas or spaces. The runtime generates an ECDSA P-384 keypair on the server; only the CSR is returned. Get the CSR signed by your CA, then come back to upload the signed cert."
           />
           {renewing !== null && hostnameViewError && <OiErrorAlert error={hostnameViewError} />}
         </Stack>
