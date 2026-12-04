@@ -252,14 +252,11 @@ impl Backups {
             }
             Ok::<_, rusqlite::Error>((records, store::config_state(db)?))
         })?;
-        let pending = match &standing {
-            Standing::Enrolled(active) => config.pending(active.registration_id()),
-            // Nothing has been backed up under a registration that is not
-            // there to be read.
-            Standing::NotEnrolled | Standing::Unreadable(_) => {
-                config.change_seq > config.synced_seq || config.synced_registration.is_none()
-            }
-        };
+        let pending = config.pending_while(match &standing {
+            Standing::Enrolled(active) => store::Held::Registration(active.registration_id()),
+            Standing::NotEnrolled => store::Held::Nothing,
+            Standing::Unreadable(_) => store::Held::Unreadable,
+        });
         let live = self.live.lock();
         let types = OwnType::ALL
             .into_iter()
@@ -286,7 +283,7 @@ impl Backups {
                     }),
                 last_success: record.last_success,
                 retry_after: record.retry_after.filter(|after| *after > self.now()),
-                change_pending: (ty == OwnType::Config).then_some(pending),
+                change_pending: if ty == OwnType::Config { pending } else { None },
             })
             .collect();
         Ok(StatusResult { types })

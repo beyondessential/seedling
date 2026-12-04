@@ -17,7 +17,7 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 | `last_run` | object or null | the latest run to have ended, `null` when none has |
 | `last_success` | string or null | when the latest successful run ended, `null` when none has |
 | `retry_after` | string or null | when the [back-off](../runtime/backups.md#starting-a-run) in force for the type ends, `null` when none is |
-| `change_pending` | boolean or null | for `seedling-config`, whether a [configuration change](../runtime/backups.md#configuration-changes) is waiting for a run; `null` for any other type |
+| `change_pending` | boolean or null | for `seedling-config`, whether a [configuration change](../runtime/backups.md#configuration-changes) is waiting for a run; `null` for any other type, and while the registration cannot be read and nothing has been written since the latest successful run |
 
 `running` carries `run_id`, `started_at`, `trigger`, and `progress`.
 `trigger` is `canopy`, `change` or `operator`, naming what started the run.

@@ -197,6 +197,31 @@ fn the_configuration_counts_as_changed_until_a_run_succeeds_under_the_registrati
     assert!(config_state(&db).unwrap().pending("reg-1"), "written since");
 }
 
+// spec: BKP#configuration-changes
+// spec: BKPM#status
+#[test]
+fn without_a_registration_it_can_read_the_runtime_says_only_what_it_can_tell() {
+    let db = db();
+    let state = config_state(&db).unwrap();
+    mark_config_synced(&db, state.change_seq, "reg-1").unwrap();
+    let state = config_state(&db).unwrap();
+    assert_eq!(
+        state.pending_while(Held::Nothing),
+        Some(true),
+        "nothing is backed up under a registration not held"
+    );
+    assert_eq!(state.pending_while(Held::Unreadable), None);
+
+    db.conn
+        .execute("INSERT INTO allowed_registries (registry) VALUES ('r')", [])
+        .unwrap();
+    assert_eq!(
+        config_state(&db).unwrap().pending_while(Held::Unreadable),
+        Some(true),
+        "written since"
+    );
+}
+
 // spec: BKP#outcome
 // spec: FLT#reporting-faults
 #[test]

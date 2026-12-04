@@ -293,14 +293,37 @@ pub struct ConfigState {
     pub synced_registration: Option<String>,
 }
 
+/// The registration the runtime holds, as far as it can tell.
+#[derive(Debug, Clone, Copy)]
+pub enum Held<'a> {
+    Registration(&'a str),
+    Nothing,
+    Unreadable,
+}
+
 impl ConfigState {
     // spec: BKP#configuration-changes
     /// Whether the configuration counts as changed under the registration
     /// `registration_id`: written since a run succeeded, or never backed up
     /// under that registration.
     pub fn pending(&self, registration_id: &str) -> bool {
-        self.change_seq > self.synced_seq
-            || self.synced_registration.as_deref() != Some(registration_id)
+        self.pending_while(Held::Registration(registration_id)) == Some(true)
+    }
+
+    // spec: BKP#configuration-changes
+    // spec: BKPM#status
+    /// Whether the configuration counts as changed while the runtime holds
+    /// `held`, or `None` when that cannot be told.
+    pub fn pending_while(&self, held: Held<'_>) -> Option<bool> {
+        if self.change_seq > self.synced_seq {
+            return Some(true);
+        }
+        match held {
+            Held::Registration(id) => Some(self.synced_registration.as_deref() != Some(id)),
+            // Nothing has been backed up under a registration not held.
+            Held::Nothing => Some(true),
+            Held::Unreadable => None,
+        }
     }
 }
 
