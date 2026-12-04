@@ -13,19 +13,19 @@ The WebTransport certificate, the TPM storage key and the ACME account key stay 
 
 ## Before starting
 
-- [ ] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`, and fix anything outstanding
+- [x] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`, and fix anything outstanding
 
 ## Certificate keys
 
-- [ ] `crates/core/src/runtime/tls/acme.rs`: generate `KeyType::EcdsaP384` for each issuance and record that key type on the stored row (`// spec: TLS#acme-dns-01-issuance`)
-- [ ] `crates/core/src/runtime/tls/canopy.rs` `key_for`: generate `KeyType::EcdsaP384` and store that key type (`// spec: TCAN#keys`)
-- [ ] `crates/core/src/runtime/tls/keypair.rs`: update the module doc, which says both flows generate P-256. `build_csr` already signs with the key pair's own algorithm, so a P-384 CSR is signed with SHA-384 without a change
-- [ ] `crates/core/src/runtime/tls.rs`: update the `KeyType` doc comment, which says the runtime generates P-256 only
-- [ ] `crates/core/src/oi/handler/tls.rs` `csr/begin`: accept `ecdsa_p256` and `ecdsa_p384`, defaulting to `ecdsa_p384`, and refuse anything else with `requirements_invalid` (`// spec: TLSM#certificate-signing-requests`). Update the `key_type` param doc
-- [ ] `crates/ctl/src/tls.rs`: make the `--key-type` default `ecdsa-p384` for both CSR commands, list both accepted values in the help text, and update the request-body tests
-- [ ] `crates/core/src/runtime/tls/keypair.rs` tests: P-384 generation yields PEM and a pair, and a P-384 CSR carries a SHA-384 signature
-- [ ] `crates/core/src/oi/handler/tls/tests.rs`: `csr/begin` with no `key_type` stores an `ecdsa_p384` row, `ecdsa_p256` still works, and `ecdsa_p521`, `ed25519` and `rsa` are refused
-- [ ] ACME and Canopy engine tests: a new issuance key is P-384, with the `key_type` column matching
+- [x] `crates/core/src/runtime/tls/acme.rs`: generate `KeyType::EcdsaP384` for each issuance and record that key type on the stored row (`// spec: TLS#acme-dns-01-issuance`)
+- [x] `crates/core/src/runtime/tls/canopy.rs` `key_for`: generate `KeyType::EcdsaP384` and store that key type (`// spec: TCAN#keys`)
+- [x] `crates/core/src/runtime/tls/keypair.rs`: update the module doc, which says both flows generate P-256. `build_csr` already signs with the key pair's own algorithm, so a P-384 CSR is signed with SHA-384 without a change
+- [x] `crates/core/src/runtime/tls.rs`: update the `KeyType` doc comment, which says the runtime generates P-256 only
+- [x] `crates/core/src/oi/handler/tls.rs` `csr/begin`: accept `ecdsa_p256` and `ecdsa_p384`, defaulting to `ecdsa_p384`, and refuse anything else with `requirements_invalid` (`// spec: TLSM#certificate-signing-requests`). Update the `key_type` param doc
+- [x] `crates/ctl/src/tls.rs`: make the `--key-type` default `ecdsa-p384` for both CSR commands, list both accepted values in the help text, and update the request-body tests
+- [x] `crates/core/src/runtime/tls/keypair.rs` tests: P-384 generation yields PEM and a pair, and a P-384 CSR carries a SHA-384 signature
+- [x] `crates/core/src/oi/handler/tls/tests.rs`: `csr/begin` with no `key_type` stores an `ecdsa_p384` row, `ecdsa_p256` still works, and `ecdsa_p521`, `ed25519` and `rsa` are refused
+- [x] ACME and Canopy engine tests: a new issuance key is P-384, with the `key_type` column matching. ACME has no end-to-end harness, so its key and CSR generation is split into `order_key` and tested there, and the stored `key_type` is taken from the generated key
 
 ## Canopy key replacement
 

@@ -7,7 +7,7 @@
 //! 3. Walk authorizations, publish each DNS-01 TXT record via the configured
 //!    [`DnsProvider`], wait for the change to propagate, then signal the CA
 //!    that the challenge is ready.
-//! 4. Wait for the order to become Ready, generate a fresh ECDSA P-256
+//! 4. Wait for the order to become Ready, generate a fresh ECDSA P-384
 //!    keypair locally, submit a CSR, and download the resulting chain.
 //! 5. Persist the cert+key into `tls_certificates` (origin = `acme_dns`),
 //!    superseding any prior active row for the same hostname.
@@ -202,6 +202,7 @@ pub async fn issue(
 
     let parsed = parse::parse_chain(&cert_chain_pem).context(ParseSnafu)?;
     let key_ct = cipher.encrypt(&key.pem).context(CipherSnafu)?;
+    let key_type = key.key_type;
 
     let metadata = parsed.metadata.clone();
     let not_after = metadata.not_after.unwrap_or(0);
@@ -220,7 +221,7 @@ pub async fn issue(
                     cert_pem: Some(&chain_pem),
                     csr_pem: None,
                     key_ciphertext: &key_ct,
-                    key_type: KeyType::EcdsaP256,
+                    key_type,
                     metadata,
                     note: None,
                     acme_account_id: Some(account_id),
@@ -393,11 +394,7 @@ async fn obtain_chain(
         .fail();
     }
 
-    // Generate our own keypair + CSR rather than letting instant-acme do
-    // it via its `rcgen` feature, so the same code path serves the manual
-    // CSR flow.
-    let key = keypair::generate(KeyType::EcdsaP256).context(KeypairSnafu)?;
-    let csr = keypair::build_csr(&[hostname], &key.inner).context(KeypairSnafu)?;
+    let (key, csr) = order_key(hostname).context(KeypairSnafu)?;
     order.finalize_csr(&csr.der).await.context(AcmeSnafu)?;
 
     let cert_chain_pem = order
@@ -405,6 +402,17 @@ async fn obtain_chain(
         .await
         .context(AcmeSnafu)?;
     Ok((cert_chain_pem, key))
+}
+
+/// A fresh key for an order on `hostname`, and the signing request for it.
+///
+/// Generated here rather than by instant-acme's `rcgen` feature, so the same
+/// code path serves the manual CSR flow.
+// spec: TLS#acme-dns-01-issuance
+fn order_key(hostname: &str) -> keypair::Result<(keypair::GeneratedKey, keypair::Csr)> {
+    let key = keypair::generate(KeyType::EcdsaP384)?;
+    let csr = keypair::build_csr(&[hostname], &key.inner)?;
+    Ok((key, csr))
 }
 
 /// What an order placed through `account_id` names in its `replaces` field.
@@ -558,6 +566,16 @@ mod tests {
     use rcgen::{CertificateParams, DistinguishedName, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256};
 
     use super::*;
+
+    /// An order's key is ECDSA P-384 and its request names the hostname.
+    // spec: TLS#acme-dns-01-issuance
+    #[test]
+    fn an_orders_key_is_p384() {
+        let (key, csr) = order_key("a.example.com").unwrap();
+        assert_eq!(key.key_type, KeyType::EcdsaP384);
+        let parsed = rcgen::CertificateSigningRequestParams::from_der(&csr.der.into()).unwrap();
+        assert!(parsed.public_key.algorithm() == &rcgen::PKCS_ECDSA_P384_SHA384);
+    }
 
     /// A leaf signed by a CA, so it carries the authority key identifier
     /// RFC 9773 identifies a certificate by.

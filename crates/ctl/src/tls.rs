@@ -64,8 +64,8 @@ pub(super) enum CsrCommand {
     Begin {
         #[arg(required = true)]
         hostnames: Vec<String>,
-        /// Key type. Currently only `ecdsa-p256` is supported.
-        #[arg(long, default_value = "ecdsa-p256")]
+        /// Key type.
+        #[arg(long, default_value = "ecdsa-p384", value_parser = ["ecdsa-p384", "ecdsa-p256"])]
         key_type: String,
     },
     /// Begin a CSR renewing an active manual or CSR-derived certificate.
@@ -75,8 +75,8 @@ pub(super) enum CsrCommand {
         id: i64,
         /// Hostnames to request instead of the certificate's SAN set.
         hostnames: Vec<String>,
-        /// Key type. Currently only `ecdsa-p256` is supported.
-        #[arg(long, default_value = "ecdsa-p256")]
+        /// Key type.
+        #[arg(long, default_value = "ecdsa-p384", value_parser = ["ecdsa-p384", "ecdsa-p256"])]
         key_type: String,
     },
     /// Re-fetch the PEM CSR for a pending request.
@@ -598,12 +598,37 @@ mod tests {
         cmd: ConfigCommand,
     }
 
+    #[derive(Parser)]
+    struct CsrCli {
+        #[command(subcommand)]
+        cmd: CsrCommand,
+    }
+
+    fn begin_key_type(args: &[&str]) -> Result<String, clap::Error> {
+        let cli = CsrCli::try_parse_from(["test", "begin", "a.example.com"].iter().chain(args))?;
+        match cli.cmd {
+            CsrCommand::Begin { key_type, .. } => Ok(key_type),
+            _ => unreachable!("parsed a begin command"),
+        }
+    }
+
+    // spec: TLSM#certificate-signing-requests
+    #[test]
+    fn a_csr_key_defaults_to_p384_and_may_be_p256() {
+        assert_eq!(begin_key_type(&[]).unwrap(), "ecdsa-p384");
+        assert_eq!(
+            begin_key_type(&["--key-type", "ecdsa-p256"]).unwrap(),
+            "ecdsa-p256"
+        );
+        assert!(begin_key_type(&["--key-type", "ecdsa-p521"]).is_err());
+    }
+
     // spec: TLS#certificate-signing-requests
     #[test]
     fn a_renewal_leaves_the_names_to_the_runtime_unless_given() {
         assert_eq!(
-            csr_renew_params(7, &[], "ecdsa-p256"),
-            json!({ "renews": 7, "key_type": "ecdsa_p256" })
+            csr_renew_params(7, &[], "ecdsa-p384"),
+            json!({ "renews": 7, "key_type": "ecdsa_p384" })
         );
         assert_eq!(
             csr_renew_params(7, &["a.example.com".to_owned()], "ecdsa-p256"),

@@ -410,6 +410,7 @@ async fn the_first_request_stores_a_key_and_opens_one_order() {
     let rows = canopy_rows(&db);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, TlsCertState::CsrPending);
+    assert_eq!(rows[0].key_type, KeyType::EcdsaP384);
     assert_eq!(
         rows[0].requested_hostnames.as_deref(),
         Some(&["a.example.com".to_owned()][..])
@@ -431,6 +432,8 @@ async fn the_first_request_stores_a_key_and_opens_one_order() {
     let seen = fake.requests();
     assert_eq!(seen[0].name, "a.example.com");
     assert_eq!(seen[0].app_type.as_deref(), Some("tamanu"));
+    let csr = CertificateSigningRequestParams::from_der(&seen[0].csr_der.clone().into()).unwrap();
+    assert!(csr.public_key.algorithm() == &rcgen::PKCS_ECDSA_P384_SHA384);
 }
 
 // spec: TCAN#collection
