@@ -233,13 +233,10 @@ pub fn classify_failure(failure: &RelayFailure) -> Answer {
             };
         }
     };
-    let Problem {
-        status,
-        cause,
-        detail,
-    } = Problem::read(status, body);
+    let problem = Problem::read(status, body);
+    let detail = problem.reason();
 
-    match (status, cause.as_deref()) {
+    match (problem.status, problem.cause.as_deref()) {
         // The grant is withheld, the name is outside the group's domains, or an
         // operator has denied it to this server.
         (403, Some("auth-insufficient-permissions" | "name-not-entitled" | "dns-name-denied")) => {
@@ -253,7 +250,7 @@ pub fn classify_failure(failure: &RelayFailure) -> Answer {
         // it the runtime's fault to report.
         (400, Some("bad-request")) => Answer::Malformed { reason: detail },
         _ => Answer::Unavailable {
-            reason: format!("Canopy answered {status}: {detail}"),
+            reason: problem.unavailable_reason(),
         },
     }
 }

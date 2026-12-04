@@ -156,13 +156,13 @@ pub fn classify(outcome: &Result<Registered, RelayFailure>) -> Answer {
             Some("dns-name-type-mismatch" | "name-management-paused" | "conflict")
         )
     );
-    match (refused, problem.cause) {
+    match (refused, &problem.cause) {
         (true, Some(cause)) => Answer::Refused {
-            cause,
-            reason: problem.detail,
+            cause: cause.clone(),
+            reason: problem.reason(),
         },
         _ => Answer::Unavailable {
-            reason: format!("Canopy answered {status}: {}", problem.detail),
+            reason: problem.unavailable_reason(),
             contact: false,
         },
     }
