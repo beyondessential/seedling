@@ -11,7 +11,7 @@ use seedling_protocol::canopy::{
 };
 
 use super::{
-    addresses::same_set,
+    addresses::{canonical, same_set},
     candidates::{Candidate, Candidates},
     decide::{self, Intent},
     store::{NameRecord, Outcome, Settings},
@@ -47,7 +47,8 @@ pub struct HostAddresses {
 
 /// Whether `address` is reported as mismatched: the host has a public address
 /// in its family, and it is neither that nor one of the host's local
-/// addresses. Nothing is reported while the local addresses are unknown.
+/// addresses, compared canonically. Nothing is reported while the local
+/// addresses are unknown.
 // spec: CDNS#address-mismatch
 pub fn mismatched(address: IpAddr, host: &HostAddresses) -> bool {
     let public = match address {
@@ -60,7 +61,7 @@ pub fn mismatched(address: IpAddr, host: &HostAddresses) -> bool {
     let Some(local) = &host.local else {
         return false;
     };
-    address != public && !local.contains(&address)
+    address != public && !local.iter().any(|l| canonical(*l) == address)
 }
 
 fn timestamp(seconds: i64) -> Timestamp {
@@ -297,6 +298,14 @@ mod tests {
         assert!(!mismatched(ip("203.0.113.7"), &host));
         assert!(mismatched(ip("198.51.100.1"), &host));
         assert!(!mismatched(ip("192.168.1.5"), &host), "a local address");
+        let mapped = HostAddresses {
+            local: Some(vec![ip("::ffff:192.168.1.5")]),
+            ..host.clone()
+        };
+        assert!(
+            !mismatched(ip("192.168.1.5"), &mapped),
+            "a local address given IPv4-mapped"
+        );
         assert!(
             !mismatched(ip("2001:db8::1"), &host),
             "no public IPv6 address"
