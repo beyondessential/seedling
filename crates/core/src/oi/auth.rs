@@ -292,6 +292,7 @@ fn ring_verify_tls13_rpk(
     )
 }
 
+// spec: TRN#client-authentication
 fn ring_schemes() -> Vec<SignatureScheme> {
     rustls::crypto::ring::default_provider()
         .signature_verification_algorithms

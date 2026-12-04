@@ -104,6 +104,7 @@ fn ring_verify_tls13_rpk(
     )
 }
 
+// spec: TRN#server-identity
 fn ring_schemes() -> Vec<SignatureScheme> {
     rustls::crypto::ring::default_provider()
         .signature_verification_algorithms
@@ -313,7 +314,7 @@ impl OiClient {
         let mut tls_config = TlsClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(verifier)
-            .with_client_cert_resolver(build_client_cert_resolver(identity)?);
+            .with_client_cert_resolver(build_client_cert_resolver(identity));
         tls_config.key_log = Arc::new(rustls::KeyLogFile::new());
         // spec: TRN#connection
         tls_config.alpn_protocols = vec![OI_ALPN.to_vec()];
@@ -579,7 +580,7 @@ impl OiClient {
         let mut tls_config = TlsClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(verifier)
-            .with_client_cert_resolver(build_client_cert_resolver(&ephemeral)?);
+            .with_client_cert_resolver(build_client_cert_resolver(&ephemeral));
         tls_config.key_log = Arc::new(rustls::KeyLogFile::new());
         // spec: TRN#connection — probe must be indistinguishable from a real connection.
         tls_config.alpn_protocols = vec![OI_ALPN.to_vec()];
@@ -634,10 +635,9 @@ impl OiClient {
 
 fn build_client_cert_resolver(
     identity: &ClientIdentity,
-) -> Result<Arc<dyn rustls::client::ResolvesClientCert>, ClientError> {
-    let ck = identity.to_certified_key().map_err(ClientError::Connect)?;
-    Ok(Arc::new(
-        rustls::client::AlwaysResolvesClientRawPublicKeys::new(ck),
+) -> Arc<dyn rustls::client::ResolvesClientCert> {
+    Arc::new(rustls::client::AlwaysResolvesClientRawPublicKeys::new(
+        identity.to_certified_key(),
     ))
 }
 
@@ -750,7 +750,7 @@ mod tests {
     fn spawn_stub_server(behaviour: StubBehaviour) -> SocketAddr {
         let identity = ClientIdentity::ephemeral();
         let resolver = Arc::new(AlwaysResolvesServerRawPublicKeys::new(
-            identity.to_certified_key().expect("certified key"),
+            identity.to_certified_key(),
         ));
         let mut tls = TlsServerConfig::builder()
             .with_client_cert_verifier(Arc::new(AcceptAnyClientKey))
