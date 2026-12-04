@@ -73,14 +73,14 @@ fn timestamp(seconds: i64) -> Timestamp {
 fn state_of(
     enrolment: Enrolment,
     candidate: Option<&Candidate>,
-    complete: bool,
+    intent: &Intent,
     record: &NameRecord,
     settings: &Settings,
 ) -> DnsNameState {
     if enrolment == Enrolment::NotEnrolled || (!settings.enabled && !record.held()) {
         return DnsNameState::Off;
     }
-    if let Intent::Withdraw { .. } = decide::intent(candidate, complete, record, settings) {
+    if let Intent::Withdraw { .. } = intent {
         return DnsNameState::Withdrawing;
     }
     if let Some(last) = record.last.as_ref().filter(|l| !l.withdrawal) {
@@ -125,12 +125,13 @@ pub fn build(
         .map(|hostname| {
             let record = records.get(hostname).unwrap_or(&empty);
             let candidate = candidates.known.get(hostname);
+            let intent = decide::intent(candidate, candidates.complete, record, settings);
             DnsName {
                 hostname: hostname.clone(),
                 apps: candidate
                     .map(|c| c.apps.keys().map(|a| a.as_str().to_owned()).collect())
                     .unwrap_or_default(),
-                state: state_of(enrolment, candidate, candidates.complete, record, settings),
+                state: state_of(enrolment, candidate, &intent, record, settings),
                 held: record.held(),
                 accepted: record.accepted.as_ref().map(|a| DnsAccepted {
                     addresses: a.addresses.iter().map(ToString::to_string).collect(),
@@ -148,11 +149,7 @@ pub fn build(
                     },
                     reason: l.reason.clone(),
                 }),
-                // A wait whose time has passed holds nothing back.
-                next_attempt: record
-                    .wait
-                    .filter(|w| now < w.until)
-                    .map(|w| timestamp(w.until)),
+                next_attempt: decide::held_back_until(&intent, record, now).map(timestamp),
             }
         })
         .collect();
@@ -216,7 +213,7 @@ mod tests {
         r: &NameRecord,
         s: &Settings,
     ) -> DnsNameState {
-        state_of(enrolment, c, true, r, s)
+        state_of(enrolment, c, &decide::intent(c, true, r, s), r, s)
     }
 
     #[test]
@@ -299,35 +296,39 @@ mod tests {
 
     // spec: CNPM#dns-status
     #[test]
-    fn a_wait_is_given_only_until_it_passes() {
-        let mut records = BTreeMap::new();
-        records.insert(
-            "shop.example.com".to_owned(),
-            NameRecord {
-                wait: Some(Wait {
-                    until: 500,
-                    withdrawal: false,
-                }),
-                ..accepted(true)
-            },
-        );
-        let next = |now| {
+    fn a_wait_is_given_only_while_it_holds_back_the_next_request() {
+        let next = |withdrawal: bool, now: i64| {
+            let mut records = BTreeMap::new();
+            records.insert(
+                "shop.example.com".to_owned(),
+                NameRecord {
+                    wait: Some(Wait {
+                        until: 500,
+                        withdrawal,
+                    }),
+                    ..accepted(true)
+                },
+            );
+            // A candidate of the type it was accepted under: headed for
+            // publishing.
+            let candidates = Candidates {
+                known: [("shop.example.com".to_owned(), candidate("tamanu"))].into(),
+                complete: true,
+            };
             build(
                 Enrolment::Enrolled,
                 &on(),
                 &records,
-                &Candidates {
-                    known: BTreeMap::new(),
-                    complete: true,
-                },
+                &candidates,
                 &HostAddresses::default(),
                 now,
             )
             .names[0]
                 .next_attempt
         };
-        assert_eq!(next(499), Some(timestamp(500)));
-        assert_eq!(next(500), None);
+        assert_eq!(next(false, 499), Some(timestamp(500)));
+        assert_eq!(next(false, 500), None, "the wait has passed");
+        assert_eq!(next(true, 499), None, "a withdrawal's wait");
     }
 
     #[test]

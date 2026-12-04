@@ -101,6 +101,21 @@ pub fn registration_due(record: &NameRecord, addresses: &[IpAddr], now: i64) -> 
         || (!accepted.published && age >= UNPUBLISHED_RECHECK_SECS)
 }
 
+/// When the wait holding back the request `intent` calls for ends, if one
+/// does. A wait holds back only requests of the kind that was refused.
+// spec: CDNS#answers
+pub fn held_back_until(intent: &Intent, record: &NameRecord, now: i64) -> Option<i64> {
+    let withdrawal = match intent {
+        Intent::Publish { .. } => false,
+        Intent::Withdraw { .. } => true,
+        Intent::Unknown | Intent::Idle => return None,
+    };
+    record
+        .wait
+        .filter(|w| w.withdrawal == withdrawal && now < w.until)
+        .map(|w| w.until)
+}
+
 /// The request to make about a hostname now, if any.
 // spec: CDNS#publishing
 // spec: CDNS#withdrawing
@@ -112,15 +127,13 @@ pub fn decide(
     settings: &Settings,
     now: i64,
 ) -> Option<Request> {
-    // A wait holds back only requests of the kind that was refused.
-    let waiting = |withdrawal: bool| {
-        record
-            .wait
-            .is_some_and(|w| w.withdrawal == withdrawal && now < w.until)
-    };
-    match intent(candidate, complete, record, settings) {
+    let intent = intent(candidate, complete, record, settings);
+    if held_back_until(&intent, record, now).is_some() {
+        return None;
+    }
+    match intent {
         Intent::Publish { app_type } => {
-            if waiting(false) || !registration_due(record, &settings.addresses, now) {
+            if !registration_due(record, &settings.addresses, now) {
                 return None;
             }
             Some(Request::Register {
@@ -128,7 +141,7 @@ pub fn decide(
                 app_type,
             })
         }
-        Intent::Withdraw { app_type } => (!waiting(true)).then_some(Request::Withdraw { app_type }),
+        Intent::Withdraw { app_type } => Some(Request::Withdraw { app_type }),
         Intent::Unknown | Intent::Idle => None,
     }
 }
