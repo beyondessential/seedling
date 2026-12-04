@@ -1207,8 +1207,11 @@ fn decide_chain(ctx: &ChainContext, strategies: Vec<Strategy>) -> Decision {
             // serving the hostname meanwhile, which is how a replacement for a
             // revoked certificate goes on being asked for while the proxy serves
             // the hostname. One fact, recorded in one place: a refusal clears it,
-            // and the hostname then stays where it is until the next cycle.
+            // and the hostname then stays where it is until the next cycle. A
+            // new key that replaced one Canopy asked to have replaced is asked
+            // about the same way.
             // spec: TCAN#revocation
+            // spec: TCAN#key-replacement
             chain::Cycle::Running(r) => {
                 r.open_order
                     || (!refused

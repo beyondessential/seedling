@@ -42,10 +42,12 @@ The runtime MUST reuse a hostname's key for every request until Canopy reports t
 
 When the runtime acts on an answer to a request made with the hostname's key that is classified key retired, or that has `key_should_be_replaced` true and is not classified revoked, the runtime MUST then generate a new key, which becomes the hostname's key, and request a certificate for it.
 It MUST go on asking for the new key's certificate on every report tick until Canopy delivers or refuses, and MUST go on serving the certificate it holds until then.
+When acting on the answer stored a certificate for the old key and so ended the hostname's [cycle](chains.md#cycle), the runtime MUST record the new key's order against the cycle that starts at the stored certificate's [renewal point](certificates.md#renewal-point).
 
 > [!NOTE]
 > Canopy decides which keys are too weak to keep, and spreads the replacements over a certificate's lifetime, so the threshold lives in one place.
 > A key Canopy does not ask to replace is reused, so the renewals Canopy carries out with it are collected rather than discarded.
+> Recording the order against that later cycle keeps it asked about without bringing forward the point at which a strategy after Canopy takes over.
 
 ## Requests
 
