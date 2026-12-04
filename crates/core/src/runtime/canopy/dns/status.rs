@@ -112,6 +112,7 @@ pub fn build(
     records: &std::collections::BTreeMap<String, NameRecord>,
     candidates: &Candidates,
     host: &HostAddresses,
+    now: i64,
 ) -> DnsStatus {
     let hostnames: BTreeSet<&String> = candidates
         .known
@@ -146,7 +147,11 @@ pub fn build(
                     },
                     reason: l.reason.clone(),
                 }),
-                next_attempt: record.wait.map(|w| timestamp(w.until)),
+                // A wait whose time has passed holds nothing back.
+                next_attempt: record
+                    .wait
+                    .filter(|w| now < w.until)
+                    .map(|w| timestamp(w.until)),
             }
         })
         .collect();
@@ -172,7 +177,7 @@ mod tests {
     use seedling_protocol::names::AppName;
 
     use super::*;
-    use crate::runtime::canopy::dns::store::{Accepted, Attempt, Sending};
+    use crate::runtime::canopy::dns::store::{Accepted, Attempt, Sending, Wait};
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
@@ -282,10 +287,44 @@ mod tests {
                 complete: true,
             },
             &HostAddresses::default(),
+            0,
         );
         let listed: Vec<&str> = status.names.iter().map(|n| n.hostname.as_str()).collect();
         assert_eq!(listed, ["gone.example.com"]);
         assert_eq!(status.names[0].state, DnsNameState::Withdrawing);
+    }
+
+    // spec: CNPM#dns-status
+    #[test]
+    fn a_wait_is_given_only_until_it_passes() {
+        let mut records = BTreeMap::new();
+        records.insert(
+            "shop.example.com".to_owned(),
+            NameRecord {
+                wait: Some(Wait {
+                    until: 500,
+                    withdrawal: false,
+                }),
+                ..accepted(true)
+            },
+        );
+        let next = |now| {
+            build(
+                Enrolment::Enrolled,
+                &on(),
+                &records,
+                &Candidates {
+                    known: BTreeMap::new(),
+                    complete: true,
+                },
+                &HostAddresses::default(),
+                now,
+            )
+            .names[0]
+                .next_attempt
+        };
+        assert_eq!(next(499), Some(timestamp(500)));
+        assert_eq!(next(500), None);
     }
 
     #[test]

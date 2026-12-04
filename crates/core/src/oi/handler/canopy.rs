@@ -175,6 +175,7 @@ fn dns_status_of(state: &OiState) -> Result<seedling_protocol::canopy::DnsStatus
         &records,
         &candidates,
         &host,
+        jiff::Timestamp::now().as_second(),
     ))
 }
 
