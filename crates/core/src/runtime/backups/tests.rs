@@ -1020,12 +1020,45 @@ async fn a_run_that_cannot_get_started_still_reports_its_failure() {
 
 // spec: BKP#outcome
 #[tokio::test(start_paused = true)]
+async fn a_backlog_longer_than_a_page_is_sent_in_full_oldest_first() {
+    let h = Harness::enrolled().await;
+    let runs: Vec<String> = (0..70).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let kept = runs.clone();
+    h.db.call(move |db| {
+        for run in &kept {
+            let report = runner::failure_report(run.parse().unwrap(), "seedling-logs", "no");
+            store::keep_unsent(db, run, &serde_json::to_string(&report).unwrap()).unwrap();
+        }
+    });
+    h.backups.host_reported(&h.session(), &[]);
+    h.until("the backlog was not sent", || {
+        h.requests("/backup-report").len() == runs.len()
+    })
+    .await;
+    let sent: Vec<String> = h
+        .requests("/backup-report")
+        .iter()
+        .map(|r| r["run_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sent, runs);
+    assert!(
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .is_empty()
+    );
+}
+
+// spec: BKP#outcome
+#[tokio::test(start_paused = true)]
 async fn a_report_that_cannot_be_sent_is_kept_across_a_restart_and_sent_under_its_run() {
     let h = Harness::enrolled().await;
     h.answers.lock().report = 503;
     h.ask(&["seedling-logs"]).await;
     let run_id = h.status(OwnType::Logs).last_run.unwrap().run_id;
-    assert_eq!(h.db.call(|db| store::unsent(db).unwrap()).len(), 1);
+    assert_eq!(
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .len(),
+        1
+    );
     let refused = h.requests("/backup-report").len();
 
     h.answers.lock().report = 200;
@@ -1037,7 +1070,10 @@ async fn a_report_that_cannot_be_sent_is_kept_across_a_restart_and_sent_under_it
     let reports = h.requests("/backup-report");
     assert_eq!(reports.len(), refused + 1);
     assert_eq!(reports.last().unwrap()["run_id"], run_id);
-    assert!(h.db.call(|db| store::unsent(db).unwrap()).is_empty());
+    assert!(
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .is_empty()
+    );
 }
 
 // spec: BKP#outcome
@@ -1051,7 +1087,7 @@ async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent()
         move || {
             let held = db.call(|db| {
                 let record = store::load(db, OwnType::Logs.as_str()).unwrap();
-                let unsent = store::unsent(db).unwrap();
+                let unsent = store::unsent_after(db, 0, i64::MAX).unwrap();
                 (record.last_run.map(|r| r.run_id), unsent.len())
             });
             *seen.lock() = Some(held);
@@ -1061,7 +1097,8 @@ async fn the_outcome_is_recorded_and_its_report_kept_before_the_report_is_sent()
     let run_id = h.status(OwnType::Logs).last_run.unwrap().run_id;
     assert_eq!(*seen.lock(), Some((Some(run_id), 1)));
     assert!(
-        h.db.call(|db| store::unsent(db).unwrap()).is_empty(),
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .is_empty(),
         "forgotten once sent"
     );
 }
@@ -1082,7 +1119,7 @@ async fn a_run_is_recorded_while_another_report_is_sent_and_never_sends_one_alre
         .expect("recorded while another report is being sent")
         .run_id;
     let kept: Vec<_> =
-        h.db.call(|db| store::unsent(db).unwrap())
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
             .into_iter()
             .map(|u| u.run_id)
             .collect();
@@ -1101,7 +1138,10 @@ async fn a_report_canopy_refuses_is_not_kept() {
     let h = Harness::enrolled().await;
     h.answers.lock().report = 400;
     h.ask(&["seedling-logs"]).await;
-    assert!(h.db.call(|db| store::unsent(db).unwrap()).is_empty());
+    assert!(
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .is_empty()
+    );
     assert_eq!(
         h.status(OwnType::Logs).last_run.unwrap().outcome,
         Outcome::Success
@@ -1174,7 +1214,11 @@ async fn unenrolling_cancels_a_run_reports_nothing_and_discards_what_was_held() 
     h.runner.then_snapshot(failing("no"));
     h.ask(&["seedling-config"]).await;
     assert_eq!(h.faults().len(), 1);
-    assert_eq!(h.db.call(|db| store::unsent(db).unwrap()).len(), 1);
+    assert_eq!(
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .len(),
+        1
+    );
 
     h.runner.holding();
     h.backups.run_now("seedling-logs", None).unwrap();
@@ -1189,7 +1233,10 @@ async fn unenrolling_cancels_a_run_reports_nothing_and_discards_what_was_held() 
         reports,
         "the cancelled run reports nothing"
     );
-    assert!(h.db.call(|db| store::unsent(db).unwrap()).is_empty());
+    assert!(
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .is_empty()
+    );
     assert!(h.faults().is_empty(), "every failure fault is cleared");
     assert!(
         h.status(OwnType::Logs).last_run.is_none(),

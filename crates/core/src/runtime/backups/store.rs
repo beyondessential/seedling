@@ -248,12 +248,14 @@ pub struct Unsent {
     pub report: String,
 }
 
-/// The reports waiting to be sent, in the order they were made.
-pub fn unsent(db: &Db) -> rusqlite::Result<Vec<Unsent>> {
-    let mut stmt = db
-        .conn
-        .prepare("SELECT seq, run_id, report FROM backup_unsent_reports ORDER BY seq")?;
-    stmt.query_map([], |r| {
+/// Up to `limit` of the reports waiting to be sent that were made after the
+/// one numbered `after`, in the order they were made.
+pub fn unsent_after(db: &Db, after: i64, limit: i64) -> rusqlite::Result<Vec<Unsent>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT seq, run_id, report FROM backup_unsent_reports
+         WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+    )?;
+    stmt.query_map(params![after, limit], |r| {
         Ok(Unsent {
             seq: r.get(0)?,
             run_id: r.get(1)?,

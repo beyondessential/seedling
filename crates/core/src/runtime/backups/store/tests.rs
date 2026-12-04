@@ -164,7 +164,7 @@ fn reports_not_sent_are_kept_in_order_and_forgotten_once_sent() {
     keep_unsent(&db, "run-a", r#"{"a":1}"#).unwrap();
     keep_unsent(&db, "run-b", r#"{"b":2}"#).unwrap();
 
-    let held = unsent(&db).unwrap();
+    let held = unsent_after(&db, 0, i64::MAX).unwrap();
     assert_eq!(
         held.iter()
             .map(|u| (u.run_id.as_str(), u.report.as_str()))
@@ -173,7 +173,7 @@ fn reports_not_sent_are_kept_in_order_and_forgotten_once_sent() {
         "one report for a run, in the order its first was kept"
     );
     drop_unsent(&db, &held[0].run_id).unwrap();
-    assert_eq!(unsent(&db).unwrap().len(), 1);
+    assert_eq!(unsent_after(&db, 0, i64::MAX).unwrap().len(), 1);
 }
 
 // spec: BKP#configuration-changes
@@ -238,7 +238,27 @@ fn discarding_forgets_what_was_held_and_counts_the_configuration_as_never_backed
 
     discard(&db).unwrap();
     assert_eq!(load(&db, "seedling-logs").unwrap(), TypeRecord::default());
-    assert!(unsent(&db).unwrap().is_empty());
+    assert!(unsent_after(&db, 0, i64::MAX).unwrap().is_empty());
     assert!(fault_subjects(&db).is_empty());
     assert!(config_state(&db).unwrap().pending("reg-1"));
+}
+
+// spec: BKP#outcome
+#[test]
+fn kept_reports_are_read_a_page_at_a_time_oldest_first() {
+    let db = db();
+    for run in ["a", "b", "c"] {
+        keep_unsent(&db, run, "{}").unwrap();
+    }
+    let first = unsent_after(&db, 0, 2).unwrap();
+    assert_eq!(
+        first.iter().map(|u| u.run_id.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    let rest = unsent_after(&db, first[1].seq, 2).unwrap();
+    assert_eq!(
+        rest.iter().map(|u| u.run_id.as_str()).collect::<Vec<_>>(),
+        ["c"]
+    );
+    assert!(unsent_after(&db, rest[0].seq, 2).unwrap().is_empty());
 }

@@ -421,28 +421,38 @@ impl Backups {
         let Ok(_only_one) = self.resending.try_lock() else {
             return;
         };
+        // A page at a time, so a backlog Canopy will not take yet is not
+        // read in full to send none of it.
+        const PAGE: i64 = 32;
         let token = session.active().token().clone();
-        let unsent = match self.db.call(store::unsent) {
-            Ok(unsent) => unsent,
-            Err(e) => {
-                tracing::error!("cannot read the backup reports waiting to be sent: {e}");
-                return;
-            }
-        };
-        for unsent in unsent {
-            let report: ReportArgs = match serde_json::from_str(&unsent.report) {
-                Ok(report) => report,
+        let mut after = 0;
+        loop {
+            let page = match self.db.call(move |db| store::unsent_after(db, after, PAGE)) {
+                Ok(page) => page,
                 Err(e) => {
-                    tracing::error!(run_id = %unsent.run_id, "a kept backup report cannot be read, and is dropped: {e}");
-                    let run_id = unsent.run_id.clone();
-                    write_if_current(&self.db, token.clone(), move |db| {
-                        store::drop_unsent(db, &run_id)
-                    });
-                    continue;
+                    tracing::error!("cannot read the backup reports waiting to be sent: {e}");
+                    return;
                 }
             };
-            if !self.send_kept(session, &unsent.run_id, &report).await {
+            let Some(last) = page.last() else {
                 return;
+            };
+            after = last.seq;
+            for unsent in page {
+                let report: ReportArgs = match serde_json::from_str(&unsent.report) {
+                    Ok(report) => report,
+                    Err(e) => {
+                        tracing::error!(run_id = %unsent.run_id, "a kept backup report cannot be read, and is dropped: {e}");
+                        let run_id = unsent.run_id.clone();
+                        write_if_current(&self.db, token.clone(), move |db| {
+                            store::drop_unsent(db, &run_id)
+                        });
+                        continue;
+                    }
+                };
+                if !self.send_kept(session, &unsent.run_id, &report).await {
+                    return;
+                }
             }
         }
     }
