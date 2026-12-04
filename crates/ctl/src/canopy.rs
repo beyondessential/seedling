@@ -343,16 +343,22 @@ fn moving_notice(status: &DnsStatus, addresses: &[String]) -> Option<String> {
     if !status.enabled {
         return None;
     }
+    if addresses.is_empty() {
+        return Some(
+            "DNS publishing is on and needs at least one address, so the addresses cannot be \
+             cleared. Turn it off first with `seedling-ctl canopy dns disable`."
+                .to_owned(),
+        );
+    }
     let names = accepted_names(status);
-    let to = if addresses.is_empty() {
-        "no address".to_owned()
-    } else {
-        addresses.join(", ")
-    };
     let moving = if names.is_empty() {
         "No DNS name is published in Canopy yet, so none moves".to_owned()
     } else {
-        format!("These DNS names will move to {to}: {}", names.join(", "))
+        format!(
+            "These DNS names will move to {}: {}",
+            addresses.join(", "),
+            names.join(", ")
+        )
     };
     Some(format!(
         "DNS publishing is on. {moving}. Run again with --yes to set the addresses."
@@ -794,6 +800,15 @@ mod tests {
         assert!(notice.contains("198.51.100.1"), "{notice}");
         assert!(!notice.contains("other.example.com"), "{notice}");
         assert!(notice.contains("--yes"), "{notice}");
+    }
+
+    // spec: CDNS#addresses
+    #[test]
+    fn clearing_addresses_while_publishing_is_refused_without_offering_yes() {
+        let notice = moving_notice(&dns_status(true, &["a.example.com"]), &[]).unwrap();
+        assert!(notice.contains("canopy dns disable"), "{notice}");
+        assert!(!notice.contains("--yes"), "{notice}");
+        assert_eq!(moving_notice(&dns_status(false, &[]), &[]), None);
     }
 
     // spec: CLI#canopy-dns-names
