@@ -167,7 +167,6 @@ async fn started(state: &OiState, stdin: impl AsyncWrite + Send + Unpin + 'stati
             },
             container_name: "shell-test".to_owned(),
             net_name: net_name.to_owned(),
-            canopy_oidc: None,
         },
         pid,
         output,

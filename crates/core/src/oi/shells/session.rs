@@ -1182,7 +1182,17 @@ impl AppShellHost {
         }
 
         // spec: META#governing-declaration
+        // spec: META#callers
+        // Recorded before the container starts, so the job's first request to
+        // the metadata endpoint is attributed to it.
         let canopy_oidc = exec_target.job_def.pod.lock().canopy_oidc.clone();
+        if !state
+            .shells
+            .prepare(&self.session_id, net_prefix, canopy_oidc)
+        {
+            super::remove_session_network(state, &net_name).await;
+            return Ok(None);
+        }
         match state.container_runtime.exec(container_spec).await {
             Ok(exec) => Ok(Some(
                 run_attachment(
@@ -1193,7 +1203,6 @@ impl AppShellHost {
                         exec,
                         container_name,
                         net_name,
-                        canopy_oidc,
                     },
                     io,
                 )
@@ -1201,6 +1210,7 @@ impl AppShellHost {
             )),
             Err(e) => {
                 tracing::warn!(app = %app_name, shell = %shell_name, "exec failed: {e}");
+                state.shells.detach(&self.session_id);
                 super::remove_session_network(state, &net_name).await;
                 Err(format!("exec failed: {e}"))
             }
@@ -1214,9 +1224,6 @@ pub(super) struct LiveShell {
     pub(super) exec: ExecHandle,
     pub(super) container_name: String,
     pub(super) net_name: String,
-    /// The identity tokens the job may obtain, as the evaluation that
-    /// attached it declared them.
-    pub(super) canopy_oidc: Option<crate::defs::pod::CanopyOidc>,
 }
 
 /// How an attachment ended.
@@ -1279,7 +1286,6 @@ pub(super) async fn run_attachment(
             &session_id,
             live.container_name.clone(),
             live.exec.pty_master_fd,
-            live.canopy_oidc.clone(),
         );
         if !attached {
             break 'run Err(Some(-1));
@@ -1426,11 +1432,22 @@ mod tests {
             },
         };
 
+        /// The host of a session registered as starting, as a session is
+        /// before its job runs.
         fn host(state: &Arc<OiState>, stop: &StopSignal) -> AppShellHost {
+            let session_id = SessionId::generate();
+            state.shells.insert(ShellSession::starting(
+                session_id,
+                "demo".parse().unwrap(),
+                "shell".to_owned(),
+                None,
+                (24, 80),
+                stop.clone(),
+            ));
             AppShellHost {
                 handle: tokio::runtime::Handle::current(),
                 state: Arc::clone(state),
-                session_id: SessionId::generate(),
+                session_id,
                 app_name: "demo".parse().unwrap(),
                 shell_name: "shell".parse().unwrap(),
                 stop: stop.clone(),
