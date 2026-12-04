@@ -725,6 +725,56 @@ fn csr_begin_get_cancel_roundtrip() {
     assert_eq!(code, "not_found");
 }
 
+/// A CSR's key is ECDSA P-384 unless P-256 is asked for, and no other kind is
+/// generated.
+// spec: TLSM#certificate-signing-requests
+#[test]
+fn a_csr_key_is_p384_unless_p256_is_asked_for() {
+    let oi = TestOi::new();
+
+    for (requested, expected, alg) in [
+        (None, "ecdsa_p384", &rcgen::PKCS_ECDSA_P384_SHA384),
+        (
+            Some("ecdsa_p384"),
+            "ecdsa_p384",
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+        ),
+        (
+            Some("ecdsa_p256"),
+            "ecdsa_p256",
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+        ),
+    ] {
+        let mut params = json!({ "hostnames": ["csr.example.com"] });
+        if let Some(requested) = requested {
+            params["key_type"] = json!(requested);
+        }
+        let begun = oi.call("/tls/certificates/csr/begin", params).unwrap();
+        let id = begun["id"].as_i64().unwrap();
+        assert_eq!(cert_row(&oi, id)["key_type"], expected, "{requested:?}");
+        let csr = CertificateSigningRequestParams::from_pem(begun["csr_pem"].as_str().unwrap())
+            .expect("parse csr");
+        assert!(
+            csr.public_key.algorithm() == alg,
+            "{requested:?}: {:?}",
+            csr.public_key.algorithm()
+        );
+        oi.call("/tls/certificates/csr/cancel", json!({ "id": id }))
+            .unwrap();
+    }
+
+    for refused in ["ecdsa_p521", "ed25519", "rsa"] {
+        let (code, msg) = oi
+            .call(
+                "/tls/certificates/csr/begin",
+                json!({ "hostnames": ["csr.example.com"], "key_type": refused }),
+            )
+            .unwrap_err();
+        assert_eq!(code, "requirements_invalid", "{refused}");
+        assert!(msg.contains(refused), "{msg}");
+    }
+}
+
 /// A wildcard is a name a CA will sign, so a CSR may request one — alongside
 /// exact names in the same request.
 // spec: TLSM#certificate-signing-requests

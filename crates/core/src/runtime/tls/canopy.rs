@@ -450,7 +450,7 @@ impl<R: CertificateRelay> Engine<R> {
                 (row.id, pair)
             }
             None => {
-                let generated = keypair::generate(KeyType::EcdsaP256).context(KeySnafu)?;
+                let generated = keypair::generate(KeyType::EcdsaP384).context(KeySnafu)?;
                 let csr = keypair::build_csr(&[hostname], &generated.inner).context(KeySnafu)?;
                 let ciphertext = self.cipher.encrypt(&generated.pem).context(CipherSnafu)?;
                 let host = hostname.to_owned();
@@ -467,7 +467,7 @@ impl<R: CertificateRelay> Engine<R> {
                                 cert_pem: None,
                                 csr_pem: Some(&csr.pem),
                                 key_ciphertext: &ciphertext,
-                                key_type: KeyType::EcdsaP256,
+                                key_type: generated.key_type,
                                 metadata: store::CertMetadata::default(),
                                 note: None,
                                 acme_account_id: None,

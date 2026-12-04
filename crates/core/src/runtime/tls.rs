@@ -214,7 +214,8 @@ impl TlsCertOrigin {
 }
 
 /// The algorithm of a stored certificate's private key. The runtime
-/// generates P-256 keys only; an operator's upload may carry any of these.
+/// generates ECDSA P-256 or P-384 keys; an operator's upload may carry any of
+/// these.
 // spec: TLSM#certificates
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
