@@ -1018,6 +1018,52 @@ async fn a_run_that_cannot_get_started_still_reports_its_failure() {
     );
 }
 
+// spec: MTR#seedling-metrics
+#[tokio::test(start_paused = true)]
+async fn the_metrics_count_runs_by_outcome_and_read_ages_from_the_record() {
+    let h = Harness::enrolled().await;
+    let logs = |h: &Harness| {
+        h.backups
+            .figures()
+            .into_iter()
+            .find(|f| f.backup_type == "seedling-logs")
+            .unwrap()
+    };
+    let before = logs(&h);
+    assert_eq!(
+        before.runs,
+        [("success", 0), ("failure", 0), ("skipped", 0)]
+    );
+    assert_eq!(before.last_success_age, None);
+    assert_eq!(before.last_duration, None);
+
+    h.ask(&["seedling-logs"]).await;
+    h.advance(Duration::from_secs(90)).await;
+    let after = logs(&h);
+    assert_eq!(after.runs, [("success", 1), ("failure", 0), ("skipped", 0)]);
+    assert_eq!(after.uploaded_bytes, 1234);
+    assert_eq!(after.last_success_age, Some(90.0));
+    assert_eq!(after.last_duration, Some(0.0));
+
+    h.runner.then_snapshot(failing("upload failed"));
+    h.backups.run_now("seedling-logs", None).unwrap();
+    h.idle().await;
+    let failed = logs(&h);
+    assert_eq!(
+        failed.runs,
+        [("success", 1), ("failure", 1), ("skipped", 0)]
+    );
+    assert_eq!(
+        failed.uploaded_bytes, 1234,
+        "a failed run uploads nothing it counts"
+    );
+    assert_eq!(
+        failed.last_success_age,
+        Some(90.0),
+        "the age runs from the latest success"
+    );
+}
+
 // spec: BKP#outcome
 #[tokio::test(start_paused = true)]
 async fn a_backlog_longer_than_a_page_is_sent_in_full_oldest_first() {

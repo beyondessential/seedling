@@ -31,6 +31,8 @@ struct Finished {
     config_seq: Option<i64>,
     /// What to tell Canopy, which a skipped run has none of.
     report: Option<ReportArgs>,
+    /// What a successful run uploaded, as it reported it.
+    bytes_uploaded: Option<i64>,
 }
 
 impl Finished {
@@ -42,6 +44,7 @@ impl Finished {
             snapshot_taken_at: None,
             config_seq: None,
             report: None,
+            bytes_uploaded: None,
         }
     }
 
@@ -53,6 +56,7 @@ impl Finished {
             snapshot_taken_at: None,
             config_seq: None,
             report: Some(report),
+            bytes_uploaded: None,
         }
     }
 }
@@ -286,6 +290,18 @@ impl Backups {
                 None
             }
         };
+        // spec: MTR#seedling-metrics
+        // A run that was cancelled ended with no outcome, so is not counted.
+        if kept.is_some() {
+            let mut live = self.live.lock();
+            *live
+                .outcomes
+                .entry((ty, super::outcome_label(finished.outcome)))
+                .or_default() += 1;
+            if let (Outcome::Success, Some(bytes)) = (finished.outcome, finished.bytes_uploaded) {
+                *live.uploaded.entry(ty).or_default() += u64::try_from(bytes).unwrap_or(0);
+            }
+        }
         match (kept, &finished.report) {
             (Some(true), Some(report)) => {
                 self.send_kept(&session, &run, report).await;
@@ -361,6 +377,7 @@ impl Backups {
                 snapshot_taken_at: taken_at,
                 config_seq,
                 report: Some(report),
+                bytes_uploaded: snapshot.bytes_uploaded,
             },
             Err(error) => Finished::failed(error, report),
         }

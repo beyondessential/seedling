@@ -535,6 +535,8 @@ seedling-ctl backups run seedling-config
 
 A run Canopy cannot take, because the machine belongs to no group or its group has no backup configuration that is ready, is skipped, with Canopy's reason in the status, and the runtime tries again after a pause. A run that fails files a `backup_failed` fault on the host, with the type as its subject and the latest failure, which clears when a run of that type succeeds or the host is unenrolled. The pause after a failure starts at a minute, doubles with each consecutive failure and stops at an hour.
 
+A run's report that Canopy cannot take just then is kept and sent once it can, oldest first. At most the 100 most recent are kept; keeping another drops the oldest, which is logged. The metrics `seedling_backup_runs_total`, `seedling_backup_last_success_age_seconds`, `seedling_backup_duration_seconds` and `seedling_backup_uploaded_bytes_total` give each type's runs by outcome, how long ago it last succeeded, how long its latest run took and what it uploaded.
+
 Restoring is by hand until Seedling does it: connect `kopia` to the group's repository with the group's passphrase and restore the snapshot. A `seedling-config` snapshot is a directory tree: `FORMAT`, a folder for each app under `apps/` holding its `definition/`, `seed`, `params.json`, `secret-params.json`, `provenance.json` and `settings.json`, and `host/` for the rest.
 
 ### Certificates from Canopy

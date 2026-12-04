@@ -22,7 +22,7 @@ use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use seedling_protocol::{
     actor::Actor,
-    backups::{Progress, Running, StatusResult, Trigger, TypeStatus},
+    backups::{Outcome, Progress, Running, StatusResult, Trigger, TypeStatus},
     events::EventSender,
 };
 use tokio::{sync::Notify, time::Instant};
@@ -138,10 +138,43 @@ struct Live {
     /// How many runs of each type have ended, so a start that read the
     /// back-off without the lock can tell whether a run ended meanwhile.
     ended: BTreeMap<OwnType, u64>,
+    /// Runs that ended with an outcome since the runtime started, by type and
+    /// outcome.
+    outcomes: BTreeMap<(OwnType, &'static str), u64>,
+    /// Bytes successful runs uploaded since the runtime started, by type.
+    uploaded: BTreeMap<OwnType, u64>,
     /// The registration the types were last registered with Canopy under.
     registered: Option<String>,
     registration_gate: RetryGate,
     settle: Option<Settle>,
+}
+
+/// Each outcome a run can end with, and its name as a metric label.
+const OUTCOMES: [(Outcome, &str); 3] = [
+    (Outcome::Success, "success"),
+    (Outcome::Failure, "failure"),
+    (Outcome::Skipped, "skipped"),
+];
+
+fn outcome_label(outcome: Outcome) -> &'static str {
+    OUTCOMES
+        .into_iter()
+        .find_map(|(o, label)| (o == outcome).then_some(label))
+        .expect("every outcome has a label")
+}
+
+/// One own type's figures for the metrics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Figures {
+    pub backup_type: &'static str,
+    /// Runs that ended with each outcome since the runtime started.
+    pub runs: [(&'static str, u64); 3],
+    /// Bytes successful runs uploaded since the runtime started.
+    pub uploaded_bytes: u64,
+    /// Seconds since the latest successful run ended, if one has.
+    pub last_success_age: Option<f64>,
+    /// Seconds the latest run to end took, if one has.
+    pub last_duration: Option<f64>,
 }
 
 /// Why a run Canopy or a change asked for was not started.
@@ -226,6 +259,8 @@ impl Backups {
             live: Mutex::new(Live {
                 runs: BTreeMap::new(),
                 ended: BTreeMap::new(),
+                outcomes: BTreeMap::new(),
+                uploaded: BTreeMap::new(),
                 registered: None,
                 registration_gate: RetryGate::new(Duration::from_secs(5), Duration::from_secs(300)),
                 settle: None,
@@ -287,6 +322,48 @@ impl Backups {
             })
             .collect();
         Ok(StatusResult { types })
+    }
+
+    // spec: MTR#seedling-metrics
+    /// Each own type's figures for the metrics, as far as they can be read.
+    pub fn figures(&self) -> Vec<Figures> {
+        let now = self.now();
+        let (outcomes, uploaded) = {
+            let live = self.live.lock();
+            (live.outcomes.clone(), live.uploaded.clone())
+        };
+        OwnType::ALL
+            .into_iter()
+            .map(|ty| {
+                let record = self
+                    .db
+                    .call(move |db| store::load(db, ty.as_str()))
+                    .inspect_err(|e| {
+                        tracing::warn!(
+                            backup_type = ty.as_str(),
+                            "cannot read the backup record for the metrics: {e}"
+                        )
+                    })
+                    .ok();
+                Figures {
+                    backup_type: ty.as_str(),
+                    runs: OUTCOMES.map(|(_, label)| {
+                        (label, outcomes.get(&(ty, label)).copied().unwrap_or(0))
+                    }),
+                    uploaded_bytes: uploaded.get(&ty).copied().unwrap_or(0),
+                    last_success_age: record
+                        .as_ref()
+                        .and_then(|r| r.last_success)
+                        .map(|at| now.duration_since(at).as_secs_f64().max(0.0)),
+                    last_duration: record.and_then(|r| r.last_run).map(|run| {
+                        run.ended_at
+                            .duration_since(run.started_at)
+                            .as_secs_f64()
+                            .max(0.0)
+                    }),
+                }
+            })
+            .collect()
     }
 
     // spec: BKPM#running-a-backup
