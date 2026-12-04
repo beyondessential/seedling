@@ -262,15 +262,21 @@ impl Backups {
                     if let (Outcome::Success, Some(seq)) = (ended.outcome, config_seq) {
                         store::mark_config_synced(db, seq, &registration)?;
                     }
-                    if let Some(report) = &keep {
-                        store::keep_unsent(db, &ended.run_id, report)?;
+                    match &keep {
+                        Some(report) => store::keep_unsent(db, &ended.run_id, report),
+                        None => Ok(Vec::new()),
                     }
-                    Ok(())
                 })
             }
         });
         let kept = match recorded {
-            Some(Ok(())) => Some(keeping),
+            Some(Ok(dropped)) => {
+                // spec: BKP#outcome
+                for dropped in dropped {
+                    tracing::warn!(run_id = %dropped, "a backup report waiting to be sent was dropped to keep a newer one, so Canopy will not hear of that run");
+                }
+                Some(keeping)
+            }
             Some(Err(e)) => {
                 tracing::error!(backup_type = ty.as_str(), run_id = %run, "cannot record the outcome of the backup: {e}");
                 Some(false)

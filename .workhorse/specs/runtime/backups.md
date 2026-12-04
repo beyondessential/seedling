@@ -191,6 +191,11 @@ The runtime MUST record durably the outcome of the latest run of each type, and 
 
 When a report cannot be sent because Canopy cannot be contacted, or cannot take it just now, the runtime MUST keep it durably and send it once Canopy can be contacted.
 A report Canopy refuses outright is not kept.
+The runtime MUST keep at most the 100 most recent reports waiting to be sent, dropping the oldest to keep a newer one, and MUST log each report it drops.
+The runtime MUST send kept reports oldest first.
+
+> [!NOTE]
+> Canopy can go on handing out targets while it cannot take reports, and each run then keeps one more; the bound stops that growing without limit, at the cost of Canopy never hearing the oldest outcomes.
 
 A [deregistration](canopy.md#deregistration) MUST cancel any run in progress, and the runtime MUST discard the reports it holds for runs under the discarded registration.
 A run so cancelled MUST NOT be recorded or reported.

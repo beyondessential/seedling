@@ -230,14 +230,25 @@ pub fn record_outcome(db: &Db, backup_type: &str, ended: &Ended) -> rusqlite::Re
 }
 
 // spec: BKP#outcome
-/// Keep the final report of a run until Canopy has taken it.
-pub fn keep_unsent(db: &Db, run_id: &str, report: &str) -> rusqlite::Result<()> {
+/// The most reports kept waiting to be sent.
+pub const MAX_UNSENT: i64 = 100;
+
+// spec: BKP#outcome
+/// Keep the final report of a run until Canopy has taken it, dropping the
+/// oldest kept past [`MAX_UNSENT`]. Returns the runs whose reports were
+/// dropped.
+pub fn keep_unsent(db: &Db, run_id: &str, report: &str) -> rusqlite::Result<Vec<String>> {
     db.conn.execute(
         "INSERT INTO backup_unsent_reports (run_id, report) VALUES (?1, ?2)
          ON CONFLICT(run_id) DO UPDATE SET report = excluded.report",
         params![run_id, report],
     )?;
-    Ok(())
+    let mut stmt = db.conn.prepare(
+        "DELETE FROM backup_unsent_reports WHERE seq IN (
+            SELECT seq FROM backup_unsent_reports ORDER BY seq DESC LIMIT -1 OFFSET ?1
+         ) RETURNING run_id",
+    )?;
+    stmt.query_map([MAX_UNSENT], |r| r.get(0))?.collect()
 }
 
 /// A report waiting to be sent.

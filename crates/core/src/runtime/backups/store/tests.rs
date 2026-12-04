@@ -262,3 +262,27 @@ fn kept_reports_are_read_a_page_at_a_time_oldest_first() {
     );
     assert!(unsent_after(&db, rest[0].seq, 2).unwrap().is_empty());
 }
+
+// spec: BKP#outcome
+#[test]
+fn past_the_most_kept_the_oldest_report_is_dropped() {
+    let db = db();
+    let runs: Vec<String> = (0..MAX_UNSENT).map(|i| format!("run-{i}")).collect();
+    for run in &runs {
+        assert!(keep_unsent(&db, run, "{}").unwrap().is_empty());
+    }
+    assert_eq!(keep_unsent(&db, "newest", "{}").unwrap(), ["run-0"]);
+    assert_eq!(
+        keep_unsent(&db, "newest", r#"{"again":1}"#).unwrap(),
+        Vec::<String>::new(),
+        "keeping a run's report again adds none"
+    );
+    let kept: Vec<String> = unsent_after(&db, 0, i64::MAX)
+        .unwrap()
+        .into_iter()
+        .map(|u| u.run_id)
+        .collect();
+    assert_eq!(kept.len(), usize::try_from(MAX_UNSENT).unwrap());
+    assert_eq!(kept.first().map(String::as_str), Some("run-1"));
+    assert_eq!(kept.last().map(String::as_str), Some("newest"));
+}
