@@ -40,7 +40,7 @@ The runtime MUST reuse a hostname's key for every request until Canopy reports t
 
 ### Key replacement
 
-When the runtime acts on an answer to a request made with the hostname's key, and the answer has `key_should_be_replaced` true and is not classified revoked, the runtime MUST then generate a new key, which becomes the hostname's key, and request a certificate for it.
+When the runtime acts on an answer to a request made with the hostname's key that is classified key retired, or that has `key_should_be_replaced` true and is not classified revoked, the runtime MUST then generate a new key, which becomes the hostname's key, and request a certificate for it.
 It MUST go on asking for the new key's certificate on every report tick until Canopy delivers or refuses, and MUST go on serving the certificate it holds until then.
 
 > [!NOTE]
@@ -125,12 +125,14 @@ An answer with an error status, by its status and the problem details `type` mem
 | --- | --- | --- |
 | 403 | `auth-insufficient-permissions`, `name-not-entitled`, `dns-name-denied` | [refusal](chains.md#refusal) |
 | 409 | `conflict`, `dns-name-type-mismatch` | refusal |
-| 409 | `certificate-key-compromised`, `certificate-key-retired` | revoked |
+| 409 | `certificate-key-compromised` | revoked |
+| 409 | `certificate-key-retired` | key retired |
 | 400 | `bad-request` | CSR rejected |
 | any other | any other, or none | unavailable |
 
 > [!NOTE]
-> Canopy retires a key once a certificate for a newer key for the same name is issued, as happens to a host restored from an old backup; Canopy no longer renews its certificate, so the host needs a new key as surely as for a compromised one.
+> Canopy retires a key once a certificate for a newer key for the same name is issued, as happens to a host restored from an old backup.
+> Canopy no longer renews the retired key's certificate but does not revoke it, so it stays servable until its replacement arrives.
 
 A failure to make [contact](../canopy.md#contact) with Canopy, and the host not being enrolled, MUST be classified as unavailable.
 
@@ -141,9 +143,10 @@ The runtime MUST act on each classification:
 - refusal: record the refusal and its reason, and apply it to the chain as [refusal handling](chains.md#refusal-handling) specifies when Canopy is the responsible strategy;
 - order failed, or CSR rejected: record the reason, and ask again no sooner than the after-failure interval;
 - unavailable: record the reason, and ask again on the next report tick;
-- revoked: proceed as [revocation](#revocation) specifies.
+- revoked: proceed as [revocation](#revocation) specifies;
+- key retired: proceed as [key replacement](#key-replacement) specifies.
 
-None of order failed, CSR rejected and unavailable is a refusal.
+None of order failed, CSR rejected, unavailable and key retired is a refusal.
 If the runtime fails to put a request at all, for a cause of its own, it MUST record the reason and ask again no sooner than the after-failure interval.
 
 > [!NOTE]
