@@ -83,6 +83,7 @@ bestool-alertd = { version = "31.0.1", default-features = false }
 bes-errors = "0.1.0"
 prometheus-parse = "0.2.5"
 socket2 = { version = "0.6.5", features = ["all"] }
+governor = "0.10.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

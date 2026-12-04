@@ -19,17 +19,19 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::put,
+    routing::{get, put},
 };
 use ipnet::Ipv6Net;
 
 use self::{
-    callers::{Callers, Lookup},
+    callers::{Caller, Callers, Lookup},
+    identity_tokens::{IDENTITY_TOKEN_PATH, IdentityTokens},
     problem::Problem,
     sessions::{Sessions, pod_network_of},
 };
 
 pub mod callers;
+pub mod identity_tokens;
 pub mod listener;
 pub mod problem;
 pub mod sessions;
@@ -81,11 +83,19 @@ impl<C> FromRef<ServiceState<C>> for Sessions {
     }
 }
 
-/// The endpoint's service, to be served with the connection's peer address
-/// as [`ConnectInfo`].
-pub fn service<C: Callers>(state: ServiceState<C>) -> Router {
+/// The endpoint's service, obtaining identity tokens through `tokens`, to be
+/// served with the connection's peer address as [`ConnectInfo`].
+pub fn service<C: Callers<Caller = Caller>>(
+    state: ServiceState<C>,
+    tokens: IdentityTokens,
+) -> Router {
     checked(
-        Router::new().route(SESSION_PATH, put(sessions::put_session)),
+        Router::new()
+            .route(SESSION_PATH, put(sessions::put_session))
+            .route(
+                IDENTITY_TOKEN_PATH,
+                get(identity_tokens::get_identity_token).with_state(tokens),
+            ),
         state,
     )
 }

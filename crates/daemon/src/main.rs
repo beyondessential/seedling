@@ -990,6 +990,9 @@ async fn main() {
                 sessions: seedling_core::runtime::metadata::sessions::Sessions::generate(),
                 callers,
             },
+            seedling_core::runtime::metadata::identity_tokens::IdentityTokens::new(Arc::clone(
+                &oi_state.canopy,
+            )),
         ))
         .await;
 
