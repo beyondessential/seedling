@@ -219,9 +219,7 @@ pub(crate) fn dns_retry(state: &Arc<OiState>, params: DnsRetryParams) -> Handler
     let host = hostname.clone();
     let held = state
         .db
-        .call(move |db| {
-            dns_store::load_names(db).map(|names| names.get(&host).is_some_and(|r| r.held()))
-        })
+        .call(move |db| dns_store::load_name(db, &host).map(|r| r.is_some_and(|r| r.held())))
         .map_err(|e| OiError::internal(format!("cannot read the DNS records: {e}")))?;
     if !held && !dns::read_candidates(state).known.contains_key(&hostname) {
         return Err(OiError::not_found(format!(

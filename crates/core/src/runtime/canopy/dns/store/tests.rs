@@ -254,6 +254,17 @@ fn pruning_keeps_held_names_and_those_asked_to_be_kept() {
 }
 
 #[test]
+fn one_hostname_reads_as_it_does_among_all() {
+    let db = db();
+    record_sending(&db, HOST, &ips(&["203.0.113.7"]), Some("tamanu")).unwrap();
+    assert_eq!(
+        load_name(&db, HOST).unwrap().as_ref(),
+        load_names(&db).unwrap().get(HOST)
+    );
+    assert_eq!(load_name(&db, "other.example.com").unwrap(), None);
+}
+
+#[test]
 fn discarding_keeps_the_settings() {
     let db = db();
     change_settings(

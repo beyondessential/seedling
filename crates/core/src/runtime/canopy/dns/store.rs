@@ -341,39 +341,54 @@ fn decode_row(row: RawRow) -> rusqlite::Result<(String, NameRecord)> {
 
 // spec: CDNS#records
 pub fn load_names(db: &Db) -> rusqlite::Result<BTreeMap<String, NameRecord>> {
-    let mut stmt = db.conn.prepare(
-        "SELECT hostname, accepted_addresses, accepted_type, accepted_at, published,
-                sending_addresses, sending_type, last_at, last_withdrawal, last_outcome,
-                last_reason, wait_until, wait_withdrawal, failing_since, failing_latest,
-                failing_reason
-         FROM canopy_dns_names",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-            r.get(5)?,
-            r.get(6)?,
-            r.get(7)?,
-            r.get(8)?,
-            r.get(9)?,
-            r.get(10)?,
-            r.get(11)?,
-            r.get(12)?,
-            r.get(13)?,
-            r.get(14)?,
-            r.get(15)?,
-        ))
-    })?;
+    let mut stmt = db
+        .conn
+        .prepare(&format!("{SELECT_NAMES} FROM canopy_dns_names"))?;
+    let rows = stmt.query_map([], raw_row)?;
     let mut out = BTreeMap::new();
     for row in rows {
         let (hostname, record) = decode_row(row?)?;
         out.insert(hostname, record);
     }
     Ok(out)
+}
+
+/// What is recorded about one hostname, if anything is.
+pub fn load_name(db: &Db, hostname: &str) -> rusqlite::Result<Option<NameRecord>> {
+    db.conn
+        .query_row(
+            &format!("{SELECT_NAMES} FROM canopy_dns_names WHERE hostname = ?1"),
+            [hostname],
+            raw_row,
+        )
+        .optional()?
+        .map(|row| decode_row(row).map(|(_, record)| record))
+        .transpose()
+}
+
+const SELECT_NAMES: &str = "SELECT hostname, accepted_addresses, accepted_type, accepted_at,
+        published, sending_addresses, sending_type, last_at, last_withdrawal, last_outcome,
+        last_reason, wait_until, wait_withdrawal, failing_since, failing_latest, failing_reason";
+
+fn raw_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+        r.get(11)?,
+        r.get(12)?,
+        r.get(13)?,
+        r.get(14)?,
+        r.get(15)?,
+    ))
 }
 
 /// Record, before it is sent, that a registration naming addresses is going
