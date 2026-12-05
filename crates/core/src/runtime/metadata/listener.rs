@@ -4,7 +4,6 @@
 use std::{
     io,
     net::{SocketAddr, SocketAddrV6, TcpListener},
-    os::fd::OwnedFd,
 };
 
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
@@ -16,6 +15,13 @@ pub const STORED_NAME: &str = "metadata";
 /// How many connections may wait to be accepted, including those made while
 /// the runtime restarts.
 const BACKLOG: i32 = 1024;
+
+/// A socket as the platform owns one.
+#[cfg(unix)]
+pub type OwnedSocket = std::os::fd::OwnedFd;
+/// A socket as the platform owns one.
+#[cfg(windows)]
+pub type OwnedSocket = std::os::windows::io::OwnedSocket;
 
 /// A listening TCP socket bound at `addr`, which sends every packet with a
 /// hop limit of 1, as does every connection it accepts.
@@ -35,20 +41,32 @@ pub fn bind(addr: SocketAddrV6) -> io::Result<TcpListener> {
 #[derive(Debug)]
 pub struct InheritedSocket {
     pub name: String,
-    pub fd: OwnedFd,
+    pub fd: OwnedSocket,
 }
 
 /// The address `fd` listens at, when it is a listening TCP socket over IPv6,
 /// and `None` when it is anything else.
-fn listening_address(fd: &OwnedFd) -> Option<SocketAddrV6> {
+fn listening_address(fd: &OwnedSocket) -> Option<SocketAddrV6> {
     let socket = SockRef::from(fd);
-    if socket.r#type().ok()? != Type::STREAM || !socket.is_listener().ok()? {
+    if socket.r#type().ok()? != Type::STREAM || !is_listener(&socket)? {
         return None;
     }
     match socket.local_addr().ok()?.as_socket()? {
         SocketAddr::V6(addr) => Some(addr),
         SocketAddr::V4(_) => None,
     }
+}
+
+/// Whether `socket` is listening, or `None` when that cannot be read.
+#[cfg(target_os = "linux")]
+fn is_listener(socket: &SockRef<'_>) -> Option<bool> {
+    socket.is_listener().ok()
+}
+
+/// Whether `socket` is listening, or `None` when that cannot be read.
+#[cfg(not(target_os = "linux"))]
+fn is_listener(_socket: &SockRef<'_>) -> Option<bool> {
+    todo!("telling a listening socket from another on a platform other than Linux")
 }
 
 /// Which of the inherited sockets, given by name and the address each
@@ -146,6 +164,7 @@ mod tests {
         assert_eq!(choose(&[], want), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_inherited_listener_is_adopted_only_at_its_own_address() {
         let listener = bind(loopback()).unwrap();
@@ -167,6 +186,7 @@ mod tests {
         assert!(adopt(inherited(adopted), elsewhere).is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_socket_that_is_not_listening_is_not_adopted() {
         let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).unwrap();
