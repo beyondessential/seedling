@@ -106,6 +106,9 @@ pub fn service<C: Callers<Caller = Caller>>(
 fn checked<C: Callers>(routes: Router<ServiceState<C>>, state: ServiceState<C>) -> Router {
     routes
         .route_layer(middleware::from_fn_with_state(state.clone(), admit::<C>))
+        // Set after the layer, the fallback takes the place of the layered
+        // one, so a path served under another method is refused before
+        // `admit` checks the session and the caller.
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(not_found)
         .layer(middleware::from_fn(refuse_forwarded))
@@ -368,6 +371,28 @@ mod tests {
                 "/errors/method-not-allowed".to_owned()
             )
         );
+    }
+
+    // spec: META#requests
+    #[tokio::test]
+    async fn another_method_is_refused_before_the_session_and_caller_are_checked() {
+        let rig = Rig::new();
+        rig.answer(Lookup::Unknown);
+        for (method, path, allow) in [
+            (Method::GET, SESSION_PATH, "PUT"),
+            (Method::PUT, GUARDED, "GET,HEAD"),
+        ] {
+            let response = rig.send(CALLER, method, path, &[]).await;
+            assert_eq!(response.headers()[header::ALLOW], allow);
+            assert_eq!(
+                problem_type(response).await,
+                (
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "/errors/method-not-allowed".to_owned()
+                )
+            );
+        }
+        assert!(rig.callers.looked_up.lock().is_empty());
     }
 
     // spec: META#requests
