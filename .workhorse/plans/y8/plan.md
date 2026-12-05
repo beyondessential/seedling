@@ -6,7 +6,7 @@ The WebTransport certificate, the TPM storage key and the ACME account key stay 
 
 ## Notes
 
-- **Cross-repo dependency.** Seedling's enrolment exchange, the Canopy mTLS transport and the `CertificateResponse` schema all come from `bestool-canopy`. P-384 device keys at enrolment come from bestool card H5. The `key_should_be_replaced` field also needs bestool-canopy's schema regenerated from Canopy A8's API document, which H5 doesn't list yet. The Canopy steps below wait for a bestool-canopy release that carries both. Pick its version with `cargo update` or `cargo add` once it's published (it's an internal crate, so the publish-age wait is waived). Everything else ships without it.
+- **bestool-canopy 0.8.3 is in, from main.** It generates P-384 device keys at enrolment (bestool H5), authenticates mTLS with a P-256 or P-384 device key, and brings `bes-canopy-api` 3.1.2, whose `CertificateResponse` carries `key_should_be_replaced`. Its `KeyRefusal::from_error` reads a `bestool_canopy::Error`, but Seedling classifies the relay's raw status and body, so `classify_failure` keeps its own slug match. The bump also pulls in `age` 0.13.0 through `algae-cli`, inside the 7-day publish age.
 - **Canopy key replacement reuses the existing row model.** A Canopy key is a `tls_certificates` row (origin `canopy`) that goes from `csr_pending` to `active` and is renewed in place. `find_canopy_key` takes the newest such row as the hostname's key. Replacement inserts a new `csr_pending` row with a fresh key, which becomes the hostname's key. The old `active` row keeps serving until `activate_canopy_chain` supersedes it. No migration is needed.
 - **The rekey runs outside `apply`'s transaction.** Generating and encrypting a key needs the cipher, which `apply` doesn't have. So `apply` records the answer and reports that a new key is wanted, and the engine then generates the key and makes one request, as `reorder` does after a revocation. A crash in between is safe: the next tick asks with the old key, Canopy answers the same way, and replacement happens again.
 - **The OI key moves from `ed25519-dalek` to `rcgen`.** `rcgen::KeyPair` reads PKCS#8 for both Ed25519 and P-384, generates both, and gives the SubjectPublicKeyInfo directly. That replaces the hand-built Ed25519 SPKI, and rustls's `any_supported_type` already signs with either kind. The ring provider's verification algorithms already include `ECDSA_NISTP384_SHA384` and `ED25519`, so neither verifier needs a code change. `rcgen` is already in the tree, so this drops `ed25519-dalek` rather than adding a dependency.
@@ -29,9 +29,7 @@ The WebTransport certificate, the TPM storage key and the ACME account key stay 
 
 ## Canopy key replacement
 
-Waits on the bestool-canopy release (see Notes).
-
-- [ ] Bump `bestool-canopy` in `crates/core/Cargo.toml` to the release carrying `CertificateResponse::key_should_be_replaced`
+- [x] Take `bestool-canopy` 0.8.3, which carries `CertificateResponse::key_should_be_replaced` (the bump itself landed on main with W8)
 - [ ] `crates/core/src/runtime/tls/canopy.rs`: add `Answer::KeyRetired { reason }` for `(409, "certificate-key-retired")` in `classify_failure`, documented as not a refusal and not a revocation (`// spec: TCAN#answers`)
 - [ ] `crates/core/src/runtime/tls/canopy.rs` `classify_response`: keep the classification order, and return alongside it whether a replacement is wanted: `key_should_be_replaced` true and the answer is not `Revoked`. The `Answer` stays the single classification and the flag rides beside it (`// spec: TCAN#key-replacement`)
 - [ ] `apply`: add `ApplyResult::Rekey { done: Outcome }`. Apply the classification as usual, so an issued chain is still stored, then return `Rekey` when replacement is wanted or the answer was `KeyRetired`. `KeyRetired` itself records the reason like `Unavailable`, closes no attempt as a failure and leaves the serving certificate alone
@@ -43,12 +41,10 @@ Waits on the bestool-canopy release (see Notes).
 
 ## Canopy device key
 
-Waits on the bestool-canopy release carrying bestool H5 (P-384 device keys at enrolment, SHA-384 proof of possession, mTLS with a P-384 client certificate).
-
 - [ ] `crates/core/src/runtime/canopy/enrolment.rs` `check_device_key`: accept a PKCS#8 key whose algorithm is `PKCS_ECDSA_P256_SHA256` or `PKCS_ECDSA_P384_SHA384`, and update the refusal message and doc comment (`// spec: CNPY#import`)
 - [ ] `crates/core/src/runtime/canopy/enrolment/tests.rs`: replace `an_export_whose_device_key_is_not_an_ecdsa_p256_key_is_refused` with tests that a P-384 export imports, a P-256 export imports, and P-521 and Ed25519 exports are refused
 - [ ] `crates/core/src/runtime/canopy/link/testing.rs` and enrolment test doubles: mint P-384 device keys, keeping one P-256 case for an existing registration
-- [ ] After the bump, check that `BestoolEnroller` needs no change and that a registration made by enrolment now holds a P-384 key (assert it in the enrolment tests through the fake enroller's contract, or note the bestool test that covers it)
+- [ ] Check that `BestoolEnroller` needs no change and that a registration made by enrolment now holds a P-384 key (assert it in the enrolment tests through the fake enroller's contract, or note the bestool test that covers it)
 
 ## OI keys
 
