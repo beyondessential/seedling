@@ -51,7 +51,7 @@ The runtime serves an HTTP endpoint at `<host prefix>:fffe::2` (`localmeta`) to 
 
 ## Canopy key
 
-- [ ] Once a `bes-canopy-api` release carries X7's key member, bump the dependency and send the app name as the key.
+- [x] Bump `bestool-canopy` to a release carrying X7's key member (0.8.3, `bes-canopy-api` 3.1.2) and send the app name as the key.
 
 ## Docs
 

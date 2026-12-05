@@ -176,11 +176,10 @@ async fn obtain(tokens: &IdentityTokens, caller: Caller, query: &str) -> Result<
     }
 
     // spec: META#identity-tokens
-    // The application's key, the app's name, goes beside its type once
-    // `bes-canopy-api` carries it; see the plan's Canopy key item.
     let args = IdentityTokenArgs::builder()
         .audience(audience)
         .application_type(canopy_type.into())
+        .application_key(app.to_string())
         .build();
     let client = CanopyClient::new(session.clone());
     let answer = match tokio::time::timeout(tokens.timeout, client.identity_tokens(&args)).await {

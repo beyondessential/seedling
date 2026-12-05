@@ -209,8 +209,9 @@ async fn a_token_canopy_issues_is_answered_bare_and_uncached() {
         serde_json::json!({
             "audience": "https://relying.example",
             "application_type": "tamanu-central",
+            "application_key": "demo",
         }),
-        "the audience is sent trimmed, with the app's Canopy type"
+        "the audience is sent trimmed, with the app's Canopy type and its name as the key"
     );
 }
 

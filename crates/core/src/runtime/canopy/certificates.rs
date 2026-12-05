@@ -985,6 +985,7 @@ mod tests {
                 .push((name.to_owned(), app_type.map(str::to_owned)));
             Ok(bestool_canopy::schema::CertificateResponse::builder()
                 .key_must_be_replaced(false)
+                .key_should_be_replaced(false)
                 .name(name.to_owned())
                 .revoked(false)
                 .state("pending".to_owned())
