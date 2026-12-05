@@ -193,7 +193,7 @@ async fn obtain(tokens: &IdentityTokens, caller: Caller, query: &str) -> Result<
     match answer {
         Ok(issued) => Ok(issued.token),
         // spec: META#identity-token-refusals
-        Err(Error::Http(refused)) => Err((
+        Err(Error::Http(refused)) if is_problem_details(&refused.body) => Err((
             refused.status,
             [(
                 header::CONTENT_TYPE,
@@ -202,6 +202,11 @@ async fn obtain(tokens: &IdentityTokens, caller: Caller, query: &str) -> Result<
             refused.body,
         )
             .into_response()),
+        // spec: META#identity-token-refusals
+        Err(Error::Http(refused)) => {
+            tracing::warn!(%app, status = %refused.status, body = %refused.body_text(), "Canopy refused an identity token request without problem details");
+            Err(answer_unreadable())
+        }
         // spec: META#identity-token-refusals
         // A deregistration cancels every request in flight under the
         // registration it discards.
@@ -214,16 +219,26 @@ async fn obtain(tokens: &IdentityTokens, caller: Caller, query: &str) -> Result<
         }
         Err(e) => {
             tracing::warn!(%app, "Canopy's answer to an identity token request cannot be read: {e}");
-            Err(Problem::new(
-                StatusCode::BAD_GATEWAY,
-                "/errors/canopy-answer-unreadable",
-                "Canopy answer unreadable",
-                "Canopy answered with something other than a token. Try again later; if it \
-                 persists, the host's operator can look into the runtime's log.",
-            )
-            .into_response())
+            Err(answer_unreadable())
         }
     }
+}
+
+/// Whether `body` is a problem details document: a JSON object, all of whose
+/// members are optional.
+fn is_problem_details(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body).is_ok()
+}
+
+fn answer_unreadable() -> Response {
+    Problem::new(
+        StatusCode::BAD_GATEWAY,
+        "/errors/canopy-answer-unreadable",
+        "Canopy answer unreadable",
+        "Canopy answered with neither a token nor a refusal the runtime can pass on. Try again \
+         later; if it persists, the host's operator can look into the runtime's log.",
+    )
+    .into_response()
 }
 
 /// The audience the query names, trimmed, if it names one that is not blank.

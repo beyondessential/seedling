@@ -465,3 +465,15 @@ async fn canopy_s_refusal_is_passed_through_as_it_came() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(body_of(response).await, b"{}");
 }
+
+// spec: META#identity-token-refusals
+#[tokio::test]
+async fn a_refusal_without_problem_details_is_refused_as_unreadable() {
+    for body in [&b"<html>Forbidden</html>"[..], b"", b"[]"] {
+        let rig = Rig::new(FakeCanopy::answering(move |_| Ok((403, body.to_vec())))).await;
+        assert_eq!(
+            rig.refusal("?audience=a").await,
+            refused(StatusCode::BAD_GATEWAY, "/errors/canopy-answer-unreadable")
+        );
+    }
+}

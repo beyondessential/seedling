@@ -116,7 +116,7 @@ The runtime MUST check a request for an identity token against these conditions 
 | 6 | the host is not [enrolled](canopy.md#enrolled) | 503 | `/errors/canopy-not-enrolled` |
 | 7 | the calling app asks faster than the runtime accepts | 429 | `/errors/rate-limited` |
 | 8 | Canopy does not answer, within the bound the runtime sets or at all | 504 | `/errors/canopy-unreachable` |
-| 9 | Canopy answers with a token the runtime cannot read | 502 | `/errors/canopy-answer-unreadable` |
+| 9 | Canopy answers with a token the runtime cannot read, or refuses with a body that is not problem details | 502 | `/errors/canopy-answer-unreadable` |
 
 The runtime MUST refuse as not enrolled a request whose Canopy request a [deregistration](canopy.md#deregistration) cancels.
 Where Canopy refuses the token, the runtime MUST answer with Canopy's status and problem details as Canopy gave them.
