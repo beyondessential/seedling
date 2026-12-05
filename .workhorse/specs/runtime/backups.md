@@ -1,0 +1,207 @@
+---
+id: BKP
+---
+
+# Backups
+
+Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state: the backup types it registers, what starts a run, and how a run reaches Canopy's repository and reports to it.
+
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| backup type | the name a machine agent registers a kind of backup under, and Canopy schedules, issues credentials and tracks snapshots under, per Canopy's [device backups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#backup-type) (BAK) |
+| run | one attempt at a backup of one backup type, named by a run identifier the machine agent mints, per BAK |
+| snapshot moment | the moment a run froze the data it backs up, per BAK |
+| backup target | the coordinates and passphrase of the group's repository that Canopy hands a machine agent, per BAK's [target](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#target) |
+| repository | the kopia repository a backup target names, in the [kopia](https://kopia.io/docs/) repository format |
+
+## Terminology
+
+### Own backup type
+
+A backup type the runtime registers for its own state, which no app declares.
+
+| type | holds | started by |
+| --- | --- | --- |
+| `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), Canopy, or an operator |
+| `seedling-logs` | the [audit log](audit-log.md) | Canopy, or an operator |
+
+### Configuration
+
+What an operator asked of the host and would have to recreate by hand without it.
+
+## Configuration contents
+
+A `seedling-config` snapshot MUST hold, for each registered [app](../overview.md#app):
+
+- its [definition bundle](../overview.md#definition-bundle) and the [provenance](../interface/definitions.md#provenance-reporting) recorded with it;
+- the value of each of its parameters, the values of [secret parameters](secrets.md#secret-parameter) included;
+- its [app seed](secrets.md#app-seeds);
+- its [app priority](priority.md#app-priority), the scale an operator set for each of its deployments, the resources an operator [stopped](../interface/app-control.md#resource-stop), and its [action schedules](scheduled-actions.md#schedule-records);
+- the images [pinned](images.md#pins) to it.
+
+It MUST also hold, for the host:
+
+- its [templates](../interface/templates.md#template);
+- its [site volumes](site-resources.md#site-volume), [site services](site-resources.md#site-service) and [site ingresses](site-resources.md#site-ingress), with their [attachments](site-resources.md#attachment) and the mappings of apps' external volumes and services onto them;
+- its TLS [policies](tls/certificates.md#policies), [DNS providers](tls/certificates.md#dns-providers) with their credentials, and [ACME settings](tls/certificates.md#acme-accounts-and-settings);
+- its [operator-supplied certificates](tls/certificates.md#operator-supplied-certificates) with their keys, and its pending [certificate signing requests](tls/certificates.md#certificate-signing-requests) with their keys;
+- its allowed image registries;
+- its authorised and revoked [keys](../interface/keys.md);
+- its [crash-loop settings](../interface/faults.md#crash-loop-settings);
+- its [Canopy DNS settings](canopy-dns.md#settings).
+
+A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records of DNS names](canopy-dns.md#records), the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
+
+> [!NOTE]
+> A rebuilt host derives its running state again from its configuration, and enrols afresh rather than restoring a registration.
+
+### Configuration secrets
+
+A snapshot MUST hold secret parameter values, seeds, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
+The runtime MUST NOT put the [secret key](secrets.md#secret-key) in a snapshot, or anything protected under it.
+Where the runtime stages a snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
+
+> [!NOTE]
+> A host whose secret key is sealed to hardware that has failed can only be recovered from a snapshot that does not depend on that key.
+
+### Configuration consistency
+
+The runtime MUST read a snapshot's configuration from one consistent view of its records, and the snapshot moment is the moment of that view.
+When any part of the configuration cannot be read or decrypted, the run MUST fail, naming the part, and MUST NOT snapshot the rest without it.
+
+### Configuration layout
+
+A `seedling-config` snapshot is a directory tree.
+
+| path | holds |
+| --- | --- |
+| `FORMAT` | the layout's version, as the text `seedling-config 1` |
+| `apps/<app>/definition/` | the app's definition bundle, file for file |
+| `apps/<app>/seed` | the app's seed, as its raw bytes |
+| `apps/<app>/` other files | the app's provenance, parameter values and operator settings |
+| `host/` | the host's configuration |
+
+Each file other than the definition bundle and the seed MUST be a JSON document, or the format the thing it holds is conventionally kept in, such as PEM for a certificate or a key.
+The runtime MUST change the version in `FORMAT` whenever it changes the layout or the shape of a file in a way an earlier version of the runtime could not read.
+
+> [!NOTE]
+> One file per thing lets the repository store only what changed between snapshots, and lets a person find an app's parameters in a restored snapshot by hand.
+
+## Log contents
+
+A `seedling-logs` snapshot MUST hold the [audit log](audit-log.md#storage)'s live file and the files an external tool has rotated it into, and nothing else.
+A rotated file is a file in the live file's directory whose name is the live file's name followed by `.` or `-` and a suffix, such as `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`.
+The snapshot MUST hold the live file as it stood at the snapshot moment, up to its last complete entry, even as entries are written during the run.
+A run MUST fail when the live file's directory cannot be read, and MUST NOT fail only because the live file is absent.
+
+> [!NOTE]
+> The live file can be briefly absent between a rotation and the next entry, so its absence alone is not a failure.
+>
+> Other files an operator keeps beside the audit log are not Seedling's to back up.
+>
+> An entry still being written at the snapshot moment is in the next snapshot instead, so no snapshot holds a part of an entry.
+
+## Registration
+
+While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every own backup type with Canopy.
+It MUST register them after each [new registration](canopy.md#new-registration), and each time it starts while enrolled, and MUST retry a registration that does not succeed until one does.
+
+> [!NOTE]
+> Canopy records a type the machine has not registered before as enabled only where the type's fleet-wide default enables it, so participation, like the schedule, is set in Canopy.
+
+## Starting a run
+
+The runtime MUST start a run of a type when the response to the [host report](canopy-reporting.md#report-response) lists that type to back up now.
+It MUST ignore a type the response lists that is not an own backup type.
+It MUST start a run of a type when an operator [asks for one](../interface/backups.md#running-a-backup), whatever back-off is in force for the type.
+
+The runtime MUST run at most one run of each type at a time.
+A start of a type while a run of it is in progress MUST NOT start a second run.
+
+After a run of a type fails, the runtime MUST NOT start another run of it until a back-off has passed, which starts at one minute, doubles with each consecutive failure of that type, and is capped at one hour.
+A successful run MUST reset the back-off of its type.
+A restart MUST NOT reset a back-off.
+
+> [!NOTE]
+> Canopy keeps listing a type as due on every report until a run of it succeeds, so without a back-off a persistent failure would start a run every minute.
+
+### Configuration changes
+
+The runtime MUST start a run of `seedling-config` once the configuration has changed and then gone 5 minutes without changing again.
+A change while a run of `seedling-config` is in progress MUST start one further run once that run ends and the change has settled.
+The runtime MUST record durably that the configuration has changed since the last successful run of `seedling-config`, and MUST start a run for a change recorded before a restart.
+Until a run of `seedling-config` has succeeded under the registration the runtime holds, the configuration counts as changed.
+
+While the host is not enrolled, or Canopy cannot be contacted, the runtime MUST keep a change pending and start the run once it can.
+
+> [!NOTE]
+> Settling lets a burst of edits, such as installing an app and setting its parameters, make one snapshot.
+
+## Running a backup
+
+For each run, the runtime MUST mint a run identifier, a random UUID, and MUST send it with every request it makes for the run.
+
+A run MUST:
+
+1. fetch the backup target;
+2. fetch credentials for the run's type, with the `backup` purpose;
+3. freeze what the type holds, recording the moment it did so as the snapshot moment;
+4. snapshot it into the repository;
+5. report the run's outcome.
+
+The runtime MUST fetch the backup target afresh for each run, and MUST NOT keep the repository passphrase once the run ends.
+It MUST fetch fresh credentials before those it holds expire, for as long as the run needs them.
+It MUST NOT give storage credentials to anything other than the run they were issued for.
+
+### Skipped runs
+
+When Canopy refuses the backup target because the device belongs to no live machine, because the machine belongs to no group, or because its group has no backup configuration or one that is not ready, the run is skipped.
+A skipped run MUST end without fetching credentials or reporting to Canopy, and MUST NOT file or clear `backup_failed`.
+A skipped run MUST record Canopy's reason as its outcome, and MUST count as a failure for the type's back-off.
+A skipped `seedling-config` run MUST leave a configuration change pending.
+
+> [!NOTE]
+> Canopy has nowhere to put a backup until an operator sets the group up, which is not a fault on the host.
+
+When Canopy refuses the target or credentials because a rotation of the group's passphrase is in progress, the runtime MUST retry the request without failing the run, with a wait between attempts that grows up to a cap.
+It MUST fail the run once Canopy has refused it this way for an hour.
+
+### Snapshot identity
+
+The runtime MUST file each type's snapshots under one snapshot source that is the same for every run of the type on the host, so that Canopy and its retention policies see the type's snapshots as one series.
+A snapshot MUST name as its user `canopy`, and as its host the [registration](canopy.md#registration)'s server identifier.
+A snapshot MUST carry the tags `canopy-type`, the backup type, `canopy-run`, the run identifier, and `canopy-device`, the registration's device identifier.
+
+> [!NOTE]
+> These are the snapshot source and tags bestool's agent files its snapshots under, so a group's repository reads the same whichever agent a machine runs.
+
+### Progress
+
+While a run is uploading, the runtime MUST report its progress to Canopy, no more often than once every 10 seconds.
+The runtime MUST NOT fail or abandon a run because a progress report was refused or could not be sent.
+
+### Outcome
+
+The runtime MUST report the outcome of every run it started, successful or failed, once, other than a [skipped run](#skipped-runs).
+A successful run's report MUST carry the snapshot identifier, the snapshot moment, and the bytes the run uploaded.
+A failed run's report MUST carry the failure.
+
+The runtime MUST record durably the outcome of the latest run of each type, and when the latest successful run of each type ended.
+
+When a report cannot be sent because Canopy cannot be contacted, or cannot take it just now, the runtime MUST keep it durably and send it once Canopy can be contacted.
+A report Canopy refuses outright is not kept.
+The runtime MUST keep at most the 100 most recent reports waiting to be sent, dropping the oldest to keep a newer one, and MUST log each report it drops.
+The runtime MUST send kept reports oldest first.
+
+> [!NOTE]
+> Canopy can go on handing out targets while it cannot take reports, and each run then keeps one more; the bound stops that growing without limit, at the cost of Canopy never hearing the oldest outcomes.
+
+A [deregistration](canopy.md#deregistration) MUST cancel any run in progress, and the runtime MUST discard the reports it holds for runs under the discarded registration.
+A run so cancelled MUST NOT be recorded or reported.
+
+## Failure fault
+
+When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, and MUST log the failure.
+The fault MUST carry the latest failure of that type, and MUST clear when a run of that type succeeds, or on a [deregistration](canopy.md#deregistration).

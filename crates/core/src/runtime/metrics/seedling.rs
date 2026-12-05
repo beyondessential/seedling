@@ -9,7 +9,7 @@ use bestool_canopy::schema::CheckResult;
 use super::{MetricSource, Reading, registry::name::*};
 use crate::{
     oi::state::OiState,
-    runtime::{apps::status, faults},
+    runtime::{apps::status, backups::Figures, faults},
 };
 
 const RESULTS: [&str; 5] = ["passed", "warning", "failed", "broken", "skipped"];
@@ -59,6 +59,41 @@ fn check_counts(source: &str, results: impl IntoIterator<Item = String>) -> Vec<
             )
         })
         .collect()
+}
+
+// spec: MTR#seedling-metrics
+fn backup_readings(figures: &[Figures]) -> Vec<Reading> {
+    let mut readings = Vec::new();
+    for f in figures {
+        let ty = f.backup_type;
+        for (outcome, count) in f.runs {
+            readings.push(Reading::new(
+                SEEDLING_BACKUP_RUNS_TOTAL,
+                [("type", ty), ("outcome", outcome)],
+                count as f64,
+            ));
+        }
+        readings.push(Reading::new(
+            SEEDLING_BACKUP_UPLOADED_BYTES_TOTAL,
+            [("type", ty)],
+            f.uploaded_bytes as f64,
+        ));
+        if let Some(age) = f.last_success_age {
+            readings.push(Reading::new(
+                SEEDLING_BACKUP_LAST_SUCCESS_AGE_SECONDS,
+                [("type", ty)],
+                age,
+            ));
+        }
+        if let Some(took) = f.last_duration {
+            readings.push(Reading::new(
+                SEEDLING_BACKUP_DURATION_SECONDS,
+                [("type", ty)],
+                took,
+            ));
+        }
+    }
+    readings
 }
 
 impl MetricSource for SeedlingSource {
@@ -130,6 +165,12 @@ impl MetricSource for SeedlingSource {
                 [],
                 state.metrics.reconcile.seconds(),
             ));
+
+            let backups = Arc::clone(&state.backups);
+            match tokio::task::spawn_blocking(move || backups.figures()).await {
+                Ok(figures) => readings.extend(backup_readings(&figures)),
+                Err(e) => tracing::warn!(error = %e, "cannot read the backups for the metrics"),
+            }
             readings
         }
         .boxed()
@@ -154,5 +195,33 @@ mod tests {
         assert_eq!(count("failed"), Some(1.0));
         assert_eq!(count("broken"), Some(0.0));
         assert_eq!(readings.len(), 5);
+    }
+
+    // spec: MTR#seedling-metrics
+    #[test]
+    fn a_backup_type_without_a_success_or_an_ended_run_has_no_sample_of_either() {
+        let readings = backup_readings(&[Figures {
+            backup_type: "seedling-logs",
+            runs: [("success", 0), ("failure", 2), ("skipped", 0)],
+            uploaded_bytes: 0,
+            last_success_age: None,
+            last_duration: Some(3.0),
+        }]);
+        let names: Vec<_> = readings.iter().map(|r| r.metric).collect();
+        assert!(!names.contains(&SEEDLING_BACKUP_LAST_SUCCESS_AGE_SECONDS));
+        assert!(names.contains(&SEEDLING_BACKUP_DURATION_SECONDS));
+        let failures = readings
+            .iter()
+            .find(|r| r.metric == SEEDLING_BACKUP_RUNS_TOTAL && r.labels["outcome"] == "failure")
+            .map(|r| r.value);
+        assert_eq!(failures, Some(2.0));
+        assert_eq!(
+            readings
+                .iter()
+                .filter(|r| r.metric == SEEDLING_BACKUP_RUNS_TOTAL)
+                .count(),
+            3,
+            "every outcome has a series, at zero until a run ends with it"
+        );
     }
 }

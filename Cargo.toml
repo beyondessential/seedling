@@ -69,3 +69,9 @@ opt-level = 3
 #[profile.release]
 #debug = true
 #frame-pointers = "force-on"
+
+# bestool-kopia 0.6.1, which carries the Canopy backup run driver, is not
+# published yet. Unify bestool-canopy on the same commit so the types the
+# driver takes are the ones the rest of Seedling uses.
+[patch.crates-io]
+bestool-canopy = { git = "https://github.com/beyondessential/bestool", rev = "0d27620d42585c466d316fa9ada881727ba1e84a" }

@@ -263,7 +263,7 @@ jobs:
           Priority: optional
           Architecture: $arch
           Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, kmod
-          Recommends: btrfs-progs, jool-dkms, jool-tools, bestool
+          Recommends: btrfs-progs, jool-dkms, jool-tools, bestool, kopia
           Conflicts: bestool-alertd
           Suggests: tailscale
           Maintainer: BES Developers <support@bes.au>

@@ -1223,6 +1223,58 @@ export interface CanopyDnsSuggestions {
 }
 
 // ---------------------------------------------------------------------------
+// Backups of the runtime's own state
+// ---------------------------------------------------------------------------
+
+/** What started a backup run. */
+export type BackupTrigger = "canopy" | "change" | "operator";
+
+/** How a backup run ended. `skipped` is Canopy having nowhere to put it yet. */
+export type BackupOutcome = "success" | "failure" | "skipped";
+
+/** How far a run's upload has got, each member null until measured. */
+export interface BackupProgress {
+  bytes_uploaded: number | null;
+  bytes_estimated: number | null;
+}
+
+export interface BackupRunning {
+  run_id: string;
+  started_at: string;
+  trigger: BackupTrigger;
+  progress: BackupProgress;
+}
+
+/** The latest run to have ended. `error` is a failed run's failure, or the
+ *  reason Canopy withheld the target of a skipped one. */
+export interface BackupLastRun {
+  run_id: string;
+  started_at: string;
+  ended_at: string;
+  trigger: BackupTrigger;
+  outcome: BackupOutcome;
+  snapshot_id?: string;
+  snapshot_taken_at?: string;
+  error?: string;
+}
+
+export interface BackupTypeStatus {
+  type: string;
+  running: BackupRunning | null;
+  last_run: BackupLastRun | null;
+  last_success: string | null;
+  retry_after: string | null;
+  /** For `seedling-config`, whether a configuration change is waiting for a
+   *  run; null for any other type. */
+  change_pending: boolean | null;
+}
+
+/** `/backups/status`. */
+export interface BackupsStatus {
+  types: BackupTypeStatus[];
+}
+
+// ---------------------------------------------------------------------------
 // Host facts and checks
 // ---------------------------------------------------------------------------
 

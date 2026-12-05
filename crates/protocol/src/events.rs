@@ -401,6 +401,22 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+    // spec: BKPM#run-events
+    BackupStarted {
+        timestamp: Timestamp,
+        backup_type: String,
+        run_id: String,
+        trigger: crate::backups::Trigger,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: BKPM#run-events
+    BackupEnded {
+        timestamp: Timestamp,
+        backup_type: String,
+        run_id: String,
+        outcome: crate::backups::Ending,
+    },
     HeldVolumeCreated {
         timestamp: Timestamp,
         held_id: HeldVolumeId,
@@ -1076,6 +1092,33 @@ impl EventSender {
             enabled,
             addresses,
             actor,
+        });
+    }
+
+    // spec: BKPM#run-events
+    pub fn backup_started(
+        &self,
+        backup_type: &str,
+        run_id: &str,
+        trigger: crate::backups::Trigger,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::BackupStarted {
+            timestamp: now(),
+            backup_type: backup_type.to_owned(),
+            run_id: run_id.to_owned(),
+            trigger,
+            actor,
+        });
+    }
+
+    // spec: BKPM#run-events
+    pub fn backup_ended(&self, backup_type: &str, run_id: &str, outcome: crate::backups::Ending) {
+        self.emit(OiEvent::BackupEnded {
+            timestamp: now(),
+            backup_type: backup_type.to_owned(),
+            run_id: run_id.to_owned(),
+            outcome,
         });
     }
 

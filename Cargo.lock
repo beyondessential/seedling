@@ -137,7 +137,32 @@ checksum = "9f1edee94c5a181d3ac2c58af005bceb564c42610236edbc6b188e445f68148c"
 dependencies = [
  "age",
  "age-core",
- "bes-errors",
+ "bes-errors 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "clap",
+ "clap-markdown",
+ "dialoguer",
+ "diceware_wordlists",
+ "futures",
+ "indicatif",
+ "itertools 0.15.0",
+ "jiff 0.2.46",
+ "pinentry",
+ "rand 0.10.4",
+ "snafu",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows_exe_info",
+]
+
+[[package]]
+name = "algae-cli"
+version = "1.1.16"
+source = "git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a#0d27620d42585c466d316fa9ada881727ba1e84a"
+dependencies = [
+ "age",
+ "age-core",
+ "bes-errors 0.1.0 (git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a)",
  "clap",
  "clap-markdown",
  "dialoguer",
@@ -906,6 +931,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bes-errors"
+version = "0.1.0"
+source = "git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a#0d27620d42585c466d316fa9ada881727ba1e84a"
+dependencies = [
+ "snafu",
+]
+
+[[package]]
 name = "bestool-alertd"
 version = "31.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -932,14 +965,13 @@ dependencies = [
 [[package]]
 name = "bestool-canopy"
 version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ec21e7f705dd665236285b3d02f9abb4ab5f599606f1f2dc64d618a7e1cf7aa"
+source = "git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a#0d27620d42585c466d316fa9ada881727ba1e84a"
 dependencies = [
- "algae-cli",
+ "algae-cli 1.1.16 (git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a)",
  "async-trait",
  "base64 0.23.1",
  "bes-canopy-api",
- "bes-errors",
+ "bes-errors 0.1.0 (git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a)",
  "blake3",
  "futures",
  "getrandom 0.4.3",
@@ -961,6 +993,35 @@ dependencies = [
  "url",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "bestool-kopia"
+version = "0.6.0"
+source = "git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a#0d27620d42585c466d316fa9ada881727ba1e84a"
+dependencies = [
+ "bes-errors 0.1.0 (git+https://github.com/beyondessential/bestool?rev=0d27620d42585c466d316fa9ada881727ba1e84a)",
+ "bestool-canopy",
+ "bytes",
+ "fs4",
+ "hex",
+ "hmac 0.13.0",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "jiff 0.2.46",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "snafu",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "whoami",
+ "winnow",
 ]
 
 [[package]]
@@ -2397,6 +2458,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs4"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e72ed92b67c146290f88e9c89d60ca163ea417a446f61ffd7b72df3e7f1dfd5"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2896,6 +2967,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -5379,9 +5451,10 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bcrypt",
- "bes-errors",
+ "bes-errors 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "bestool-alertd",
  "bestool-canopy",
+ "bestool-kopia",
  "blake2 0.11.0",
  "blake3",
  "bytes",
@@ -5456,9 +5529,9 @@ dependencies = [
 name = "seedling-ctl"
 version = "0.13.0"
 dependencies = [
- "algae-cli",
+ "algae-cli 1.1.16 (registry+https://github.com/rust-lang/crates.io-index)",
  "base64 0.23.1",
- "bes-errors",
+ "bes-errors 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "clap",
  "crossterm",
  "dirs",
@@ -6946,6 +7019,15 @@ name = "webpki-root-certs"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]

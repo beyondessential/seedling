@@ -112,6 +112,14 @@ metrics! {
         "The 50th, 95th and 99th percentiles of the time the resolver took to answer over the sampling interval";
     SEEDLING_SITE_VOLUME_USED_BYTES: "seedling_site_volume_used_bytes", Gauge, ["volume"],
         "Space a managed site volume uses";
+    SEEDLING_BACKUP_RUNS_TOTAL: "seedling_backup_runs_total", Counter, ["type", "outcome"],
+        "Runs of each own backup type that ended with an outcome, by that outcome";
+    SEEDLING_BACKUP_LAST_SUCCESS_AGE_SECONDS: "seedling_backup_last_success_age_seconds", Gauge, ["type"],
+        "Time since the latest successful run of the type ended";
+    SEEDLING_BACKUP_DURATION_SECONDS: "seedling_backup_duration_seconds", Gauge, ["type"],
+        "How long the latest run of the type to end took";
+    SEEDLING_BACKUP_UPLOADED_BYTES_TOTAL: "seedling_backup_uploaded_bytes_total", Counter, ["type"],
+        "Bytes successful runs of the type uploaded";
 
     APP_CPU_SECONDS_TOTAL: "app_cpu_seconds_total", Counter, ["app", "resource"],
         "Processor time the resource's containers have used";

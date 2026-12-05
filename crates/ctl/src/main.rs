@@ -9,6 +9,7 @@ use seedling_protocol::{
 };
 
 mod apps;
+mod backups;
 mod canopy;
 mod client;
 mod definition;
@@ -131,6 +132,11 @@ enum Command {
     Templates {
         #[command(subcommand)]
         command: templates::TemplatesCommand,
+    },
+    /// The runtime's own backups: status, and running one now
+    Backups {
+        #[command(subcommand)]
+        command: backups::BackupsCommand,
     },
     /// Canopy enrolment: status, enrolling and unenrolling the host, moving
     /// its registration to another host, and publishing its DNS names
@@ -423,6 +429,7 @@ async fn main() {
         Command::Registries { command } => op::dispatch_registries(&client, command).await,
         Command::Images { command } => op::dispatch_images(&client, command).await,
         Command::Templates { command } => templates::dispatch(&client, command).await,
+        Command::Backups { command } => backups::dispatch(&client, command).await,
         Command::Canopy { command } => canopy::dispatch(&client, command).await,
         Command::Tls { command } => tls::dispatch(&client, command).await,
         Command::User { command } => op::dispatch_user(&client, command).await,

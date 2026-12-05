@@ -212,6 +212,16 @@ Examples of faults:
 - Crash-looping: an instance's recorded restart rate reached its threshold, or the supervisor gave up restarting it.
 - Permanent divergence: a resource cannot be created (e.g. image doesn't exist, port is occupied by an external process).
 
+## Backing up the runtime's own state
+
+While the host is enrolled in Canopy, the runtime backs up its own state to the repository Canopy gives the host's group, with two backup types of its own.
+`seedling-config` holds what an operator asked of the host: each app's definition and where it came from, its parameter values, secret ones included, its seed, its priority, scale, stopped resources, schedules and image pins, and the host's templates, site volumes, services and ingresses, TLS settings, operator-supplied certificates, allowed registries and keys.
+`seedling-logs` holds the audit log's directory.
+Neither holds what the runtime has running or has observed, or the Canopy registration: a rebuilt host works those out again from its configuration and is enrolled afresh.
+
+A run starts when Canopy lists its type to back up now, when an operator asks, and, for the configuration, five minutes after the last change to it.
+A run that fails holds the type back for a growing pause of up to an hour and files a `backup_failed` fault; a run Canopy has nowhere to put yet is skipped without one.
+
 ## Resource Identity
 
 Each BSL resource maps to one or more concrete system primitives.

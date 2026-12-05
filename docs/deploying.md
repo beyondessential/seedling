@@ -29,8 +29,10 @@ sudo apt-get install seedling
 The package depends on `podman` (5.x — podman 4 is too old and 6 is not yet
 supported), `nftables`, `libsystemd0` and the tpm2-tss libraries, and recommends
 `btrfs-progs` (for named-volume snapshots), `jool-dkms` + `jool-tools` (for
-NAT64), and `bestool` (the BES deployment CLI, which drives Tamanu through the
-daemon on a Seedling host — see [Host tooling](#host-tooling-bestool)).
+NAT64), `bestool` (the BES deployment CLI, which drives Tamanu through the
+daemon on a Seedling host — see [Host tooling](#host-tooling-bestool)), and
+`kopia` (for [backing up Seedling's own state](#backing-up-seedlings-own-state)
+through Canopy).
 Recommends are installed by default; if you run without NAT64 or on a
 non-btrfs data directory you can skip them with `--no-install-recommends`. It
 also suggests `tailscale`, used to front the web interface (see below); install
@@ -514,6 +516,28 @@ When moving a server, unenrol the old host once the new one is reporting.
 Neither `canopy_unreachable` nor `canopy_report_failed` is counted in the
 `health/faults` check Seedling reports to Canopy, since both are still active
 when the report that ends them is put together. Unenrolling clears both.
+
+### Backing up Seedling's own state
+
+Once the host is enrolled in a Canopy group whose backup configuration is ready, Seedling backs up its own state to the group's repository, as two backup types that Canopy schedules like any other. Install `kopia`, which the package recommends but does not require, since backups only run while the host is enrolled.
+
+- `seedling-config` is what you asked of the host: each app's definition with where it came from, its parameter values, secret ones included, its seed, its priority, scale, stopped resources, schedules and image pins; and the host's templates, site volumes, services and ingresses, TLS policies, DNS providers with their credentials, ACME settings, the certificates you supplied with their keys, the registry allowlist, the authorised and revoked keys, the crash-loop settings, and whether Canopy publishes DNS names with the addresses it publishes them at. It is backed up five minutes after the last change to it, and whenever Canopy asks.
+- `seedling-logs` is the audit log and the files a rotation made of it: those named like `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`. Other files in the audit log's directory are not backed up. It is backed up when Canopy asks, which is on the schedule you set for it in Canopy.
+
+Secret values and seeds are in the repository in plain form, protected by the repository's own encryption, so the host's secret key never leaves the host. Canopy decides which types a machine runs, and on what schedule, so enable each type for the machine there. The runtime's state and the Canopy registration are not backed up.
+
+```bash
+seedling-ctl backups status
+seedling-ctl backups run seedling-config
+```
+
+`backups status` shows each type's latest run, the one in progress, when the pause after a failure ends, and whether a configuration change is waiting for a run. `backups run` starts a run at once whatever pause is in force, and prints its identifier. The web interface's Backups page shows the same and has a button for it.
+
+A run Canopy cannot take, because the machine belongs to no group or its group has no backup configuration that is ready, is skipped, with Canopy's reason in the status, and the runtime tries again after a pause. A run that fails files a `backup_failed` fault on the host, with the type as its subject and the latest failure, which clears when a run of that type succeeds or the host is unenrolled. The pause after a failure starts at a minute, doubles with each consecutive failure and stops at an hour.
+
+A run's report that Canopy cannot take just then is kept and sent once it can, oldest first. At most the 100 most recent are kept; keeping another drops the oldest, which is logged. The metrics `seedling_backup_runs_total`, `seedling_backup_last_success_age_seconds`, `seedling_backup_duration_seconds` and `seedling_backup_uploaded_bytes_total` give each type's runs by outcome, how long ago it last succeeded, how long its latest run took and what it uploaded.
+
+Restoring is by hand until Seedling does it: connect `kopia` to the group's repository with the group's passphrase and restore the snapshot. A `seedling-config` snapshot is a directory tree: `FORMAT`, a folder for each app under `apps/` holding its `definition/`, `seed`, `params.json`, `secret-params.json`, `provenance.json` and `settings.json`, and `host/` for the rest.
 
 ### Certificates from Canopy
 

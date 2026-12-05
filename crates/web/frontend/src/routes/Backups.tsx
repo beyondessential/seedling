@@ -1,0 +1,278 @@
+import RefreshIcon from "@mui/icons-material/Refresh";
+import {
+  Alert,
+  Box,
+  Chip,
+  CircularProgress,
+  LinearProgress,
+  Paper,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableRow,
+  Typography,
+} from "@mui/material";
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { IconActionButton, SolidActionButton } from "../components/ActionButton";
+import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useEventRefresh } from "../hooks/useEventRefresh";
+import { useOiQuery } from "../hooks/useOi";
+import { useOiAction } from "../hooks/useOiAction";
+import type {
+  BackupLastRun,
+  BackupOutcome,
+  BackupProgress,
+  BackupsStatus,
+  BackupTypeStatus,
+  CanopyStatus,
+  SeedlingEvent,
+} from "../lib/types";
+
+const BACKUP_EVENTS = new Set(["BackupStarted", "BackupEnded"]);
+const CANOPY_EVENTS = new Set(["CanopyEnrolled", "CanopyUnenrolled"]);
+
+/** How often the status is read again while a run is in progress, which has
+ *  no event for how far its upload has got. */
+const POLL_MS = 5000;
+
+const OUTCOME_CHIPS: Record<
+  BackupOutcome,
+  { label: string; color: "success" | "error" | "default" }
+> = {
+  success: { label: "succeeded", color: "success" },
+  failure: { label: "failed", color: "error" },
+  skipped: { label: "skipped", color: "default" },
+};
+
+const tableSx = { "& tr:last-child td": { borderBottom: 0 } };
+const keyCellSx = { width: 160 };
+const monoSx = { fontFamily: "monospace" };
+
+function formatTime(at: string | null | undefined): string {
+  return at ? new Date(at).toLocaleString() : "—";
+}
+
+function formatBytes(bytes: number): string {
+  const units = ["B", "kB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+}
+
+function describeProgress({ bytes_uploaded, bytes_estimated }: BackupProgress): string {
+  if (bytes_uploaded === null) return "Starting";
+  if (bytes_estimated === null) return `${formatBytes(bytes_uploaded)} uploaded`;
+  return `${formatBytes(bytes_uploaded)} of ${formatBytes(bytes_estimated)}`;
+}
+
+function progressFraction({ bytes_uploaded, bytes_estimated }: BackupProgress): number | null {
+  if (bytes_uploaded === null || bytes_estimated === null || bytes_estimated <= 0) return null;
+  return Math.min(100, (bytes_uploaded / bytes_estimated) * 100);
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <TableRow>
+      <TableCell sx={keyCellSx}>{label}</TableCell>
+      <TableCell>{children}</TableCell>
+    </TableRow>
+  );
+}
+
+// spec: UI#backups
+function LastRunRows({ run }: { run: BackupLastRun }) {
+  return (
+    <>
+      <Row label="Latest run">
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Chip size="small" {...OUTCOME_CHIPS[run.outcome]} />
+          <span>{formatTime(run.ended_at)}</span>
+        </Box>
+      </Row>
+      {run.outcome === "success" && run.snapshot_id && (
+        <Row label="Snapshot">
+          <span style={monoSx}>{run.snapshot_id}</span>
+        </Row>
+      )}
+      {run.outcome === "success" && run.snapshot_taken_at && (
+        <Row label="Taken">{formatTime(run.snapshot_taken_at)}</Row>
+      )}
+      {run.outcome !== "success" && run.error && (
+        <Row label={run.outcome === "skipped" ? "Reason" : "Error"}>
+          <span style={monoSx}>{run.error}</span>
+        </Row>
+      )}
+    </>
+  );
+}
+
+// spec: UI#backups
+function BackupType({
+  status,
+  enrolled,
+  starting,
+  onRun,
+}: {
+  status: BackupTypeStatus;
+  enrolled: boolean;
+  starting: boolean;
+  onRun: (type: string) => void;
+}) {
+  const running = status.running;
+  return (
+    <Box>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 600, ...monoSx }}>
+          {status.type}
+        </Typography>
+        {running && <Chip size="small" color="primary" label="running" />}
+        <Box sx={{ flexGrow: 1 }} />
+        {enrolled && !running && (
+          <SolidActionButton
+            safety="write"
+            size="small"
+            disabled={starting}
+            onClick={() => onRun(status.type)}
+          >
+            Back up now
+          </SolidActionButton>
+        )}
+      </Box>
+      <Paper variant="outlined" sx={{ p: 2 }}>
+        <Table size="small" sx={tableSx}>
+          <TableBody>
+            {running && (
+              <Row label="Running">
+                <Stack spacing={0.5}>
+                  <span>
+                    Since {formatTime(running.started_at)}, started by {running.trigger}
+                  </span>
+                  <span>{describeProgress(running.progress)}</span>
+                  <LinearProgress
+                    {...(progressFraction(running.progress) === null
+                      ? { variant: "indeterminate" as const }
+                      : {
+                          variant: "determinate" as const,
+                          value: progressFraction(running.progress)!,
+                        })}
+                  />
+                </Stack>
+              </Row>
+            )}
+            {status.last_run ? (
+              <LastRunRows run={status.last_run} />
+            ) : (
+              <Row label="Latest run">{running ? "—" : "None yet"}</Row>
+            )}
+            <Row label="Last success">{formatTime(status.last_success)}</Row>
+            {status.retry_after && (
+              <Row label="Next attempt">{`Not before ${formatTime(status.retry_after)}`}</Row>
+            )}
+            {status.change_pending !== null && (
+              <Row label="Configuration">
+                {status.change_pending ? "A change is waiting for a run" : "Backed up"}
+              </Row>
+            )}
+          </TableBody>
+        </Table>
+      </Paper>
+    </Box>
+  );
+}
+
+// spec: UI#backups
+export default function Backups() {
+  const { data, loading, error, refetch } = useOiQuery<BackupsStatus>(
+    "/backups/status",
+    {},
+  );
+  const canopy = useOiQuery<CanopyStatus>("/canopy/status", {});
+  const refetchCanopy = canopy.refetch;
+
+  const matchBackups = useCallback((ev: SeedlingEvent) => BACKUP_EVENTS.has(ev.type), []);
+  const matchCanopy = useCallback((ev: SeedlingEvent) => CANOPY_EVENTS.has(ev.type), []);
+  useEventRefresh(refetch, matchBackups);
+  useEventRefresh(refetchCanopy, matchCanopy);
+
+  const run = useOiAction();
+  const [starting, setStarting] = useState(false);
+
+  // Progress has no event of its own, so a run in flight is polled for.
+  const inFlight = !!data?.types.some((t) => t.running);
+  useEffect(() => {
+    if (!inFlight) return;
+    const timer = setInterval(refetch, POLL_MS);
+    return () => clearInterval(timer);
+  }, [inFlight, refetch]);
+
+  const startRun = async (type: string) => {
+    setStarting(true);
+    try {
+      if ((await run.execute("/backups/run", { type })) !== null) refetch();
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const enrolled = canopy.data?.state === "enrolled";
+  const holdsUnreadable = canopy.data?.state === "unreadable";
+
+  return (
+    <Box sx={{ p: 3, maxWidth: 900, mx: "auto" }}>
+      <Box sx={{ display: "flex", alignItems: "center", mb: 2, gap: 1 }}>
+        <Typography variant="h5" sx={{ flexGrow: 1 }}>
+          Backups
+        </Typography>
+        <IconActionButton
+          safety="read"
+          tooltip="Refresh"
+          onClick={() => {
+            refetch();
+            refetchCanopy();
+          }}
+          disabled={loading}
+        >
+          <RefreshIcon />
+        </IconActionButton>
+      </Box>
+
+      {error && <OiErrorAlert error={error} />}
+      {canopy.error && <OiErrorAlert error={canopy.error} />}
+      {run.error && <OiErrorAlert error={run.error} />}
+      {loading && !data && (
+        <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
+          <CircularProgress />
+        </Box>
+      )}
+
+      {canopy.data && !enrolled && (
+        <Alert severity="info" sx={{ mb: 2 }}>
+          {holdsUnreadable
+            ? "This host holds a Canopy registration that cannot be read, so it cannot back up."
+            : "This host is not enrolled in Canopy, which backups are taken through."}{" "}
+          <Link to="/canopy">Open Canopy</Link>
+        </Alert>
+      )}
+
+      {data && (
+        <Stack spacing={4}>
+          {data.types.map((t) => (
+            <BackupType
+              key={t.type}
+              status={t}
+              enrolled={enrolled}
+              starting={starting}
+              onRun={startRun}
+            />
+          ))}
+        </Stack>
+      )}
+    </Box>
+  );
+}

@@ -774,6 +774,18 @@ async fn main() {
         Instant::now(),
     ));
 
+    // spec: BKP#registration
+    let backups = seedling_core::runtime::backups::Backups::new(
+        db.clone(),
+        Arc::clone(&canopy),
+        Arc::clone(&cipher),
+        event_tx.clone(),
+        seedling_core::runtime::backups::Paths {
+            staging: data_dir.join("backup-staging"),
+            audit_log: args.audit_log.clone(),
+        },
+    );
+
     let engine = Arc::new(seedling_core::runtime::operations::Engine {
         registry: Arc::clone(&registry),
         db: db.clone(),
@@ -816,6 +828,7 @@ async fn main() {
             reconcile_stats,
         )),
         canopy,
+        backups,
         container_runtime: Arc::clone(&engine.container_runtime),
         driver: Arc::clone(&engine.driver),
         node_prefix,
@@ -951,6 +964,10 @@ async fn main() {
         };
     let _metrics_handle =
         seedling_core::runtime::metrics::spawn(Arc::clone(&oi_state), platform_metrics);
+
+    // spec: BKP#registration
+    // spec: BKP#configuration-changes
+    let _backups_handle = oi_state.backups.spawn();
 
     // Spawn the reconciler + schedule ticker now that OiState is available.
     {

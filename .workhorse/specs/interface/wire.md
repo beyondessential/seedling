@@ -109,7 +109,7 @@ Wherever a message names a [resource type](../language/overview.md#resource-type
 | `not_found` | the method, or the app, resource, action, generation, shell session, port forward or other object the request names, does not exist |
 | `not_installed` | the request needs the app installed, and it is not |
 | `already_installed` | an install was requested for an app that is installed or uninstalling |
-| `operation_in_progress` | the request conflicts with a lifecycle operation running or queued for the app, with a change to the app being applied, or with an issuance running for the hostname; `message` names which |
+| `operation_in_progress` | the request conflicts with a lifecycle operation running or queued for the app, with a change to the app being applied, with an issuance running for the hostname, or with a [backup run](backups.md#running-a-backup) of the type in progress; `message` names which |
 | `already_queued` | a lifecycle operation is already queued for the app |
 | `requirements_invalid` | the request cannot be parsed, or its actor or parameters are missing, malformed or out of range; `message` names each offending field |
 | `script_error` | a definition failed to parse or evaluate; `message` gives the error |

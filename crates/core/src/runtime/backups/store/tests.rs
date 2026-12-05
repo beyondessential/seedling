@@ -1,0 +1,288 @@
+use super::*;
+use crate::runtime::canopy::seedling_app;
+
+fn db() -> Db {
+    Db::open_in_memory().expect("in-memory db")
+}
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+fn ended(outcome: Outcome, when: &str) -> Ended {
+    Ended {
+        run_id: format!("run-{when}"),
+        started_at: at(when),
+        ended_at: at(when),
+        trigger: Trigger::Canopy,
+        outcome,
+        snapshot_id: (outcome == Outcome::Success).then(|| "snap".to_owned()),
+        snapshot_taken_at: (outcome == Outcome::Success).then(|| at(when)),
+        error: (outcome != Outcome::Success).then(|| format!("{outcome:?} at {when}")),
+    }
+}
+
+fn fault_subjects(db: &Db) -> Vec<String> {
+    let mut subjects: Vec<String> = faults::list_active_faults_in_scope(
+        db,
+        &FaultScope::AppKind(seedling_app(), BACKUP_FAILED.to_owned()),
+    )
+    .unwrap()
+    .into_iter()
+    .map(|f| f.subject)
+    .collect();
+    subjects.sort();
+    subjects
+}
+
+// spec: BKP#outcome
+#[test]
+fn nothing_is_stored_of_a_type_that_has_not_run() {
+    assert_eq!(load(&db(), "seedling-logs").unwrap(), TypeRecord::default());
+}
+
+// spec: BKP#outcome
+#[test]
+fn the_latest_run_and_the_last_success_are_each_kept() {
+    let db = db();
+    let success = ended(Outcome::Success, "2026-06-01T12:00:00Z");
+    record_outcome(&db, "seedling-logs", &success).unwrap();
+    let failure = ended(Outcome::Failure, "2026-06-01T13:00:00Z");
+    record_outcome(&db, "seedling-logs", &failure).unwrap();
+
+    let record = load(&db, "seedling-logs").unwrap();
+    assert_eq!(record.last_run, Some(failure));
+    assert_eq!(record.last_success, Some(at("2026-06-01T12:00:00Z")));
+    assert_eq!(record.consecutive_failures, 1);
+    assert_eq!(record.retry_after, Some(at("2026-06-01T13:01:00Z")));
+}
+
+// spec: BKP#starting-a-run
+#[test]
+fn failures_and_skips_lengthen_the_back_off_and_a_success_resets_it() {
+    let db = db();
+    let outcomes = [
+        (
+            Outcome::Failure,
+            "2026-06-01T12:00:00Z",
+            Some("2026-06-01T12:01:00Z"),
+        ),
+        (
+            Outcome::Skipped,
+            "2026-06-01T12:10:00Z",
+            Some("2026-06-01T12:12:00Z"),
+        ),
+        (
+            Outcome::Failure,
+            "2026-06-01T12:20:00Z",
+            Some("2026-06-01T12:24:00Z"),
+        ),
+        (Outcome::Success, "2026-06-01T12:30:00Z", None),
+        (
+            Outcome::Failure,
+            "2026-06-01T12:40:00Z",
+            Some("2026-06-01T12:41:00Z"),
+        ),
+    ];
+    for (outcome, when, retry_after) in outcomes {
+        let record = record_outcome(&db, "seedling-config", &ended(outcome, when)).unwrap();
+        assert_eq!(
+            record.retry_after,
+            retry_after.map(at),
+            "{outcome:?} at {when}"
+        );
+        assert_eq!(
+            load(&db, "seedling-config").unwrap().retry_after,
+            record.retry_after
+        );
+    }
+}
+
+// spec: BKP#failure-fault
+// spec: FLT#reporting-faults
+#[test]
+fn a_failure_files_the_fault_for_its_type_a_skip_leaves_it_and_a_success_clears_it() {
+    let db = db();
+    record_outcome(
+        &db,
+        "seedling-logs",
+        &ended(Outcome::Failure, "2026-06-01T12:00:00Z"),
+    )
+    .unwrap();
+    record_outcome(
+        &db,
+        "seedling-config",
+        &ended(Outcome::Failure, "2026-06-01T12:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(fault_subjects(&db), ["seedling-config", "seedling-logs"]);
+
+    record_outcome(
+        &db,
+        "seedling-logs",
+        &ended(Outcome::Skipped, "2026-06-01T12:10:00Z"),
+    )
+    .unwrap();
+    assert_eq!(fault_subjects(&db), ["seedling-config", "seedling-logs"]);
+
+    record_outcome(
+        &db,
+        "seedling-logs",
+        &ended(Outcome::Failure, "2026-06-01T12:20:00Z"),
+    )
+    .unwrap();
+    assert_eq!(
+        fault_subjects(&db).len(),
+        2,
+        "a later failure of the type is the same fault"
+    );
+    let described = faults::list_active_faults_in_scope(
+        &db,
+        &FaultScope::AppKind(seedling_app(), BACKUP_FAILED.to_owned()),
+    )
+    .unwrap();
+    let logs = described
+        .iter()
+        .find(|f| f.subject == "seedling-logs")
+        .unwrap();
+    assert_eq!(logs.description, "Failure at 2026-06-01T12:20:00Z");
+
+    record_outcome(
+        &db,
+        "seedling-logs",
+        &ended(Outcome::Success, "2026-06-01T12:30:00Z"),
+    )
+    .unwrap();
+    assert_eq!(fault_subjects(&db), ["seedling-config"]);
+}
+
+// spec: BKP#outcome
+#[test]
+fn reports_not_sent_are_kept_in_order_and_forgotten_once_sent() {
+    let db = db();
+    keep_unsent(&db, "run-b", r#"{"b":1}"#).unwrap();
+    keep_unsent(&db, "run-a", r#"{"a":1}"#).unwrap();
+    keep_unsent(&db, "run-b", r#"{"b":2}"#).unwrap();
+
+    let held = unsent_after(&db, 0, i64::MAX).unwrap();
+    assert_eq!(
+        held.iter()
+            .map(|u| (u.run_id.as_str(), u.report.as_str()))
+            .collect::<Vec<_>>(),
+        [("run-b", r#"{"b":2}"#), ("run-a", r#"{"a":1}"#)],
+        "one report for a run, in the order its first was kept"
+    );
+    drop_unsent(&db, &held[0].run_id).unwrap();
+    assert_eq!(unsent_after(&db, 0, i64::MAX).unwrap().len(), 1);
+}
+
+// spec: BKP#configuration-changes
+#[test]
+fn the_configuration_counts_as_changed_until_a_run_succeeds_under_the_registration() {
+    let db = db();
+    let state = config_state(&db).unwrap();
+    assert!(state.pending("reg-1"), "never backed up");
+
+    mark_config_synced(&db, state.change_seq, "reg-1").unwrap();
+    let state = config_state(&db).unwrap();
+    assert!(!state.pending("reg-1"));
+    assert!(
+        state.pending("reg-2"),
+        "backed up under another registration"
+    );
+
+    db.conn
+        .execute("INSERT INTO allowed_registries (registry) VALUES ('r')", [])
+        .unwrap();
+    assert!(config_state(&db).unwrap().pending("reg-1"), "written since");
+}
+
+// spec: BKP#configuration-changes
+// spec: BKPM#status
+#[test]
+fn without_a_registration_it_can_read_the_runtime_says_only_what_it_can_tell() {
+    let db = db();
+    let state = config_state(&db).unwrap();
+    mark_config_synced(&db, state.change_seq, "reg-1").unwrap();
+    let state = config_state(&db).unwrap();
+    assert_eq!(
+        state.pending_while(Held::Nothing),
+        Some(true),
+        "nothing is backed up under a registration not held"
+    );
+    assert_eq!(state.pending_while(Held::Unreadable), None);
+
+    db.conn
+        .execute("INSERT INTO allowed_registries (registry) VALUES ('r')", [])
+        .unwrap();
+    assert_eq!(
+        config_state(&db).unwrap().pending_while(Held::Unreadable),
+        Some(true),
+        "written since"
+    );
+}
+
+// spec: BKP#outcome
+// spec: FLT#reporting-faults
+#[test]
+fn discarding_forgets_what_was_held_and_counts_the_configuration_as_never_backed_up() {
+    let db = db();
+    record_outcome(
+        &db,
+        "seedling-logs",
+        &ended(Outcome::Failure, "2026-06-01T12:00:00Z"),
+    )
+    .unwrap();
+    keep_unsent(&db, "run", "{}").unwrap();
+    mark_config_synced(&db, 0, "reg-1").unwrap();
+
+    discard(&db).unwrap();
+    assert_eq!(load(&db, "seedling-logs").unwrap(), TypeRecord::default());
+    assert!(unsent_after(&db, 0, i64::MAX).unwrap().is_empty());
+    assert!(fault_subjects(&db).is_empty());
+    assert!(config_state(&db).unwrap().pending("reg-1"));
+}
+
+// spec: BKP#outcome
+#[test]
+fn kept_reports_are_read_a_page_at_a_time_oldest_first() {
+    let db = db();
+    for run in ["a", "b", "c"] {
+        keep_unsent(&db, run, "{}").unwrap();
+    }
+    let first = unsent_after(&db, 0, 2).unwrap();
+    assert_eq!(
+        first.iter().map(|u| u.run_id.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    let rest = unsent_after(&db, first[1].seq, 2).unwrap();
+    assert_eq!(
+        rest.iter().map(|u| u.run_id.as_str()).collect::<Vec<_>>(),
+        ["c"]
+    );
+    assert!(unsent_after(&db, rest[0].seq, 2).unwrap().is_empty());
+}
+
+// spec: BKP#outcome
+#[test]
+fn past_the_most_kept_the_oldest_report_is_dropped() {
+    let db = db();
+    let runs: Vec<String> = (0..MAX_UNSENT).map(|i| format!("run-{i}")).collect();
+    for run in &runs {
+        assert!(keep_unsent(&db, run, "{}").unwrap().is_empty());
+    }
+    assert_eq!(keep_unsent(&db, "newest", "{}").unwrap(), ["run-0"]);
+    assert_eq!(
+        keep_unsent(&db, "newest", r#"{"again":1}"#).unwrap(),
+        Vec::<String>::new(),
+        "keeping a run's report again adds none"
+    );
+    let kept: Vec<String> = unsent_after(&db, 0, i64::MAX)
+        .unwrap()
+        .into_iter()
+        .map(|u| u.run_id)
+        .collect();
+    assert_eq!(kept.len(), usize::try_from(MAX_UNSENT).unwrap());
+    assert_eq!(kept.first().map(String::as_str), Some("run-1"));
+    assert_eq!(kept.last().map(String::as_str), Some("newest"));
+}

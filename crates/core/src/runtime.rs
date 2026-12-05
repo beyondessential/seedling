@@ -7,6 +7,7 @@ pub mod anonymous_volumes;
 pub mod apps;
 pub mod audit;
 pub mod autonomous_ops;
+pub mod backups;
 pub mod barrier;
 pub mod breakers;
 pub mod canopy;

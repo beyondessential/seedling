@@ -24,6 +24,7 @@ use seedling_protocol::canopy::{LastReports, ReportOutcome};
 
 use super::{ReportKind, dns, not_enrolled, seedling_app, unreachable};
 use crate::runtime::{
+    backups,
     db::Db,
     faults::{self, FaultKey, FaultMeta},
     secrets::Cipher,
@@ -321,6 +322,8 @@ fn deregister(db: &Db) -> rusqlite::Result<Option<Discarded>> {
     tls::store::discard_canopy_orders(db)?;
     // spec: CDNS#registration-changes
     dns::discard(db)?;
+    // spec: BKP#outcome
+    backups::store::discard(db)?;
     Ok(Some(Discarded { server_id }))
 }
 
