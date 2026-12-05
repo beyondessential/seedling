@@ -14,7 +14,12 @@
 //! changed since may have passed to another instance. A prefix is only ever
 //! answered as unknown from a table built after the request arrived.
 
-use std::{collections::HashMap, net::Ipv6Addr, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    net::Ipv6Addr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use ipnet::Ipv6Net;
 use parking_lot::RwLock;
@@ -126,6 +131,11 @@ impl Table {
     }
 }
 
+/// The least time between the starts of two builds a lookup asks for, so
+/// requests from callers the table does not know cannot keep the database
+/// busy rebuilding it.
+const LOOKUP_REBUILD_INTERVAL: Duration = Duration::from_secs(1);
+
 const NOT_HELD: &str = "the pod was started by an evaluation whose identity token declaration \
                         is not held, as before an interrupted operation is replayed";
 
@@ -141,6 +151,7 @@ pub struct CallerTable {
     /// Held across a build, so concurrent lookups wait for one build rather
     /// than each starting another.
     building: tokio::sync::Mutex<()>,
+    rebuild_interval: Duration,
 }
 
 impl CallerTable {
@@ -157,7 +168,14 @@ impl CallerTable {
             node_prefix,
             table: RwLock::new(Table::NotBuilt),
             building: tokio::sync::Mutex::new(()),
+            rebuild_interval: LOOKUP_REBUILD_INTERVAL,
         }
+    }
+
+    #[cfg(test)]
+    fn with_rebuild_interval(mut self, interval: Duration) -> Self {
+        self.rebuild_interval = interval;
+        self
     }
 
     /// Build the table again from the records as they stand.
@@ -166,11 +184,18 @@ impl CallerTable {
         self.build_now();
     }
 
-    /// Build the table again, unless a build began after `arrived`.
+    /// Build the table again, unless a build began after `arrived`. A build
+    /// that began less than the rebuild interval ago is waited out first,
+    /// rather than answered from, so a caller the table does not know yet is
+    /// not taken for one it never will.
     async fn rebuild_since(&self, arrived: Instant) {
         let _turn = self.building.lock().await;
-        if self.table.read().began().is_some_and(|b| b >= arrived) {
+        let began = self.table.read().began();
+        if began.is_some_and(|b| b >= arrived) {
             return;
+        }
+        if let Some(began) = began {
+            tokio::time::sleep_until((began + self.rebuild_interval).into()).await;
         }
         self.build_now();
     }

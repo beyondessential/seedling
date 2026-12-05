@@ -171,6 +171,29 @@ fn a_pod_network_allocated_after_the_table_was_built_is_found() {
     );
 }
 
+#[test]
+fn lookups_from_callers_the_table_does_not_know_rebuild_it_at_most_once_an_interval() {
+    let oi = oi_with(SCRIPT);
+    let interval = Duration::from_millis(300);
+    let table = table(&oi).with_rebuild_interval(interval);
+    let nowhere = within("fd5e:ed11:9000:4ff::/64".parse().unwrap());
+
+    let first = Instant::now();
+    assert_eq!(oi.block_on(table.lookup(nowhere)), Lookup::Unknown);
+    assert_eq!(oi.block_on(table.lookup(nowhere)), Lookup::Unknown);
+    assert!(
+        first.elapsed() >= interval,
+        "the second lookup waited for the interval to pass before building again"
+    );
+
+    let web = declared(&oi, "demo", ResourceKind::Deployment, "web");
+    assert_eq!(
+        oi.block_on(table.lookup(web)),
+        found(audiences(&["a", "b"])),
+        "a pod allocated within the interval is still found"
+    );
+}
+
 // spec: META#callers
 #[test]
 fn a_prefix_passed_to_another_pod_is_attributed_to_that_pod() {
