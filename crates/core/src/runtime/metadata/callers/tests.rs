@@ -358,11 +358,7 @@ fn a_dynamic_job_held_only_by_its_teardown_stand_in_is_undetermined() {
     let oi = oi_with(SCRIPT);
     let job = dynamic_job("demo");
     let mut progress = OperationProgress::new();
-    progress.stopped(job.clone());
-    progress.dynamic_defs.insert(
-        job.clone(),
-        crate::runtime::desired::undeclared_pod(&job).unwrap(),
-    );
+    assert!(progress.stopped_undeclared(job.clone()));
     *oi.state
         .registry
         .read()

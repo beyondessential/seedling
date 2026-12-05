@@ -262,9 +262,17 @@ impl CallerTable {
                         if instance.is_declared() || !is_pod(instance.kind) {
                             continue;
                         }
+                        // spec: META#governing-declaration
+                        // The stand-in an instance is torn down with says
+                        // nothing of what that instance declared.
+                        let source = if progress.is_stand_in(instance) {
+                            Source::Unheld
+                        } else {
+                            started(definition)
+                        };
                         on_network.insert(
                             pod_network_name(instance),
-                            (instance.app.clone(), instance.kind, started(definition)),
+                            (instance.app.clone(), instance.kind, source),
                         );
                     }
                 }
@@ -416,17 +424,10 @@ fn pod_declaration(resource: &Resource) -> Option<CanopyOidc> {
 /// operation holds for it.
 // spec: META#governing-declaration
 fn started(definition: &Resource) -> Source {
-    let Some(pod) = pod_of(definition) else {
-        return Source::Unheld;
-    };
-    let pod = pod.lock();
-    // A definition with no image started no container: it is the stand-in an
-    // instance whose own definition is not held is torn down with, and says
-    // nothing of what that instance declared.
-    if pod.container.lock().image.is_none() {
-        return Source::Unheld;
+    match pod_of(definition) {
+        Some(pod) => Source::Started(pod.lock().canopy_oidc.clone()),
+        None => Source::Unheld,
     }
-    Source::Started(pod.canopy_oidc.clone())
 }
 
 #[cfg(test)]

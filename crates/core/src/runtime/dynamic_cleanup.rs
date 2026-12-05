@@ -112,9 +112,7 @@ pub async fn cleanup_dynamic_resources(
 ) {
     use crate::defs::resource::ResourceKind;
     use crate::runtime::LifecycleState;
-    use crate::runtime::desired::{
-        delete_dynamic_resource, list_dynamic_resources_for_operation, undeclared_pod,
-    };
+    use crate::runtime::desired::{delete_dynamic_resource, list_dynamic_resources_for_operation};
     use crate::runtime::history::read_lifecycle;
     use crate::runtime::identity::{InstanceId, InstanceVariant, ResourceInstance};
 
@@ -180,11 +178,9 @@ pub async fn cleanup_dynamic_resources(
             variant: InstanceVariant::Singleton,
             display_name: record.display_name.clone(),
         };
-        let Some(minimal) = undeclared_pod(&instance) else {
+        if !cleanup.stopped_undeclared(instance) {
             continue;
-        };
-        cleanup.stopped(instance.clone());
-        cleanup.dynamic_defs.insert(instance, minimal);
+        }
         handled.push((record.app.clone(), record.instance_id.clone()));
     }
 
