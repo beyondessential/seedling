@@ -13,6 +13,7 @@ use governor::{
     DefaultKeyedRateLimiter, Quota, RateLimiter,
     clock::{Clock as _, DefaultClock},
 };
+use percent_encoding::percent_decode_str;
 use seedling_protocol::names::AppName;
 
 use super::{
@@ -78,10 +79,7 @@ pub(super) async fn get_identity_token(
 /// The token Canopy issues for the caller, or the refusal to answer with.
 async fn obtain(tokens: &IdentityTokens, caller: Caller, query: &str) -> Result<String, Response> {
     // spec: META#identity-tokens
-    let audience = url::form_urlencoded::parse(query.as_bytes())
-        .find(|(name, _)| name == "audience")
-        .map(|(_, audience)| audience.trim().to_owned())
-        .filter(|audience| !audience.is_empty());
+    let audience = audience_in(query);
     // spec: META#identity-token-refusals
     let Some(audience) = audience else {
         return Err(Problem::new(
@@ -226,6 +224,19 @@ async fn obtain(tokens: &IdentityTokens, caller: Caller, query: &str) -> Result<
             .into_response())
         }
     }
+}
+
+/// The audience the query names, trimmed, if it names one that is not blank.
+/// The query is percent-decoded alone, so a `+`, which a URI may hold, stays
+/// as it is rather than becoming a space.
+fn audience_in(query: &str) -> Option<String> {
+    let decode = |part: &str| percent_decode_str(part).decode_utf8_lossy().into_owned();
+    query
+        .split('&')
+        .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+        .find(|(name, _)| decode(name) == "audience")
+        .map(|(_, audience)| decode(audience).trim().to_owned())
+        .filter(|audience| !audience.is_empty())
 }
 
 fn not_enrolled() -> Response {

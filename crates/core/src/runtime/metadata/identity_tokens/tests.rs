@@ -217,6 +217,27 @@ async fn a_token_canopy_issues_is_answered_bare_and_uncached() {
 
 // spec: META#identity-tokens
 #[tokio::test]
+async fn the_audience_is_percent_decoded_with_a_plus_kept_as_it_is() {
+    let rig = Rig::new(issuing()).await;
+    for query in [
+        "?other=x&audience=https://rp.example/a+b%2Fc",
+        "?audience=https%3A%2F%2Frp.example%2Fa%2Bb/c",
+    ] {
+        assert_eq!(rig.ask(query).await.status(), StatusCode::OK);
+    }
+    let audiences: Vec<_> = rig
+        .canopy
+        .requests()
+        .iter()
+        .map(|sent| {
+            serde_json::from_slice::<serde_json::Value>(&sent.body).unwrap()["audience"].clone()
+        })
+        .collect();
+    assert_eq!(audiences, ["https://rp.example/a+b/c"; 2]);
+}
+
+// spec: META#identity-tokens
+#[tokio::test]
 async fn each_request_obtains_a_new_token() {
     let rig = Rig::new(issuing()).await;
     for _ in 0..3 {
