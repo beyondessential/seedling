@@ -22,10 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::Router;
+use axum::{Router, serve::ListenerExt as _};
 
 use crate::{
-    runtime::retry::Backoff,
+    runtime::{metadata::connections::Bounded, retry::Backoff},
     system::{DataPlane, MetadataSockets},
 };
 
@@ -261,6 +261,10 @@ impl MetadataEndpoint {
         let service = service
             .clone()
             .into_make_service_with_connect_info::<SocketAddr>();
+        // spec: META#callers
+        // Tapping the listener, which leaves each connection as it is, gives
+        // the service each connection's source address.
+        let socket = Bounded::new(socket).tap_io(|_| {});
         bound.serving = Some(tokio::spawn(async move {
             if let Err(e) = axum::serve(socket, service).await {
                 tracing::error!(error = %e, "the metadata endpoint stopped answering connections");

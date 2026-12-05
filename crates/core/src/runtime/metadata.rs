@@ -31,6 +31,7 @@ use self::{
 };
 
 pub mod callers;
+pub mod connections;
 pub mod identity_tokens;
 pub mod listener;
 pub mod problem;

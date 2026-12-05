@@ -25,12 +25,19 @@ A connection from a [volume shell](../interface/shells.md#volume-shells)'s conta
 
 The runtime MUST send every packet it sends from the metadata endpoint with a hop limit of 1, so that it reaches the containers of the pod network and no further.
 
+The runtime MUST bound how many connections it holds open from each pod network, and MUST close a connection beyond that bound as soon as it accepts it.
+The runtime MUST close a connection over which nothing has been sent either way for longer than any request the endpoint serves takes to answer.
+
 > [!NOTE]
 > The calling app is known from where the request comes from, so a container holds no credential of its own to present, and none that could leak.
 
 > [!NOTE]
 > A container that forwards others' traffic, as a VPN or a NAT gateway does, would otherwise lend them its pod's identity, since their connections arrive from its address.
 > Packets that cannot be forwarded beyond it keep those connections from being established.
+
+> [!NOTE]
+> The runtime that answers the endpoint also runs every workload on the host, so a pod holding connections open would otherwise take what the whole host relies on.
+> A bound for each pod network keeps one pod from taking the endpoint from the others.
 
 ## Requests
 

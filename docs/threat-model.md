@@ -392,6 +392,11 @@ present, and none that could leak
   VPN or NAT gateway, cannot complete a connection for them and lend
   them its pod's identity
   ([META#callers](../.workhorse/specs/runtime/metadata-endpoint.md#callers)).
+- **Connections bounded per pod.** The endpoint holds only so many
+  connections open from each pod network, closing any beyond them at
+  once, and closes a connection left idle, so a pod cannot pin the
+  runtime's descriptors and memory, or take the endpoint from other pods
+  ([META#callers](../.workhorse/specs/runtime/metadata-endpoint.md#callers)).
 - **Per-pod declaration.** Only a pod that declares `pod.canopy_oidc`
   obtains tokens, and a pod that lists audiences obtains them for those
   alone. A pod of the current definition is held to what that definition
