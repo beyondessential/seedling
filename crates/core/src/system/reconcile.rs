@@ -520,6 +520,9 @@ pub struct Reconciler {
     // spec: NAT64#detection
     // spec: NAT64#ipv6-egress
     host_probes: crate::system::host_probes::HostProbes,
+    /// The metadata endpoint's caller table, built again on each iteration.
+    // spec: META#callers
+    callers: Option<Arc<crate::runtime::metadata::callers::CallerTable>>,
     /// Whether the faults for `host_probes` have been brought up to date since
     /// they last moved.
     host_faults_synced: bool,
@@ -637,6 +640,16 @@ impl Reconciler {
     // spec: MTR#seedling-metrics
     pub fn with_stats(mut self, stats: Arc<crate::runtime::metrics::ReconcileStats>) -> Self {
         self.stats = stats;
+        self
+    }
+
+    /// This reconciler, building `callers` again on each iteration.
+    // spec: META#callers
+    pub fn with_callers(
+        mut self,
+        callers: Arc<crate::runtime::metadata::callers::CallerTable>,
+    ) -> Self {
+        self.callers = Some(callers);
         self
     }
 
@@ -880,6 +893,7 @@ impl Reconciler {
             nat64_translator: Nat64Translator::Unknown,
             force_dns64_translation,
             host_probes: crate::system::host_probes::HostProbes::settled(false, false),
+            callers: None,
             host_faults_synced: false,
             host_facts_changed: false,
             dns_upstreams,
@@ -1474,6 +1488,10 @@ impl Reconciler {
     #[tracing::instrument(skip_all, level = "debug")]
     pub async fn tick(&mut self) -> bool {
         let started = std::time::Instant::now();
+        // spec: META#callers
+        if let Some(callers) = &self.callers {
+            callers.rebuild().await;
+        }
         let more = self.iterate().await;
         // spec: MTR#seedling-metrics
         self.stats.record(started.elapsed());
@@ -1545,6 +1563,25 @@ impl Reconciler {
             }
         }
         self.settle_session_mounts_fault();
+        // spec: INFRA#metadata-endpoint-addressing
+        // No workload starts until the metadata endpoint is served, so none
+        // finds it missing at start-up. Serving it is retried here after a
+        // growing delay, and once served its address is ensured again each
+        // iteration, so an address removed by something else on the host
+        // comes back and a failure to restore it is filed. The fault is
+        // settled whether or not the backends are reachable.
+        let metadata = self.driver.reassert_metadata_endpoint().await;
+        // spec: FLT#host-faults
+        match &metadata {
+            Err(e) => self.file_system_fault_for(
+                "metadata_endpoint_failed",
+                "",
+                &format!(
+                    "{e}; no workloads or shell sessions will start until the endpoint is served"
+                ),
+            ),
+            Ok(()) => self.clear_system_fault_for("metadata_endpoint_failed", ""),
+        }
 
         // spec: INFRA#unavailable-backends — when the daemon came up without a
         // working container runtime / process manager, every actuation would
@@ -1572,7 +1609,7 @@ impl Reconciler {
         // earlier session's translations.
         self.reconcile_stray_shells().await;
 
-        if isolation.is_err() {
+        if isolation.is_err() || metadata.is_err() {
             return true;
         }
 
@@ -4093,6 +4130,104 @@ mod tests {
         );
     }
 
+    // spec: INFRA#metadata-endpoint-addressing
+    // spec: FLT#host-faults
+    #[test]
+    fn no_workload_is_started_until_the_metadata_endpoint_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let backends = crate::system::backends::Backends::working(container, process);
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        plane.refuse_metadata_address(true);
+        let mut system = crate::system::System::for_tests(
+            backends,
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let system = Arc::new(system);
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::clone(&system));
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "demo",
+                "script": r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#,
+            }),
+        )
+        .unwrap();
+        *oi.state.registry.read().get("demo").unwrap().phase.lock() = AppPhase::Installed;
+        let mut reconciler = test_reconciler(&oi);
+        let endpoint_fault = |oi: &crate::oi::test_support::TestOi| {
+            let system = AppName::new_unchecked("_system");
+            oi.state.db.call(move |db| {
+                crate::runtime::faults::list_active_faults(db, Some(&system))
+                    .unwrap()
+                    .into_iter()
+                    .find(|f| f.kind == "metadata_endpoint_failed")
+            })
+        };
+        let units = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(oi.state.driver.process.list_units("seedling-"))
+                .unwrap()
+        };
+
+        assert!(oi.block_on(reconciler.tick()));
+        let fault = endpoint_fault(&oi).expect("filed while the endpoint cannot be served");
+        assert_eq!(fault.subject, "");
+        assert!(
+            fault.description.contains("address")
+                && fault
+                    .description
+                    .contains("no workloads or shell sessions will start"),
+            "{}",
+            fault.description
+        );
+        assert!(units(&oi).is_empty(), "started {:?}", units(&oi));
+        assert!(
+            oi.block_on(oi.state.driver.ensure_metadata_endpoint())
+                .is_err(),
+            "a shell session would not start"
+        );
+
+        plane.refuse_metadata_address(false);
+        oi.block_on(system.metadata.retry_now());
+        oi.block_on(reconciler.tick());
+        assert!(endpoint_fault(&oi).is_none(), "cleared once served");
+        // The resolver comes up ahead of any workload, so its start shows the
+        // iteration has gone past the gate.
+        assert!(
+            units(&oi)
+                .iter()
+                .any(|u| u.name.starts_with("seedling-resolver-")),
+            "actuation goes on once the endpoint is served: {:?}",
+            units(&oi)
+        );
+
+        let ensures = plane.metadata_address_ensures();
+        oi.block_on(reconciler.tick());
+        assert!(
+            plane.metadata_address_ensures() > ensures,
+            "the address is ensured again each iteration"
+        );
+
+        plane.refuse_metadata_address(true);
+        oi.block_on(reconciler.tick());
+        assert!(
+            endpoint_fault(&oi).is_some(),
+            "filed when restoring the address fails"
+        );
+        assert!(
+            oi.block_on(oi.state.driver.ensure_metadata_endpoint())
+                .is_err(),
+            "a shell session would not start while the address cannot be restored"
+        );
+    }
+
     // spec: INFRA#pod-networks
     #[test]
     fn a_misnamed_network_is_replaced_once_the_startup_check_could_not_run() {
@@ -6598,6 +6733,12 @@ mod tests {
         }
 
         fn ensure_isolation<'a>(
+            &'a self,
+        ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn ensure_metadata_address<'a>(
             &'a self,
         ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
             Box::pin(async { Ok(()) })

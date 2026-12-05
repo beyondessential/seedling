@@ -27,8 +27,8 @@ use seedling_protocol::{host::HostFacts, names::AppName};
 use super::{
     BoxError, BoxFuture, ContainerFilter, ContainerHealth, ContainerRuntime, ContainerSpec,
     ContainerState, ContainerStatus, ContainerSummary, DataPlane, DataPlaneRules, ExecHandle,
-    ExecOutput, ImageSummary, NetworkProxy, NetworkSummary, ProcessManager, ProxyConfig,
-    ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
+    ExecOutput, ImageSummary, MetadataSockets, NetworkProxy, NetworkSummary, ProcessManager,
+    ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
@@ -87,8 +87,8 @@ pub struct StubContainerRuntime {
     refuse_network_listing: std::sync::atomic::AtomicBool,
     /// Images whose pulls do not succeed, and how each goes instead.
     pull_faults: Mutex<HashMap<String, PullFault>>,
-    /// How many shell session containers were asked for.
-    exec_attempts: AtomicUsize,
+    /// The shell session containers asked for, in order.
+    execs: Mutex<Vec<ContainerSpec>>,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -141,13 +141,18 @@ impl StubContainerRuntime {
             refuse_volume_removal: std::sync::atomic::AtomicBool::new(false),
             refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
-            exec_attempts: AtomicUsize::new(0),
+            execs: Mutex::default(),
         }
     }
 
     /// How many shell session containers were asked for, though none starts.
     pub fn exec_attempts(&self) -> usize {
-        self.exec_attempts.load(Ordering::SeqCst)
+        self.execs.lock().len()
+    }
+
+    /// The shell session containers asked for, in order.
+    pub fn exec_specs(&self) -> Vec<ContainerSpec> {
+        self.execs.lock().clone()
     }
 
     /// Make every later volume removal fail, or succeed again.
@@ -560,8 +565,8 @@ impl ContainerRuntime for StubContainerRuntime {
         .boxed()
     }
 
-    fn exec<'a>(&'a self, _spec: ContainerSpec) -> BoxFuture<'a, Result<ExecHandle, BoxError>> {
-        self.exec_attempts.fetch_add(1, Ordering::SeqCst);
+    fn exec<'a>(&'a self, spec: ContainerSpec) -> BoxFuture<'a, Result<ExecHandle, BoxError>> {
+        self.execs.lock().push(spec);
         async move {
             // The shell-session OI handlers reach this when an operator opens
             // a shell. UI tests that exercise the shell page need an actual
@@ -929,14 +934,17 @@ type SessionWriteHook = Box<dyn Fn(&SessionTable) + Send + Sync>;
 /// Stub `DataPlane`: no-ops everything. nftables / routing-table effects
 /// aren't observable through any OI surface so there's nothing for tests
 /// to assert against; the runtime still gets the trait so reconciliation
-/// proceeds. It counts installs of the isolation rules, which a test can make
-/// fail, and reports whatever failure to follow the host's addresses a test
-/// sets. It holds shell sessions' mount translations as the host does, records
-/// each write of them, and can be made to fail those writes.
+/// proceeds. It counts installs of the isolation rules, and ensures of the
+/// metadata endpoint's address, either of which a test can make fail, and
+/// reports whatever failure to follow the host's addresses a test sets. It
+/// holds shell sessions' mount translations as the host does, records each
+/// write of them, and can be made to fail those writes.
 #[derive(Default)]
 pub struct StubDataPlane {
     isolation_installs: AtomicUsize,
     refuse_isolation: AtomicBool,
+    metadata_address_ensures: AtomicUsize,
+    refuse_metadata_address: AtomicBool,
     host_addresses_failure: Mutex<Option<String>>,
     session_mounts: Mutex<SessionTable>,
     session_writes: Mutex<Vec<SessionTable>>,
@@ -953,6 +961,17 @@ impl StubDataPlane {
     /// Make installing the isolation rules fail, or succeed again.
     pub fn refuse_isolation(&self, refuse: bool) {
         self.refuse_isolation.store(refuse, Ordering::SeqCst);
+    }
+
+    /// How many times the metadata endpoint's address was ensured, failed or
+    /// not.
+    pub fn metadata_address_ensures(&self) -> usize {
+        self.metadata_address_ensures.load(Ordering::SeqCst)
+    }
+
+    /// Make ensuring the metadata endpoint's address fail, or succeed again.
+    pub fn refuse_metadata_address(&self, refuse: bool) {
+        self.refuse_metadata_address.store(refuse, Ordering::SeqCst);
     }
 
     /// Report following the host's addresses as failing for `failure`, or as
@@ -986,6 +1005,74 @@ impl StubDataPlane {
     }
 }
 
+/// Stub `MetadataSockets`: binds the listener on an ephemeral loopback port
+/// whatever address it is asked for, as the endpoint's own address is not
+/// held on this host, and keeps nothing across a restart. It counts binds and
+/// keeps, either of which a test can make fail.
+#[derive(Default)]
+pub struct StubMetadataSockets {
+    binds: AtomicUsize,
+    refuse_binds: AtomicBool,
+    keeps: AtomicUsize,
+    refuse_keeps: AtomicBool,
+}
+
+impl StubMetadataSockets {
+    /// A metadata endpoint served through a new stub.
+    pub fn endpoint() -> super::metadata_endpoint::MetadataEndpoint {
+        super::metadata_endpoint::MetadataEndpoint::new(
+            super::metadata_endpoint::endpoint_addr(
+                &"fd5e:5ee0:1::/48".parse().expect("a valid prefix"),
+            ),
+            Arc::new(Self::default()),
+            None,
+        )
+    }
+
+    /// How many times the listener was bound, failed or not.
+    pub fn binds(&self) -> usize {
+        self.binds.load(Ordering::SeqCst)
+    }
+
+    /// Make binding the listener fail, or succeed again.
+    pub fn refuse_binds(&self, refuse: bool) {
+        self.refuse_binds.store(refuse, Ordering::SeqCst);
+    }
+
+    /// How many times keeping the listener was asked for, failed or not.
+    pub fn keeps(&self) -> usize {
+        self.keeps.load(Ordering::SeqCst)
+    }
+
+    /// Make keeping the listener fail, or succeed again.
+    pub fn refuse_keeps(&self, refuse: bool) {
+        self.refuse_keeps.store(refuse, Ordering::SeqCst);
+    }
+}
+
+impl MetadataSockets for StubMetadataSockets {
+    fn bind(&self, _addr: std::net::SocketAddrV6) -> std::io::Result<std::net::TcpListener> {
+        self.binds.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_binds.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable));
+        }
+        crate::runtime::metadata::listener::bind(std::net::SocketAddrV6::new(
+            Ipv6Addr::LOCALHOST,
+            0,
+            0,
+            0,
+        ))
+    }
+
+    fn keep(&self, _listener: &std::net::TcpListener) -> Result<(), BoxError> {
+        self.keeps.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_keeps.load(Ordering::SeqCst) {
+            return Err("keeping the listener was refused".into());
+        }
+        Ok(())
+    }
+}
+
 impl DataPlane for StubDataPlane {
     fn apply_rules<'a>(
         &'a self,
@@ -1007,6 +1094,19 @@ impl DataPlane for StubDataPlane {
         async move {
             if refused {
                 Err("the isolation rules were refused".into())
+            } else {
+                Ok(())
+            }
+        }
+        .boxed()
+    }
+
+    fn ensure_metadata_address<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.metadata_address_ensures.fetch_add(1, Ordering::SeqCst);
+        let refused = self.refuse_metadata_address.load(Ordering::SeqCst);
+        async move {
+            if refused {
+                Err("the metadata endpoint's address was refused".into())
             } else {
                 Ok(())
             }

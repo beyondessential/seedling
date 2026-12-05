@@ -1,11 +1,12 @@
 use std::{collections::HashMap, sync::Arc};
 
+use ipnet::Ipv6Net;
 use jiff::Timestamp;
 use parking_lot::Mutex;
 use seedling_protocol::actor::Actor;
 use seedling_protocol::names::{AppName, SessionId};
 
-use crate::{runtime::barrier::CancelToken, system::types::RawPty};
+use crate::{defs::pod::CanopyOidc, runtime::barrier::CancelToken, system::types::RawPty};
 
 /// Tells a session to end. Cloned into whoever must notice a stop, whether
 /// that is async code waiting for it or the script's blocking thread.
@@ -58,7 +59,29 @@ pub struct ShellSession {
     size: (u16, u16),
     /// `None` until the session's job has started.
     pty_master_fd: Option<RawPty>,
+    /// The pod network the session's job is connected to, from just before
+    /// its container starts until it is detached.
+    pub pod_network: Option<Ipv6Net>,
+    /// The identity tokens the session's job may obtain, as the evaluation
+    /// that attached it declared them. `None` while no job is attached, or
+    /// where the job declares none.
+    pub canopy_oidc: Option<CanopyOidc>,
+    /// Whether this is a volume shell, which belongs to no app.
+    pub volume: bool,
     pub(crate) stop: StopSignal,
+}
+
+/// Who a connection from a shell session's pod network belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionCaller {
+    /// The job of an app's shell session, with the identity tokens the
+    /// evaluation that attached it declared.
+    Job {
+        app: AppName,
+        canopy_oidc: Option<CanopyOidc>,
+    },
+    /// A volume shell, which belongs to no app and declares nothing.
+    Volume,
 }
 
 impl ShellSession {
@@ -81,8 +104,17 @@ impl ShellSession {
             container_name: None,
             size,
             pty_master_fd: None,
+            pod_network: None,
+            canopy_oidc: None,
+            volume: false,
             stop,
         }
+    }
+
+    /// The same session, as a volume shell.
+    pub(crate) fn volume(mut self) -> Self {
+        self.volume = true;
+        self
     }
 }
 
@@ -132,10 +164,33 @@ impl ShellRegistry {
         self.sessions.lock().remove(id);
     }
 
-    /// Gives a starting session its job: records the container and pty, and
-    /// puts the terminal size asked for so far on the pty. Returns `false` if
-    /// the session is no longer registered, because it was stopped while its
-    /// job was starting; the caller then owns tearing the job down.
+    /// Records the pod network a starting session's job is about to start on,
+    /// and the identity tokens the job declares, before its container starts,
+    /// so that the job's first request to the metadata endpoint finds them.
+    /// Returns `false` if the session is no longer registered, because it was
+    /// stopped while its job was starting.
+    pub(crate) fn prepare(
+        &self,
+        id: &SessionId,
+        pod_network: Ipv6Net,
+        canopy_oidc: Option<CanopyOidc>,
+    ) -> bool {
+        let mut sessions = self.sessions.lock();
+        let Some(session) = sessions.get_mut(id) else {
+            return false;
+        };
+        // spec: META#callers
+        session.pod_network = Some(pod_network);
+        // spec: META#governing-declaration
+        session.canopy_oidc = canopy_oidc;
+        true
+    }
+
+    /// Gives a starting session its job: records the container and the pty,
+    /// and puts the terminal size asked for so far on the pty. Returns
+    /// `false` if the session is no longer registered, because it was
+    /// stopped while its job was starting; the caller then owns tearing the
+    /// job down.
     pub(crate) fn attach(
         &self,
         id: &SessionId,
@@ -152,13 +207,34 @@ impl ShellRegistry {
         true
     }
 
-    /// Takes a session's job away again once its attachment has ended, while
-    /// the session itself goes on: its pty is closed and must not be resized.
+    /// Takes a session's job away again once its attachment has ended, or
+    /// its container failed to start, while the session itself goes on: its
+    /// pty is closed and must not be resized.
     pub(crate) fn detach(&self, id: &SessionId) {
         if let Some(session) = self.sessions.lock().get_mut(id) {
             session.container_name = None;
             session.pty_master_fd = None;
+            session.pod_network = None;
+            session.canopy_oidc = None;
         }
+    }
+
+    /// Who a connection from `network` belongs to, when it is the pod network
+    /// of a live session's job.
+    // spec: META#callers
+    pub fn caller_on(&self, network: &Ipv6Net) -> Option<SessionCaller> {
+        let sessions = self.sessions.lock();
+        let session = sessions
+            .values()
+            .find(|s| s.pod_network.as_ref() == Some(network))?;
+        Some(if session.volume {
+            SessionCaller::Volume
+        } else {
+            SessionCaller::Job {
+                app: session.app.clone(),
+                canopy_oidc: session.canopy_oidc.clone(),
+            }
+        })
     }
 
     // spec: SHL#resizing-a-terminal
@@ -378,6 +454,69 @@ mod tests {
         );
         assert!(!registry.stop(&id));
         assert!(!registry.resize(&id, 1, 1));
+    }
+
+    // spec: META#governing-declaration
+    // spec: META#callers
+    #[test]
+    fn a_prepared_job_is_found_on_its_network_until_it_is_detached() {
+        let registry = ShellRegistry::new();
+        let (id, _) = starting(&registry, (24, 80));
+        let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
+        assert_eq!(registry.caller_on(&network), None);
+
+        assert!(registry.prepare(&id, network, Some(CanopyOidc::Any)));
+        let job = SessionCaller::Job {
+            app: AppName::new_unchecked("app"),
+            canopy_oidc: Some(CanopyOidc::Any),
+        };
+        assert_eq!(registry.caller_on(&network), Some(job.clone()));
+        assert_eq!(
+            registry.caller_on(&"fd5e:1:2:302::/64".parse().unwrap()),
+            None
+        );
+
+        assert!(registry.attach(&id, "container".to_owned(), -1));
+        assert_eq!(
+            registry.caller_on(&network),
+            Some(job),
+            "the declaration is held while the job runs"
+        );
+
+        registry.detach(&id);
+        assert_eq!(registry.caller_on(&network), None);
+    }
+
+    // spec: META#callers
+    #[test]
+    fn a_volume_shell_is_found_as_belonging_to_no_app() {
+        let registry = ShellRegistry::new();
+        let id = SessionId::generate();
+        registry.insert(
+            ShellSession::starting(
+                id,
+                AppName::new_unchecked("_volumes"),
+                "volumes".to_owned(),
+                None,
+                (24, 80),
+                StopSignal::new(),
+            )
+            .volume(),
+        );
+        let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
+        assert!(registry.prepare(&id, network, None));
+        assert_eq!(registry.caller_on(&network), Some(SessionCaller::Volume));
+    }
+
+    // spec: SHL#session-startup
+    #[test]
+    fn a_stopped_session_cannot_be_prepared() {
+        let registry = ShellRegistry::new();
+        let (id, _) = starting(&registry, (24, 80));
+        assert!(registry.stop(&id));
+        let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
+        assert!(!registry.prepare(&id, network, None));
+        assert_eq!(registry.caller_on(&network), None);
     }
 
     // spec: SHL#session-end

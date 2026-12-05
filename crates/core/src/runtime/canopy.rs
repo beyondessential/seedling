@@ -867,7 +867,7 @@ mod tests {
             Ok(http::Response::builder()
                 .status(200)
                 .body(
-                    br#"{"backup_now":[],"check_severities":{},"names":{"certificates":[],"domains":[],"may_manage_dns":false,"may_manage_tls":false,"paused":false,"registered_names":[]},"tags":{}}"#
+                    br#"{"backup_now":[],"check_severities":{},"names":{"certificates":[],"domains":[],"may_manage_dns":false,"may_manage_tls":false,"paused":false,"registered_names":[]},"tags":{},"wal_archive":[]}"#
                         .to_vec()
                         .into(),
                 )

@@ -11,6 +11,7 @@ use super::{
         MARK_MASK, MARK_MOUNT, MARK_POD_NAT64, forwarding_rules, isolation_batch, nat64_drop_rules,
         nat64_mark_rules, pod_source_rules, to_host_rules,
     },
+    metadata_address::{held_as_wanted, lifetimes},
     nft::{
         CT_MARK_TRANSLATED, dnat_lb, ingress_rule_stmts, loopback_masquerade_stmts,
         nat64_ingress_rule_stmts, output_ingress_rule_stmts, service_dnat_output_stmts,
@@ -419,13 +420,30 @@ fn forwarding_to_the_host_prefix_is_dropped_but_for_the_exceptions() {
     );
 }
 
+fn to_metadata_endpoint() -> serde_json::Value {
+    json!({"match": {"op": "==", "left": {"payload": {"protocol": "ip6", "field": "daddr"}}, "right": "fd5e:1234:5678:fffe::2"}})
+}
+
+fn metadata_port() -> serde_json::Value {
+    json!({"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 80}})
+}
+
 // spec: INFRA#pod-traffic-to-the-host
+// spec: INFRA#metadata-endpoint-addressing
 #[test]
-fn a_pod_reaches_the_host_only_by_accepted_or_mounted_connections_and_neighbour_discovery() {
-    let rules: Vec<_> = to_host_rules().iter().map(|r| rule_json(r)).collect();
+fn a_pod_reaches_the_host_by_accepted_or_mounted_connections_metadata_and_neighbour_discovery() {
+    let rules: Vec<_> = to_host_rules(&sample_prefix())
+        .iter()
+        .map(|r| rule_json(r))
+        .collect();
     assert_eq!(
         rules,
         [
+            json!([
+                {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "sdp-*"}},
+                to_metadata_endpoint(),
+                {"drop": null},
+            ]),
             json!([iifname_pods(), ct_established_related(), {"accept": null}]),
             json!([iifname_pods(), ct_translated(), {"accept": null}]),
             json!([
@@ -437,6 +455,7 @@ fn a_pod_reaches_the_host_only_by_accepted_or_mounted_connections_and_neighbour_
                 }},
                 {"accept": null},
             ]),
+            json!([iifname_pods(), to_metadata_endpoint(), metadata_port(), {"accept": null}]),
             json!([iifname_pods(), {"drop": null}]),
             json!([nfproto(2), mark_is(MARK_MASK, MARK_POD_NAT64), {"drop": null}]),
         ]
@@ -694,7 +713,9 @@ fn the_translation_table_is_replaced_whole_with_its_nat64_set_holding_only_what_
         ..Default::default()
     };
     let elements = nets(&["64:ff9b::a59:ff00/120", "64:ff9b::c000:20a/128"]);
-    let batch = serde_json::to_value(translation_batch(&rules, &elements).to_nftables()).unwrap();
+    let batch =
+        serde_json::to_value(translation_batch(&sample_prefix(), &rules, &elements).to_nftables())
+            .unwrap();
     let cmds = batch["nftables"].as_array().unwrap();
 
     let table = json!({"family": "inet", "name": "seedling_net"});
@@ -1004,7 +1025,7 @@ fn every_translation_the_runtime_makes_marks_its_connection() {
         mounts: vec![mount(1), mount(2)],
         service_dnat: vec![service_rule(ForwardProto::Tcp), service],
     };
-    let translations = batch_rules(translation_batch(&rules, &[]));
+    let translations = batch_rules(translation_batch(&sample_prefix(), &rules, &[]));
     // Ingress: 2 IPv6, 2 IPv4, 2 NAT64, 2 output. Mounts: 4. Services: 3
     // prerouting, 3 output.
     assert_eq!(assert_every_translation_is_marked(&translations), 18);
@@ -1021,4 +1042,93 @@ fn every_translation_the_runtime_makes_marks_its_connection() {
         assert_every_translation_is_marked(&batch_rules(sessions_batch(&sessions))),
         2
     );
+}
+
+// spec: INFRA#metadata-endpoint-addressing
+// spec: INFRA#ingress-redirection
+#[test]
+fn a_pods_connection_to_the_metadata_endpoint_leaves_the_translation_table_before_any_redirect() {
+    let rules = seedling_core::system::types::DataPlaneRules {
+        ingress: vec![test_rule(80, ForwardProto::Tcp)],
+        ..Default::default()
+    };
+    let batch =
+        serde_json::to_value(translation_batch(&sample_prefix(), &rules, &[]).to_nftables())
+            .unwrap();
+    let prerouting: Vec<&serde_json::Value> = batch["nftables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["add"]["rule"].as_object())
+        .filter(|r| r["chain"] == "prerouting")
+        .map(|r| &r["expr"])
+        .collect();
+    assert_eq!(
+        *prerouting[0],
+        json!([iifname_pods(), to_metadata_endpoint(), metadata_port(), {"return": null}])
+    );
+    assert!(
+        prerouting[1..]
+            .iter()
+            .any(|r| r.to_string().contains("dnat")),
+        "the ingress at port 80 is redirected after it"
+    );
+}
+
+fn loopback_address(
+    addr: Ipv6Addr,
+    prefix_len: u8,
+    deprecated: bool,
+) -> rtnetlink::packet_route::address::AddressMessage {
+    use rtnetlink::packet_route::{
+        AddressFamily,
+        address::{AddressAttribute, AddressHeaderFlags},
+    };
+
+    let mut msg = address_message(
+        AddressFamily::Inet6,
+        vec![AddressAttribute::Address(addr.into())],
+    );
+    msg.header.prefix_len = prefix_len;
+    if deprecated {
+        msg.header.flags = AddressHeaderFlags::Deprecated | AddressHeaderFlags::Permanent;
+    }
+    msg
+}
+
+// spec: INFRA#metadata-endpoint-addressing
+#[test]
+fn the_metadata_address_is_held_once_it_is_a_deprecated_128_on_the_interface() {
+    let addr: Ipv6Addr = "fd5e:1234:5678:fffe::2".parse().unwrap();
+    assert!(held_as_wanted(&loopback_address(addr, 128, true), 3, addr));
+    assert!(
+        !held_as_wanted(&loopback_address(addr, 128, true), 1, addr),
+        "on another interface"
+    );
+    assert!(
+        !held_as_wanted(&loopback_address(addr, 64, true), 3, addr),
+        "as a wider prefix"
+    );
+    assert!(
+        !held_as_wanted(&loopback_address(addr, 128, false), 3, addr),
+        "as a preferred source"
+    );
+    let other: Ipv6Addr = "fd5e:1234:5678:fffe::1".parse().unwrap();
+    assert!(!held_as_wanted(
+        &loopback_address(other, 128, true),
+        3,
+        addr
+    ));
+}
+
+// spec: INFRA#metadata-endpoint-addressing
+#[test]
+fn the_metadata_address_is_added_deprecated_and_never_expiring() {
+    use rtnetlink::packet_route::address::AddressAttribute;
+
+    let AddressAttribute::CacheInfo(lifetimes) = lifetimes() else {
+        panic!("the lifetimes are a cache info attribute");
+    };
+    assert_eq!(lifetimes.ifa_preferred, 0);
+    assert_eq!(lifetimes.ifa_valid, u32::MAX);
 }

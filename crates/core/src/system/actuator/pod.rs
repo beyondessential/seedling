@@ -28,7 +28,12 @@ use super::{
 };
 
 pub(crate) fn pod_network_name(instance: &ResourceInstance) -> String {
-    format!("seedling-{}", instance.display_name)
+    pod_network_name_of(&instance.display_name)
+}
+
+/// The name of the pod network of the instance displayed as `display_name`.
+pub(crate) fn pod_network_name_of(display_name: &str) -> String {
+    format!("seedling-{display_name}")
 }
 
 // spec: LINUX#supervised-units

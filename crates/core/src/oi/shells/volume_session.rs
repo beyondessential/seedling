@@ -17,6 +17,7 @@ use crate::{
     runtime::identity::{InstanceId, InstanceVariant, ResourceInstance},
     system::{
         pod_bridge_name,
+        translate::container::metadata_host,
         types::{ContainerSpec, Mount, MountSource},
     },
 };
@@ -256,6 +257,11 @@ pub(crate) async fn open_volume_shell_session(
         tracing::warn!(%container_name, "volume shell: {e}");
         err!("internal", e.to_string());
     }
+    // spec: INFRA#metadata-endpoint-addressing
+    if let Err(e) = state.driver.ensure_metadata_endpoint().await {
+        tracing::warn!(%container_name, "volume shell: {e}");
+        err!("internal", e.to_string());
+    }
 
     let net_name = format!("seedling-{container_name}");
     let net_prefix = match super::allocate_session_prefix(&state, &net_name, instance.kind) {
@@ -313,7 +319,8 @@ pub(crate) async fn open_volume_shell_session(
         Some((*events.actor).clone()),
         (params.rows, params.cols),
         stop.clone(),
-    );
+    )
+    .volume();
     let event_name = ShellName::new_unchecked(session_name.as_str());
     if !begin_session(
         &state,
@@ -374,7 +381,8 @@ pub(crate) async fn open_volume_shell_session(
             m
         },
         health: None,
-        hosts: vec![],
+        // spec: INFRA#metadata-endpoint-addressing
+        hosts: vec![metadata_host(&net_prefix)],
         dns_servers: state.dns_servers.clone(),
         memory: None,
         cpus: None,
@@ -400,7 +408,12 @@ pub(crate) async fn open_volume_shell_session(
     };
 
     // spec: SHL#session-startup
-    if stop.is_requested() {
+    // spec: META#callers
+    // The session's pod network is recorded before its container starts, so
+    // the container's first request to the metadata endpoint is attributed
+    // to the session. A volume session's tools job is the runtime's own,
+    // declared by no evaluation.
+    if stop.is_requested() || !state.shells.prepare(&session_id, net_prefix, None) {
         abort_startup(
             &state,
             &events,

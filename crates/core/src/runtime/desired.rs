@@ -96,6 +96,10 @@ pub struct OperationProgress {
     /// These are resources created anonymously inside an action closure that are
     /// not present in the static AppDef. Repopulated on each pass of run_operation.
     pub dynamic_defs: HashMap<ResourceInstance, Resource>,
+    /// The dynamic resources whose definition in `dynamic_defs` is the
+    /// stand-in an instance whose own definition is not held is torn down
+    /// with, which says nothing of what that instance was started with.
+    stand_ins: HashSet<ResourceInstance>,
     /// Hostnames whose certs should be pre-warmed (via `rt.warm_certs`) without
     /// routing traffic to them. Read by the proxy reconciler to emit
     /// `tls.certificates.automate` entries; not part of the standard desired
@@ -122,6 +126,7 @@ impl OperationProgress {
         Self {
             resources: HashMap::new(),
             dynamic_defs: HashMap::new(),
+            stand_ins: HashSet::new(),
             warm_cert_hostnames: BTreeSet::new(),
             gate_run: None,
             definition: None,
@@ -154,6 +159,26 @@ impl OperationProgress {
     /// Mark a resource as explicitly stopped (desired state: `Unscheduled`).
     pub fn stopped(&mut self, resource: ResourceInstance) {
         self.resources.insert(resource, LifecycleState::Unscheduled);
+    }
+
+    /// Mark a pod instance whose own definition is not held as stopped, with
+    /// the [`undeclared_pod`] stand-in as its definition. False, and nothing
+    /// marked, for an instance that is not a pod.
+    // spec: TRD#teardown
+    pub fn stopped_undeclared(&mut self, instance: ResourceInstance) -> bool {
+        let Some(stand_in) = undeclared_pod(&instance) else {
+            return false;
+        };
+        self.stopped(instance.clone());
+        self.stand_ins.insert(instance.clone());
+        self.dynamic_defs.insert(instance, stand_in);
+        true
+    }
+
+    /// Whether the definition held for `instance` is the stand-in it is torn
+    /// down with rather than the one it was started with.
+    pub fn is_stand_in(&self, instance: &ResourceInstance) -> bool {
+        self.stand_ins.contains(instance)
     }
 
     pub fn is_empty(&self) -> bool {

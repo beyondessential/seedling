@@ -1036,12 +1036,34 @@ fn pod_healthcheck_and_service_mounts_translate_into_spec() {
     assert_eq!(health.start_period, Duration::from_secs(15));
 
     // A pod with service mounts gets the `localmount` host entry pointing at
-    // the node-side mount endpoint.
+    // the node-side mount endpoint, beside the `localmeta` every pod gets.
     let expected = node_mount_addr(&network().1);
     assert_eq!(
         spec.hosts,
-        vec![("localmount".to_string(), IpAddr::V6(expected))]
+        vec![
+            metadata_host(&network().1),
+            ("localmount".to_string(), IpAddr::V6(expected)),
+        ]
     );
+}
+
+// spec: INFRA#metadata-endpoint-addressing
+// spec: INFRA#mount-endpoint-addressing
+#[test]
+fn every_pod_resolves_localmeta_and_only_a_mounting_pod_localmount() {
+    let def = crate::defs::deployment::DeploymentDef::default();
+    def.pod.lock().container.lock().image = Some("img".to_string());
+
+    let spec = spec_for_deployment(&def, &[], None, &HashMap::new(), 0);
+    let metadata: Ipv6Addr = "fd5e:ed12:3456:fffe::2".parse().unwrap();
+    assert_eq!(
+        spec.hosts,
+        vec![("localmeta".to_string(), IpAddr::V6(metadata))]
+    );
+
+    let args = podman_args(&spec);
+    let host_pos = args.iter().position(|a| a == "--add-host").unwrap();
+    assert_eq!(args[host_pos + 1], "localmeta:fd5e:ed12:3456:fffe::2");
 }
 
 #[test]

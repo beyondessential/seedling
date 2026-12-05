@@ -16,6 +16,7 @@ fn now() -> i64 {
 fn response(state: &str, usable: bool) -> CertificateResponse {
     CertificateResponse::builder()
         .key_must_be_replaced(false)
+        .key_should_be_replaced(false)
         .name("a.example.com".to_owned())
         .revoked(false)
         .state(state.to_owned())
@@ -309,6 +310,7 @@ impl CertificateRelay for &Fake {
             .expect("the fake relay was asked more often than the test scripted");
         let base = CertificateResponse::builder()
             .key_must_be_replaced(false)
+            .key_should_be_replaced(false)
             .name(name.to_owned())
             .revoked(false);
         match reply {
@@ -338,6 +340,7 @@ impl CertificateRelay for &Fake {
             }
             Reply::Revoked => Ok(CertificateResponse::builder()
                 .key_must_be_replaced(false)
+                .key_should_be_replaced(false)
                 .name(name.to_owned())
                 .revoked(true)
                 .state("revoked".to_owned())
@@ -794,6 +797,7 @@ async fn a_chain_naming_more_than_was_asked_for_is_not_stored() {
             let pem = params.signed_by(&self.0.ca).unwrap().pem();
             Ok(CertificateResponse::builder()
                 .key_must_be_replaced(false)
+                .key_should_be_replaced(false)
                 .name(name.to_owned())
                 .revoked(false)
                 .state("issued".to_owned())
@@ -1000,6 +1004,7 @@ async fn the_names_of_a_certificate_that_was_not_asked_for_are_tidied_too() {
             let pem = params.signed_by(&self.0.ca).unwrap().pem();
             Ok(CertificateResponse::builder()
                 .key_must_be_replaced(false)
+                .key_should_be_replaced(false)
                 .name(name.to_owned())
                 .revoked(false)
                 .state("issued".to_owned())

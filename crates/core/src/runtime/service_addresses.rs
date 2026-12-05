@@ -133,7 +133,7 @@ mod tests {
     use crate::{
         defs::resource::ResourceKind,
         runtime::identity::{InstanceId, InstanceVariant},
-        system::translate::proxy::{node_mount_addr, pod_network_prefix},
+        system::translate::proxy::{node_metadata_addr, node_mount_addr, pod_network_prefix},
     };
 
     fn prefix() -> Ipv6Net {
@@ -204,6 +204,7 @@ mod tests {
                 }
             }
             assert_ne!(addr, node_mount_addr(&prefix()));
+            assert_ne!(addr, node_metadata_addr(&prefix()));
             assert_ne!(addr, crate::system::resolver::resolver_addr(&prefix()));
             assert!(!crate::system::resolver::resolver_network_prefix(&prefix()).contains(&addr));
             assert_eq!(addr.octets()[6], ResourceKind::Service as u8);

@@ -12,11 +12,13 @@ use tracing::error;
 
 use seedling_core::system::{
     BoxError, BoxFuture, DataPlane, SessionTable,
+    translate::proxy::node_metadata_addr,
     types::{DataPlaneRules, ServiceRoute},
 };
 
 mod host_addresses;
 mod isolation;
+mod metadata_address;
 mod nft;
 pub mod routes;
 mod sessions;
@@ -30,6 +32,10 @@ pub enum DataPlaneError {
     },
     #[snafu(display("{source}"))]
     HostAddresses { source: host_addresses::ReadError },
+    #[snafu(display("{source}"))]
+    MetadataAddress {
+        source: metadata_address::EnsureError,
+    },
     #[snafu(display("rtnetlink error: {source}"))]
     Netlink {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
@@ -77,13 +83,24 @@ impl NftablesDataPlane {
         let held = host_addresses::read(&self.handle)
             .await
             .context(HostAddressesSnafu)?;
-        apply_batch(translation_batch(rules, &held.elements())).await?;
+        apply_batch(translation_batch(
+            &self.node_prefix,
+            rules,
+            &held.elements(),
+        ))
+        .await?;
         *written = Some(held);
         Ok(())
     }
 
     async fn ensure_isolation_impl(&self) -> Result<(), DataPlaneError> {
         apply_batch(isolation::isolation_batch(&self.node_prefix)).await
+    }
+
+    async fn ensure_metadata_address_impl(&self) -> Result<(), DataPlaneError> {
+        metadata_address::ensure(&self.handle, node_metadata_addr(&self.node_prefix))
+            .await
+            .context(MetadataAddressSnafu)
     }
 
     async fn write_sessions_impl(&self, sessions: &SessionTable) -> Result<(), DataPlaneError> {
@@ -143,6 +160,14 @@ impl DataPlane for NftablesDataPlane {
         Box::pin(async move { self.ensure_isolation_impl().await.map_err(Into::into) })
     }
 
+    fn ensure_metadata_address<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            self.ensure_metadata_address_impl()
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn host_addresses_failure(&self) -> Option<String> {
         self.listener_failure
             .lock()
@@ -164,7 +189,11 @@ impl DataPlane for NftablesDataPlane {
 
 /// The batch that replaces the translation table with `rules`, its
 /// `host_v4_nat64` set holding `host_v4_nat64`.
-fn translation_batch(rules: &DataPlaneRules, host_v4_nat64: &[Ipv6Net]) -> Batch<'static> {
+fn translation_batch(
+    host_prefix: &Ipv6Net,
+    rules: &DataPlaneRules,
+    host_v4_nat64: &[Ipv6Net],
+) -> Batch<'static> {
     let mut batch = Batch::new();
     batch.add(NfListObject::Table(nft::table(nft::TABLE)));
     batch.add_cmd(NfCmd::Flush(FlushObject::Table(nft::table(nft::TABLE))));
@@ -174,6 +203,13 @@ fn translation_batch(rules: &DataPlaneRules, host_v4_nat64: &[Ipv6Net]) -> Batch
     for cmd in nft::replace_host_v4_nat64(host_v4_nat64) {
         batch.add_cmd(cmd);
     }
+
+    // spec: INFRA#metadata-endpoint-addressing
+    batch.add(nft::rule_obj(
+        nft::TABLE,
+        nft::CHAIN_PRE,
+        nft::metadata_untranslated_stmts(host_prefix),
+    ));
 
     for rule in &rules.ingress {
         for stmts in nft::ingress_rule_stmts(rule) {

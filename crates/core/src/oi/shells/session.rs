@@ -1073,6 +1073,11 @@ impl AppShellHost {
             tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
             return Err(e.to_string());
         }
+        // spec: INFRA#metadata-endpoint-addressing
+        if let Err(e) = state.driver.ensure_metadata_endpoint().await {
+            tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+            return Err(e.to_string());
+        }
 
         let net_name = format!("seedling-{}", instance.display_name);
         let net_prefix = super::allocate_session_prefix(state, &net_name, instance.kind)
@@ -1176,6 +1181,18 @@ impl AppShellHost {
             return Ok(None);
         }
 
+        // spec: META#governing-declaration
+        // spec: META#callers
+        // Recorded before the container starts, so the job's first request to
+        // the metadata endpoint is attributed to it.
+        let canopy_oidc = exec_target.job_def.pod.lock().canopy_oidc.clone();
+        if !state
+            .shells
+            .prepare(&self.session_id, net_prefix, canopy_oidc)
+        {
+            super::remove_session_network(state, &net_name).await;
+            return Ok(None);
+        }
         match state.container_runtime.exec(container_spec).await {
             Ok(exec) => Ok(Some(
                 run_attachment(
@@ -1193,6 +1210,7 @@ impl AppShellHost {
             )),
             Err(e) => {
                 tracing::warn!(app = %app_name, shell = %shell_name, "exec failed: {e}");
+                state.shells.detach(&self.session_id);
                 super::remove_session_network(state, &net_name).await;
                 Err(format!("exec failed: {e}"))
             }
@@ -1414,11 +1432,22 @@ mod tests {
             },
         };
 
+        /// The host of a session registered as starting, as a session is
+        /// before its job runs.
         fn host(state: &Arc<OiState>, stop: &StopSignal) -> AppShellHost {
+            let session_id = SessionId::generate();
+            state.shells.insert(ShellSession::starting(
+                session_id,
+                "demo".parse().unwrap(),
+                "shell".to_owned(),
+                None,
+                (24, 80),
+                stop.clone(),
+            ));
             AppShellHost {
                 handle: tokio::runtime::Handle::current(),
                 state: Arc::clone(state),
-                session_id: SessionId::generate(),
+                session_id,
                 app_name: "demo".parse().unwrap(),
                 shell_name: "shell".parse().unwrap(),
                 stop: stop.clone(),
@@ -1493,6 +1522,37 @@ mod tests {
                 };
                 assert!(
                     refused.contains("isolation rules are not installed"),
+                    "{refused}"
+                );
+                assert!(
+                    no_session_networks(&state).await,
+                    "no pod network is created for the session"
+                );
+            });
+        }
+
+        // spec: INFRA#metadata-endpoint-addressing
+        #[test]
+        fn a_session_job_does_not_start_while_the_metadata_endpoint_is_not_served() {
+            let StubRig {
+                oi, plane, _dir, ..
+            } = stub_rig();
+            plane.refuse_metadata_address(true);
+            let state = Arc::clone(&oi.state);
+
+            oi.block_on(async {
+                let link = loopback().await;
+                let (mut io, _client_recv) = open_streams(&link).await;
+                let (target, _) = target("");
+
+                let Err(refused) = host(&state, &StopSignal::new())
+                    .run_job(target, &mut io)
+                    .await
+                else {
+                    panic!("the session's job started");
+                };
+                assert!(
+                    refused.contains("metadata endpoint cannot be served"),
                     "{refused}"
                 );
                 assert!(
@@ -1680,6 +1740,53 @@ mod tests {
                     "only the isolation install's reset"
                 );
             });
+        }
+
+        // spec: INFRA#metadata-endpoint-addressing
+        // spec: INFRA#mount-endpoint-addressing
+        #[test]
+        fn a_sessions_container_resolves_localmeta_and_localmount_only_where_it_mounts() {
+            let StubRig {
+                oi,
+                container,
+                _dir,
+                ..
+            } = stub_rig();
+            let state = Arc::clone(&oi.state);
+
+            oi.block_on(async {
+                let link = loopback().await;
+                for mounts in ["", ".mount(db.port(5432))"] {
+                    let (mut io, _client_recv) = open_streams(&link).await;
+                    let (target, _) = target(mounts);
+                    let _ = host(&state, &StopSignal::new())
+                        .run_job(target, &mut io)
+                        .await;
+                }
+            });
+
+            let hosts: Vec<Vec<String>> = container
+                .exec_specs()
+                .iter()
+                .map(|spec| {
+                    spec.hosts
+                        .iter()
+                        .map(|(h, ip)| format!("{h} {ip}"))
+                        .collect()
+                })
+                .collect();
+            let localmeta = format!(
+                "localmeta {}",
+                crate::system::translate::proxy::node_metadata_addr(&state.node_prefix)
+            );
+            let localmount = format!(
+                "localmount {}",
+                crate::system::translate::proxy::node_mount_addr(&state.node_prefix)
+            );
+            assert_eq!(
+                hosts,
+                [vec![localmeta.clone()], vec![localmeta, localmount]]
+            );
         }
     }
 }

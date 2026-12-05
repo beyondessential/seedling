@@ -212,7 +212,8 @@ pub struct ContainerSpec {
     pub labels: BTreeMap<String, String>,
     pub health: Option<HealthCheckSpec>,
     /// Entries injected into /etc/hosts inside the container.
-    /// Used to map `localmount` to the pod's ::2 mount endpoint address.
+    /// Used to map `localmeta` to the metadata endpoint, and `localmount` to
+    /// the mount endpoint where the pod mounts a service.
     pub hosts: Vec<(String, IpAddr)>,
     /// DNS servers to inject into the container's /etc/resolv.conf.
     pub dns_servers: Vec<Ipv6Addr>,

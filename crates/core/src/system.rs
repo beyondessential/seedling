@@ -24,6 +24,7 @@ pub mod backends;
 pub mod host_probes;
 pub mod host_report;
 pub mod isolation;
+pub mod metadata_endpoint;
 pub mod metrics;
 pub mod nat64;
 pub mod observer;
@@ -324,6 +325,15 @@ pub trait DataPlane: Send + Sync + 'static {
     /// runtime.
     fn ensure_isolation<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
 
+    /// Hold the metadata endpoint's address on a host interface, so the host
+    /// delivers a pod's connections to it locally, adding it unless it is
+    /// held already. Idempotent, and cheap enough to call on every
+    /// reconciliation pass, which restores an address something else on the
+    /// host removed. Nothing removes it: workload containers outlive the
+    /// runtime, and their connections to the endpoint with them.
+    // spec: INFRA#metadata-endpoint-addressing
+    fn ensure_metadata_address<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
+
     /// Why the rules that depend on the host's own addresses are not following
     /// changes to them, or `None` while they are. The rules held as absolute
     /// state take the addresses the host holds whenever they are applied, and
@@ -342,6 +352,23 @@ pub trait DataPlane: Send + Sync + 'static {
 
     /// Remove the rules held as absolute state, and the routes.
     fn clear_all<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
+}
+
+/// Where the metadata endpoint's listener comes from, and where it is kept
+/// across a restart of the runtime.
+pub trait MetadataSockets: Send + Sync + 'static {
+    /// A listening socket bound at `addr`, sending with a hop limit of 1.
+    /// The runtime binds only when it adopted no kept listener, so whatever
+    /// was kept is of no use to it and is let go first: a socket kept at
+    /// `addr` would otherwise hold the address the bind needs.
+    // spec: INFRA#metadata-endpoint-addressing
+    fn bind(&self, addr: std::net::SocketAddrV6) -> std::io::Result<std::net::TcpListener>;
+
+    /// Have `listener` handed back to the next run of the runtime, in place
+    /// of whatever was kept before. Where nothing keeps sockets across a
+    /// restart, this does nothing and succeeds.
+    // spec: INFRA#metadata-endpoint-addressing
+    fn keep(&self, listener: &std::net::TcpListener) -> Result<(), BoxError>;
 }
 
 /// The host's NAT64 translator, which the runtime installs while workloads
@@ -382,6 +409,9 @@ pub struct System {
     /// Whether the isolation rules are installed. While they are not, no
     /// workload container and no shell session starts.
     pub isolation: isolation::Isolation,
+    /// Whether the metadata endpoint is served. While it is not, no workload
+    /// container and no shell session starts.
+    pub metadata: metadata_endpoint::MetadataEndpoint,
     /// The mount translations of live shell sessions.
     pub session_mounts: session_mounts::SessionMounts,
     /// Whether this run has checked the existing networks and replaced each
@@ -415,6 +445,23 @@ impl System {
     /// [`Self::ensure_isolation`].
     pub async fn reassert_isolation(&self) -> Result<(), isolation::IsolationMissing> {
         self.isolation.reassert(&*self.data_plane).await
+    }
+
+    /// Serve the metadata endpoint unless it is served, or the delay since
+    /// the last failed attempt has yet to pass.
+    pub async fn ensure_metadata_endpoint(
+        &self,
+    ) -> Result<(), metadata_endpoint::MetadataEndpointDown> {
+        self.metadata.ensure(&*self.data_plane).await
+    }
+
+    /// Ensure the metadata endpoint's address again if the endpoint is served,
+    /// restoring it if something else on the host removed it; otherwise as
+    /// [`Self::ensure_metadata_endpoint`].
+    pub async fn reassert_metadata_endpoint(
+        &self,
+    ) -> Result<(), metadata_endpoint::MetadataEndpointDown> {
+        self.metadata.reassert(&*self.data_plane).await
     }
 
     /// The reason the daemon is running in degraded mode, if it is.
@@ -473,6 +520,10 @@ pub struct Platform {
     pub journal: Arc<dyn journal::JournalSource>,
     pub storage: Arc<dyn volume_store::VolumeStorage>,
     pub translator: Arc<dyn AddressTranslator>,
+    pub metadata_sockets: Arc<dyn MetadataSockets>,
+    /// The sockets the service manager handed back at start, which an
+    /// earlier run kept.
+    pub inherited_sockets: Vec<crate::runtime::metadata::listener::InheritedSocket>,
 }
 
 /// Result of `System::setup` / `System::setup_stubbed`: the assembled system
@@ -505,6 +556,17 @@ impl System {
         // workload until an install succeeds.
         let isolation = isolation::Isolation::default();
         let _ = isolation.ensure(&*platform.data_plane).await;
+        // spec: INFRA#metadata-endpoint-addressing
+        // Workloads outlive the runtime, so the endpoint is served again as
+        // soon as it can be. A failure is retried from the reconciliation
+        // loop, which starts no workload until the endpoint is served.
+        let metadata_addr = metadata_endpoint::endpoint_addr(&node_prefix);
+        let metadata = metadata_endpoint::MetadataEndpoint::new(
+            metadata_addr,
+            platform.metadata_sockets,
+            crate::runtime::metadata::listener::adopt(platform.inherited_sockets, metadata_addr),
+        );
+        let _ = metadata.ensure(&*platform.data_plane).await;
         let session_mounts = session_mounts::SessionMounts::default();
 
         // spec: INFRA#unavailable-backends — bring up the container runtime
@@ -579,6 +641,7 @@ impl System {
             translator: platform.translator,
             backends,
             isolation,
+            metadata,
             session_mounts,
             networks_checked: AtomicBool::new(networks_checked),
         });
@@ -632,6 +695,7 @@ impl System {
             translator: Arc::new(stub::StubTranslator),
             backends,
             isolation: isolation::Isolation::default(),
+            metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
@@ -665,6 +729,7 @@ impl System {
             translator: Arc::new(stub::StubTranslator),
             backends,
             isolation: isolation::Isolation::default(),
+            metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
@@ -694,6 +759,7 @@ impl System {
             translator: Arc::new(stub::StubTranslator),
             backends,
             isolation: isolation::Isolation::default(),
+            metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),

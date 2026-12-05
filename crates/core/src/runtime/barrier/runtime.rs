@@ -783,15 +783,11 @@ impl RuntimeInstance {
 
         if let Some(dep) = resources.clone().try_cast::<Deployment>() {
             if let Some(id) = dep.anon_id {
-                let display = format!("{}-anon-dep-{}", self.app_name, id.display_suffix());
-                let instance = ResourceInstance {
+                let instance = ResourceInstance::anonymous(
                     id,
-                    app: self.app_name.clone(),
-                    kind: ResourceKind::Deployment,
-                    name: None,
-                    variant: InstanceVariant::Singleton,
-                    display_name: display,
-                };
+                    self.app_name.clone(),
+                    ResourceKind::Deployment,
+                );
                 return Ok(vec![(instance, Some(Resource::Deployment(dep)))]);
             }
             // spec: IDN#scaled-instances
@@ -827,15 +823,8 @@ impl RuntimeInstance {
 
         if let Some(job) = resources.clone().try_cast::<Job>() {
             if let Some(id) = job.anon_id {
-                let display = format!("{}-anon-job-{}", self.app_name, id.display_suffix());
-                let instance = ResourceInstance {
-                    id,
-                    app: self.app_name.clone(),
-                    kind: ResourceKind::Job,
-                    name: None,
-                    variant: InstanceVariant::Singleton,
-                    display_name: display,
-                };
+                let instance =
+                    ResourceInstance::anonymous(id, self.app_name.clone(), ResourceKind::Job);
                 return Ok(vec![(instance, Some(Resource::Job(job)))]);
             }
             // spec: IDN#job-instances
@@ -879,15 +868,8 @@ impl RuntimeInstance {
 
         if let Some(svc) = resources.clone().try_cast::<Service>() {
             if let Some(id) = svc.anon_id {
-                let display = format!("{}-anon-svc-{}", self.app_name, id.display_suffix());
-                let instance = ResourceInstance {
-                    id,
-                    app: self.app_name.clone(),
-                    kind: ResourceKind::Service,
-                    name: None,
-                    variant: InstanceVariant::Singleton,
-                    display_name: display,
-                };
+                let instance =
+                    ResourceInstance::anonymous(id, self.app_name.clone(), ResourceKind::Service);
                 return Ok(vec![(instance, Some(Resource::Service(svc)))]);
             }
             return Ok(vec![(

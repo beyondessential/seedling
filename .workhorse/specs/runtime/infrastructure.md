@@ -27,6 +27,10 @@ The IPv6 bridge network, with its own /64 prefix within the host prefix, to whic
 
 The address at which a pod reaches the services it [mounts](../language/pod.md#service-mounts).
 
+### Metadata endpoint
+
+The address at which a pod reaches the runtime itself, to ask it for what the runtime holds on the pod's behalf, such as [identity tokens](metadata-endpoint.md#identity-tokens).
+
 ## Unavailable backends
 
 If the container runtime or the process supervisor cannot be reached when the runtime starts, the runtime MUST NOT exit or restart repeatedly.
@@ -130,11 +134,25 @@ Where a mounted service has several backends, the runtime MUST distribute new co
 The runtime MUST translate traffic from a shell session's container to the services its job mounts as it does for a pod, scoped to the session's pod network.
 The runtime MUST have those translations in place before the session's container starts, and MUST keep them until the session ends.
 
+## Metadata endpoint addressing
+
+The metadata endpoint MUST be the address `<host prefix>:fffe::2`, the same for every pod on the host.
+The runtime MUST resolve the hostname `localmeta` to the metadata endpoint in every pod, and in the container of every shell session.
+The runtime MUST make the metadata endpoint reachable from every pod network at TCP port 80, and from nowhere else.
+The runtime MUST have the metadata endpoint reachable from a pod network before the first container on it starts, and MUST keep it reachable while any container on it runs, including across a restart of the runtime.
+
+While the runtime cannot serve the metadata endpoint, it MUST file a [`metadata_endpoint_failed`](faults.md#host-faults) fault, and MUST try again with successive attempts spaced by an increasing delay up to a fixed maximum, for as long as it cannot.
+
+> [!NOTE]
+> Unlike the mount endpoint, the metadata endpoint is the runtime's own, so it is one of the host's own addresses and [pod traffic to the host](#pod-traffic-to-the-host) excepts it.
+> Workloads hold off starting while it cannot be served, as they do for the rules that keep pod networks apart, so no container finds it missing at start-up.
+> A connection made while the runtime restarts is answered once the runtime is back, rather than refused.
+
 ## Service addresses
 
 The runtime MUST NOT give two services on a host the same address.
 A service's address MUST lie outside every pod network prefix.
-A service's address MUST differ from every address the runtime reserves for its own infrastructure, including the mount endpoint.
+A service's address MUST differ from every address the runtime reserves for its own infrastructure, including the mount endpoint and the metadata endpoint.
 
 ## Service translation
 
@@ -166,6 +184,7 @@ An ingress, redirect or site ingress attachment that is left out of the proxy co
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
 The runtime MUST redirect IPv4 traffic to the proxy's IPv4 address.
 The runtime MUST NOT redirect the ports of an app that is uninstalling.
+The runtime MUST NOT redirect traffic addressed to the [metadata endpoint](#metadata-endpoint-addressing).
 
 ## Host-originated traffic
 
@@ -199,6 +218,7 @@ The runtime MUST drop packets arriving from a pod network and addressed to any o
 
 - packets of a connection already accepted, or related to one;
 - packets of a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote;
+- packets addressed to the [metadata endpoint](#metadata-endpoint-addressing) at TCP port 80;
 - neighbour discovery messages.
 
 The runtime MUST count as the host's own addresses every address the host holds when the packet arrives, on any interface, including the multicast addresses it listens on.

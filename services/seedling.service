@@ -31,6 +31,14 @@ Restart=always
 RestartSec=5
 # Workloads keep running while the daemon is down, so a restart is cheap and
 # non-disruptive; always come back up.
+# The daemon keeps the metadata endpoint's listening socket in systemd's file
+# descriptor store, so connections pods make while it restarts wait to be
+# answered rather than being refused, and takes it back when it starts. Preserve
+# keeps the store across the try-restart the package runs on upgrade, not only
+# across a crash.
+NotifyAccess=main
+FileDescriptorStoreMax=4
+FileDescriptorStorePreserve=yes
 
 [Install]
 WantedBy=multi-user.target

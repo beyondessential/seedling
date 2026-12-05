@@ -4,6 +4,7 @@
 mod confined;
 pub mod connector;
 pub mod data_plane;
+pub mod fd_store;
 pub mod host;
 pub mod host_report;
 pub mod jool;

@@ -1,10 +1,11 @@
 //! The isolation table: the packet rules that keep pods apart from one another
 //! and from the host.
 //!
-//! Every rule here depends only on the host prefix, the fixed bridge names and
-//! the NAT64 prefix, never on what any app contributes, so the table is built
-//! from the host prefix alone. It is replaced wholesale in one batch, which
-//! the kernel applies atomically, so the rules never lapse during a replace.
+//! Every rule here depends only on the host prefix (and the metadata endpoint
+//! derived from it), the fixed bridge names and the NAT64 prefix, never on
+//! what any app contributes, so the table is built from the host prefix
+//! alone. It is replaced wholesale in one batch, which the kernel applies
+//! atomically, so the rules never lapse during a replace.
 
 use std::borrow::Cow;
 
@@ -26,7 +27,8 @@ use seedling_core::{
 
 use super::nft::{
     NFPROTO_IPV4, NFPROTO_IPV6, base_chain, match_ct_translated, match_eq, match_meta_eq,
-    match_nfproto, match_pod_bridge, meta, payload_expr, prefix_expr, rule_obj, table,
+    match_metadata_endpoint, match_metadata_port, match_nfproto, match_not_pod_bridge,
+    match_pod_bridge, meta, payload_expr, prefix_expr, rule_obj, table,
 };
 
 pub(super) const TABLE: &str = "seedling_isolation";
@@ -81,7 +83,12 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
             PRIO_FILTER,
             forwarding_rules(host_prefix),
         ),
-        (CHAIN_TO_HOST, NfHook::Input, PRIO_FILTER, to_host_rules()),
+        (
+            CHAIN_TO_HOST,
+            NfHook::Input,
+            PRIO_FILTER,
+            to_host_rules(host_prefix),
+        ),
         (
             CHAIN_NAT64_DROPS,
             NfHook::Postrouting,
@@ -201,8 +208,16 @@ pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'stat
     ]
 }
 
-pub(super) fn to_host_rules() -> Vec<Vec<Statement<'static>>> {
+pub(super) fn to_host_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {
     vec![
+        // spec: INFRA#metadata-endpoint-addressing
+        // Traffic from the network, and the host's own, which reaches the
+        // host's addresses over loopback, never reaches the endpoint.
+        vec![
+            match_not_pod_bridge(MetaKey::Iifname),
+            match_metadata_endpoint(host_prefix),
+            Statement::Drop(None),
+        ],
         // spec: INFRA#pod-traffic-to-the-host
         vec![
             match_pod_bridge(MetaKey::Iifname),
@@ -229,6 +244,14 @@ pub(super) fn to_host_rules() -> Vec<Vec<Statement<'static>>> {
                         .collect(),
                 )),
             ),
+            Statement::Accept(None),
+        ],
+        // spec: INFRA#pod-traffic-to-the-host
+        // spec: INFRA#metadata-endpoint-addressing
+        vec![
+            match_pod_bridge(MetaKey::Iifname),
+            match_metadata_endpoint(host_prefix),
+            match_metadata_port(),
             Statement::Accept(None),
         ],
         // spec: INFRA#pod-traffic-to-the-host

@@ -217,6 +217,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `caddy_failed` | bringing up the proxy fails or does not finish in time, or a [proxy upgrade](proxy.md#proxy-upgrades) is rejected | for a failed bring-up, an iteration finds the proxy healthy; for a rejected upgrade, an upgrade succeeds; in either case, the proxy is stopped because no app is installed | condition |
 | `routes_failed` | applying the host's routes fails | the routes are next applied | condition |
 | `packet_filter_failed` | applying the host's packet-filtering rules fails | the rules are next applied | condition |
+| `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
 | `proxy_failed` | applying the proxy configuration fails | a proxy configuration is next applied | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
 | `reconciler_panic` | an iteration of the reconciliation loop panics | an operator clears it | event |
@@ -232,6 +233,7 @@ When installing the rules that keep pod networks apart, as [pod network sources]
 Such a fault MUST state that no workloads or shell sessions will start until the rules are installed.
 When following changes to the host's IPv4 addresses into the redirection of [pod traffic to the host](infrastructure.md#pod-traffic-to-the-host) fails, the runtime MUST file `packet_filter_failed` with the subject `host_addresses`, and MUST clear it once it follows them again.
 When writing the translations of [shell sessions' mounts](infrastructure.md#mount-endpoint-addressing) fails other than while a session starts, the runtime MUST file `packet_filter_failed` with the subject `sessions`, and MUST clear it once the translations it holds are those the live sessions need.
+A `metadata_endpoint_failed` fault MUST name the failure, and MUST state that no workloads or shell sessions will start until the endpoint is served.
 A `container_runtime_unavailable` fault MUST name the unavailable backend and state that no workloads will be actuated until it is reachable.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
 
