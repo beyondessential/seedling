@@ -115,7 +115,9 @@ describe("Canopy DNS names", () => {
   it("shows each hostname with its state, apps, accepted addresses and reason", async () => {
     render();
     expect(await screen.findByText("DNS names")).toBeTruthy();
-    expect(screen.getByText("public address is 198.51.100.7")).toBeTruthy();
+    // The host's public address comes from a query of its own, which may
+    // answer after the DNS names do.
+    expect(await screen.findByText("public address is 198.51.100.7")).toBeTruthy();
     const refused = screen.getByText("reports.example.net").closest("tr")!;
     expect(within(refused).getByText("refused")).toBeTruthy();
     expect(within(refused).getByText("not within a domain of the group")).toBeTruthy();
