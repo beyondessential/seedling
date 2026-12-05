@@ -38,23 +38,39 @@ pub fn inherited_sockets() -> Vec<InheritedSocket> {
 /// systemd's file descriptor store.
 pub struct SystemdMetadataSockets;
 
+/// Whether systemd runs this process, and so keeps its sockets.
+fn under_systemd() -> bool {
+    std::env::var_os("NOTIFY_SOCKET").is_some()
+}
+
+/// Has systemd close the metadata listener it keeps, if it keeps one.
+fn let_go_of_kept() -> io::Result<()> {
+    sd_notify::notify(&[
+        NotifyState::FdStoreRemove,
+        NotifyState::FdName(listener::STORED_NAME),
+    ])
+}
+
 impl MetadataSockets for SystemdMetadataSockets {
+    // spec: INFRA#metadata-endpoint-addressing
     fn bind(&self, addr: SocketAddrV6) -> io::Result<TcpListener> {
+        if under_systemd()
+            && let Err(e) = let_go_of_kept()
+        {
+            tracing::warn!(error = %e, "could not have systemd let go of the metadata listener it keeps");
+        }
         listener::bind(addr)
     }
 
     // spec: INFRA#metadata-endpoint-addressing
     fn keep(&self, listener: &TcpListener) -> Result<(), BoxError> {
-        if std::env::var_os("NOTIFY_SOCKET").is_none() {
+        if !under_systemd() {
             tracing::debug!(
                 "not run by systemd; the metadata listener is not kept across a restart"
             );
             return Ok(());
         }
-        sd_notify::notify(&[
-            NotifyState::FdStoreRemove,
-            NotifyState::FdName(listener::STORED_NAME),
-        ])?;
+        let_go_of_kept()?;
         sd_notify::notify_with_fds(
             &[
                 NotifyState::FdStore,

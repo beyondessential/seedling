@@ -358,6 +358,10 @@ pub trait DataPlane: Send + Sync + 'static {
 /// across a restart of the runtime.
 pub trait MetadataSockets: Send + Sync + 'static {
     /// A listening socket bound at `addr`, sending with a hop limit of 1.
+    /// The runtime binds only when it adopted no kept listener, so whatever
+    /// was kept is of no use to it and is let go first: a socket kept at
+    /// `addr` would otherwise hold the address the bind needs.
+    // spec: INFRA#metadata-endpoint-addressing
     fn bind(&self, addr: std::net::SocketAddrV6) -> std::io::Result<std::net::TcpListener>;
 
     /// Have `listener` handed back to the next run of the runtime, in place
