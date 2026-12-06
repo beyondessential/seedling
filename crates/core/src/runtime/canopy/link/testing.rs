@@ -16,9 +16,14 @@ use secrecy::SecretString;
 use super::{CanopyError, Connector, Upstream};
 use crate::runtime::canopy::{enrolment::Enroller, registration::Registration};
 
-/// A registration with a real P-256 device key, as Canopy would issue.
+/// A registration with a real P-384 device key, as enrolment mints.
 pub fn registration(server_id: &str) -> Registration {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    registration_with(server_id, &rcgen::PKCS_ECDSA_P384_SHA384)
+}
+
+/// A registration whose device key is of the kind `alg` names.
+pub fn registration_with(server_id: &str, alg: &'static rcgen::SignatureAlgorithm) -> Registration {
+    let key = rcgen::KeyPair::generate_for(alg).unwrap();
     Registration {
         server_id: server_id.to_owned(),
         device_id: format!("device-of-{server_id}"),

@@ -553,8 +553,8 @@ pub(crate) struct CsrBeginParams {
     /// The certificate this CSR renews.
     #[serde(default)]
     pub renews: Option<i64>,
-    /// Optional key type. Defaults to `ecdsa_p256`, the only kind
-    /// currently supported.
+    /// Optional key type: `ecdsa_p256` or `ecdsa_p384`, defaulting to
+    /// `ecdsa_p384`.
     #[serde(default)]
     pub key_type: Option<String>,
 }
@@ -649,8 +649,10 @@ pub(crate) fn csr_begin(state: &OiState, params: CsrBeginParams) -> HandlerResul
             ));
         }
     };
+    // spec: TLSM#certificate-signing-requests
     let key_type = match key_type.as_deref() {
-        None | Some("ecdsa_p256") => KeyType::EcdsaP256,
+        None | Some("ecdsa_p384") => KeyType::EcdsaP384,
+        Some("ecdsa_p256") => KeyType::EcdsaP256,
         Some(other) => {
             return Err(OiError::new(
                 ErrorCode::RequirementsInvalid,

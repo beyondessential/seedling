@@ -4,8 +4,9 @@
 //! submitted to the CA) and the operator-driven CSR flow (server-generated
 //! keypair, CSR returned to the operator who arranges signing externally).
 //!
-//! Both flows generate ECDSA P-256 keys; [`key_type_of`] classifies a key an
-//! operator supplies.
+//! ACME and Canopy issuance generate ECDSA P-384 keys, and the CSR flow
+//! generates the kind the operator asks for; [`key_type_of`] classifies a key
+//! an operator supplies.
 
 use rcgen::{
     CertificateParams, DistinguishedName, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384,
@@ -115,6 +116,32 @@ mod tests {
         assert_eq!(key.key_type, KeyType::EcdsaP256);
         let pem = key.pem.expose_secret();
         assert!(pem.contains("BEGIN PRIVATE KEY"), "got: {pem}");
+    }
+
+    #[test]
+    fn generate_ecdsa_p384_yields_pem_and_pair() {
+        let key = generate(KeyType::EcdsaP384).unwrap();
+        assert_eq!(key.key_type, KeyType::EcdsaP384);
+        assert!(key.inner.is_compatible(&PKCS_ECDSA_P384_SHA384));
+        let restored = from_pem(key.pem.expose_secret()).unwrap();
+        assert_eq!(key_type_of(&restored), Some(KeyType::EcdsaP384));
+    }
+
+    /// A P-384 key's request is signed with SHA-384, as its curve calls for.
+    // spec: TLS#certificate-signing-requests
+    #[test]
+    fn a_p384_csr_is_signed_with_sha384() {
+        use x509_parser::{oid_registry::OID_SIG_ECDSA_WITH_SHA384, prelude::FromDer as _};
+
+        let key = generate(KeyType::EcdsaP384).unwrap();
+        let csr = build_csr(&["a.example.com"], &key.inner).unwrap();
+        let (_, parsed) =
+            x509_parser::certification_request::X509CertificationRequest::from_der(&csr.der)
+                .unwrap();
+        assert_eq!(
+            parsed.signature_algorithm.algorithm,
+            OID_SIG_ECDSA_WITH_SHA384
+        );
     }
 
     #[test]

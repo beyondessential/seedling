@@ -26,7 +26,7 @@ use super::{
     chain::{self, Identity},
     keypair,
     parse::{self, ParsedChain},
-    state::AUTO_RETRY_DEBOUNCE_SECS,
+    state::{AUTO_RETRY_DEBOUNCE_SECS, renewal_point_for},
     store::{self, NewCertificate},
 };
 use crate::runtime::{
@@ -161,6 +161,25 @@ pub enum Answer {
     /// Canopy rejected the signing request itself. The fault is the runtime's
     /// own.
     Malformed { reason: String },
+    /// A certificate for a newer key for the hostname retired this one. Neither
+    /// a refusal nor a revocation: the certificate the key holds stays servable,
+    /// and the key is to be replaced.
+    KeyRetired { reason: String },
+}
+
+/// Whether acting on `answer` calls for the hostname's key to be replaced
+/// while the certificate it holds goes on serving.
+///
+/// `key_should_be_replaced` is Canopy's flag on an answer it gave with a
+/// success status. A revocation replaces the key on its own terms, so the flag
+/// adds nothing to one.
+// spec: TCAN#key-replacement
+pub fn calls_for_new_key(answer: &Answer, key_should_be_replaced: bool) -> bool {
+    match answer {
+        Answer::Revoked { .. } => false,
+        Answer::KeyRetired { .. } => true,
+        _ => key_should_be_replaced,
+    }
 }
 
 /// Classify Canopy's answer to a request that reached it.
@@ -220,7 +239,7 @@ pub fn classify_response(response: &CertificateResponse) -> Answer {
 ///
 /// Everything else is retried. A paused server and a name Canopy has no
 /// declaration of are both conditions that pass without anyone acting on this
-/// side, a condemned key calls for a new one, and a cause this runtime does not
+/// side, a condemned or retired key calls for a new one, and a cause this runtime does not
 /// recognise, or one named by something other than Canopy, is no word of
 /// Canopy's to act on.
 // spec: TCAN#answers
@@ -246,6 +265,7 @@ pub fn classify_failure(failure: &RelayFailure) -> Answer {
         // it; or the server contradicts the application type the request named.
         (409, Some("conflict" | "dns-name-type-mismatch")) => Answer::Refused { reason: detail },
         (409, Some("certificate-key-compromised")) => Answer::Revoked { reason: detail },
+        (409, Some("certificate-key-retired")) => Answer::KeyRetired { reason: detail },
         // The runtime's own request was rejected. Only Canopy saying so makes
         // it the runtime's fault to report.
         (400, Some("bad-request")) => Answer::Malformed { reason: detail },
@@ -334,9 +354,14 @@ impl<R: CertificateRelay> Engine<R> {
     // spec: TCAN#requests
     // spec: TCAN#collection
     pub async fn ask(&self, ask: Ask) -> Asked {
-        match self.request_and_apply(&ask).await {
+        let key = match self.key_for(&ask.hostname) {
+            Ok(key) => key,
+            Err(error) => return Err(Box::new(Failed { ask, error })),
+        };
+        match self.request_and_apply(&ask, key).await {
             Ok(ApplyResult::Done(outcome)) => Ok(outcome),
             Ok(ApplyResult::Replaced(replacement)) => self.reorder(ask, replacement).await,
+            Ok(ApplyResult::Rekey { key_id, next, .. }) => self.rekey(next, key_id).await,
             Err(error) => Err(Box::new(Failed { ask, error })),
         }
     }
@@ -390,26 +415,55 @@ impl<R: CertificateRelay> Engine<R> {
             since: replacement.since,
             ..ask
         };
-        match self.request_and_apply(&next).await {
+        let asked = match self.key_for(&next.hostname) {
+            Ok(key) => self.request_and_apply(&next, key).await,
+            Err(error) => Err(error),
+        };
+        match asked {
             Ok(_) => Ok(Outcome::Replaced(reason)),
             Err(error) => Err(Box::new(Failed { ask: next, error })),
         }
     }
 
-    async fn request_and_apply(&self, ask: &Ask) -> Result<ApplyResult> {
-        let key = self.key_for(&ask.hostname)?;
+    /// Replace the key `old_key` with a new one, which becomes the hostname's
+    /// key, and request a certificate for it.
+    ///
+    /// Once, as [`Self::reorder`] is: the answer is recorded at the position
+    /// the answer that called for the new key left, and later ticks go on
+    /// asking about the order it opens. The certificate the old key holds goes
+    /// on serving until the new key's is stored and supersedes it.
+    // spec: TCAN#key-replacement
+    async fn rekey(&self, next: Ask, old_key: i64) -> Asked {
+        let asked = match self.new_key(&next.hostname, Some(old_key)) {
+            Ok(key) => self.request_and_apply(&next, key).await,
+            Err(error) => Err(error),
+        };
+        match asked {
+            Ok(ApplyResult::Done(outcome) | ApplyResult::Rekey { done: outcome, .. }) => {
+                Ok(outcome)
+            }
+            Ok(ApplyResult::Replaced(replacement)) => Ok(Outcome::Replaced(replacement.reason)),
+            Err(error) => Err(Box::new(Failed { ask: next, error })),
+        }
+    }
+
+    async fn request_and_apply(&self, ask: &Ask, key: KeyMaterial) -> Result<ApplyResult> {
         let csr_b64 = {
             use base64::Engine as _;
             base64::engine::general_purpose::STANDARD.encode(&key.csr_der)
         };
-        let answer = match self
+        let (answer, flagged) = match self
             .relay
             .request(&ask.hostname, &csr_b64, ask.app_type.as_deref())
             .await
         {
-            Ok(response) => classify_response(&response),
-            Err(failure) => classify_failure(&failure),
+            Ok(response) => (
+                classify_response(&response),
+                response.key_should_be_replaced,
+            ),
+            Err(failure) => (classify_failure(&failure), false),
         };
+        let rekey = calls_for_new_key(&answer, flagged);
 
         let for_apply = ask.clone();
         let now = jiff::Timestamp::now().as_second();
@@ -417,7 +471,7 @@ impl<R: CertificateRelay> Engine<R> {
         // spec: TCAN#registration-changes
         // An answer under a discarded registration is not recorded.
         write_if_current(&self.db, registration, move |db| {
-            db.atomically(|db| apply(db, &for_apply, key.id, &key.spki, answer, now))
+            db.atomically(|db| apply(db, &for_apply, &key, answer, rekey, now))
         })
         .unwrap_or_else(|| {
             Ok(ApplyResult::Done(Outcome::Failed(
@@ -439,49 +493,68 @@ impl<R: CertificateRelay> Engine<R> {
             .db
             .call(move |db| store::find_canopy_key(db, &host))
             .context(StorageSnafu)?;
-        let (id, pair) = match existing {
-            Some(row) => {
-                let pem = self
-                    .cipher
-                    .decrypt(&row.key_ciphertext)
-                    .context(CipherSnafu)?;
-                use secrecy::ExposeSecret as _;
-                let pair = keypair::from_pem(pem.expose_secret()).context(KeySnafu)?;
-                (row.id, pair)
-            }
-            None => {
-                let generated = keypair::generate(KeyType::EcdsaP256).context(KeySnafu)?;
-                let csr = keypair::build_csr(&[hostname], &generated.inner).context(KeySnafu)?;
-                let ciphertext = self.cipher.encrypt(&generated.pem).context(CipherSnafu)?;
-                let host = hostname.to_owned();
-                let id = self
-                    .db
-                    .call(move |db| {
-                        store::insert_certificate(
-                            db,
-                            NewCertificate {
-                                hostname: &host,
-                                requested_hostnames: Some(&[host.as_str()]),
-                                state: TlsCertState::CsrPending,
-                                origin: super::TlsCertOrigin::Canopy,
-                                cert_pem: None,
-                                csr_pem: Some(&csr.pem),
-                                key_ciphertext: &ciphertext,
-                                key_type: KeyType::EcdsaP256,
-                                metadata: store::CertMetadata::default(),
-                                note: None,
-                                acme_account_id: None,
-                                renews: None,
-                            },
-                        )
-                    })
-                    .context(StorageSnafu)?;
-                (id, generated.inner)
-            }
+        let Some(row) = existing else {
+            return self.new_key(hostname, None);
         };
-        let csr = keypair::build_csr(&[hostname], &pair).context(KeySnafu)?;
+        let pem = self
+            .cipher
+            .decrypt(&row.key_ciphertext)
+            .context(CipherSnafu)?;
+        use secrecy::ExposeSecret as _;
+        let pair = keypair::from_pem(pem.expose_secret()).context(KeySnafu)?;
+        KeyMaterial::new(row.id, hostname, &pair)
+    }
+
+    /// Generate a key for a hostname and store it as the hostname's key.
+    ///
+    /// `replacing` is the key it takes over from. One no certificate was issued
+    /// for is retired in the same write, so it is never asked about again; one
+    /// whose certificate is serving goes on serving until the new key's
+    /// certificate supersedes it.
+    // spec: TCAN#keys
+    // spec: TCAN#key-replacement
+    fn new_key(&self, hostname: &str, replacing: Option<i64>) -> Result<KeyMaterial> {
+        let generated = keypair::generate(KeyType::EcdsaP384).context(KeySnafu)?;
+        let csr = keypair::build_csr(&[hostname], &generated.inner).context(KeySnafu)?;
+        let ciphertext = self.cipher.encrypt(&generated.pem).context(CipherSnafu)?;
+        let key_type = generated.key_type;
+        let host = hostname.to_owned();
+        let id = self
+            .db
+            .call(move |db| {
+                db.atomically(|db| {
+                    if let Some(old) = replacing {
+                        store::retire_pending_canopy_key(db, old)?;
+                    }
+                    store::insert_certificate(
+                        db,
+                        NewCertificate {
+                            hostname: &host,
+                            requested_hostnames: Some(&[host.as_str()]),
+                            state: TlsCertState::CsrPending,
+                            origin: super::TlsCertOrigin::Canopy,
+                            cert_pem: None,
+                            csr_pem: Some(&csr.pem),
+                            key_ciphertext: &ciphertext,
+                            key_type,
+                            metadata: store::CertMetadata::default(),
+                            note: None,
+                            acme_account_id: None,
+                            renews: None,
+                        },
+                    )
+                })
+            })
+            .context(StorageSnafu)?;
+        KeyMaterial::new(id, hostname, &generated.inner)
+    }
+}
+
+impl KeyMaterial {
+    fn new(id: i64, hostname: &str, pair: &rcgen::KeyPair) -> Result<Self> {
+        let csr = keypair::build_csr(&[hostname], pair).context(KeySnafu)?;
         use rcgen::PublicKeyData as _;
-        Ok(KeyMaterial {
+        Ok(Self {
             id,
             spki: pair.subject_public_key_info(),
             csr_der: csr.der,
@@ -493,6 +566,13 @@ impl<R: CertificateRelay> Engine<R> {
 enum ApplyResult {
     Done(Outcome),
     Replaced(Replacement),
+    /// The answer is recorded, with `done` what it changed, and calls for the
+    /// key `key_id` to be replaced, the new key's request recorded at `next`.
+    Rekey {
+        key_id: i64,
+        next: Ask,
+        done: Outcome,
+    },
 }
 
 /// A request that could not be put, and where the hostname stands as the
@@ -579,14 +659,85 @@ fn close_attempt(
     store::finalize_attempt(db, id, outcome, cert_id, error)
 }
 
-/// Turn an answer into stored state.
+/// Turn an answer into stored state, and say where a request for a new key is
+/// recorded when the answer calls for one.
 ///
 /// Everything an answer changes is written together by the caller's
 /// transaction: the certificate, the attempt log, and the hostname's recorded
 /// position. A restart can then find the hostname where the answer left it and
-/// never half-way.
+/// never half-way. The new key itself is generated after this transaction, so a
+/// restart in between asks with the old key again and Canopy calls for the new
+/// one again.
 // spec: TCAN#answers
+// spec: TCAN#key-replacement
 fn apply(
+    db: &Db,
+    ask: &Ask,
+    key: &KeyMaterial,
+    answer: Answer,
+    rekey: bool,
+    now: i64,
+) -> rusqlite::Result<ApplyResult> {
+    let applied = apply_answer(db, ask, key.id, &key.spki, answer, now)?;
+    if !rekey {
+        return Ok(applied);
+    }
+    let (next, done) = match applied {
+        ApplyResult::Done(done @ Outcome::Issued { cert_id }) => {
+            (ahead_of_the_cycle(db, ask, cert_id)?, done)
+        }
+        ApplyResult::Done(done) => (ask.clone(), done),
+        // A revocation replaces the key on its own terms.
+        replaced @ ApplyResult::Replaced(_) => return Ok(replaced),
+        rekey @ ApplyResult::Rekey { .. } => return Ok(rekey),
+    };
+    Ok(ApplyResult::Rekey {
+        key_id: key.id,
+        next,
+        done,
+    })
+}
+
+/// Where the request for a new key is recorded once the old key's certificate
+/// `cert_id` was stored, ending the cycle it was asked in.
+///
+/// The new key's order is open from here, so the hostname is asked about on
+/// every report tick until Canopy delivers or refuses. The chain's clock is the
+/// stored certificate's own: what is recorded is the cycle that starts at its
+/// renewal point, so no strategy after Canopy is reached any sooner than it
+/// would have been, and no strategy has become responsible meanwhile.
+// spec: TCAN#key-replacement
+// spec: CHAIN#cycles
+fn ahead_of_the_cycle(db: &Db, ask: &Ask, cert_id: i64) -> rusqlite::Result<Ask> {
+    let stored = store::get_certificate(db, cert_id)?;
+    let identity = Identity {
+        cert_id: Some(cert_id),
+        not_after: stored.as_ref().and_then(|c| c.not_after),
+    };
+    let since = stored.map_or(i64::MAX, |c| renewal_point_for(c.not_before, c.not_after));
+    store::put_chain_row(
+        db,
+        &ask.hostname,
+        &chain::Row {
+            identity,
+            step: 0,
+            since,
+            open_order_since: None,
+            retry_not_before: None,
+        },
+        None,
+    )?;
+    Ok(Ask {
+        replacing: identity,
+        step: 0,
+        since,
+        canopy_responsible: false,
+        trigger: AttemptTrigger::Renewal,
+        ..ask.clone()
+    })
+}
+
+fn apply_answer(
     db: &Db,
     ask: &Ask,
     key_id: i64,
@@ -733,7 +884,13 @@ fn apply(
             store::put_chain_row(db, &ask.hostname, &row, Some(&reason))?;
             Ok(ApplyResult::Done(Outcome::Failed(reason)))
         }
-        Answer::Unavailable { reason } => unavailable(db, row, ask, reason),
+        // spec: TCAN#key-replacement
+        // Nothing about the order is learnt and nothing is refused: the reason
+        // is recorded, and the certificate the key holds goes on serving while
+        // the engine asks for a new key's.
+        Answer::Unavailable { reason } | Answer::KeyRetired { reason } => {
+            unavailable(db, row, ask, reason)
+        }
         Answer::Malformed { reason } => {
             close_attempt(db, ask, AttemptOutcome::Failure, None, Some(&reason), false)?;
             row.open_order_since = None;

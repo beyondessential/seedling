@@ -3,11 +3,7 @@ use std::{io, path::Path, sync::Arc};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use ed25519_dalek::{
-    SigningKey,
-    pkcs8::{DecodePrivateKey, EncodePrivateKey},
-};
-use rand::rngs::ThreadRng;
+use rcgen::{KeyPair, PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PublicKeyData, SignatureAlgorithm};
 use rustls::{crypto::ring::sign, sign::CertifiedKey};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
@@ -16,11 +12,12 @@ use sha2::{Digest, Sha256};
 // Primitives
 // ---------------------------------------------------------------------------
 
-/// Load an Ed25519 signing key from a PKCS#8 DER file, or generate and
-/// persist one if the file does not exist.
+/// Load an identity key from a PKCS#8 DER file, or generate a P-384 key and
+/// persist it there if the file does not exist.
 // spec: INFRA#file-permissions
 // spec: CLI#client-identity-key
-pub fn load_or_generate(path: &Path) -> io::Result<SigningKey> {
+// spec: TRN#server-identity
+pub fn load_or_generate(path: &Path) -> io::Result<IdentityKey> {
     if path.exists() {
         #[cfg(unix)]
         {
@@ -37,14 +34,18 @@ pub fn load_or_generate(path: &Path) -> io::Result<SigningKey> {
             }
         }
         let der = std::fs::read(path)?;
-        SigningKey::from_pkcs8_der(&der).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        IdentityKey::from_pkcs8_der(&der).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("key file {}: {e}", path.display()),
+            )
+        })
     } else {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let key = SigningKey::generate(&mut ThreadRng::default());
-        let doc = key.to_pkcs8_der().map_err(io::Error::other)?;
-        write_new_private_file(path, doc.as_bytes())?;
+        let (key, pkcs8) = IdentityKey::generate_with_pkcs8()?;
+        write_new_private_file(path, &pkcs8)?;
         Ok(key)
     }
 }
@@ -59,28 +60,6 @@ pub fn write_new_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     options.mode(0o600);
     options.open(path)?.write_all(contents)
-}
-
-/// Build the SubjectPublicKeyInfo (SPKI) DER encoding for an Ed25519 key.
-///
-/// Fixed structure:
-/// ```text
-/// SEQUENCE {
-///   SEQUENCE { OID 1.3.101.112 }      -- Ed25519
-///   BIT STRING { 0x00 || 32-byte key }
-/// }
-/// ```
-pub fn spki_der(key: &SigningKey) -> Vec<u8> {
-    const PREFIX: [u8; 12] = [
-        0x30, 0x2a, // SEQUENCE 42 bytes
-        0x30, 0x05, // SEQUENCE 5 bytes
-        0x06, 0x03, 0x2b, 0x65, 0x70, // OID 1.3.101.112
-        0x03, 0x21, 0x00, // BIT STRING 33 bytes, 0 unused bits
-    ];
-    let mut out = Vec::with_capacity(44);
-    out.extend_from_slice(&PREFIX);
-    out.extend_from_slice(key.verifying_key().as_bytes());
-    out
 }
 
 /// Why an operator-supplied fingerprint was refused.
@@ -132,15 +111,140 @@ pub fn fingerprint(bytes: &[u8]) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// IdentityKey
+// ---------------------------------------------------------------------------
+
+/// The kind of key an [`IdentityKey`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyAlgorithm {
+    Ed25519,
+    /// ECDSA on the P-384 curve, signing with SHA-384.
+    P384,
+}
+
+impl KeyAlgorithm {
+    fn rcgen(self) -> &'static SignatureAlgorithm {
+        match self {
+            Self::Ed25519 => &PKCS_ED25519,
+            Self::P384 => &PKCS_ECDSA_P384_SHA384,
+        }
+    }
+}
+
+/// Why key material was refused as an [`IdentityKey`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidKey {
+    /// Not a PKCS#8 private key for Ed25519 or P-384.
+    Unsupported,
+    /// A supported key that TLS could not sign with.
+    Unusable(String),
+}
+
+impl std::fmt::Display for InvalidKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("not a PKCS#8 Ed25519 or P-384 private key"),
+            Self::Unusable(why) => write!(f, "key cannot sign TLS handshakes: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for InvalidKey {}
+
+/// An operator interface transport key, server or client: the signing key
+/// with its SubjectPublicKeyInfo and that SPKI's fingerprint.
+#[derive(Debug)]
+pub struct IdentityKey {
+    algorithm: KeyAlgorithm,
+    signing: Arc<dyn rustls::sign::SigningKey>,
+    spki: CertificateDer<'static>,
+    fingerprint: String,
+}
+
+impl IdentityKey {
+    /// Read a DER-encoded PKCS#8 private key.
+    // spec: TRN#server-identity
+    // spec: TRN#client-authentication
+    pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, InvalidKey> {
+        let pkcs8 = PrivatePkcs8KeyDer::from(der);
+        [KeyAlgorithm::Ed25519, KeyAlgorithm::P384]
+            .into_iter()
+            .find_map(|algorithm| {
+                KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, algorithm.rcgen())
+                    .ok()
+                    .map(|pair| (algorithm, pair))
+            })
+            .ok_or(InvalidKey::Unsupported)
+            .and_then(|(algorithm, pair)| Self::from_key_pair(algorithm, &pair))
+    }
+
+    /// Generate a new P-384 key in memory.
+    pub fn generate() -> io::Result<Self> {
+        Ok(Self::generate_with_pkcs8()?.0)
+    }
+
+    /// Generate a new P-384 key, returned with its PKCS#8 DER encoding.
+    // spec: TRN#server-identity
+    // spec: CLI#client-identity-key
+    fn generate_with_pkcs8() -> io::Result<(Self, Vec<u8>)> {
+        let pair = KeyPair::generate_for(KeyAlgorithm::P384.rcgen()).map_err(io::Error::other)?;
+        let key = Self::from_key_pair(KeyAlgorithm::P384, &pair).map_err(io::Error::other)?;
+        Ok((key, pair.serialize_der()))
+    }
+
+    fn from_key_pair(algorithm: KeyAlgorithm, pair: &KeyPair) -> Result<Self, InvalidKey> {
+        let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pair.serialize_der()));
+        let signing = sign::any_supported_type(&private_key)
+            .map_err(|e| InvalidKey::Unusable(e.to_string()))?;
+        let spki = pair.subject_public_key_info();
+        let fingerprint = fingerprint(&spki);
+        Ok(Self {
+            algorithm,
+            signing,
+            spki: CertificateDer::from(spki),
+            fingerprint,
+        })
+    }
+
+    pub fn algorithm(&self) -> KeyAlgorithm {
+        self.algorithm
+    }
+
+    /// The DER-encoded SubjectPublicKeyInfo presented as the raw public key.
+    pub fn spki_der(&self) -> &[u8] {
+        self.spki.as_ref()
+    }
+
+    /// SHA-256 fingerprint of the SPKI, hex-encoded (no prefix).
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// A rustls `CertifiedKey` presenting this key as a raw public key.
+    pub fn to_certified_key(&self) -> Arc<CertifiedKey> {
+        Arc::new(CertifiedKey::new(
+            vec![self.spki.clone()],
+            Arc::clone(&self.signing),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // ClientIdentity
 // ---------------------------------------------------------------------------
 
-/// A client's signing identity: key pair with pre-computed SPKI and fingerprint.
+/// A client's signing identity.
 pub struct ClientIdentity {
-    signing_key: SigningKey,
-    spki: Vec<u8>,
+    key: IdentityKey,
     /// SHA-256 fingerprint of the SPKI, hex-encoded (no prefix).
     pub fingerprint: String,
+}
+
+impl From<IdentityKey> for ClientIdentity {
+    fn from(key: IdentityKey) -> Self {
+        let fingerprint = key.fingerprint.clone();
+        Self { key, fingerprint }
+    }
 }
 
 impl ClientIdentity {
@@ -148,32 +252,21 @@ impl ClientIdentity {
     ///
     /// Used for fingerprint probe connections where the client must present
     /// an RPK client certificate but must not reveal its real identity.
+    ///
+    /// # Panics
+    ///
+    /// If the system random number generator fails.
     pub fn ephemeral() -> Self {
-        let key = SigningKey::generate(&mut ThreadRng::default());
-        let spki = spki_der(&key);
-        let fp = fingerprint(&spki);
-        Self {
-            signing_key: key,
-            spki,
-            fingerprint: fp,
-        }
+        IdentityKey::generate()
+            .expect("generating an ephemeral P-384 key")
+            .into()
     }
 
     /// Load from `path`, or generate a new key and persist it there.
     /// Returns `(identity, is_new)`.
     pub fn load_or_generate(path: &Path) -> io::Result<(Self, bool)> {
         let is_new = !path.exists();
-        let key = load_or_generate(path)?;
-        let spki = spki_der(&key);
-        let fp = fingerprint(&spki);
-        Ok((
-            Self {
-                signing_key: key,
-                spki,
-                fingerprint: fp,
-            },
-            is_new,
-        ))
+        Ok((load_or_generate(path)?.into(), is_new))
     }
 
     /// Default key path: `$XDG_STATE_HOME/seedling/client.key`.
@@ -186,26 +279,23 @@ impl ClientIdentity {
             .join("client.key")
     }
 
+    pub fn algorithm(&self) -> KeyAlgorithm {
+        self.key.algorithm
+    }
+
     /// Build a rustls `CertifiedKey` for use as a raw-public-key client cert.
-    pub fn to_certified_key(
-        &self,
-    ) -> Result<Arc<CertifiedKey>, Box<dyn std::error::Error + Send + Sync>> {
-        let pkcs8 = self
-            .signing_key
-            .to_pkcs8_der()
-            .map_err(|e| format!("key encoding: {e}"))?;
-        let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec()));
-        let signing =
-            sign::any_supported_type(&private_key).map_err(|e| format!("signing key: {e}"))?;
-        let cert = CertificateDer::from(self.spki.clone());
-        Ok(Arc::new(CertifiedKey::new(vec![cert], signing)))
+    pub fn to_certified_key(&self) -> Arc<CertifiedKey> {
+        self.key.to_certified_key()
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
 
-    use super::{InvalidFingerprint, parse_fingerprint};
+    use rcgen::PKCS_ECDSA_P256_SHA256;
+
+    use super::*;
 
     // spec: KEY#authorising-a-key
     #[test]
@@ -249,9 +339,17 @@ mod tests {
             );
         }
     }
-    use std::os::unix::fs::PermissionsExt;
 
-    use super::*;
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn write_key_file(path: &Path, der: &[u8]) {
+        write_new_private_file(path, der).expect("write key file");
+    }
 
     // spec: INFRA#file-permissions
     // spec: CLI#client-identity-key
@@ -277,12 +375,99 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
+    // spec: CLI#client-identity-key
+    // spec: TRN#server-identity
     #[test]
-    fn load_or_generate_roundtrips_key_content() {
+    fn a_missing_key_file_gets_a_p384_key_in_pkcs8() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("new.key");
+        let key = load_or_generate(&path).expect("create");
+        assert_eq!(key.algorithm(), KeyAlgorithm::P384);
+
+        let der = std::fs::read(&path).expect("read key file");
+        let pair = KeyPair::from_pkcs8_der_and_sign_algo(
+            &PrivatePkcs8KeyDer::from(der.as_slice()),
+            &PKCS_ECDSA_P384_SHA384,
+        )
+        .expect("the file is a PKCS#8 P-384 key");
+        assert_eq!(pair.subject_public_key_info(), key.spki_der());
+    }
+
+    // spec: TRN#server-identity
+    #[test]
+    fn a_p384_key_file_reloads_as_the_same_key() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rt.key");
-        let k1 = load_or_generate(&path).expect("create");
-        let k2 = load_or_generate(&path).expect("reload");
-        assert_eq!(k1.to_bytes(), k2.to_bytes());
+        let first = load_or_generate(&path).expect("create");
+        let second = load_or_generate(&path).expect("reload");
+        assert_eq!(second.algorithm(), KeyAlgorithm::P384);
+        assert_eq!(first.spki_der(), second.spki_der());
+        assert_eq!(first.fingerprint(), second.fingerprint());
+    }
+
+    // spec: CLI#client-identity-key
+    // spec: TRN#server-identity
+    // A key file written by an earlier release, which held Ed25519 keys only,
+    // must keep its fingerprint so authorised keys and pinned servers still
+    // match.
+    #[test]
+    fn an_existing_ed25519_key_file_keeps_its_fingerprint() {
+        let der = hex(
+            "3051020101300506032b657004220420070707070707070707070707070707070707070707070707\
+             0707070707070707812100ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("old.key");
+        write_key_file(&path, &der);
+
+        let key = load_or_generate(&path).expect("load Ed25519 key");
+        assert_eq!(key.algorithm(), KeyAlgorithm::Ed25519);
+        assert_eq!(
+            key.spki_der(),
+            hex("302a300506032b6570032100\
+                 ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c")
+        );
+        assert_eq!(
+            key.fingerprint(),
+            "324be2dea8bc44461b0233e51fa48902ed6b1cc671e7739af2551e0bfe68f54e"
+        );
+    }
+
+    // spec: TRN#client-authentication
+    #[test]
+    fn a_generated_ed25519_key_has_the_rfc_8410_spki() {
+        let pair = KeyPair::generate_for(&PKCS_ED25519).expect("generate Ed25519");
+        let key = IdentityKey::from_pkcs8_der(pair.serialized_der()).expect("load Ed25519");
+        assert_eq!(key.algorithm(), KeyAlgorithm::Ed25519);
+        let mut expected = hex("302a300506032b6570032100");
+        expected.extend_from_slice(pair.public_key_raw());
+        assert_eq!(key.spki_der(), expected);
+        assert_eq!(key.fingerprint(), fingerprint(&expected));
+    }
+
+    // spec: CLI#client-identity-key
+    // spec: TRN#server-identity
+    #[test]
+    fn a_key_file_of_another_kind_is_refused_naming_the_file() {
+        let p256 = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("generate P-256");
+        for (name, der) in [
+            ("p256.key", p256.serialize_der()),
+            ("junk.key", b"not a key".to_vec()),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join(name);
+            write_key_file(&path, &der);
+            let err = load_or_generate(&path).expect_err(name);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}");
+            assert!(
+                err.to_string().contains(&path.display().to_string()),
+                "{name}: {err}"
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                der,
+                "{name}: a refused key file is left alone"
+            );
+        }
     }
 }

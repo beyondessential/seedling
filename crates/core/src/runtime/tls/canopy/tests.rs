@@ -224,6 +224,61 @@ fn a_condemned_key_calls_for_a_new_one() {
     ));
 }
 
+/// A retired key is replaced, but its certificate is not revoked and Canopy has
+/// not refused anything.
+// spec: TCAN#answers
+// spec: TCAN#key-replacement
+#[test]
+fn a_retired_key_calls_for_a_new_one_and_is_neither_refused_nor_revoked() {
+    let answer = classify_failure(&status(409, "certificate-key-retired"));
+    assert_eq!(
+        answer,
+        Answer::KeyRetired {
+            reason: "because certificate-key-retired".to_owned()
+        }
+    );
+    assert!(calls_for_new_key(&answer, false));
+
+    let elsewhere = classify_failure(&from_elsewhere(409, "certificate-key-retired"));
+    assert!(
+        matches!(elsewhere, Answer::Unavailable { .. }),
+        "{elsewhere:?}"
+    );
+    assert!(!calls_for_new_key(&elsewhere, false));
+}
+
+/// Canopy asking for a new key changes nothing about how the answer is read:
+/// a usable chain is still issued, and a revocation is still a revocation.
+// spec: TCAN#key-replacement
+#[test]
+fn a_flagged_answer_is_read_as_usual_and_calls_for_a_new_key_unless_revoked() {
+    let mut issued = response("issued", true);
+    issued.key_should_be_replaced = true;
+    issued.chain = Some("PEM".to_owned());
+    let answer = classify_response(&issued);
+    assert!(matches!(answer, Answer::Issued { .. }), "{answer:?}");
+    assert!(calls_for_new_key(&answer, issued.key_should_be_replaced));
+
+    let mut pending = response("pending", false);
+    pending.key_should_be_replaced = true;
+    let answer = classify_response(&pending);
+    assert_eq!(answer, Answer::Pending);
+    assert!(calls_for_new_key(&answer, pending.key_should_be_replaced));
+
+    let mut condemned = issued.clone();
+    condemned.key_must_be_replaced = true;
+    let mut revoked = issued.clone();
+    revoked.revoked = true;
+    for revoked in [condemned, revoked] {
+        let answer = classify_response(&revoked);
+        assert!(matches!(answer, Answer::Revoked { .. }), "{answer:?}");
+        assert!(!calls_for_new_key(&answer, revoked.key_should_be_replaced));
+    }
+
+    let unflagged = response("issued", true);
+    assert!(!calls_for_new_key(&classify_response(&unflagged), false));
+}
+
 #[derive(Clone)]
 enum Reply {
     Pending,
@@ -239,6 +294,8 @@ enum Reply {
     /// Canopy opened the order and it failed on its side.
     OrderFailed(String),
     Revoked,
+    /// The answer `Reply` gives, with Canopy asking for the key to be replaced.
+    Flagged(Box<Reply>),
 }
 
 struct Fake {
@@ -308,6 +365,17 @@ impl CertificateRelay for &Fake {
             .lock()
             .pop_front()
             .expect("the fake relay was asked more often than the test scripted");
+        self.answer(name, &csr_der, reply)
+    }
+}
+
+impl Fake {
+    fn answer(
+        &self,
+        name: &str,
+        csr_der: &[u8],
+        reply: Reply,
+    ) -> std::result::Result<CertificateResponse, RelayFailure> {
         let base = CertificateResponse::builder()
             .key_must_be_replaced(false)
             .key_should_be_replaced(false)
@@ -321,7 +389,7 @@ impl CertificateRelay for &Fake {
             } => Ok(base
                 .state("issued".to_owned())
                 .usable(true)
-                .chain(self.sign(&csr_der, not_before, not_after))
+                .chain(self.sign(csr_der, not_before, not_after))
                 .build()),
             Reply::IssueForOtherKey => {
                 let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
@@ -346,6 +414,11 @@ impl CertificateRelay for &Fake {
                 .state("revoked".to_owned())
                 .usable(false)
                 .build()),
+            Reply::Flagged(reply) => {
+                let mut response = self.answer(name, csr_der, *reply)?;
+                response.key_should_be_replaced = true;
+                Ok(response)
+            }
         }
     }
 }
@@ -410,6 +483,7 @@ async fn the_first_request_stores_a_key_and_opens_one_order() {
     let rows = canopy_rows(&db);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, TlsCertState::CsrPending);
+    assert_eq!(rows[0].key_type, KeyType::EcdsaP384);
     assert_eq!(
         rows[0].requested_hostnames.as_deref(),
         Some(&["a.example.com".to_owned()][..])
@@ -431,6 +505,8 @@ async fn the_first_request_stores_a_key_and_opens_one_order() {
     let seen = fake.requests();
     assert_eq!(seen[0].name, "a.example.com");
     assert_eq!(seen[0].app_type.as_deref(), Some("tamanu"));
+    let csr = CertificateSigningRequestParams::from_der(&seen[0].csr_der.clone().into()).unwrap();
+    assert!(csr.public_key.algorithm() == &rcgen::PKCS_ECDSA_P384_SHA384);
 }
 
 // spec: TCAN#collection
@@ -1023,4 +1099,266 @@ async fn the_names_of_a_certificate_that_was_not_asked_for_are_tidied_too() {
     };
     assert!(!reason.chars().any(char::is_control), "{reason:?}");
     assert_eq!(canopy_rows(&db)[0].state, TlsCertState::CsrPending);
+}
+
+fn served(db: &DbHandle) -> Option<i64> {
+    db.call(|db| store::find_active_for_hostname(db, "a.example.com"))
+        .unwrap()
+        .map(|c| c.id)
+}
+
+fn spki_of(csr_der: &[u8]) -> Vec<u8> {
+    use rcgen::PublicKeyData as _;
+    CertificateSigningRequestParams::from_der(&csr_der.to_vec().into())
+        .unwrap()
+        .public_key
+        .subject_public_key_info()
+}
+
+/// A hostname served by a Canopy certificate whose window is `not_before` to
+/// `not_after`, and the engine that stored it.
+async fn serving(fake: &Fake, not_before: i64, not_after: i64) -> (Engine<&Fake>, DbHandle, i64) {
+    fake.push(Reply::Issue {
+        not_before,
+        not_after,
+    });
+    let (engine, db) = engine(fake);
+    engine.ask(ask(AttemptTrigger::OnDemand)).await.unwrap();
+    let id = canopy_rows(&db)[0].id;
+    (engine, db, id)
+}
+
+/// Canopy asking for a new key while it still holds the old key's certificate:
+/// a new P-384 key is asked about at once, and the old certificate serves
+/// until the new key's supersedes it.
+// spec: TCAN#key-replacement
+// spec: TCAN#keys
+#[tokio::test]
+async fn a_flagged_answer_replaces_the_key_while_the_certificate_serves() {
+    let n = now();
+    let fake = Fake::new([]);
+    let (engine, db, old) = serving(&fake, n - 60 * DAY, n + 30 * DAY).await;
+    fake.push(Reply::Flagged(Box::new(Reply::Issue {
+        not_before: n - 60 * DAY,
+        not_after: n + 30 * DAY,
+    })));
+    fake.push(Reply::Pending);
+
+    assert_eq!(engine.ask(renewing(&db)).await.unwrap(), Outcome::Pending);
+    let seen = fake.requests();
+    assert_eq!(
+        seen.len(),
+        3,
+        "the flagged answer is followed by one request"
+    );
+    assert_eq!(spki_of(&seen[1].csr_der), spki_of(&seen[0].csr_der));
+    assert_ne!(
+        spki_of(&seen[2].csr_der),
+        spki_of(&seen[1].csr_der),
+        "the request after the flag names a new key"
+    );
+    let rows = canopy_rows(&db);
+    let new = rows.iter().find(|r| r.id != old).expect("a new key");
+    assert_eq!(new.state, TlsCertState::CsrPending);
+    assert_eq!(new.key_type, KeyType::EcdsaP384);
+    let old_row = rows.iter().find(|r| r.id == old).unwrap();
+    assert_eq!(old_row.state, TlsCertState::Active);
+    assert!(!old_row.key_ciphertext.is_empty(), "the old key is kept");
+    assert_eq!(
+        served(&db),
+        Some(old),
+        "the old certificate goes on serving"
+    );
+    let row = chain_row(&db).unwrap();
+    assert_eq!(row.row.identity.cert_id, Some(old));
+    assert!(
+        row.row.open_order_since.is_some(),
+        "the new key's order is open"
+    );
+    assert!(
+        attempts(&db)
+            .iter()
+            .all(|(outcome, _, _)| *outcome != AttemptOutcome::Failure),
+        "nothing failed"
+    );
+
+    // The next tick asks about the new key, and its certificate supersedes the
+    // old one.
+    let new_id = new.id;
+    fake.push(Reply::Issue {
+        not_before: n - DAY,
+        not_after: n + 89 * DAY,
+    });
+    assert_eq!(
+        engine.ask(renewing(&db)).await.unwrap(),
+        Outcome::Issued { cert_id: new_id }
+    );
+    assert_eq!(
+        spki_of(&fake.requests()[3].csr_der),
+        spki_of(&seen[2].csr_der)
+    );
+    assert_eq!(served(&db), Some(new_id));
+    let rows = canopy_rows(&db);
+    assert_eq!(
+        rows.iter().find(|r| r.id == old).unwrap().state,
+        TlsCertState::Superseded
+    );
+    assert!(chain_row(&db).is_none(), "the cycle is over");
+}
+
+/// A renewal Canopy carried out with the old key is stored, and the new key is
+/// asked about from then on, on the stored certificate's own clock.
+// spec: TCAN#key-replacement
+// spec: CHAIN#cycles
+#[tokio::test]
+async fn a_flagged_renewal_is_stored_and_the_new_key_asked_about_from_then_on() {
+    let n = now();
+    let fake = Fake::new([]);
+    let (engine, db, old) = serving(&fake, n - 60 * DAY, n + 30 * DAY).await;
+    fake.push(Reply::Flagged(Box::new(Reply::Issue {
+        not_before: n - DAY,
+        not_after: n + 89 * DAY,
+    })));
+    fake.push(Reply::Pending);
+
+    assert_eq!(engine.ask(renewing(&db)).await.unwrap(), Outcome::Pending);
+    let rows = canopy_rows(&db);
+    let renewed = rows.iter().find(|r| r.id == old).unwrap();
+    assert_eq!(
+        renewed.not_after,
+        Some(n + 89 * DAY),
+        "the renewal is stored"
+    );
+    assert_eq!(served(&db), Some(old));
+    let new = rows.iter().find(|r| r.id != old).expect("a new key");
+    assert_eq!(new.state, TlsCertState::CsrPending);
+
+    let row = chain_row(&db).unwrap().row;
+    assert_eq!(row.identity.cert_id, Some(old));
+    assert_eq!(row.identity.not_after, Some(n + 89 * DAY));
+    assert!(row.open_order_since.is_some());
+    let renewal_point = renewal_point_for(Some(n - DAY), Some(n + 89 * DAY));
+    assert_eq!(row.since, renewal_point);
+
+    // The open order has the hostname asked about now, and nothing after
+    // Canopy is reached sooner than the renewed certificate's renewal point
+    // would have it.
+    let serving = chain::Serving {
+        identity: row.identity,
+        renewal_point,
+    };
+    let chain = [chain::Strategy::Canopy, chain::Strategy::Http01];
+    let inputs = |row| chain::Inputs {
+        chain: &chain,
+        now: n,
+        serving: Some(serving),
+        row,
+        canopy_not_enrolled: false,
+        force: false,
+    };
+    let chain::Cycle::Running(running) = chain::resolve(&inputs(Some(&row))) else {
+        panic!("the open order is asked about");
+    };
+    assert!(running.open_order);
+    assert_eq!(running.responsible, chain::Strategy::Canopy);
+    assert_eq!(
+        chain::proxy_from(&chain, Some(serving), &chain::Cycle::Running(running)),
+        chain::proxy_from(&chain, Some(serving), &chain::resolve(&inputs(None))),
+    );
+}
+
+/// A retired key's certificate is neither revoked nor refused: it goes on
+/// serving while a new key is asked about.
+// spec: TCAN#key-replacement
+// spec: TCAN#answers
+#[tokio::test]
+async fn a_retired_key_is_replaced_and_its_certificate_goes_on_serving() {
+    let n = now();
+    let fake = Fake::new([]);
+    let (engine, db, old) = serving(&fake, n - 60 * DAY, n + 30 * DAY).await;
+    fake.push(Reply::Fail(status(409, "certificate-key-retired")));
+    fake.push(Reply::Pending);
+
+    assert_eq!(engine.ask(renewing(&db)).await.unwrap(), Outcome::Pending);
+    let rows = canopy_rows(&db);
+    let old_row = rows.iter().find(|r| r.id == old).unwrap();
+    assert_eq!(old_row.state, TlsCertState::Active);
+    assert!(!old_row.key_ciphertext.is_empty());
+    assert_eq!(served(&db), Some(old));
+    let new = rows.iter().find(|r| r.id != old).expect("a new key");
+    assert_eq!(new.state, TlsCertState::CsrPending);
+    let row = chain_row(&db).unwrap().row;
+    assert_eq!(row.identity.cert_id, Some(old));
+    assert_eq!(row.step, 0, "nothing moved the hostname on");
+    assert_eq!(row.retry_not_before, None);
+    assert!(row.open_order_since.is_some());
+    assert!(
+        attempts(&db)
+            .iter()
+            .all(|(outcome, _, _)| *outcome != AttemptOutcome::Failure),
+        "a retirement is not a failure"
+    );
+}
+
+/// A key replaced before any certificate was issued for it is retired, so it
+/// is never asked about again.
+// spec: TCAN#key-replacement
+#[tokio::test]
+async fn a_key_replaced_before_it_was_issued_for_is_retired() {
+    let fake = Fake::new([Reply::Flagged(Box::new(Reply::Pending)), Reply::Pending]);
+    let (engine, db) = engine(&fake);
+
+    assert_eq!(
+        engine.ask(ask(AttemptTrigger::OnDemand)).await.unwrap(),
+        Outcome::Pending
+    );
+    let mut rows = canopy_rows(&db);
+    rows.sort_by_key(|r| r.id);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].state, TlsCertState::Superseded);
+    assert_eq!(rows[1].state, TlsCertState::CsrPending);
+    let key = db
+        .call(|db| store::find_canopy_key(db, "a.example.com"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(key.id, rows[1].id, "the new key is the hostname's key");
+}
+
+/// A restart after the flagged answer is recorded and before the new key is
+/// made asks with the old key again, and Canopy's answer calls for the new key
+/// again.
+// spec: TCAN#key-replacement
+#[tokio::test]
+async fn a_restart_before_the_new_key_is_made_replaces_it_on_the_next_answer() {
+    let n = now();
+    let fake = Fake::new([]);
+    let (engine, db, old) = serving(&fake, n - 60 * DAY, n + 30 * DAY).await;
+
+    // The flagged answer is recorded, and the engine stops before the new key.
+    let key = engine.key_for("a.example.com").unwrap();
+    let old_spki = key.spki.clone();
+    let renew = renewing(&db);
+    let applied = db
+        .call(move |db| db.atomically(|db| apply(db, &renew, &key, Answer::Pending, true, n)))
+        .unwrap();
+    assert!(matches!(applied, ApplyResult::Rekey { key_id, .. } if key_id == old));
+    drop(engine);
+    assert_eq!(canopy_rows(&db).len(), 1, "no new key was made");
+
+    let restarted = Engine::new(db.clone(), Arc::new(Cipher::for_tests()), &fake);
+    fake.push(Reply::Flagged(Box::new(Reply::Pending)));
+    fake.push(Reply::Pending);
+    assert_eq!(
+        restarted.ask(renewing(&db)).await.unwrap(),
+        Outcome::Pending
+    );
+    let seen = fake.requests();
+    assert_eq!(
+        spki_of(&seen[1].csr_der),
+        old_spki,
+        "asked with the old key"
+    );
+    assert_ne!(spki_of(&seen[2].csr_der), old_spki, "then with a new one");
+    assert_eq!(canopy_rows(&db).len(), 2);
+    assert_eq!(served(&db), Some(old));
 }

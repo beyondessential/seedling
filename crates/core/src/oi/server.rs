@@ -11,7 +11,7 @@ use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
     events::EventSenderWithActor,
-    keys,
+    keys::{self, IdentityKey},
 };
 
 use super::{
@@ -34,25 +34,12 @@ const MAX_REQUEST_SIZE: usize = seedling_protocol::REQUEST_LIMIT;
 /// Default OI listen port.
 pub const DEFAULT_PORT: u16 = 7891;
 
-fn build_tls_config(
-    key: &ed25519_dalek::SigningKey,
-    spki: Vec<u8>,
-    trusted: TrustedKeys,
-) -> Result<TlsServerConfig, Box<dyn std::error::Error + Send + Sync>> {
-    use ed25519_dalek::pkcs8::EncodePrivateKey;
-    use rustls::{server::AlwaysResolvesServerRawPublicKeys, sign::CertifiedKey};
-    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+fn build_tls_config(key: &IdentityKey, trusted: TrustedKeys) -> TlsServerConfig {
+    use rustls::server::AlwaysResolvesServerRawPublicKeys;
 
-    let pkcs8 = key
-        .to_pkcs8_der()
-        .map_err(|e| format!("key encoding: {e}"))?;
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec()));
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&private_key)
-        .map_err(|e| format!("signing key: {e}"))?;
-
-    let cert = CertificateDer::from(spki);
-    let certified_key = Arc::new(CertifiedKey::new(vec![cert], signing_key));
-    let resolver = Arc::new(AlwaysResolvesServerRawPublicKeys::new(certified_key));
+    let resolver = Arc::new(AlwaysResolvesServerRawPublicKeys::new(
+        key.to_certified_key(),
+    ));
 
     let client_verifier = Arc::new(SeedlingClientVerifier { trusted });
 
@@ -64,7 +51,7 @@ fn build_tls_config(
     // spec: TRN#connection
     tls_config.alpn_protocols = vec![OI_ALPN.to_vec()];
 
-    Ok(tls_config)
+    tls_config
 }
 
 pub(crate) fn extract_client_fp(conn: &quinn::Connection) -> Option<String> {
@@ -161,8 +148,7 @@ pub async fn run(
 ) -> Result<(String, Vec<Endpoint>), Box<dyn std::error::Error + Send + Sync>> {
     let key_path = data_dir.join("oi.key");
     let key = keys::load_or_generate(&key_path)?;
-    let spki = keys::spki_der(&key);
-    let fingerprint = keys::fingerprint(&spki);
+    let fingerprint = key.fingerprint().to_owned();
 
     tracing::info!("OI SPKI fingerprint: {fingerprint}");
     state.spki_fingerprint.set(fingerprint.clone()).ok();
@@ -195,7 +181,7 @@ pub async fn run(
         );
     }
 
-    let tls_config = build_tls_config(&key, spki, Arc::clone(&state.trusted_keys))?;
+    let tls_config = build_tls_config(&key, Arc::clone(&state.trusted_keys));
     let quic_config = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)?;
     let mut transport = quinn::TransportConfig::default();
     // Send PING frames every 10 s so idle connections do not trip the idle
@@ -843,13 +829,11 @@ mod connection_tests {
 
     use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-    use ed25519_dalek::SigningKey;
     use quinn::Endpoint;
-    use rand::rngs::ThreadRng;
     use seedling_protocol::{
         actor::Actor,
         client::{ClientAuth, OiClient},
-        keys::{self, ClientIdentity},
+        keys::{ClientIdentity, IdentityKey},
     };
     use serde_json::json;
 
@@ -862,10 +846,8 @@ mod connection_tests {
     }
 
     fn spawn_server_with_streams(state: Arc<OiState>, max_streams: usize) -> SocketAddr {
-        let key = SigningKey::generate(&mut ThreadRng::default());
-        let spki = keys::spki_der(&key);
-        let tls = build_tls_config(&key, spki, Arc::clone(&state.trusted_keys))
-            .expect("build tls config");
+        let key = IdentityKey::generate().expect("generate server key");
+        let tls = build_tls_config(&key, Arc::clone(&state.trusted_keys));
         let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
         let endpoint = Endpoint::server(
             quinn::ServerConfig::with_crypto(Arc::new(quic)),
@@ -1233,14 +1215,11 @@ mod auth_tests {
     use std::net::SocketAddr;
     use std::time::Duration;
 
-    use ed25519_dalek::SigningKey;
     use quinn::Endpoint;
-    use rand::rngs::ThreadRng;
-
     use seedling_protocol::{
         actor::Actor,
         client::{ClientAuth, OiClient},
-        keys::{self, ClientIdentity},
+        keys::{ClientIdentity, IdentityKey},
     };
 
     use super::{Arc, build_tls_config, publish_fingerprint};
@@ -1267,10 +1246,8 @@ mod auth_tests {
     /// Stand up a real OI QUIC endpoint using the production TLS wiring
     /// ([`build_tls_config`]) and accept connections, holding any that
     /// complete the handshake. Returns the bound address.
-    fn spawn_oi_server(trusted: TrustedKeys) -> SocketAddr {
-        let key = SigningKey::generate(&mut ThreadRng::default());
-        let spki = keys::spki_der(&key);
-        let tls = build_tls_config(&key, spki, trusted).expect("build tls config");
+    fn spawn_oi_server(key: &IdentityKey, trusted: TrustedKeys) -> SocketAddr {
+        let tls = build_tls_config(key, trusted);
         let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
         let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic));
         let endpoint =
@@ -1297,8 +1274,12 @@ mod auth_tests {
     /// surfaces as the server closing the connection. We treat "still open
     /// after a short grace period" as admitted, and "connect failed or
     /// connection closed by the server" as rejected.
-    async fn connection_admitted(addr: SocketAddr, identity: &ClientIdentity) -> bool {
-        match OiClient::connect(addr, ClientAuth::TrustAny, identity, Actor::default()).await {
+    async fn connection_admitted(
+        addr: SocketAddr,
+        server: ClientAuth,
+        identity: &ClientIdentity,
+    ) -> bool {
+        match OiClient::connect(addr, server, identity, Actor::default()).await {
             Err(_) => false,
             Ok(client) => {
                 let closed = client.connection().closed();
@@ -1324,15 +1305,53 @@ mod auth_tests {
         let trusted = new_trusted_keys();
         trusted.insert(authorized.fingerprint.clone());
 
-        let addr = spawn_oi_server(trusted);
+        let addr = spawn_oi_server(&IdentityKey::generate().expect("server key"), trusted);
 
         assert!(
-            connection_admitted(addr, &authorized).await,
+            connection_admitted(addr, ClientAuth::TrustAny, &authorized).await,
             "trusted client should obtain an open connection"
         );
         assert!(
-            !connection_admitted(addr, &stranger).await,
+            !connection_admitted(addr, ClientAuth::TrustAny, &stranger).await,
             "untrusted client must be rejected at the auth boundary"
         );
+    }
+
+    fn ed25519_key() -> IdentityKey {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("generate Ed25519");
+        IdentityKey::from_pkcs8_der(pair.serialized_der()).expect("Ed25519 identity key")
+    }
+
+    // spec: TRN#server-identity
+    // spec: TRN#client-authentication
+    // Keys of both kinds stay in use side by side, so a P-384 client must reach
+    // an Ed25519 server and an Ed25519 client a P-384 server, with the client
+    // pinning the server and the server checking the client.
+    #[tokio::test]
+    async fn ed25519_and_p384_keys_handshake_with_each_other() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let p384 = || IdentityKey::generate().expect("generate P-384");
+        for (server_key, client) in [
+            (ed25519_key(), ClientIdentity::from(p384())),
+            (p384(), ClientIdentity::from(ed25519_key())),
+        ] {
+            let pairing = format!(
+                "{:?} server, {:?} client",
+                server_key.algorithm(),
+                client.algorithm()
+            );
+            assert_ne!(server_key.algorithm(), client.algorithm(), "{pairing}");
+
+            let trusted = new_trusted_keys();
+            trusted.insert(client.fingerprint.clone());
+            let addr = spawn_oi_server(&server_key, trusted);
+            let pin = ClientAuth::Fingerprint(server_key.fingerprint().to_owned());
+
+            assert!(
+                connection_admitted(addr, pin, &client).await,
+                "{pairing}: the handshake should complete"
+            );
+        }
     }
 }

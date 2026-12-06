@@ -21,11 +21,11 @@ Commands in this spec are written without the program name: `apps create` is `se
 
 ## Client identity key
 
-The CLI authenticates with an Ed25519 key ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)) held in a key file as a DER-encoded PKCS#8 private key ([RFC 5958](https://www.rfc-editor.org/rfc/rfc5958), [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410)).
+The CLI authenticates with an [Ed25519 key or a P-384 key](transport.md#borrowed-terms) held in a key file as a DER-encoded PKCS#8 private key ([RFC 5958](https://www.rfc-editor.org/rfc/rfc5958), with [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410) for an Ed25519 key and [RFC 5915](https://www.rfc-editor.org/rfc/rfc5915) for a P-384 key).
 
 The CLI MUST read the key file from the path given by its `--key-file` option.
 Without the option, the CLI MUST use `seedling/client.key` under the user's [state directory](../platform/linux.md#per-user-state).
-If the key file does not exist, the CLI MUST generate a key and write it there, creating missing parent directories.
+If the key file does not exist, the CLI MUST generate a P-384 key and write it there, creating missing parent directories.
 
 The CLI MUST create the key file readable and writable by its owner only.
 The CLI MUST refuse to load a key file that grants any permission to its group or to other users, and MUST report an error naming the file.

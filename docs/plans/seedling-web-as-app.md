@@ -227,7 +227,7 @@ When `templates/instantiate` runs against a row with `is_builtin=1`, the
 daemon performs the following side effects atomically with app
 registration, in addition to the standard registration:
 
-1. Generates an ed25519 client keypair (using the same code path as
+1. Generates a P-384 client keypair (using the same code path as
    `ClientIdentity::load_or_generate`).
 2. Authorises the public fingerprint in `authorized_keys`, with a label
    like `<app> (built-in)`. The row is tagged so deregister can remove
@@ -284,7 +284,7 @@ let svc = app.service("web")
 let client_key = app.param("client-key")
     .kind("password")
     .required(true)
-    .description("PEM-encoded ed25519 client key, set by the daemon");
+    .description("PEM-encoded P-384 client key, set by the daemon");
 
 // The key gate writes the private half into the state volume, and runs again
 // whenever the key changes. Only a digest of the key is recorded.
