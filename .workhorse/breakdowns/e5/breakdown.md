@@ -56,7 +56,7 @@ Builds the backup path every later backup card runs on, proving it against Canop
 
 Its own two types, which no app declares: configuration (app definitions with their provenance, parameter values including secrets, each app's seed, operator settings, and certificates an operator supplied), backed up whenever it changes; and the audit log's directory, rotated files included, backed up frequently. Secret values and app seeds travel decrypted inside the encrypted repository, so the host's secret key never leaves it. Runtime state and the Canopy registration are not backed up.
 
-## Back up apps through Canopy
+## Back up apps through Canopy · D9
 
 An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types alongside its own and runs them on the state backups card's path, snapshotting the declared volumes through operation-scoped bindings. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. Follows the state backups card.
 
