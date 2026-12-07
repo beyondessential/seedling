@@ -25,11 +25,15 @@ A backup type the runtime registers for its own state, which no app declares.
 | type | holds | started by |
 | --- | --- | --- |
 | `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), Canopy, or an operator |
-| `seedling-logs` | the [audit log](audit-log.md) | Canopy, or an operator |
+| `seedling-logs` | the [audit log](audit-log.md) and the [journal logs](#journal-logs) | Canopy, or an operator |
 
 ### Configuration
 
 What an operator asked of the host and would have to recreate by hand without it.
+
+### Journal logs
+
+The entries the runtime's own processes, its [infrastructure containers](actuation.md#container-logs) and its apps' workload containers write to the [system journal](actuation.md#container-logs), with the [breadcrumbs](actuation.md#breadcrumbs) the runtime writes there.
 
 ## Configuration contents
 
@@ -91,7 +95,19 @@ The runtime MUST change the version in `FORMAT` whenever it changes the layout o
 
 ## Log contents
 
-A `seedling-logs` snapshot MUST hold the [audit log](audit-log.md#storage)'s live file and the files an external tool has rotated it into, and nothing else.
+A `seedling-logs` snapshot is a directory tree.
+
+| path | holds |
+| --- | --- |
+| `FORMAT` | the layout's version, as the text `seedling-logs 1` |
+| `audit/` | the [audit log](#audit-log-files)'s files, each under its own name |
+| `journal/` | the [journal logs](#journal-logs) |
+
+The runtime MUST change the version in `FORMAT` whenever it changes the layout or the shape of a file in a way an earlier version of the runtime could not read.
+
+### Audit log files
+
+A `seedling-logs` snapshot MUST hold under `audit/` the [audit log](audit-log.md#storage)'s live file and the files an external tool has rotated it into, and nothing else.
 A rotated file is a file in the live file's directory whose name is the live file's name followed by `.` or `-` and a suffix, such as `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`.
 The snapshot MUST hold the live file as it stood at the snapshot moment, up to its last complete entry, even as entries are written during the run.
 A run MUST fail when the live file's directory cannot be read, and MUST NOT fail only because the live file is absent.
