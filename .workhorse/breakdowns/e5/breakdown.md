@@ -60,7 +60,7 @@ Its own two types, which no app declares: configuration (app definitions with th
 
 An app declares its backups in BSL: each names a Canopy backup type, the volumes it covers, and optional closures that quiesce and resume the app around the snapshot. Seedling registers those types alongside its own and runs them on the state backups card's path, snapshotting the declared volumes through operation-scoped bindings. A `backup_now` arriving during a lifecycle operation waits for it to finish, up to a deadline. Follows the state backups card.
 
-## Back up journal logs through Canopy
+## Back up journal logs through Canopy · E9
 
 Seedling backs up the logs it and its apps write to the host's journal, exporting each one's entries by the journal fields Seedling attaches to its units. Settles how far back each run reaches and how much it carries, and whether apps' logs share one backup type or get one each. Follows the state backups card.
 
