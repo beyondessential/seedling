@@ -94,7 +94,7 @@ Seedling serves a metadata endpoint at a fixed IPv6 address, with the hostname `
 
 Build Seedling into a deb published to our apt repository, the way bestool's release workflow builds and publishes its own: the daemon, ctl and web binaries, their systemd units, and the directories they need. The package keeps Seedling and bestool's daemon off the same host. bestool ships its daemon in the same package as its CLI, so a package-level conflict would also keep the CLI off, which the bestool CLI card wants on Seedling hosts. The conflict therefore sits in the units instead: for example, Seedling's unit declaring a systemd conflict with `bestool-alertd.service`, or a start condition that fails while that unit is enabled. Independent of the Canopy work.
 
-## Tamanu health on Seedling
+## Tamanu health on Seedling · C9
 
 Decides which of bestool's Tamanu-specific health checks (sync sessions and errors, FHIR jobs and materialisation, reporting schema and roles, Postgres tuning and checksums, migrations, Tamanu service and HTTP checks, version drift) still matter for Tamanu running on Seedling, and where they run: inside the Tamanu app and surfaced through its Seedling health, or run by Seedling against an app of the Tamanu type. Seedling knows which apps are Tamanu from their declared Canopy type, so nothing is discovered on the host. Kept out of the Canopy integration itself.
 
