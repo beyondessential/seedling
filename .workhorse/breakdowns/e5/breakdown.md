@@ -66,7 +66,7 @@ Seedling backs up the logs it and its apps write to the host's journal, exportin
 
 ## Archive Postgres WAL through Canopy
 
-A backup declaration can mark its data as a Postgres cluster by naming the volume and path of its data directory, and Seedling then archives the cluster's WAL continuously beside its base backups, as bestool card L4 designs for bestool's hosts. The app's Postgres hands each completed segment to Seedling at the per-container endpoint that also serves identity tokens, and Seedling uploads it in barman's layout through `bestool-kopia`'s `barman` feature, answering only once it is offsite. Segments are accepted without upload while Canopy does not name the cluster, so an app ships with archiving always configured.
+A backup declaration can mark its data as a Postgres cluster by naming the volume and path of its data directory, and Seedling then archives the cluster's WAL continuously beside its base backups, as bestool card L4 designs for bestool's hosts. The app's Postgres hands each completed segment to Seedling at the metadata endpoint that also serves identity tokens, and Seedling uploads it in barman's layout through `bestool-kopia`'s `barman` feature, answering only once it is offsite. Segments are accepted without upload while Canopy does not name the cluster, so an app ships with archiving always configured.
 
 Seedling reports each archivable cluster on its status push, records the timeline, WAL position and segment size in each base backup's tags, and faults the app when a segment cannot be archived or conflicts with one already there. A second app on the host presenting a system identifier another already archives is not archived and holds a fault. Needs the app backups card, Canopy card M7, whose cluster list, archive naming and `archive` credentials reach the `alertd` source Seedling's host report is, and bestool card S4's `barman` feature; builds the token endpoint if the identity tokens card has not.
 
@@ -88,7 +88,7 @@ The operator sets the host's public addresses and turns registration on. Seedlin
 
 ## Serve identity tokens to app containers · W8
 
-Seedling serves a token endpoint at a fixed IPv6 address with a hostname injected into every container, in the manner of a cloud metadata service. It identifies the calling app by the pod the request comes from, its address and the bridge it arrives on, and mints a fresh Canopy identity token over its own connection as that app's application, for any audience; Canopy's grants are the only gate.
+Seedling serves a metadata endpoint at a fixed IPv6 address, with the hostname `localmeta` injected into every container, in the manner of a cloud metadata service. It identifies the calling app by the pod the request comes from, its address and the bridge it arrives on, and mints a fresh Canopy identity token over its own connection as that app's application, keyed by the app's name (Canopy card X7). Only a pod whose BSL declares tokens with `pod.canopy_oidc()` gets them, optionally limited to the audiences it lists, beneath Canopy's grants.
 
 ## Package Seedling as a deb · D8
 
