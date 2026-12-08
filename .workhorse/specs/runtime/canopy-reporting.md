@@ -193,6 +193,8 @@ The runtime MUST send the reported checks of each app [relying on Canopy](#relyi
 The runtime MUST send a reported check in the report for its source: the host report's `applications` for the source `alertd`, and that source's [source report](#source-reports) for any other.
 It MUST send it in the app's [Canopy application](#canopy-applications-of-an-app) of the type its qualified name gives, under the check's bare name.
 
+Where the reports of several pods of an app name one source and qualified name, the runtime MUST send the check from the report it accepted most recently, and none from the others.
+
 A reported check from a report that has not [expired](metadata-endpoint.md#report-lifetime) MUST be sent with the result, instances and detail it was reported with.
 A reported check from a report that has expired MUST be sent as `broken`, with a single result, carrying the check's own detail as reported, without its instances, with a `reason` detail member saying when the report was accepted in place of any `reason` it was reported with.
 
