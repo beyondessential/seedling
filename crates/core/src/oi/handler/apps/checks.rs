@@ -72,26 +72,19 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
                         .iter()
                         .filter(|s| &s.application_type == application_type)
                         .map(|s| {
-                            let mut check = json!({
-                                "source": s.source,
-                                "check": s.check.bare_name(),
-                                "detail": s.check.detail,
-                                "pod": { "type": s.pod.kind.type_name(), "name": s.pod.name },
-                                "reported_at": s.accepted_at.to_string(),
-                                "expired": s.expired,
-                            });
-                            if s.expired {
-                                check["result"] = json!("broken");
-                                check["detail"]["reason"] = json!(format!(
-                                    "the pod's report, accepted at {}, has expired and has not \
-                                     been renewed",
-                                    s.accepted_at
-                                ));
-                            } else if let Some(result) = s.check.result {
-                                check["result"] = json!(result);
-                            } else if let Some(instances) = &s.check.instances {
-                                check["instances"] = json!(instances);
+                            // The check as Canopy is sent it, with who reported it.
+                            let mut check = serde_json::to_value(
+                                s.check.to_health_check(s.accepted_at, s.expired),
+                            )
+                            .expect("a health check is JSON");
+                            if check.get("detail").is_none() {
+                                check["detail"] = json!({});
                             }
+                            check["source"] = json!(s.source);
+                            check["pod"] =
+                                json!({ "type": s.pod.kind.type_name(), "name": s.pod.name });
+                            check["reported_at"] = json!(s.accepted_at.to_string());
+                            check["expired"] = json!(s.expired);
                             check
                         })
                         .collect();

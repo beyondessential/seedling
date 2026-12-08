@@ -3218,9 +3218,11 @@ fn checks_describe_the_reported_checks_by_application_and_the_reporters() {
         json!({ "type": "deployment", "name": "web" })
     );
     assert_eq!(own[0]["expired"], false);
+    assert_eq!(own[0]["detail"], json!({}));
     assert_eq!(own[1]["source"], "extra");
     assert_eq!(own[1]["result"], "broken");
     assert_eq!(own[1]["expired"], true);
+    assert!(own[1]["detail"]["reason"].is_string());
     assert_eq!(applications[1]["checks"][0]["check"], "wal");
 
     let reporters = described["reporters"].as_array().unwrap();
