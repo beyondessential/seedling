@@ -33,6 +33,8 @@ pub(super) enum AppsCommand {
     List,
     /// Describe an app
     Show { app: AppName },
+    /// Show the checks an app's pods report, by Canopy application
+    Checks { app: AppName },
     /// Register an app from a script file, a definition folder, a GitHub
     /// folder URL, or an OCI reference
     Create {
@@ -426,6 +428,8 @@ pub(super) async fn dispatch(client: &OiClient, cmd: AppsCommand) {
                     .await,
             );
         }
+        // spec: CLI#reported-checks
+        AppsCommand::Checks { app } => super::app_checks::show(client, &app).await,
         AppsCommand::Create { app, definition } => {
             let definition = require_definition(&definition).await;
             let mut params = definition.fields(DefinitionKeys::APP);

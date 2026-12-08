@@ -90,8 +90,30 @@ fn status_lists_the_apps_relying_on_canopy_by_name() {
     assert_eq!(
         status["applications"],
         json!([
-            { "app": "alpha", "type": "tamanu-central" },
-            { "app": "zeta", "type": "tamanu-facility" },
+            { "app": "alpha", "type": "tamanu-central", "key": "alpha" },
+            { "app": "zeta", "type": "tamanu-facility", "key": "zeta" },
+        ])
+    );
+}
+
+// spec: CNPM#status
+#[test]
+fn status_lists_each_canopy_application_of_an_app_with_its_key() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "central", "script": r#"
+            app.canopy_type("tamanu-central");
+            app.deployment("database").image("docker.io/library/postgres:17").canopy_type("postgres");
+        "# }),
+    )
+    .unwrap();
+    let status = oi.call("/canopy/status", json!({})).unwrap();
+    assert_eq!(
+        status["applications"],
+        json!([
+            { "app": "central", "type": "tamanu-central", "key": "central" },
+            { "app": "central", "type": "postgres", "key": "central/postgres" },
         ])
     );
 }
@@ -121,7 +143,7 @@ fn enrolling_answers_the_server_and_the_status_describes_the_registration() {
     );
     assert_eq!(
         status["last_reports"],
-        json!({ "seedling": null, "host": null }),
+        json!({ "seedling": null, "host": null, "sources": {} }),
         "no report has been attempted"
     );
     assert!(

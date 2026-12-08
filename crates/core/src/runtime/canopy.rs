@@ -41,7 +41,7 @@ pub mod link;
 pub mod not_enrolled;
 pub(crate) mod problem;
 pub mod registration;
-mod reported;
+pub(crate) mod reported;
 pub mod store;
 pub mod unreachable;
 
@@ -475,7 +475,12 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
 /// File the report fault for `kind` with the latest failure, unless the
 /// registration the report was made under has since been discarded, which
 /// clears it.
-fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: &ReportKind, error: &str) {
+fn file_report_fault(
+    state: &Arc<OiState>,
+    session: &link::Session,
+    kind: &ReportKind,
+    error: &str,
+) {
     let token = session.active().token().clone();
     let message = error.to_owned();
     let kind = kind.clone();
@@ -1769,6 +1774,7 @@ mod tests {
                     "health": checks,
                     "detail": serde_json::to_value(&snapshot.facts).unwrap(),
                 },
+                "applications": {},
             })
         );
     }
@@ -1994,6 +2000,169 @@ mod tests {
             .find(|c| c.name == HostCheck::Memory.name())
             .unwrap();
         assert_eq!(memory.summary, "the certificate step ran first");
+    }
+
+    const REPORTING_SCRIPT: &str = r#"
+        app.canopy_type("tamanu-central");
+        app.deployment("web").image("docker.io/library/nginx:1.30").reports_checks();
+        app.deployment("database").image("docker.io/library/postgres:17").canopy_type("postgres");
+    "#;
+
+    fn register_reporting_app(oi: &TestOi) {
+        oi.call(
+            "/apps/create",
+            json!({ "app": "central", "script": REPORTING_SCRIPT }),
+        )
+        .expect("register the app");
+    }
+
+    fn put_report(oi: &TestOi, accepted: &str, valid_for: u32, checks: Vec<(&str, &str)>) {
+        use crate::runtime::metadata::{
+            callers::PodKey,
+            check_reports::{ReportedCheck, store},
+        };
+        let checks: Vec<ReportedCheck> = checks
+            .into_iter()
+            .map(|(source, name)| ReportedCheck {
+                source: source.to_owned(),
+                check: name.to_owned(),
+                result: Some(bestool_canopy::schema::CheckResult::Passed),
+                instances: None,
+                detail: Default::default(),
+            })
+            .collect();
+        let accepted = accepted.parse().unwrap();
+        oi.state.db.call(move |db| {
+            store::record(
+                db,
+                "central",
+                &store::StoredReport {
+                    pod: PodKey {
+                        kind: crate::defs::resource::ResourceKind::Deployment,
+                        name: "web".to_owned(),
+                        anonymous: false,
+                    },
+                    accepted_at: accepted,
+                    valid_for,
+                    checks,
+                },
+            )
+            .unwrap();
+        });
+    }
+
+    // spec: CNR#reported-checks
+    // spec: CNR#source-reports
+    #[test]
+    fn reported_checks_ride_the_host_report_and_other_sources_get_reports_of_their_own() {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(
+            &oi,
+            &now,
+            600,
+            vec![("alertd", "tamanu-central:sync"), ("extra", "postgres:wal")],
+        );
+        let reports_sent = tick(&oi);
+        assert!(reports_sent.sources["extra"].is_ok(), "{reports_sent:?}");
+
+        assert_eq!(sources(&canopy), ["alertd", "extra", "seedling"]);
+        let sent = reports(&canopy);
+        let body = |source: &str| sent.iter().find(|(s, _)| s == source).unwrap().1.clone();
+        let host = body("alertd");
+        assert_eq!(
+            host["applications"]["central"]["health"][0]["check"],
+            "sync"
+        );
+        assert_eq!(
+            host["applications"]["central/postgres"]["health"],
+            json!([])
+        );
+        let extra = body("extra");
+        assert_eq!(extra["health"], json!([]));
+        assert_eq!(extra["machine"], json!({ "health": [], "detail": {} }));
+        assert_eq!(
+            extra["applications"]["central/postgres"]["type"],
+            "postgres"
+        );
+        assert_eq!(
+            extra["applications"].as_object().unwrap().len(),
+            1,
+            "only the applications its checks concern"
+        );
+        assert!(body("seedling")["applications"]["central"]["health"][0]["check"] == "health/app");
+        assert!(
+            !body("seedling")["applications"]["central"]["health"]
+                .to_string()
+                .contains("sync"),
+            "reported checks do not enter the Seedling report"
+        );
+        assert!(last_reports(&oi).sources["extra"].ok);
+    }
+
+    // spec: CNR#report-outcome
+    #[test]
+    fn a_source_reports_outcome_is_durable_and_goes_once_no_report_is_due_for_it() {
+        let (oi, _canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(&oi, &now, 600, vec![("extra", "tamanu-central:one")]);
+        tick(&oi);
+        assert!(stored(&oi).last_reports.sources["extra"].ok);
+
+        put_report(&oi, &now, 600, vec![("alertd", "tamanu-central:one")]);
+        tick(&oi);
+        assert!(last_reports(&oi).sources.is_empty());
+        assert!(stored(&oi).last_reports.sources.is_empty());
+    }
+
+    // spec: CNR#report-failure-fault
+    #[test]
+    fn a_source_report_canopy_refuses_files_its_own_fault_and_clears_it_when_no_longer_due() {
+        let (oi, _canopy) = refusing(&["extra"]);
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(&oi, &now, 600, vec![("extra", "tamanu-central:one")]);
+        let ticked = tick(&oi);
+        assert!(ticked.sources["extra"].is_err());
+        assert_eq!(report_fault_subjects(&oi), ["source/extra"]);
+        assert!(!last_reports(&oi).sources["extra"].ok);
+
+        put_report(&oi, &now, 600, vec![]);
+        tick(&oi);
+        assert!(report_fault_subjects(&oi).is_empty());
+    }
+
+    // spec: CNR#reported-checks
+    #[test]
+    fn reports_that_cannot_be_read_send_the_host_report_without_applications_and_no_source_report()
+    {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(&oi, &now, 600, vec![("extra", "tamanu-central:one")]);
+        oi.state.db.call(|db| {
+            db.conn
+                .execute("UPDATE check_reports SET checks = 'not json'", [])
+                .unwrap();
+        });
+        tick(&oi);
+
+        assert_eq!(sources(&canopy), ["alertd", "seedling"]);
+        let host = reports(&canopy)
+            .into_iter()
+            .find(|(s, _)| s == "alertd")
+            .unwrap()
+            .1;
+        assert!(host.get("applications").is_none());
+        assert!(active_kinds(&oi).contains(&CHECK_REPORTS_UNREADABLE_FAULT.to_owned()));
+
+        oi.state.db.call(|db| {
+            db.conn.execute("DELETE FROM check_reports", []).unwrap();
+        });
+        tick(&oi);
+        assert!(!active_kinds(&oi).contains(&CHECK_REPORTS_UNREADABLE_FAULT.to_owned()));
     }
 
     // spec: CNPY#not-enrolled-fault

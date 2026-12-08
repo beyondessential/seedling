@@ -22,7 +22,10 @@ use rusqlite::{OptionalExtension as _, params};
 use secrecy::SecretString;
 use seedling_protocol::canopy::{LastReports, ReportOutcome};
 
-use super::{CHECK_REPORTS_UNREADABLE_FAULT, REPORT_FAILED_FAULT, ReportKind, dns, not_enrolled, seedling_app, unreachable};
+use super::{
+    CHECK_REPORTS_UNREADABLE_FAULT, REPORT_FAILED_FAULT, ReportKind, dns, not_enrolled,
+    seedling_app, unreachable,
+};
 use crate::runtime::{
     backups,
     db::Db,
@@ -175,7 +178,9 @@ fn read_source_reports(
     };
     let mut stmt = db
         .conn
-        .prepare("SELECT source, at, ok, error FROM canopy_source_reports WHERE registration_id = ?1")
+        .prepare(
+            "SELECT source, at, ok, error FROM canopy_source_reports WHERE registration_id = ?1",
+        )
         .map_err(cannot)?;
     let rows = stmt
         .query_map([registration_id], |r| {

@@ -23,6 +23,15 @@ export interface AppSummary {
   fault_count?: number;
   priority?: AppPriority;
   description?: string | null;
+  /** The app's Canopy applications, its own type first and the rest in
+   *  ascending order of type; empty where the app does not rely on Canopy. */
+  canopy_applications?: AppCanopyApplication[];
+}
+
+/** One of an app's Canopy applications, with its status. */
+export interface AppCanopyApplication {
+  type: string;
+  status: AppStatus;
 }
 
 export interface FaultRecord {
@@ -207,6 +216,9 @@ export interface AppResource {
   stopped?: boolean;
   /** Names of the gates whose holds keep the resource stopped, ascending. */
   held_by?: string[];
+  /** The Canopy type the resource declares, or null where it belongs to the
+   *  app's own Canopy application. */
+  canopy_type?: string | null;
   /** Deployments and Jobs only: the targets its starts wait on that are not
    *  ready, and the satisfied gates whose check must pass before it starts. */
   waiting_on?: WaitTarget[];
@@ -383,6 +395,8 @@ export interface AppDetail {
   /** Canopy application type set via `app.canopy_type(...)` in the BSL
    *  script, or null when the app is not reported to Canopy. */
   canopy_type?: string | null;
+  /** The app's Canopy applications, as in the apps list. */
+  canopy_applications?: AppCanopyApplication[];
   faults: FaultRecord[];
   resources: AppResource[];
   /** Resources created inside an in-flight action closure (jobs, anonymous
@@ -1148,11 +1162,52 @@ export interface CanopyReportOutcome {
 export interface CanopyLastReports {
   seedling: CanopyReportOutcome | null;
   host: CanopyReportOutcome | null;
+  /** The latest report for each source one is due for, by source. */
+  sources?: Record<string, CanopyReportOutcome>;
 }
 
 export interface CanopyApplication {
   app: string;
   type: string;
+  /** The key the application is reported under. */
+  key: string;
+}
+
+/** A check a pod reported, as the runtime sends it in an application. */
+export interface ReportedCheck {
+  source: string;
+  check: string;
+  /** Present for a check with a single result; `broken` once its report has
+   *  expired. */
+  result?: string;
+  instances?: Record<string, { result: string; detail?: Record<string, unknown> }>;
+  detail: Record<string, unknown>;
+  pod: { type: string; name: string };
+  reported_at: string;
+  expired: boolean;
+}
+
+export interface ReportedApplication {
+  type: string;
+  key: string;
+  status: AppStatus;
+  checks: ReportedCheck[];
+}
+
+/** A pod that reports checks, or whose report the runtime still holds. */
+export interface CheckReporter {
+  type: string;
+  name: string;
+  anonymous: boolean;
+  declared: boolean;
+  reported_at: string | null;
+  expires_at: string | null;
+}
+
+/** `/apps/checks`. */
+export interface AppChecks {
+  applications: ReportedApplication[];
+  reporters: CheckReporter[];
 }
 
 /** `/canopy/status`. The registration fields are null unless enrolled;

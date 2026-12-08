@@ -11,6 +11,7 @@ use seedling_protocol::{
 mod apps;
 mod backups;
 mod canopy;
+mod app_checks;
 mod client;
 mod definition;
 mod forward;

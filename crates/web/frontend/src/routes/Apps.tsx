@@ -159,6 +159,24 @@ export default function Apps() {
                         <Markdown text={app.description.split(/\n\s*\n/, 1)[0]} inline />
                       </Typography>
                     )}
+                    {/* spec: UI#apps-list */}
+                    {(app.canopy_applications ?? []).length > 0 && (
+                      <Box sx={{ display: "flex", gap: 0.5, mt: 0.5, flexWrap: "wrap" }}>
+                        {(app.canopy_applications ?? []).map((a) => (
+                          <Chip
+                            key={a.type}
+                            label={a.type}
+                            size="small"
+                            color={statusColor(a.status)}
+                            variant="outlined"
+                            component={Link}
+                            to={`/apps/${app.name}?application=${encodeURIComponent(a.type)}`}
+                            clickable
+                            onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                          />
+                        ))}
+                      </Box>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Box sx={{ display: "flex", gap: 0.5, alignItems: "center" }}>

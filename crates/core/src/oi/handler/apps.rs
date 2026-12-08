@@ -438,6 +438,8 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
             format!("could not read the apps' standing: {e}"),
         )
     })?;
+    // spec: APPS#listing
+    let mut applications = canopy_applications_json(state)?;
     let result: Vec<Value> = standings
         .into_iter()
         .map(|(name, standing, description)| {
@@ -458,6 +460,7 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
                     .unwrap_or_default()
                     .as_str(),
                 "description": description,
+                "canopy_applications": applications.remove(&name).unwrap_or_default(),
             });
             if let AppStatus::Operating { operation } = &standing.status {
                 match operation {
@@ -469,6 +472,36 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
         })
         .collect::<Result<_, OiError>>()?;
     Ok(json!(result))
+}
+
+// spec: APPS#listing
+/// Each app's Canopy applications as the listing and the description report
+/// them, by app name: the app's own first, then the rest in ascending order of
+/// type, each with its type and status. An app that does not rely on Canopy
+/// has none.
+fn canopy_applications_json(
+    state: &OiState,
+) -> Result<std::collections::HashMap<AppName, Vec<Value>>, OiError> {
+    let applications = app_status::applications(&state.registry, &state.scheduler, &state.db)
+        .map_err(|e| {
+            OiError::new(
+                ErrorCode::Internal,
+                format!("could not read the apps' Canopy applications: {e}"),
+            )
+        })?;
+    Ok(applications
+        .into_iter()
+        .map(|(name, standing)| {
+            let entries = standing
+                .statuses
+                .iter()
+                .map(
+                    |(canopy_type, status)| json!({ "type": canopy_type, "status": status.name() }),
+                )
+                .collect();
+            (name, entries)
+        })
+        .collect())
 }
 
 // spec: APPS#description
@@ -683,6 +716,7 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         base_json: Value,
         scale_bounds: Option<(u16, u16)>,
         declares_healthcheck: bool,
+        canopy_type: Option<String>,
     }
     let resource_infos: Vec<ResourceInfo> = def
         .resources
@@ -695,6 +729,7 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
             base_json: resource_static_json(id.kind, id.name.as_str(), resource, &def),
             scale_bounds: scale_bounds_of(resource),
             declares_healthcheck: declares_healthcheck(resource),
+            canopy_type: resource.canopy_type(),
         })
         .collect();
 
@@ -768,6 +803,8 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
                     resource_obj["instances"] = json!(instances_json);
                     resource_obj["faults"] = json!(resource_faults);
                     resource_obj["stopped"] = json!(is_stopped);
+                    // spec: APPS#resources
+                    resource_obj["canopy_type"] = json!(info.canopy_type);
                     // spec: APPS#resources
                     resource_obj["held_by"] = json!(info.held_by);
                     if let Some(waiting_on) = info.waiting_on {
@@ -951,6 +988,9 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         "description": def.description.as_deref().filter(|d| !sensitive.found_in(d)),
         // spec: APPS#description
         "canopy_type": def.canopy_type,
+        "canopy_applications": canopy_applications_json(state)?
+            .remove(&params.app)
+            .unwrap_or_default(),
         "priority": app_priority.as_str(),
         "faults": app_faults_json,
         "resources": resources_json,
@@ -2718,6 +2758,8 @@ pub(crate) fn rotate_seed(state: &OiState, params: AppParams, ctx: &RequestCtx) 
     }
     Ok(json!({}))
 }
+
+pub(crate) mod checks;
 
 #[cfg(test)]
 mod tests;

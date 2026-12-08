@@ -9,7 +9,10 @@ use super::{
     HOST_SOURCE,
     store::{self, AppApplications},
 };
-use crate::runtime::{db::Db, metadata::check_reports};
+use crate::runtime::{
+    db::Db,
+    metadata::{callers::PodKey, check_reports},
+};
 
 /// Every Canopy application of every app relying on Canopy, and the reported
 /// checks to send in them, by source.
@@ -39,7 +42,10 @@ impl Reported {
         self.applications
             .iter()
             .map(|(key, application_type)| {
-                let health = held.and_then(|held| held.get(key)).cloned().unwrap_or_default();
+                let health = held
+                    .and_then(|held| held.get(key))
+                    .cloned()
+                    .unwrap_or_default();
                 (key.clone(), report_of(application_type, health))
             })
             .collect()
@@ -67,15 +73,85 @@ impl Reported {
     }
 }
 
+/// A reported check the runtime sends to Canopy.
+#[derive(Debug, Clone)]
+pub(crate) struct Sent {
+    pub app: String,
+    pub source: String,
+    /// The type of the application the check is sent in.
+    pub application_type: String,
+    /// The key of the application the check is sent in.
+    pub key: String,
+    pub check: check_reports::ReportedCheck,
+    /// The pod whose report holds the check.
+    pub pod: PodKey,
+    pub accepted_at: Timestamp,
+    /// Whether the report holding the check has expired.
+    pub expired: bool,
+}
+
 // spec: CNR#reported-checks
-/// The reported checks to send, as the reports stand at `now`.
+/// The apps relying on Canopy with their applications, and the reported
+/// checks to send in them as the reports stand at `now`, ordered by app,
+/// source and qualified name.
 ///
-/// A reading that fails fails whole: a reported check read as absent would
-/// read to Canopy as recovered.
-pub(super) fn gather(db: &Db, now: Timestamp) -> rusqlite::Result<Reported> {
+/// The newest report wins where several pods of an app name one check, and a
+/// check of a type that is not one of the app's applications is left out. A
+/// reading that fails fails whole: a reported check read as absent would read
+/// to Canopy as recovered.
+pub(crate) fn sent_checks(
+    db: &Db,
+    now: Timestamp,
+) -> rusqlite::Result<(Vec<AppApplications>, Vec<Sent>)> {
     let relying = store::list_applications(db)?;
     let reports = check_reports::store::list_all(db, None)?;
+    let by_app: HashMap<&str, &AppApplications> =
+        relying.iter().map(|a| (a.app.as_str(), a)).collect();
 
+    let mut newest: HashMap<(&str, &str, &str), Sent> = HashMap::new();
+    for (app, report) in &reports {
+        let Some(scope) = by_app.get(app.as_str()) else {
+            continue;
+        };
+        let expired = report.expired(now);
+        for check in &report.checks {
+            let application_type = check.application_type();
+            if !scope.types().any(|t| t == application_type) {
+                continue;
+            }
+            let key = (app.as_str(), check.source.as_str(), check.check.as_str());
+            if newest
+                .get(&key)
+                .is_some_and(|held| held.accepted_at >= report.accepted_at)
+            {
+                continue;
+            }
+            newest.insert(
+                key,
+                Sent {
+                    app: app.clone(),
+                    source: check.source.clone(),
+                    application_type: application_type.to_owned(),
+                    key: scope.key(application_type),
+                    check: check.clone(),
+                    pod: report.pod.clone(),
+                    accepted_at: report.accepted_at,
+                    expired,
+                },
+            );
+        }
+    }
+    let mut sent: Vec<Sent> = newest.into_values().collect();
+    sent.sort_by(|a, b| {
+        (&a.app, &a.source, &a.check.check).cmp(&(&b.app, &b.source, &b.check.check))
+    });
+    Ok((relying, sent))
+}
+
+// spec: CNR#reported-checks
+/// The reported checks to send, as the reports stand at `now`.
+pub(super) fn gather(db: &Db, now: Timestamp) -> rusqlite::Result<Reported> {
+    let (relying, sent) = sent_checks(db, now)?;
     let mut reported = Reported::default();
     for app in &relying {
         for application in app.types() {
@@ -84,43 +160,18 @@ pub(super) fn gather(db: &Db, now: Timestamp) -> rusqlite::Result<Reported> {
                 .insert(app.key(application), application.to_owned());
         }
     }
-    let by_app: HashMap<&str, &AppApplications> =
-        relying.iter().map(|a| (a.app.as_str(), a)).collect();
-
-    // The newest report wins where several pods of an app name one check.
-    let mut newest: HashMap<(&str, &str, &str), (Timestamp, &check_reports::ReportedCheck, bool)> =
-        HashMap::new();
-    for (app, report) in &reports {
-        let Some(scope) = by_app.get(app.as_str()) else {
-            continue;
-        };
-        let expired = report.expired(now);
-        for check in &report.checks {
-            if !scope.types().any(|t| t == check.application_type()) {
-                continue;
-            }
-            let key = (app.as_str(), check.source.as_str(), check.check.as_str());
-            match newest.get(&key) {
-                Some((accepted, ..)) if *accepted >= report.accepted_at => {}
-                _ => {
-                    newest.insert(key, (report.accepted_at, check, expired));
-                }
-            }
-        }
-    }
-
-    let mut ordered: Vec<_> = newest.into_iter().collect();
-    ordered.sort_by(|a, b| a.0.cmp(&b.0));
-    for ((app, source, _), (accepted, check, expired)) in ordered {
-        let scope = by_app[app];
-        let key = scope.key(check.application_type());
+    for check in sent {
         reported
             .checks
-            .entry(source.to_owned())
+            .entry(check.source)
             .or_default()
-            .entry(key)
+            .entry(check.key)
             .or_default()
-            .push(check.to_health_check(accepted, expired));
+            .push(
+                check
+                    .check
+                    .to_health_check(check.accepted_at, check.expired),
+            );
     }
     Ok(reported)
 }

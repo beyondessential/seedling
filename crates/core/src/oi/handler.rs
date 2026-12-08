@@ -209,6 +209,8 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/apps/list" => apps::list_apps(state),
         // spec: APPS#description
         "/apps/show" => apps::describe_app(state, params.parse()?),
+        // spec: APPS#reported-checks
+        "/apps/checks" => apps::checks::reported_checks(state, params.parse()?),
         "/apps/create" => apps::register_app(state, params.parse()?, ctx),
         "/apps/remove" => apps::deregister_app(state, params.parse()?, ctx),
         "/apps/uninstall" => apps::uninstall_app(state, params.parse()?),

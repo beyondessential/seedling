@@ -67,6 +67,31 @@ describe("Canopy", () => {
   });
 
   // spec: UI#canopy
+  it("shows the latest report of each source and every Canopy application with its app", async () => {
+    renderWithSession(<Canopy />, {
+      fixtures: {
+        "/canopy/status": {
+          ...enrolled,
+          last_reports: {
+            ...enrolled.last_reports!,
+            sources: {
+              tamanu: { at: "2026-11-30T10:58:02Z", ok: false, error: "canopy refused it" },
+            },
+          },
+          applications: [
+            { app: "central", type: "tamanu", key: "central" },
+            { app: "central", type: "postgres", key: "central/postgres" },
+          ],
+        },
+      },
+    });
+    expect(await screen.findByText("Report for tamanu")).toBeTruthy();
+    expect(screen.getByText("canopy refused it")).toBeTruthy();
+    expect(screen.getByText("postgres")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "central" })).toHaveLength(2);
+  });
+
+  // spec: UI#canopy
   it("says the host is not enrolled, with nothing to export or unenrol", async () => {
     renderWithSession(<Canopy />, { fixtures: { "/canopy/status": notEnrolled } });
     expect(await screen.findByText("not enrolled")).toBeTruthy();
