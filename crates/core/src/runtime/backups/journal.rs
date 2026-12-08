@@ -19,7 +19,10 @@ use std::{
     collections::BTreeMap,
     io::{self, Write as _},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -134,6 +137,9 @@ pub struct JournalStaging {
     store: Mutex<Store>,
     /// The latest staging failure, while staging is failing.
     error: Mutex<Option<String>>,
+    /// Whether `log_staging_failed` may be held, as it may be from before a
+    /// restart until an attempt first succeeds.
+    fault_may_be_held: AtomicBool,
 }
 
 impl JournalStaging {
@@ -153,6 +159,7 @@ impl JournalStaging {
             clock,
             store: Mutex::new(Store { dir, state: None }),
             error: Mutex::new(None),
+            fault_may_be_held: AtomicBool::new(true),
         })
     }
 
@@ -182,7 +189,7 @@ impl JournalStaging {
             if !gate.should_attempt(Instant::now()) {
                 tokio::time::sleep(gate.delay()).await;
             }
-            match self.follow_once().await {
+            match self.follow_once(&mut gate).await {
                 Ok(()) => gate.record_success(),
                 Err(e) => {
                     self.failed(&e);
@@ -193,8 +200,8 @@ impl JournalStaging {
     }
 
     /// One attempt at following, from the committed cursor, until it fails
-    /// or the stream ends.
-    async fn follow_once(self: &Arc<Self>) -> Result<(), String> {
+    /// or the stream ends, recording each success in `gate`.
+    async fn follow_once(self: &Arc<Self>, gate: &mut RetryGate) -> Result<(), String> {
         let after = self
             .blocking(|staging| staging.with_state(|_, state| Ok(state.cursor.clone())))
             .await?;
@@ -208,7 +215,7 @@ impl JournalStaging {
             let first = match tokio::time::timeout(QUIET, rx.recv()).await {
                 Err(_) => {
                     // Reading the journal works, and nothing is waiting.
-                    self.succeeded();
+                    self.succeeded(gate);
                     continue;
                 }
                 Ok(None) => return Err("the journal stopped being followed".to_owned()),
@@ -232,20 +239,24 @@ impl JournalStaging {
             }
             if !batch.is_empty() {
                 self.append(batch, std::mem::take(&mut gap)).await?;
-                self.succeeded();
+                self.succeeded(gate);
             }
         }
     }
 
     fn failed(&self, why: &str) {
+        tracing::error!("cannot stage the journal logs: {why}");
         *self.error.lock() = Some(why.to_owned());
+        self.fault_may_be_held.store(true, Ordering::SeqCst);
         let why = why.to_owned();
         self.db
             .call(move |db| faults::hold_log_staging_failed(db, &why));
     }
 
-    fn succeeded(&self) {
-        if self.error.lock().take().is_some() {
+    fn succeeded(&self, gate: &mut RetryGate) {
+        gate.record_success();
+        self.error.lock().take();
+        if self.fault_may_be_held.swap(false, Ordering::SeqCst) {
             self.db.call(faults::clear_log_staging_failed);
         }
     }

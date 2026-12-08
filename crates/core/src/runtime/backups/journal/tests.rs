@@ -567,3 +567,18 @@ async fn a_failure_is_held_until_an_attempt_succeeds_and_resumes_from_the_commit
     assert_eq!(afters[1], Some(staged.cursor.clone()));
     assert_eq!(afters[2], Some(staged.cursor));
 }
+
+// spec: BKP#journal-log-files
+// spec: FLT#reporting-faults
+#[tokio::test(start_paused = true)]
+async fn a_failure_held_before_a_restart_clears_on_a_quiet_success() {
+    let h = Harness::new(Held::Enrolled).await;
+    h.db.call(|db| faults::hold_log_staging_failed(db, "the journal went away"));
+    let restarted = h.restarted();
+    let task = restarted.spawn();
+    until("the failure was not cleared", || {
+        h.faults(faults::LOG_STAGING_FAILED).is_empty()
+    })
+    .await;
+    task.abort();
+}
