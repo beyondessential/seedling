@@ -787,18 +787,41 @@ fn oldest_entry(dir: &Path, state: &State) -> Result<Option<Timestamp>, String> 
     };
     let mut oldest: Option<u64> = None;
     for (n, files) in &state.segments {
-        for rel in files.keys().filter(|rel| staged_day(rel) == Some(day)) {
+        for (rel, len) in files.iter().filter(|(rel, _)| staged_day(rel) == Some(day)) {
             let path = segment_dir(dir, *n).join(rel);
-            let data =
-                std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let first = export::entries(&data)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .first()
-                .map(|s| s.realtime_us);
+            let first =
+                first_recorded(&path, *len).map_err(|e| format!("{}: {e}", path.display()))?;
             oldest = oldest.into_iter().chain(first).min();
         }
     }
     Ok(oldest.and_then(|us| Timestamp::from_microsecond(i64::try_from(us).ok()?).ok()))
+}
+
+/// When the journal recorded the first entry of the staged file at `path`,
+/// whose committed length is `len`, reading no more of it than that entry
+/// needs.
+fn first_recorded(path: &Path, len: u64) -> Result<Option<u64>, String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|e| format!("cannot read it: {e}"))?;
+    let mut data = Vec::new();
+    let mut want: u64 = 64 * 1024;
+    loop {
+        let read = (&file)
+            .take(want - data.len() as u64)
+            .read_to_end(&mut data)
+            .map_err(|e| format!("cannot read it: {e}"))?;
+        if let Some(first) = export::first_recorded(&data) {
+            return first.map(Some);
+        }
+        if read == 0 || data.len() as u64 >= len {
+            return if data.is_empty() {
+                Ok(None)
+            } else {
+                Err("it does not begin with a whole journal export entry".to_owned())
+            };
+        }
+        want *= 2;
+    }
 }
 
 /// Link `from` to `to`, or copy it where it cannot be linked.

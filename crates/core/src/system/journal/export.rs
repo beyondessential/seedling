@@ -82,6 +82,21 @@ pub fn entries(data: &[u8]) -> Result<Vec<EntrySpan>, String> {
     Ok(spans)
 }
 
+/// When the journal recorded the first entry `data` begins with, or `None`
+/// where `data` ends before that entry does.
+pub fn first_recorded(data: &[u8]) -> Option<Result<u64, String>> {
+    let mut input = data;
+    let fields = entry.parse_next(&mut input).ok()?;
+    Some(
+        fields
+            .iter()
+            .find(|(name, _)| *name == REALTIME_FIELD.as_bytes())
+            .and_then(|(_, value)| std::str::from_utf8(value).ok())
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| "the first journal export entry has no recorded time".to_owned()),
+    )
+}
+
 fn entry<'a>(input: &mut &'a [u8]) -> winnow::Result<Vec<Field<'a>>> {
     terminated(repeat(1.., field), literal(b"\n")).parse_next(input)
 }
@@ -143,6 +158,16 @@ mod tests {
         assert_eq!(spans[0].end, spans[1].start);
         assert_eq!(spans[1].end, out.len());
         assert_eq!((spans[0].realtime_us, spans[1].realtime_us), (10, 20));
+    }
+
+    #[test]
+    fn the_first_entry_is_read_from_the_start_alone() {
+        let out = serialise(&[
+            &[(REALTIME_FIELD, b"10"), ("MESSAGE", b"one")],
+            &[(REALTIME_FIELD, b"20")],
+        ]);
+        assert_eq!(first_recorded(&out), Some(Ok(10)));
+        assert_eq!(first_recorded(&out[..10]), None);
     }
 
     #[test]
