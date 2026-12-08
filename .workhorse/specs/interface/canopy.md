@@ -67,16 +67,16 @@ The server MUST refuse an export the runtime refuses with `requirements_invalid`
 | `enrolled_at` | string or null | when the registration was [made](../runtime/canopy.md#new-registration), `null` unless enrolled |
 | `last_contact` | string or null | when the runtime last made [contact](../runtime/canopy.md#contact) with Canopy under the registration, `null` unless enrolled or when it has made none |
 | `last_reports` | object or null | the [outcomes](../runtime/canopy-reporting.md#report-outcome) of the latest status reports under the registration, `null` unless enrolled |
-| `applications` | array | one object per app [relying on Canopy](../runtime/canopy-reporting.md#relying-on-canopy), ordered by app name |
+| `applications` | array | one object per [Canopy application](../runtime/canopy-reporting.md#canopy-applications-of-an-app) of each app [relying on Canopy](../runtime/canopy-reporting.md#relying-on-canopy), ordered by app name and then as [app listing](apps.md#listing) orders an app's applications |
 
 Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 The result MUST NOT carry the device key.
 
-`last_reports` carries `seedling`, the outcome of the latest Seedling report, and `host`, that of the latest host report, each `null` when none has been attempted.
+`last_reports` carries `seedling`, the outcome of the latest Seedling report, and `host`, that of the latest host report, each `null` when none has been attempted, and `sources`, an object holding the outcome of the latest [source report](../runtime/canopy-reporting.md#source-reports) for each source one is due for, keyed by source.
 An outcome carries `at`, when the report was attempted, and `ok`, a boolean saying whether it succeeded.
 When `ok` is `false`, it MUST also carry `error`, a string describing the failure.
 
-An `applications` entry carries `app`, the app's name, and `type`, its Canopy application type.
+An `applications` entry carries `app`, the app's name, `type`, the application's type, and `key`, the application's [key](../runtime/canopy-reporting.md#applications).
 
 ## DNS names
 

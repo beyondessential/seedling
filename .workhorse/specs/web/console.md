@@ -257,7 +257,7 @@ Where the certificate already has a pending renewal, the console MUST lead to th
 
 The console MUST offer a Canopy view at the path `/canopy`.
 It MUST show whether the host is [enrolled](../runtime/canopy.md#enrolled), not enrolled, or holds a registration the runtime [cannot read](../runtime/canopy.md#unreadable-registration), and while it is enrolled, the server identifier, the API address, when it was enrolled, and when Canopy was last contacted.
-It MUST show the outcome and time of the most recent Seedling report and the most recent host report, each with its error when it failed, and each app relying on Canopy with its type.
+It MUST show the outcome and time of the most recent Seedling report, the most recent host report and the most recent source report of each source, each with its error when it failed, and each Canopy application of each app relying on Canopy, with its app and type.
 
 The console MUST let the operator [enrol](../interface/canopy.md#enrolling) the host with a ticket and passphrase, and [import](../interface/canopy.md#importing) a registration with an export and passphrase, whether or not the host is enrolled.
 It MUST take each passphrase in a field that does not show what is typed.
