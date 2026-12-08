@@ -173,6 +173,7 @@ The runtime MUST grade each application's `health/app` check from the applicatio
 
 The runtime MUST record each `passed`, `warning` or `failed` result durably, so that a restart during an operation does not change the result the operation reports.
 When an app becomes `not_installed`, the runtime MUST discard the recorded results of all its applications.
+When an application stops being one of the app's Canopy applications, the runtime MUST discard its recorded result.
 
 > [!NOTE]
 > A lifecycle operation is neither a failure nor evidence of recovery.
@@ -198,6 +199,7 @@ If the runtime cannot read the reported checks, it MUST send the host report wit
 
 The runtime MUST send a reported check in the report for its source: the host report's `applications` for the source `alertd`, and that source's [source report](#source-reports) for any other.
 It MUST send it in the app's [Canopy application](#canopy-applications-of-an-app) of the type its qualified name gives, under the check's bare name.
+A held reported check whose type is not, or is no longer, one of the app's Canopy applications MUST NOT be sent.
 
 Where the reports of several pods of an app name one source and qualified name, the runtime MUST send the check from the report it accepted most recently, and none from the others.
 
