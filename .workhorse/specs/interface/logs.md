@@ -40,6 +40,7 @@ When `follow` is `false`, the server MUST finish the stream once the history is 
 When `follow` is `true`, the server MUST then deliver each new matching entry as it is written, until the client closes the connection.
 
 The server MUST match `resource` and `instance` exactly against the entry's `resource` and `instance`.
+The server MUST leave out of an `infra` stream every entry that [belongs to an app](../runtime/actuation.md#container-logs).
 An app's log stream MUST include the app's [breadcrumbs](../runtime/actuation.md#breadcrumb) interleaved in time order with its container output.
 
 ## Log entries

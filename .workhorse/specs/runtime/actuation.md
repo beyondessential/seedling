@@ -78,6 +78,10 @@ The runtime MUST tag every journal entry a container produces with the fields be
 | `SEEDLING_SCRIPT_POS` | breadcrumbs | the script position of the call, as `<file>:<line>:<column>` |
 
 Every journal entry the daemon writes MUST carry `SEEDLING_INFRA` as `daemon`, and every entry the [web interface](../web/serving.md) writes MUST carry it as `web`.
+An entry carrying `SEEDLING_APP` belongs to that app, whatever `SEEDLING_INFRA` it also carries.
+
+> [!NOTE]
+> The daemon writes breadcrumbs, so a breadcrumb can carry `SEEDLING_INFRA` as `daemon` beside its app's fields; it is still the app's.
 
 A breadcrumb carries `SEEDLING_RESOURCE_KIND`, `SEEDLING_RESOURCE` and `SEEDLING_INSTANCE` only where its action names a single resource or instance.
 It carries `SEEDLING_SCRIPT_POS` only where the script exposed the call's position.

@@ -131,7 +131,7 @@ A `seedling-logs` snapshot MUST hold under `journal/` every entry staged by the 
 | `apps/<app>/<date>.export` | the snapshot's entries of that day from the app's workload containers, and its breadcrumbs |
 
 `<date>` is the UTC day of an entry's timestamp, as `YYYY-MM-DD`.
-An entry belongs to an app by its `SEEDLING_APP` field and to an infrastructure component by its `SEEDLING_INFRA` field, as [container logs](actuation.md#container-logs) attaches them.
+An entry belongs to an app by its `SEEDLING_APP` field, and otherwise to an infrastructure component by its `SEEDLING_INFRA` field, as [container logs](actuation.md#container-logs) attaches them.
 The runtime MUST stage an app's entries whether or not the app is still registered.
 
 Each file MUST hold its entries in the journal export format, in the order the journal holds them, with every field the journal recorded for each entry.
