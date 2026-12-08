@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 argon2 = "0.5.3"
 axum = "0.8.9"
+http-body-util = "0.1.5"
 mime_guess = "2.0.5"
 rust-embed = "8.14.0"
 toml = "1.2.1"

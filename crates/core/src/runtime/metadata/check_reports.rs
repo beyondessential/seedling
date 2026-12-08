@@ -517,19 +517,24 @@ pub(super) async fn put_checks(
     }
 }
 
-async fn read_body(body: Body) -> Result<Vec<u8>, ()> {
+/// Why a report's body could not be taken.
+enum Unread {
+    TooLarge,
+    Failed(String),
+}
+
+async fn read_body(body: Body) -> Result<Vec<u8>, Unread> {
     match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(bytes) => Ok(bytes.to_vec()),
         Err(e) => {
             let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&e);
             while let Some(c) = cause {
-                if c.to_string() == "length limit exceeded" {
-                    return Err(());
+                if c.is::<http_body_util::LengthLimitError>() {
+                    return Err(Unread::TooLarge);
                 }
                 cause = c.source();
             }
-            // A body that fails some other way is not a body.
-            Ok(Vec::new())
+            Err(Unread::Failed(e.to_string()))
         }
     }
 }
@@ -672,7 +677,7 @@ fn decide(
     app: &seedling_protocol::names::AppName,
     reports_checks: bool,
     pod: PodKey,
-    body: Result<Vec<u8>, ()>,
+    body: Result<Vec<u8>, Unread>,
     mut declaring: Declaring,
     now: Timestamp,
 ) -> Result<Vec<SetAside>, Refusal> {
@@ -691,7 +696,10 @@ fn decide(
     if !reports_checks {
         return Err(Refusal::NotDeclared);
     }
-    let body = body.map_err(|()| Refusal::TooLarge)?;
+    let body = body.map_err(|unread| match unread {
+        Unread::TooLarge => Refusal::TooLarge,
+        Unread::Failed(e) => Refusal::Invalid(format!("the body could not be read: {e}")),
+    })?;
     let report = parse_report(&body).map_err(Refusal::Invalid)?;
 
     let types: BTreeSet<&str> = applications
