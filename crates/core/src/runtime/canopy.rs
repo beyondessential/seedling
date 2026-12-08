@@ -245,7 +245,10 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     // describe the same reports.
     let reported = match &session {
         Some(_) => read_reported(state).await,
-        None => None,
+        None => {
+            discard_expired_reports(state);
+            None
+        }
     };
     let seedling = async {
         // spec: CNR#seedling-checks
@@ -396,6 +399,25 @@ async fn read_reported(state: &Arc<OiState>) -> Option<reported::Reported> {
             });
             None
         }
+    }
+}
+
+// spec: META#report-lifetime
+/// Discard the expired reports of pods that no longer declare check reports,
+/// as a tick that reads the reports to send them does, while there is no
+/// registration to send them under.
+fn discard_expired_reports(state: &Arc<OiState>) {
+    // Read before the database, so no lock on the apps is taken inside it.
+    let declaring = Declaring::held_by_app(&state.registry, &state.shells);
+    let now = Timestamp::now();
+    // Unlike the read a report needs, this one holds no fault when it fails:
+    // `check_reports_unreadable` stands for reports that cannot be sent, and
+    // nothing is sent without a registration.
+    if let Err(e) = state
+        .db
+        .call(move |db| discard_expired_undeclared(db, declaring, now))
+    {
+        tracing::error!("cannot discard the expired reports of the apps' pods: {e}");
     }
 }
 
@@ -2125,6 +2147,31 @@ mod tests {
             "reported checks do not enter the Seedling report"
         );
         assert!(last_reports(&oi).sources["extra"].ok);
+    }
+
+    // spec: META#report-lifetime
+    #[test]
+    fn an_unenrolled_tick_discards_the_expired_report_of_a_pod_no_longer_declaring() {
+        let oi = TestOi::new();
+        oi.call(
+            "/apps/create",
+            json!({ "app": "central", "script": r#"app.canopy_type("tamanu-central");
+                app.deployment("web").image("docker.io/library/nginx:1.30");"# }),
+        )
+        .expect("register the app");
+        put_report(
+            &oi,
+            "2026-01-01T00:00:00Z",
+            60,
+            vec![("alertd", "tamanu-central:sync")],
+        );
+        tick(&oi);
+        let left = oi
+            .state
+            .db
+            .call(|db| crate::runtime::metadata::check_reports::store::list_all(db, None))
+            .unwrap();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     // spec: CNR#report-outcome
