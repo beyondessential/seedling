@@ -155,8 +155,12 @@ Each reported check is a check in the shape [report payload](canopy-reporting.md
 | `source` | string | the name of the Canopy check source the check is reported under, not empty |
 
 A reported check MUST carry no more than 1000 instances.
+Each instance key MUST be at least 1 and at most 256 characters long, and each instance MUST carry no member other than `result` and `detail`.
 
-`check` MUST be the check's qualified name, `<type>:<name>`, where `<type>` is the Canopy application type of the application the check is about, in the form a [Canopy type](../language/app.md#canopy-type) takes, and `<name>` is the check's bare name.
+`check` MUST be the check's qualified name, `<type>:<name>`, where `<type>` is the Canopy application type of the application the check is about, in the form a [Canopy type](../language/app.md#canopy-type) takes, and `<name>` is the check's bare name, which MUST NOT be empty.
+
+> [!NOTE]
+> Canopy refuses a whole report when any check in it breaks its rules, so a check from one app that Canopy would refuse is refused here instead, before it can stop the report for every app on the host.
 
 > [!NOTE]
 > The qualified name lets one reporter speak for each part of its app that the definition declares as a Canopy application of its own, such as the database server an app runs inside itself.
