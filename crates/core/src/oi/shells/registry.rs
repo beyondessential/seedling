@@ -240,6 +240,21 @@ impl ShellRegistry {
         })
     }
 
+    /// The sessions of `app`, each by the name its job reports checks under,
+    /// with what its job declares while one is live; `None` while it has none.
+    // spec: META#governing-declaration
+    pub fn job_declarations(&self, app: &str) -> Vec<(String, Option<Declarations>)> {
+        self.sessions
+            .lock()
+            .values()
+            .filter(|s| !s.volume && s.app == app)
+            .map(|s| {
+                let live = s.pod_network.is_some().then(|| s.declarations.clone());
+                (s.session_id.to_string(), live)
+            })
+            .collect()
+    }
+
     // spec: SHL#resizing-a-terminal
     pub fn resize(&self, id: &SessionId, rows: u16, cols: u16) -> bool {
         let mut sessions = self.sessions.lock();

@@ -1008,6 +1008,7 @@ async fn main() {
             seedling_core::runtime::metadata::check_reports::CheckReports::new(
                 oi_state.db.clone(),
                 Arc::clone(&oi_state.registry),
+                Arc::clone(&oi_state.shells),
             ),
         ))
         .await;

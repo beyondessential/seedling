@@ -136,7 +136,11 @@ impl Rig {
                 callers: Arc::clone(&self.caller),
             },
             self.tokens.clone(),
-            CheckReports::new(self.db.clone(), Default::default()),
+            CheckReports::new(
+                self.db.clone(),
+                Default::default(),
+                crate::oi::shells::ShellRegistry::new(),
+            ),
         )
         .layer(MockConnectInfo(FROM.parse::<SocketAddr>().unwrap()))
     }

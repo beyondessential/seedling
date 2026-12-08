@@ -33,10 +33,11 @@ use crate::{
     },
     oi::shells::{SessionCaller, ShellRegistry},
     runtime::{
-        apps::AppRegistry,
+        apps::{AppEntry, AppRegistry},
         db::DbHandle,
         desired::list_dynamic_resources,
         history::instances_for_app,
+        identity::ResourceInstance,
         pod_networks::{recorded_prefix, recorded_prefixes},
     },
     system::actuator::{pod_network_name, pod_network_name_of},
@@ -290,36 +291,19 @@ impl CallerTable {
                 (record.app, kind, Source::Unheld),
             );
         }
-        {
-            let registry = self.registry.read();
-            for entry in registry.iter() {
-                let slots = std::iter::once(Arc::clone(&entry.active_progress))
-                    .chain(entry.sessions.slots())
-                    .chain(entry.checks.slots());
-                for slot in slots {
-                    let progress = slot.read();
-                    let Some(progress) = progress.as_ref() else {
-                        continue;
-                    };
-                    for (instance, definition) in &progress.dynamic_defs {
-                        if instance.is_declared() || !is_pod(instance.kind) {
-                            continue;
-                        }
-                        // spec: META#governing-declaration
-                        // The stand-in an instance is torn down with says
-                        // nothing of what that instance declared.
-                        let source = if progress.is_stand_in(instance) {
-                            Source::Unheld
-                        } else {
-                            started(definition, &instance.display_name)
-                        };
-                        on_network.insert(
-                            pod_network_name(instance),
-                            (instance.app.clone(), instance.kind, source),
-                        );
+        for entry in self.registry.read().iter() {
+            held_dynamic_pods(entry, |instance, declarations| {
+                let source = match declarations {
+                    Some(declarations) => {
+                        Source::Started(declarations, instance.display_name.clone())
                     }
-                }
-            }
+                    None => Source::Unheld,
+                };
+                on_network.insert(
+                    pod_network_name(instance),
+                    (instance.app.clone(), instance.kind, source),
+                );
+            });
         }
 
         Ok(recorded
@@ -494,13 +478,35 @@ pub(crate) fn pod_declarations(resource: &Resource) -> Option<Declarations> {
     Some(pod_of(resource)?.lock().declarations())
 }
 
-/// Where a dynamic instance's declaration comes from, given the definition an
-/// operation holds for it and the display name of the instance.
+/// Visit each anonymous pod instance the operations, shell sessions and gate
+/// checks of `entry` hold, with the declarations the evaluation that started
+/// it gave, or `None` where they are not held.
 // spec: META#governing-declaration
-fn started(definition: &Resource, identity: &str) -> Source {
-    match pod_of(definition) {
-        Some(pod) => Source::Started(pod.lock().declarations(), identity.to_owned()),
-        None => Source::Unheld,
+pub(crate) fn held_dynamic_pods(
+    entry: &AppEntry,
+    mut visit: impl FnMut(&ResourceInstance, Option<Declarations>),
+) {
+    let slots = std::iter::once(Arc::clone(&entry.active_progress))
+        .chain(entry.sessions.slots())
+        .chain(entry.checks.slots());
+    for slot in slots {
+        let progress = slot.read();
+        let Some(progress) = progress.as_ref() else {
+            continue;
+        };
+        for (instance, definition) in &progress.dynamic_defs {
+            if instance.is_declared() || !is_pod(instance.kind) {
+                continue;
+            }
+            // The stand-in an instance is torn down with says nothing of
+            // what that instance declared.
+            let declarations = if progress.is_stand_in(instance) {
+                None
+            } else {
+                pod_of(definition).map(|pod| pod.lock().declarations())
+            };
+            visit(instance, declarations);
+        }
     }
 }
 

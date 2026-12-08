@@ -12,19 +12,32 @@ use axum::{
 };
 use jiff::Timestamp;
 use parking_lot::Mutex;
+use seedling_protocol::names::{AppName, SessionId};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::*;
 use crate::{
-    defs::resource::ResourceKind,
-    oi::test_support::TestOi,
-    runtime::metadata::{
-        Peer, ServiceState,
-        callers::{Callers, Lookup},
-        identity_tokens::IdentityTokens,
-        service,
-        sessions::{Sessions, tests::manual_clock},
+    defs::{
+        job::{Job, JobDef},
+        pod::{Declarations, PodDef},
+        resource::{Resource, ResourceKind},
+    },
+    oi::{
+        shells::{ShellSession, StopSignal},
+        test_support::TestOi,
+    },
+    runtime::{
+        OperationProgress,
+        desired::{DynamicCreator, delete_dynamic_resource, insert_dynamic_resource},
+        identity::ResourceInstance,
+        metadata::{
+            Peer, ServiceState,
+            callers::{Callers, Lookup},
+            identity_tokens::IdentityTokens,
+            service,
+            sessions::{Sessions, tests::manual_clock},
+        },
     },
 };
 
@@ -122,6 +135,7 @@ impl Rig {
             CheckReports::with_clock(
                 self.oi.state.db.clone(),
                 Arc::clone(&self.oi.state.registry),
+                Arc::clone(&self.oi.state.shells),
                 Arc::new(move || *now.lock()),
             ),
         )
@@ -164,6 +178,32 @@ impl Rig {
     fn refusal(&self, body: Value) -> (StatusCode, String) {
         let (status, body) = self.put(body);
         (status, body["type"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Discard the expired reports of pods that do not declare check
+    /// reports, as the runtime does each time it reports to Canopy.
+    fn discard(&self) {
+        let declaring = Declaring::held_by_app(&self.oi.state.registry, &self.oi.state.shells);
+        let now = *self.now.lock();
+        self.oi
+            .state
+            .db
+            .call(move |db| discard_expired_undeclared(db, declaring, now))
+            .unwrap();
+    }
+
+    /// Put `progress` in the app's operation slot, as a running operation
+    /// holds the dynamic jobs it started.
+    fn hold(&self, progress: Option<OperationProgress>) {
+        *self
+            .oi
+            .state
+            .registry
+            .read()
+            .get("demo")
+            .unwrap()
+            .active_progress
+            .write() = progress;
     }
 
     fn stored(&self) -> Vec<store::StoredReport> {
@@ -896,4 +936,161 @@ fn an_expired_check_is_sent_broken_with_its_own_detail_and_a_reason() {
             .contains("2026-12-08T00:00:00Z"),
         "{expired}"
     );
+}
+
+fn anonymous(name: &str) -> Caller {
+    caller("demo", pod(ResourceKind::Job, name, true), true)
+}
+
+fn expiring(checks: Vec<Value>) -> Value {
+    json!({ "valid_for": 60, "checks": checks })
+}
+
+fn sync(result: &str) -> Vec<Value> {
+    vec![check("alertd", "tamanu-central:sync", result)]
+}
+
+/// A dynamic job's instance, as an action closure names it.
+fn dynamic_job() -> ResourceInstance {
+    ResourceInstance::new_anonymous(AppName::new_unchecked("demo"), ResourceKind::Job)
+}
+
+/// A dynamic job's definition, as an evaluation declaring check reports on it
+/// gives it.
+fn reporting_job(instance: &ResourceInstance) -> Resource {
+    let pod = PodDef {
+        reports_checks: true,
+        ..PodDef::default()
+    };
+    pod.container.lock().image = Some("docker.io/library/busybox:1.37".to_owned());
+    Resource::Job(Job {
+        name: Arc::new(String::new()),
+        def: Arc::new(Mutex::new(JobDef {
+            pod: Arc::new(Mutex::new(pod)),
+            ..JobDef::default()
+        })),
+        frozen: true,
+        anon_id: Some(instance.id),
+    })
+}
+
+// spec: META#report-lifetime
+#[test]
+fn a_finished_anonymous_job_s_report_is_discarded_once_expired() {
+    let rig = Rig::new();
+    rig.as_caller(anonymous("job-gone"));
+    assert_eq!(rig.put(expiring(sync("passed"))).0, StatusCode::OK);
+    rig.discard();
+    assert_eq!(rig.stored().len(), 1, "an unexpired report is kept");
+
+    rig.advance(60);
+    rig.discard();
+    assert!(rig.stored().is_empty());
+}
+
+// spec: META#governing-declaration
+// spec: META#check-report-refusals
+#[test]
+fn a_finished_anonymous_job_holds_no_check_against_another_pod() {
+    let rig = Rig::new();
+    rig.as_caller(anonymous("job-gone"));
+    assert_eq!(rig.put(report(sync("passed"))).0, StatusCode::OK);
+    rig.as_pod("web");
+    assert_eq!(rig.put(report(sync("failed"))).0, StatusCode::OK);
+}
+
+// spec: META#governing-declaration
+// spec: META#report-lifetime
+#[test]
+fn an_action_job_holds_its_checks_and_its_report_while_it_is_held() {
+    let rig = Rig::new();
+    let job = dynamic_job();
+    let mut progress = OperationProgress::new();
+    progress.started_dynamic(job.clone(), reporting_job(&job));
+    rig.hold(Some(progress));
+    rig.as_caller(anonymous(&job.display_name));
+    assert_eq!(rig.put(expiring(sync("passed"))).0, StatusCode::OK);
+    rig.as_pod("web");
+    assert_eq!(rig.refusal(report(sync("failed"))).0, StatusCode::CONFLICT);
+
+    rig.advance(60);
+    rig.discard();
+    assert_eq!(rig.stored().len(), 1, "a live job's expired report is kept");
+
+    rig.hold(None);
+    rig.discard();
+    assert!(rig.stored().is_empty());
+}
+
+// spec: META#governing-declaration
+// spec: META#report-lifetime
+#[test]
+fn a_shell_session_s_job_holds_its_checks_only_while_it_is_live() {
+    let rig = Rig::new();
+    let id = SessionId::generate();
+    rig.oi.state.shells.insert(ShellSession::starting(
+        id,
+        AppName::new_unchecked("demo"),
+        "tools".to_owned(),
+        None,
+        (24, 80),
+        StopSignal::new(),
+    ));
+    assert!(rig.oi.state.shells.prepare(
+        &id,
+        "fd5e:ed11:9000:401::/64".parse().unwrap(),
+        Declarations {
+            canopy_oidc: None,
+            reports_checks: true,
+        },
+    ));
+    rig.as_caller(anonymous(&id.to_string()));
+    assert_eq!(rig.put(expiring(sync("passed"))).0, StatusCode::OK);
+    rig.as_pod("web");
+    assert_eq!(rig.refusal(report(sync("failed"))).0, StatusCode::CONFLICT);
+
+    rig.oi.state.shells.detach(&id);
+    assert_eq!(rig.put(report(sync("failed"))).0, StatusCode::OK);
+    rig.advance(60);
+    rig.discard();
+    let stored = rig.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].pod, deployment("web"));
+}
+
+// spec: META#governing-declaration
+// spec: META#report-lifetime
+#[test]
+fn a_recorded_job_whose_declaration_is_not_held_keeps_its_report_and_its_checks() {
+    let rig = Rig::new();
+    let job = dynamic_job();
+    let recorded = job.clone();
+    rig.oi
+        .state
+        .db
+        .call(move |db| {
+            insert_dynamic_resource(db, &recorded, "operation", DynamicCreator::Operation, None)
+        })
+        .unwrap();
+    rig.as_caller(anonymous(&job.display_name));
+    assert_eq!(rig.put(expiring(sync("passed"))).0, StatusCode::OK);
+    rig.as_pod("web");
+    assert_eq!(
+        rig.refusal(report(sync("failed"))).0,
+        StatusCode::CONFLICT,
+        "a job that may still be live is not taken for one that declares nothing"
+    );
+
+    rig.advance(60);
+    rig.discard();
+    assert_eq!(rig.stored().len(), 1);
+
+    let instance_id = job.id.to_hex();
+    rig.oi
+        .state
+        .db
+        .call(move |db| delete_dynamic_resource(db, &instance_id))
+        .unwrap();
+    rig.discard();
+    assert!(rig.stored().is_empty());
 }

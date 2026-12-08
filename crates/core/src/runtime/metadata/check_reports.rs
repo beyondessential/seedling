@@ -7,7 +7,7 @@
 //! stopped is not evidence that what it checked recovered.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     error::Error as _,
     sync::Arc,
 };
@@ -26,12 +26,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
-    callers::{AppCaller, Caller, PodKey},
+    callers::{AppCaller, Caller, PodKey, held_dynamic_pods, pod_declarations},
     problem::Problem,
 };
 use crate::{
-    defs::resource::ResourceId,
-    runtime::{apps::AppRegistry, canopy::store as canopy_store, db::DbHandle},
+    defs::resource::{ResourceId, ResourceKind},
+    oi::shells::ShellRegistry,
+    runtime::{
+        apps::{AppEntry, AppRegistry},
+        canopy::store as canopy_store,
+        db::{Db, DbHandle},
+        desired::{
+            DynamicCreator, DynamicResourceRecord, list_dynamic_resources,
+            list_dynamic_resources_for_app,
+        },
+    },
 };
 
 pub mod store;
@@ -402,22 +411,29 @@ pub fn set_aside(
 pub struct CheckReports {
     db: DbHandle,
     registry: Arc<RwLock<AppRegistry>>,
+    shells: Arc<ShellRegistry>,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
 }
 
 impl CheckReports {
-    pub fn new(db: DbHandle, registry: Arc<RwLock<AppRegistry>>) -> Self {
-        Self::with_clock(db, registry, Arc::new(Timestamp::now))
+    pub fn new(
+        db: DbHandle,
+        registry: Arc<RwLock<AppRegistry>>,
+        shells: Arc<ShellRegistry>,
+    ) -> Self {
+        Self::with_clock(db, registry, shells, Arc::new(Timestamp::now))
     }
 
     pub fn with_clock(
         db: DbHandle,
         registry: Arc<RwLock<AppRegistry>>,
+        shells: Arc<ShellRegistry>,
         clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     ) -> Self {
         Self {
             db,
             registry,
+            shells,
             clock,
         }
     }
@@ -533,57 +549,131 @@ async fn accept(
         return Err(Refusal::NotDeclared);
     };
     let body = read_body(body).await;
-    let declaring = declaring_pods(&reports.registry, &app);
+    let declaring = reports
+        .registry
+        .read()
+        .get(app.as_str())
+        .map(|entry| Declaring::held(entry, &reports.shells))
+        .unwrap_or_default();
     let now = (reports.clock)();
 
     reports
         .db
-        .call(move |db| decide(db, &app, reports_checks, pod, body, &declaring, now))
+        .call(move |db| decide(db, &app, reports_checks, pod, body, declaring, now))
 }
 
-/// The named pods of `app` whose declaration in its current definition is of
-/// check reports.
+/// What an anonymous job declares of check reports, as far as it can be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anonymous {
+    /// The job is live, and declares check reports or not.
+    Live { reports_checks: bool },
+    /// The job may be live, but what it declares is not held, as before an
+    /// interrupted operation is replayed or while a stand-in tears it down.
+    Undetermined,
+}
+
+/// Which pods of one app declare check reports: those its current definition
+/// declares them on, and the anonymous jobs live now that declared them.
 // spec: META#governing-declaration
-pub(crate) fn declaring_pods(
-    registry: &RwLock<AppRegistry>,
-    app: &seedling_protocol::names::AppName,
-) -> HashSet<ResourceId> {
-    let registry = registry.read();
-    let Some(entry) = registry.get(app.as_str()) else {
-        return HashSet::new();
-    };
-    let def = entry.app.def.load();
-    def.resources
-        .iter()
-        .filter(|(_, resource)| {
-            crate::runtime::metadata::callers::pod_declarations(resource)
-                .is_some_and(|declared| declared.reports_checks)
-        })
-        .map(|(id, _)| id.clone())
-        .collect()
+#[derive(Debug, Default)]
+pub(crate) struct Declaring {
+    named: HashSet<ResourceId>,
+    anonymous: HashMap<(ResourceKind, String), Anonymous>,
 }
 
-/// Whether `pod`'s report counts as held: the pod still declares check reports.
-///
-/// An anonymous job declared them when it reported, under the declaration the
-/// evaluation that started it gave, and holds them while its report stands.
-fn declares(pod: &PodKey, declaring: &HashSet<ResourceId>) -> bool {
-    pod.anonymous
-        || declaring.contains(&ResourceId {
-            kind: pod.kind,
-            name: Arc::new(pod.name.clone()),
-        })
+impl Declaring {
+    /// What the runtime holds in memory of what the pods of `entry` declare:
+    /// its current definition, the anonymous jobs its operations, shell
+    /// sessions and gate checks hold, and its shell sessions' jobs.
+    fn held(entry: &AppEntry, shells: &ShellRegistry) -> Self {
+        let named = entry
+            .app
+            .def
+            .load()
+            .resources
+            .iter()
+            .filter(|(_, resource)| {
+                pod_declarations(resource).is_some_and(|declared| declared.reports_checks)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut anonymous = HashMap::new();
+        held_dynamic_pods(entry, |instance, declarations| {
+            let held = declarations.map_or(Anonymous::Undetermined, |declared| Anonymous::Live {
+                reports_checks: declared.reports_checks,
+            });
+            anonymous.insert((instance.kind, instance.display_name.clone()), held);
+        });
+        for (session, declarations) in shells.job_declarations(entry.name.as_str()) {
+            let reports_checks = declarations.is_some_and(|declared| declared.reports_checks);
+            anonymous.insert(
+                (ResourceKind::Job, session),
+                Anonymous::Live { reports_checks },
+            );
+        }
+        Self { named, anonymous }
+    }
+
+    /// What every registered app's pods declare, as [`Declaring::held`] reads
+    /// it, by app.
+    pub(crate) fn held_by_app(
+        registry: &RwLock<AppRegistry>,
+        shells: &ShellRegistry,
+    ) -> HashMap<String, Self> {
+        registry
+            .read()
+            .iter()
+            .map(|entry| (entry.name.to_string(), Self::held(entry, shells)))
+            .collect()
+    }
+
+    /// Take account of a recorded dynamic resource. One whose job is not
+    /// held in memory may still be live, so what it declares is undetermined.
+    fn record(&mut self, record: &DynamicResourceRecord) {
+        let kind = match record.kind.as_str() {
+            "Deployment" => ResourceKind::Deployment,
+            "Job" => ResourceKind::Job,
+            _ => return,
+        };
+        // A shell session's job reports under the session's id.
+        let name = match record.creator {
+            DynamicCreator::ShellSession => record.operation_id.clone(),
+            DynamicCreator::Operation | DynamicCreator::GateCheck => record.display_name.clone(),
+        };
+        self.anonymous
+            .entry((kind, name))
+            .or_insert(Anonymous::Undetermined);
+    }
+
+    /// Whether `pod` declares check reports. An anonymous job declares them
+    /// while it is live and the evaluation that created it declared them, and
+    /// is taken to while what it declares cannot be told, so that a job that
+    /// may still be reporting does not lose its report.
+    // spec: META#governing-declaration
+    fn declares(&self, pod: &PodKey) -> bool {
+        if !pod.anonymous {
+            return self.named.contains(&ResourceId {
+                kind: pod.kind,
+                name: Arc::new(pod.name.clone()),
+            });
+        }
+        match self.anonymous.get(&(pod.kind, pod.name.clone())) {
+            Some(Anonymous::Live { reports_checks }) => *reports_checks,
+            Some(Anonymous::Undetermined) => true,
+            None => false,
+        }
+    }
 }
 
 /// Check a report against what it is checked against, in order, and record it.
 // spec: META#check-report-refusals
 fn decide(
-    db: &crate::runtime::db::Db,
+    db: &Db,
     app: &seedling_protocol::names::AppName,
     reports_checks: bool,
     pod: PodKey,
     body: Result<Vec<u8>, ()>,
-    declaring: &HashSet<ResourceId>,
+    mut declaring: Declaring,
     now: Timestamp,
 ) -> Result<Vec<SetAside>, Refusal> {
     let applications = canopy_store::list_applications(db)
@@ -592,6 +682,11 @@ fn decide(
         .find(|a| a.app == app.as_str());
     let held = store::list_reports(db, Some(app.as_str()))
         .map_err(|e| Refusal::Unreadable(e.to_string()))?;
+    for record in
+        list_dynamic_resources_for_app(db, app).map_err(|e| Refusal::Unreadable(e.to_string()))?
+    {
+        declaring.record(&record);
+    }
 
     if !reports_checks {
         return Err(Refusal::NotDeclared);
@@ -620,7 +715,7 @@ fn decide(
     }
 
     for other in &others {
-        if other.expired(now) || !declares(&other.pod, declaring) {
+        if other.expired(now) || !declaring.declares(&other.pod) {
             continue;
         }
         if let Some(check) = kept.iter().find(|mine| {
@@ -650,26 +745,33 @@ fn decide(
     Ok(aside)
 }
 
-// spec: META#report-lifetime
 /// Discard the reports that have expired of pods that do not declare check
-/// reports, as of `now`.
-pub fn discard_expired_undeclared(
-    db: &crate::runtime::db::Db,
-    registry: &RwLock<AppRegistry>,
+/// reports, as of `now`, given what the runtime holds in memory of what each
+/// app's pods declare, read before `db` was.
+// spec: META#report-lifetime
+pub(crate) fn discard_expired_undeclared(
+    db: &Db,
+    mut declaring: HashMap<String, Declaring>,
     now: Timestamp,
 ) -> rusqlite::Result<()> {
-    let mut declaring: std::collections::HashMap<String, HashSet<ResourceId>> = Default::default();
-    for (app, report) in store::list_all(db, None)? {
-        if !report.expired(now) {
-            continue;
-        }
-        let declaring = declaring.entry(app.clone()).or_insert_with(|| {
-            declaring_pods(
-                registry,
-                &seedling_protocol::names::AppName::new_unchecked(&app),
-            )
-        });
-        if !declares(&report.pod, declaring) {
+    let expired: Vec<_> = store::list_all(db, None)?
+        .into_iter()
+        .filter(|(_, report)| report.expired(now))
+        .collect();
+    if expired.is_empty() {
+        return Ok(());
+    }
+    for record in list_dynamic_resources(db)? {
+        declaring
+            .entry(record.app.to_string())
+            .or_default()
+            .record(&record);
+    }
+    for (app, report) in expired {
+        if !declaring
+            .get(&app)
+            .is_some_and(|declaring| declaring.declares(&report.pod))
+        {
             store::delete_report(db, &app, &report.pod)?;
         }
     }

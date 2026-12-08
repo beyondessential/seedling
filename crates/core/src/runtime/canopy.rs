@@ -28,6 +28,7 @@ use crate::{
         apps::{AppStatus, status},
         faults::{self, FaultKey, FaultMeta},
         host,
+        metadata::check_reports::{Declaring, discard_expired_undeclared},
     },
     system::{host_report::Check, types::ContainerStatus},
 };
@@ -348,10 +349,11 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
 /// The reported checks to send this tick, or `None` while they cannot be
 /// read, which holds [`CHECK_REPORTS_UNREADABLE_FAULT`] until they next can.
 async fn read_reported(state: &Arc<OiState>) -> Option<reported::Reported> {
-    let registry = Arc::clone(&state.registry);
+    // Read before the database, so no lock on the apps is taken inside it.
+    let declaring = Declaring::held_by_app(&state.registry, &state.shells);
     let now = Timestamp::now();
     let read = state.db.call(move |db| {
-        crate::runtime::metadata::check_reports::discard_expired_undeclared(db, &registry, now)?;
+        discard_expired_undeclared(db, declaring, now)?;
         reported::gather(db, now)
     });
     let key = FaultKey::app_wide(&seedling_app(), CHECK_REPORTS_UNREADABLE_FAULT);
