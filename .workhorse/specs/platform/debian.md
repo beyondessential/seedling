@@ -41,6 +41,8 @@ The package MUST install these units:
 | `seedling-web.service` | the web interface, configured from `/etc/seedling/web.toml` | enabled and started |
 | `seedling-web-tailscale-serve.service` | a Tailscale front for the web interface, which supplies the [Tailscale identity](../web/serving.md#tailscale-identity) the web interface trusts | disabled |
 
+`seedling.service` and `seedling-web.service` MUST attach the daemon's and the web interface's [journal fields](../runtime/actuation.md#container-logs) to every entry their processes write to the journal.
+
 The package MUST create `/var/lib/seedling` and `/var/log/seedling`, owned by root and closed to other users.
 The package MUST install `/etc/seedling/web.toml`, holding the web interface's [configuration](../web/serving.md#configuration) with every setting at its default, and a log rotation policy for the audit log, both as conffiles.
 

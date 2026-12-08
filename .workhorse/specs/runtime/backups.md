@@ -34,7 +34,7 @@ What an operator asked of the host and would have to recreate by hand without it
 
 ### Journal logs
 
-The entries the runtime's own processes, its [infrastructure containers](actuation.md#container-logs) and its apps' workload containers write to the [system journal](actuation.md#container-logs), with the [breadcrumbs](actuation.md#breadcrumbs) the runtime writes there.
+The entries the daemon, the [web interface](../web/serving.md), the [infrastructure containers](actuation.md#container-logs) and apps' workload containers write to the [system journal](actuation.md#container-logs), with the [breadcrumbs](actuation.md#breadcrumbs) the runtime writes there.
 
 ## Configuration contents
 
@@ -127,7 +127,7 @@ A `seedling-logs` snapshot MUST hold the staging directory under `journal/`.
 
 | path under `journal/` | holds |
 | --- | --- |
-| `infra/<component>/<date>.export` | the entries of the infrastructure component `proxy` or `resolver` |
+| `infra/<component>/<date>.export` | the entries of the infrastructure component `proxy`, `resolver`, `daemon` or `web` |
 | `apps/<app>/<date>.export` | the entries of the app's workload containers, and its breadcrumbs |
 
 `<date>` is the UTC day of an entry's timestamp, as `YYYY-MM-DD`.

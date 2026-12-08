@@ -73,9 +73,11 @@ The runtime MUST tag every journal entry a container produces with the fields be
 | `SEEDLING_RESOURCE_KIND` | workload containers and breadcrumbs | the resource's kind, in lower case |
 | `SEEDLING_RESOURCE` | workload containers and breadcrumbs | the resource's name |
 | `SEEDLING_INSTANCE` | workload containers and breadcrumbs | the instance's display name |
-| `SEEDLING_INFRA` | infrastructure containers | `proxy` or `resolver` |
+| `SEEDLING_INFRA` | infrastructure containers, the daemon and the web interface | `proxy`, `resolver`, `daemon` or `web` |
 | `SEEDLING_RT_CALL` | breadcrumbs | the name of the `rt.*` method recorded without its `rt.` prefix, such as `start` or `warm_images`; `sub_action` for an action invocation; `unit_create`; or `replay` |
 | `SEEDLING_SCRIPT_POS` | breadcrumbs | the script position of the call, as `<file>:<line>:<column>` |
+
+Every journal entry the daemon writes MUST carry `SEEDLING_INFRA` as `daemon`, and every entry the [web interface](../web/serving.md) writes MUST carry it as `web`.
 
 A breadcrumb carries `SEEDLING_RESOURCE_KIND`, `SEEDLING_RESOURCE` and `SEEDLING_INSTANCE` only where its action names a single resource or instance.
 It carries `SEEDLING_SCRIPT_POS` only where the script exposed the call's position.
