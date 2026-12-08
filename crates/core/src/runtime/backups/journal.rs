@@ -78,6 +78,10 @@ const QUIET: Duration = Duration::from_secs(2);
 /// The most entries appended in one commit.
 const BATCH: usize = 1000;
 
+/// How long a batch gathers entries after its first, so steady logging is
+/// committed a batch at a time rather than an entry at a time.
+const BATCH_WINDOW: Duration = Duration::from_millis(250);
+
 /// The space on a filesystem: how much unprivileged users may still use, and
 /// its size, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +228,7 @@ impl JournalStaging {
                 Ok(Some(first)) => first,
             };
             let mut batch = Vec::new();
+            let gathered_by = tokio::time::Instant::now() + BATCH_WINDOW;
             let mut next = Some(first);
             while let Some(followed) = next.take() {
                 match followed {
@@ -236,7 +241,10 @@ impl JournalStaging {
                     }
                 }
                 if batch.len() < BATCH {
-                    next = rx.try_recv().ok();
+                    next = tokio::time::timeout_at(gathered_by, rx.recv())
+                        .await
+                        .ok()
+                        .flatten();
                 }
             }
             if !batch.is_empty() {
