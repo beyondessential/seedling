@@ -27,7 +27,7 @@ use seedling_protocol::{
 };
 use tokio::{sync::Notify, time::Instant};
 
-use self::runner::Runner;
+use self::{journal::JournalStaging, runner::Runner};
 use crate::runtime::{
     canopy::link::{CanopyLink, Session, Standing},
     db::DbHandle,
@@ -36,6 +36,7 @@ use crate::runtime::{
 };
 
 pub mod config;
+pub mod journal;
 pub mod logs;
 mod run;
 pub mod runner;
@@ -85,7 +86,7 @@ pub fn backoff(failures: u32) -> SignedDuration {
 pub enum OwnType {
     /// The host's configuration.
     Config,
-    /// The audit log.
+    /// The audit log and the journal logs.
     Logs,
 }
 
@@ -209,6 +210,7 @@ pub struct Backups {
     events: EventSender,
     runner: Arc<dyn Runner>,
     paths: Paths,
+    journal: Arc<JournalStaging>,
     clock: Clock,
     live: Mutex<Live>,
     wake: Notify,
@@ -226,6 +228,7 @@ impl Backups {
         cipher: Arc<Cipher>,
         events: EventSender,
         paths: Paths,
+        journal: Arc<JournalStaging>,
     ) -> Arc<Self> {
         Self::with_runner(
             db,
@@ -233,18 +236,24 @@ impl Backups {
             cipher,
             events,
             paths,
+            journal,
             Arc::new(runner::KopiaRunner),
             Arc::new(Timestamp::now),
         )
     }
 
     /// Backups that run through `runner` and read the time from `clock`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a separate collaborator the backups are built over"
+    )]
     pub fn with_runner(
         db: DbHandle,
         link: Arc<CanopyLink>,
         cipher: Arc<Cipher>,
         events: EventSender,
         paths: Paths,
+        journal: Arc<JournalStaging>,
         runner: Arc<dyn Runner>,
         clock: Clock,
     ) -> Arc<Self> {
@@ -255,6 +264,7 @@ impl Backups {
             events,
             runner,
             paths,
+            journal,
             clock,
             live: Mutex::new(Live {
                 runs: BTreeMap::new(),
@@ -292,6 +302,8 @@ impl Backups {
             Standing::NotEnrolled => store::Held::Nothing,
             Standing::Unreadable(_) => store::Held::Unreadable,
         });
+        // spec: BKPM#status
+        let staging = self.journal.status();
         let live = self.live.lock();
         let types = OwnType::ALL
             .into_iter()
@@ -319,6 +331,7 @@ impl Backups {
                 last_success: record.last_success,
                 retry_after: record.retry_after.filter(|after| *after > self.now()),
                 change_pending: if ty == OwnType::Config { pending } else { None },
+                staging: (ty == OwnType::Logs).then(|| staging.clone()),
             })
             .collect();
         Ok(StatusResult { types })

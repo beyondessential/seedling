@@ -5,9 +5,13 @@
 
 use std::sync::{Arc, OnceLock};
 
+use jiff::Timestamp;
+use seedling_protocol::names::AppName;
 use serde::Serialize;
 
 use crate::{runtime::identity::ResourceInstance, system::BoxError};
+
+pub mod export;
 
 // spec: ACTU#container-logs
 pub const APP_FIELD: &str = "SEEDLING_APP";
@@ -74,6 +78,69 @@ pub trait JournalSource: Send + Sync + 'static {
         &self,
         opts: LogStreamOptions,
     ) -> Result<tokio::sync::mpsc::Receiver<LogEntry>, BoxError>;
+
+    /// Follow the [journal logs](crate::runtime::backups::journal), from just
+    /// after the entry at `after`, or from the oldest entry the journal holds
+    /// when `after` is `None`.
+    ///
+    /// The receiver yields each entry with an owner as it is written, and a
+    /// gap first where the journal no longer holds the entry at `after`. An
+    /// error ends the stream; the journal is open by the time this returns.
+    // spec: BKP#journal-log-files
+    fn follow(
+        &self,
+        after: Option<String>,
+    ) -> Result<tokio::sync::mpsc::Receiver<Followed>, BoxError>;
+}
+
+/// What following the journal logs yields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Followed {
+    Entry(JournalExport),
+    /// The journal no longer holds the entry following resumed after; the
+    /// next entry yielded is the oldest it holds.
+    Gap,
+    /// Reading the journal failed, and the stream ends.
+    Failed(String),
+}
+
+/// One journal entry of the journal logs, serialised for staging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalExport {
+    /// The journal's cursor for the entry, from which following resumes.
+    pub cursor: String,
+    /// When the journal recorded it.
+    pub recorded_at: Timestamp,
+    pub owner: Owner,
+    /// Every field of the entry, in the [export format](export).
+    pub data: Vec<u8>,
+}
+
+/// Whose an entry of the journal logs is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Owner {
+    App(AppName),
+    Infra(InfraComponent),
+}
+
+// spec: ACTU#container-logs
+/// Whose an entry carrying `app` as `SEEDLING_APP` and `infra` as
+/// `SEEDLING_INFRA` is: its app's whatever infrastructure field it also
+/// carries, as the daemon's unit tags the breadcrumbs it writes. `None` for
+/// an entry with neither, or with a value that names no app or component, as
+/// any process may write either field.
+pub fn owner(app: Option<&[u8]>, infra: Option<&[u8]>) -> Option<Owner> {
+    match (app, infra) {
+        (Some(app), _) => std::str::from_utf8(app)
+            .ok()
+            .and_then(|app| AppName::new(app).ok())
+            .map(Owner::App),
+        (None, Some(infra)) => std::str::from_utf8(infra)
+            .ok()
+            .and_then(InfraComponent::parse)
+            .map(Owner::Infra),
+        (None, None) => None,
+    }
 }
 
 static SINK: OnceLock<Arc<dyn JournalSink>> = OnceLock::new();
@@ -155,10 +222,31 @@ pub enum LogTarget {
     Infra(InfraComponent),
 }
 
-#[derive(Debug, Clone, Copy)]
+// spec: ACTU#container-logs
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InfraComponent {
     Proxy,
     Resolver,
+    Daemon,
+    Web,
+}
+
+impl InfraComponent {
+    pub const ALL: [Self; 4] = [Self::Proxy, Self::Resolver, Self::Daemon, Self::Web];
+
+    /// The component's `SEEDLING_INFRA` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proxy => "proxy",
+            Self::Resolver => "resolver",
+            Self::Daemon => "daemon",
+            Self::Web => "web",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == value)
+    }
 }
 
 /// A single journal log entry, ready for JSON serialisation.
@@ -223,5 +311,34 @@ mod exec_output_tests {
             (entries[2].message.as_str(), entries[2].level),
             ("oops", LogLevel::Error)
         );
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    // spec: ACTU#container-logs
+    #[test]
+    fn an_entry_with_an_app_is_the_apps_whatever_infrastructure_it_carries() {
+        assert_eq!(
+            owner(Some(b"demo"), Some(b"daemon")),
+            Some(Owner::App(AppName::new("demo").unwrap()))
+        );
+        assert_eq!(
+            owner(None, Some(b"daemon")),
+            Some(Owner::Infra(InfraComponent::Daemon))
+        );
+        assert_eq!(
+            owner(None, Some(b"web")),
+            Some(Owner::Infra(InfraComponent::Web))
+        );
+    }
+
+    #[test]
+    fn values_naming_no_app_or_component_own_nothing() {
+        assert_eq!(owner(None, None), None);
+        assert_eq!(owner(Some(b"../etc"), None), None);
+        assert_eq!(owner(None, Some(b"kernel")), None);
     }
 }

@@ -29,6 +29,9 @@ ExecStartPre=-/bin/sh -c 'command -v tailscale >/dev/null 2>&1 || exit 0; system
 ExecStart=/usr/bin/seedling --data-dir /var/lib/seedling --audit-log /var/log/seedling/audit.log --interface lo,tailscale0
 Restart=always
 RestartSec=5
+# Tags every entry the service writes, so its logs are found and backed up by
+# field.
+LogExtraFields=SEEDLING_INFRA=daemon
 # Workloads keep running while the daemon is down, so a restart is cheap and
 # non-disruptive; always come back up.
 # The daemon keeps the metadata endpoint's listening socket in systemd's file

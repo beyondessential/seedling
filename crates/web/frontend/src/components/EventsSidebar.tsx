@@ -247,6 +247,25 @@ export function EventsSidebar() {
             </Box>
           );
         })}
+        {(["daemon", "web"] as const).map((key) => {
+          const label = key === "daemon" ? "Daemon" : "Web";
+          return (
+            <Box key={key} sx={{ display: "flex", alignItems: "center", gap: 0.75, mb: 0.5 }}>
+              <Typography variant="caption" sx={{ width: 52, flexShrink: 0, color: "text.secondary" }}>
+                {label}
+              </Typography>
+              <Box sx={{ ml: "auto" }}>
+                <IconActionButton
+                  safety="read"
+                  tooltip={`View ${label} logs`}
+                  onClick={() => navigate(`/infra/${key}/logs`)}
+                >
+                  <ArticleIcon sx={{ fontSize: 14 }} />
+                </IconActionButton>
+              </Box>
+            </Box>
+          );
+        })}
       </Box>
     </Paper>
   );

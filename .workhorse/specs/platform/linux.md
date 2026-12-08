@@ -17,6 +17,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | slice | A unit that groups processes into a node of the control-group tree, [systemd.slice(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.slice.html). |
 | control group | A kernel grouping of processes for resource control, [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html). |
 | journal | systemd's structured log store, [systemd-journald.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-journald.service.html). |
+| journal export format | The serialisation of journal entries with all their fields, [journal export formats](https://systemd.io/JOURNAL_EXPORT_FORMATS/#journal-export-format). |
 | OOM score adjustment | A per-process bias, from -1000 to 1000, on the kernel's choice of victim when memory runs out, [proc(5)](https://man7.org/linux/man-pages/man5/proc.5.html). |
 | systemd-resolved | systemd's local resolver, [systemd-resolved.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html). |
 | Podman | A container engine, [Podman](https://podman.io/). |
@@ -174,6 +175,7 @@ The adjustment is fixed when a unit's processes start, so a change of priority r
 The runtime MUST send the standard output and standard error of every container to the journal, through its supervised unit.
 The runtime MUST attach the [journal fields](../runtime/actuation.md#container-logs) of a container to every entry its unit writes, as fields of that unit's log.
 The runtime MUST read [log streams](../interface/logs.md) from the journal, selecting entries by those fields.
+The export form of the entries in a [journal log file](../runtime/backups.md#journal-log-files) is the journal export format.
 
 ## Volume storage
 

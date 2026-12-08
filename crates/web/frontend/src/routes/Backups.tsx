@@ -113,6 +113,17 @@ function LastRunRows({ run }: { run: BackupLastRun }) {
 }
 
 // spec: UI#backups
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// spec: UI#backups
+/** How many whole days old the oldest staged journal entry is, from a day on. */
+function daysOutOfDate(status: BackupTypeStatus, now: number): number | null {
+  const oldest = status.staging?.oldest_entry;
+  if (!oldest) return null;
+  const days = Math.floor((now - new Date(oldest).getTime()) / DAY_MS);
+  return days >= 1 ? days : null;
+}
+
 function BackupType({
   status,
   enrolled,
@@ -125,6 +136,7 @@ function BackupType({
   onRun: (type: string) => void;
 }) {
   const running = status.running;
+  const behind = daysOutOfDate(status, Date.now());
   return (
     <Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
@@ -132,6 +144,14 @@ function BackupType({
           {status.type}
         </Typography>
         {running && <Chip size="small" color="primary" label="running" />}
+        {behind !== null && (
+          <Chip
+            size="small"
+            color="warning"
+            variant="outlined"
+            label={behind === 1 ? "1 day out of date" : `${behind} days out of date`}
+          />
+        )}
         <Box sx={{ flexGrow: 1 }} />
         {enrolled && !running && (
           <SolidActionButton

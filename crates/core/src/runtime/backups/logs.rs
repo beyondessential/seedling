@@ -7,6 +7,31 @@ use std::{
     path::Path,
 };
 
+use super::journal::{JournalStaging, Seal};
+use crate::runtime::private_files;
+
+// spec: BKP#log-contents
+/// The layout's version, as a snapshot's `FORMAT` file holds it.
+pub const FORMAT: &str = "seedling-logs 1";
+
+// spec: BKP#log-contents
+/// Put the `FORMAT` file, the audit log's files under `audit/` and the staged
+/// journal logs under `journal/` into `dest`, which exists and is empty, and
+/// say which journal log segments it holds, or say why that cannot be done.
+pub fn stage(audit_log: &Path, journal: &JournalStaging, dest: &Path) -> Result<Seal, String> {
+    let format = dest.join("FORMAT");
+    private_files::write_private_file(&format, FORMAT.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", format.display()))?;
+    let audit = dest.join("audit");
+    private_files::create_private_dir_all(&audit)
+        .map_err(|e| format!("cannot make {}: {e}", audit.display()))?;
+    stage_audit(audit_log, &audit)?;
+    let journal_dir = dest.join("journal");
+    private_files::create_private_dir_all(&journal_dir)
+        .map_err(|e| format!("cannot make {}: {e}", journal_dir.display()))?;
+    journal.seal(&journal_dir)
+}
+
 /// The directory the audit log at `audit_log` is in.
 fn directory(audit_log: &Path) -> &Path {
     audit_log
@@ -15,17 +40,17 @@ fn directory(audit_log: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 /// Whether `name` is the live audit log's, or one a rotation made of it.
 fn belongs(live: &OsStr, name: &OsStr) -> bool {
     let (live, name) = (live.as_encoded_bytes(), name.as_encoded_bytes());
     matches!(name.strip_prefix(live), Some([] | [b'.' | b'-', _, ..]))
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 /// Put the audit log at `audit_log` and the files a rotation made of it into
 /// `dest`, which exists and is empty, or say why that cannot be done.
-pub fn stage(audit_log: &Path, dest: &Path) -> Result<(), String> {
+fn stage_audit(audit_log: &Path, dest: &Path) -> Result<(), String> {
     let dir = directory(audit_log);
     let live = audit_log
         .file_name()
@@ -75,7 +100,7 @@ fn place(from: &Path, to: &Path) -> io::Result<()> {
     vanished_is_nothing(copy(from, to, false))
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 /// Copy the live audit log `from` to `to` up to its last complete entry. It is
 /// copied rather than linked, since entries keep being appended to it while
 /// the snapshot is uploaded.

@@ -22,13 +22,13 @@ On success the result is `{}`.
 | `app` | string | one of `app` or `infra` | selects the logs of that app's workload containers |
 | `resource` | string | no | with `app`, restricts the logs to the resource of that name |
 | `instance` | string | no | with `app` and `resource`, restricts the logs to the instance with that [display name](../runtime/identity.md#display-name) |
-| `infra` | string | one of `app` or `infra` | selects the logs of an infrastructure component, `"proxy"` or `"resolver"` |
+| `infra` | string | one of `app` or `infra` | selects the logs of an infrastructure component, `"proxy"`, `"resolver"`, `"daemon"` or `"web"` |
 | `follow` | boolean | no, default `false` | keeps the stream open for new entries once the history is delivered |
 | `tail` | integer, at least 0 | no, default `100` | the number of most recent entries to deliver before any new ones |
 
 The server MUST reject with `requirements_invalid` a request that carries both `app` and `infra`, or neither.
 The server MUST reject with `requirements_invalid` a request that carries `resource` or `instance` without `app`, or `instance` without `resource`.
-The server MUST reject an `infra` other than `"proxy"` or `"resolver"` with `requirements_invalid`.
+The server MUST reject an `infra` other than `"proxy"`, `"resolver"`, `"daemon"` or `"web"` with `requirements_invalid`.
 The server MUST reject a request naming an app that is not registered with `not_found`.
 If the server cannot open the host's log store, it MUST answer with `internal`.
 
@@ -40,6 +40,7 @@ When `follow` is `false`, the server MUST finish the stream once the history is 
 When `follow` is `true`, the server MUST then deliver each new matching entry as it is written, until the client closes the connection.
 
 The server MUST match `resource` and `instance` exactly against the entry's `resource` and `instance`.
+The server MUST leave out of an `infra` stream every entry that [belongs to an app](../runtime/actuation.md#container-logs).
 An app's log stream MUST include the app's [breadcrumbs](../runtime/actuation.md#breadcrumb) interleaved in time order with its container output.
 
 ## Log entries
@@ -56,7 +57,7 @@ Each log entry is a JSON object.
 | `resource_kind` | string | app entries naming a resource | the resource's [type name](wire.md#resource-type-names) |
 | `resource` | string | app entries naming a resource | the resource's name |
 | `instance` | string | app entries naming an instance | the instance's display name |
-| `infra` | string | infrastructure entries | `"proxy"` or `"resolver"` |
+| `infra` | string | infrastructure entries | `"proxy"`, `"resolver"`, `"daemon"` or `"web"` |
 | `rt_call` | string | breadcrumbs | the `rt.*` method the breadcrumb records, or `unit_create` or `replay` |
 | `script_pos` | string | breadcrumbs, where known | the script position of the call |
 

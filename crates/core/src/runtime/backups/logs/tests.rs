@@ -1,6 +1,6 @@
 use super::*;
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 #[test]
 fn the_live_file_and_its_rotations_belong_and_nothing_else_does() {
     let live = OsStr::new("audit.log");
@@ -25,7 +25,7 @@ fn the_live_file_and_its_rotations_belong_and_nothing_else_does() {
     }
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 #[test]
 fn staging_takes_the_audit_logs_files_alone_with_their_contents_and_times() {
     let dir = tempfile::tempdir().unwrap();
@@ -42,7 +42,7 @@ fn staging_takes_the_audit_logs_files_alone_with_their_contents_and_times() {
         .modified()
         .unwrap();
 
-    stage(&logs.join("audit.log"), &dest).unwrap();
+    stage_audit(&logs.join("audit.log"), &dest).unwrap();
 
     let mut names: Vec<_> = std::fs::read_dir(&dest)
         .unwrap()
@@ -63,7 +63,7 @@ fn staging_takes_the_audit_logs_files_alone_with_their_contents_and_times() {
     );
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 #[test]
 fn a_copy_keeps_the_originals_contents_and_modification_time() {
     let dir = tempfile::tempdir().unwrap();
@@ -84,7 +84,7 @@ fn a_copy_keeps_the_originals_contents_and_modification_time() {
     assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), past);
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 #[test]
 fn a_directory_that_is_missing_or_a_file_cannot_be_staged_from() {
     let dir = tempfile::tempdir().unwrap();
@@ -92,16 +92,16 @@ fn a_directory_that_is_missing_or_a_file_cannot_be_staged_from() {
     std::fs::create_dir(&dest).unwrap();
 
     let missing = dir.path().join("gone");
-    let err = stage(&missing.join("audit.log"), &dest).unwrap_err();
+    let err = stage_audit(&missing.join("audit.log"), &dest).unwrap_err();
     assert!(err.contains("gone"), "{err}");
 
     let file = dir.path().join("file");
     std::fs::write(&file, "x").unwrap();
-    let err = stage(&file.join("audit.log"), &dest).unwrap_err();
+    let err = stage_audit(&file.join("audit.log"), &dest).unwrap_err();
     assert!(err.contains("file"), "{err}");
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 #[test]
 fn an_absent_live_file_stages_whatever_rotations_there_are() {
     let dir = tempfile::tempdir().unwrap();
@@ -109,13 +109,13 @@ fn an_absent_live_file_stages_whatever_rotations_there_are() {
     std::fs::create_dir(&dest).unwrap();
     std::fs::write(dir.path().join("audit.log.1"), "rotated\n").unwrap();
 
-    stage(&dir.path().join("audit.log"), &dest).unwrap();
+    stage_audit(&dir.path().join("audit.log"), &dest).unwrap();
 
     assert!(dest.join("audit.log.1").exists());
     assert!(!dest.join("audit.log").exists());
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 #[test]
 fn the_live_file_is_copied_up_to_its_last_complete_entry_and_rotated_files_linked() {
     let dir = tempfile::tempdir().unwrap();
@@ -127,7 +127,7 @@ fn the_live_file_is_copied_up_to_its_last_complete_entry_and_rotated_files_linke
     std::fs::write(&live, "{\"a\":1}\n{\"b\":").unwrap();
     std::fs::write(logs.join("audit.log.1"), "{\"z\":0}\n").unwrap();
 
-    stage(&live, &dest).unwrap();
+    stage_audit(&live, &dest).unwrap();
     std::fs::write(&live, "{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n").unwrap();
 
     assert_eq!(

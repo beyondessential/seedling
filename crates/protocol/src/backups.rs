@@ -117,6 +117,23 @@ pub struct TypeStatus {
     /// For `seedling-config`, whether a configuration change is waiting for a
     /// run; `None` for any other type.
     pub change_pending: Option<bool>,
+    /// For `seedling-logs`, the state of the journal log staging; `None` for
+    /// any other type.
+    // spec: BKPM#status
+    pub staging: Option<Staging>,
+}
+
+/// The state of the journal log staging.
+// spec: BKPM#status
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Staging {
+    /// When the journal recorded the oldest staged entry no successful run's
+    /// snapshot holds.
+    pub oldest_entry: Option<Timestamp>,
+    /// The bytes the staging directory holds.
+    pub bytes: u64,
+    /// The latest staging failure, while staging is failing.
+    pub error: Option<String>,
 }
 
 // spec: BKPM#status
@@ -189,6 +206,7 @@ mod tests {
             last_success: None,
             retry_after: None,
             change_pending: None,
+            staging: None,
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
@@ -199,7 +217,22 @@ mod tests {
                 "last_success": null,
                 "retry_after": null,
                 "change_pending": null,
+                "staging": null,
             })
+        );
+    }
+
+    // spec: BKPM#status
+    #[test]
+    fn staging_carries_its_oldest_entry_size_and_error() {
+        let staging = Staging {
+            oldest_entry: Some("2026-01-02T03:04:05Z".parse().unwrap()),
+            bytes: 42,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&staging).unwrap(),
+            json!({ "oldest_entry": "2026-01-02T03:04:05Z", "bytes": 42, "error": null })
         );
     }
 

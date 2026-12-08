@@ -48,10 +48,12 @@ fn the_status_lists_both_types_ordered_with_a_change_pending_for_the_configurati
                 {
                     "type": "seedling-config", "running": null, "last_run": null,
                     "last_success": null, "retry_after": null, "change_pending": true,
+                    "staging": null,
                 },
                 {
                     "type": "seedling-logs", "running": null, "last_run": null,
                     "last_success": null, "retry_after": null, "change_pending": null,
+                    "staging": { "oldest_entry": null, "bytes": 0, "error": null },
                 },
             ]
         })

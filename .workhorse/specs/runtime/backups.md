@@ -4,7 +4,7 @@ id: BKP
 
 # Backups
 
-Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state: the backup types it registers, what starts a run, and how a run reaches Canopy's repository and reports to it.
+Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs: the backup types it registers, how it stages the journal logs they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
 
 ## Borrowed terms
 
@@ -25,11 +25,15 @@ A backup type the runtime registers for its own state, which no app declares.
 | type | holds | started by |
 | --- | --- | --- |
 | `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), Canopy, or an operator |
-| `seedling-logs` | the [audit log](audit-log.md) | Canopy, or an operator |
+| `seedling-logs` | the [audit log](audit-log.md) and the [journal logs](#journal-logs) | Canopy, or an operator |
 
 ### Configuration
 
 What an operator asked of the host and would have to recreate by hand without it.
+
+### Journal logs
+
+The entries in the [system journal](actuation.md#container-logs) that carry `SEEDLING_APP` or `SEEDLING_INFRA`: those of the daemon, the [web interface](../web/serving.md), the infrastructure containers and apps' workload containers, and the [breadcrumbs](actuation.md#breadcrumbs).
 
 ## Configuration contents
 
@@ -61,7 +65,7 @@ A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records
 
 A snapshot MUST hold secret parameter values, seeds, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
 The runtime MUST NOT put the [secret key](secrets.md#secret-key) in a snapshot, or anything protected under it.
-Where the runtime stages a snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
+Where the runtime stages a `seedling-config` snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
 
 > [!NOTE]
 > A host whose secret key is sealed to hardware that has failed can only be recovered from a snapshot that does not depend on that key.
@@ -91,7 +95,19 @@ The runtime MUST change the version in `FORMAT` whenever it changes the layout o
 
 ## Log contents
 
-A `seedling-logs` snapshot MUST hold the [audit log](audit-log.md#storage)'s live file and the files an external tool has rotated it into, and nothing else.
+A `seedling-logs` snapshot is a directory tree.
+
+| path | holds |
+| --- | --- |
+| `FORMAT` | the layout's version, as the text `seedling-logs 1` |
+| `audit/` | the [audit log](#audit-log-files)'s files, each under its own name |
+| `journal/` | the [journal logs](#journal-logs) |
+
+The runtime MUST change the version in `FORMAT` whenever it changes the layout or the shape of a file in a way an earlier version of the runtime could not read.
+
+### Audit log files
+
+A `seedling-logs` snapshot MUST hold under `audit/` the [audit log](audit-log.md#storage)'s live file and the files an external tool has rotated it into, and nothing else.
 A rotated file is a file in the live file's directory whose name is the live file's name followed by `.` or `-` and a suffix, such as `audit.log.1`, `audit.log.2.gz` or `audit.log-20261203`.
 The snapshot MUST hold the live file as it stood at the snapshot moment, up to its last complete entry, even as entries are written during the run.
 A run MUST fail when the live file's directory cannot be read, and MUST NOT fail only because the live file is absent.
@@ -102,6 +118,57 @@ A run MUST fail when the live file's directory cannot be read, and MUST NOT fail
 > Other files an operator keeps beside the audit log are not Seedling's to back up.
 >
 > An entry still being written at the snapshot moment is in the next snapshot instead, so no snapshot holds a part of an entry.
+
+### Journal log files
+
+The runtime MUST stage the [journal logs](#journal-logs) into a staging directory on the host as they are written to the system journal, whether or not the host is [enrolled](canopy.md#enrolled).
+A `seedling-logs` snapshot MUST hold under `journal/` every entry staged by the snapshot moment that no earlier successful run's snapshot holds, up to the last complete entry.
+
+| path under `journal/` | holds |
+| --- | --- |
+| `infra/<component>/<date>.export` | the snapshot's entries of that day from the infrastructure component `proxy`, `resolver`, `daemon` or `web` |
+| `apps/<app>/<date>.export` | the snapshot's entries of that day from the app's workload containers, and its breadcrumbs |
+
+`<date>` is the UTC day on which the journal recorded an entry, as `YYYY-MM-DD`.
+An entry belongs to an app by its `SEEDLING_APP` field, and otherwise to an infrastructure component by its `SEEDLING_INFRA` field, as [container logs](actuation.md#container-logs) attaches them.
+The runtime MUST stage an app's entries whether or not the app is still registered.
+
+Each file MUST hold its entries in the system journal's [export form](../platform/linux.md#logs), in the order the journal holds them, with every field the journal recorded for each entry.
+
+The runtime MUST record durably the journal position of the last entry it staged, and MUST resume staging after it when it starts, so that no entry the journal still holds is staged twice or skipped.
+When the journal no longer holds that entry, the runtime MUST resume from the oldest entry the journal holds, MUST log that the entries between were lost, and MUST file [`logs_culled`](faults.md#reporting-faults) naming the timestamps either side of the gap.
+With no position recorded, the runtime MUST start from the oldest entry the journal holds.
+
+The runtime MUST write the staging directory readable by its owner only.
+
+When the runtime cannot read the journal or write the staging directory, it MUST log the failure, file [`log_staging_failed`](faults.md#reporting-faults), and retry, with a wait that starts at one second, doubles with each consecutive failure, and is capped at one minute.
+A run MUST snapshot the entries already staged whether or not staging is failing, and MUST fail when the staging directory cannot be read.
+
+> [!NOTE]
+> The journal's own retention is often only a few days, so staging as entries are written keeps them through a gap in runs, including on a host not yet enrolled.
+>
+> Container output carries whatever an app prints, secrets included, which is why the staging directory is as private as the configuration staging.
+
+#### Staging retention
+
+The runtime MUST remove a staged entry once a successful run's snapshot holds it.
+While the host is not enrolled, the runtime MUST remove staged entries more than 3 days old.
+While the host is enrolled, or the [registration](canopy.md#unreadable-registration) cannot be read, the runtime MUST remove staged entries more than 30 days old.
+An entry's age is the time since the journal recorded it.
+
+The filesystem holding the staging directory is under pressure while less than 10% of its size is free to unprivileged users.
+The runtime MUST check for pressure at least once a minute.
+While the filesystem is under pressure, the runtime MUST remove staged entries oldest first until it is not, and MUST NOT remove an entry less than 7 days old for pressure.
+The runtime MUST log each removal of staged entries that no successful run's snapshot holds.
+When a removal for pressure takes such entries, the runtime MUST also file [`logs_culled`](faults.md#reporting-faults).
+A removal MUST NOT fail a run in progress, nor change what its snapshot holds.
+
+> [!NOTE]
+> In normal running the staging directory holds only what the next run carries; the age limits bound it while runs are not succeeding, and pressure bounds it before it can crowd out the apps whose storage shares the filesystem.
+> A host still enrolled but cut off from Canopy keeps the longest record, as that is when the logs are most wanted afterwards, while a host with no registration may never upload what it stages.
+>
+> Each snapshot holds only the entries staged since the previous successful run, so one day's entries are spread over several snapshots, and an entry leaves the repository with the snapshot holding it.
+> A retention policy for `seedling-logs` that thins out snapshots within its window loses entries; one that keeps every snapshot until it expires does not.
 
 ## Registration
 

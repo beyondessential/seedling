@@ -60,15 +60,12 @@ pub(crate) fn validate_params(
                     "resource/instance not valid with infra target",
                 ));
             }
-            let component = match infra.as_str() {
-                "proxy" => InfraComponent::Proxy,
-                "resolver" => InfraComponent::Resolver,
-                other => {
-                    return Err(OiError::new(
-                        ErrorCode::RequirementsInvalid,
-                        format!("unknown infra component: {other}"),
-                    ));
-                }
+            // spec: LOG#log-stream-request
+            let Some(component) = InfraComponent::parse(&infra) else {
+                return Err(OiError::new(
+                    ErrorCode::RequirementsInvalid,
+                    format!("unknown infra component: {infra}"),
+                ));
             };
             LogTarget::Infra(component)
         }
@@ -220,6 +217,25 @@ mod tests {
             served(&mut sensitive),
             "rt.exec(db, [psql, postgres://app:<redacted>@db])"
         );
+    }
+
+    fn infra_params(component: &str) -> LogStreamParams {
+        serde_json::from_value(serde_json::json!({ "infra": component })).unwrap()
+    }
+
+    // spec: LOG#log-stream-request
+    #[test]
+    fn every_infrastructure_component_is_a_target_and_no_other_is() {
+        let oi = crate::oi::test_support::TestOi::new();
+        for component in ["proxy", "resolver", "daemon", "web"] {
+            let opts = validate_params(&oi.state, infra_params(component)).unwrap();
+            assert!(
+                matches!(opts.target, LogTarget::Infra(c) if c.as_str() == component),
+                "{component}"
+            );
+        }
+        let refused = validate_params(&oi.state, infra_params("kernel")).unwrap_err();
+        assert!(matches!(refused.code, ErrorCode::RequirementsInvalid));
     }
 
     // spec: SEC#redaction

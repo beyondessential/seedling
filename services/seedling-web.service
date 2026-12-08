@@ -46,6 +46,9 @@ ExecStart=/usr/bin/seedling-web \
     --wt-interface lo,tailscale0
 Restart=always
 RestartSec=5
+# Tags every entry the service writes, so its logs are found and backed up by
+# field.
+LogExtraFields=SEEDLING_INFRA=web
 
 [Install]
 WantedBy=multi-user.target

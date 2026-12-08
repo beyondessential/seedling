@@ -1267,6 +1267,16 @@ export interface BackupTypeStatus {
   /** For `seedling-config`, whether a configuration change is waiting for a
    *  run; null for any other type. */
   change_pending: boolean | null;
+  /** For `seedling-logs`, the journal log staging; null for any other type. */
+  staging: BackupStaging | null;
+}
+
+/** The journal logs staged on the host for `seedling-logs`. */
+export interface BackupStaging {
+  /** When the journal recorded the oldest entry no backup holds yet. */
+  oldest_entry: string | null;
+  bytes: number;
+  error: string | null;
 }
 
 /** `/backups/status`. */
