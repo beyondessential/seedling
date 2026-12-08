@@ -87,5 +87,5 @@ It is described by a rule rather than a list of checks, since bestool adds check
 
 ### Finishing
 
-- [ ] `cargo clippy`, `cargo fmt`, the spec scripts, and the frontend tests and lint
+- [x] `cargo clippy`, `cargo fmt`, the spec scripts, and the frontend tests and lint
 
