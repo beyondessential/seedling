@@ -46,8 +46,13 @@ pub fn all(
         snapshots
             .into_iter()
             .map(|(snapshot, ())| {
-                // An app's status does not rest on its Canopy applications.
-                let status = standing_in(db, &snapshot, active.as_ref(), None)?.status;
+                // A status settled without the database rests on nothing it
+                // could fail to read, and an app's status does not rest on its
+                // Canopy applications.
+                let status = match settled(&snapshot, active.as_ref()) {
+                    Some(status) => status,
+                    None => standing_in(db, &snapshot, active.as_ref(), None)?.status,
+                };
                 Ok((snapshot.name, status))
             })
             .collect()
