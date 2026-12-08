@@ -691,10 +691,8 @@ fn decide(
     mut declaring: Declaring,
     now: Timestamp,
 ) -> Result<Vec<SetAside>, Refusal> {
-    let applications = canopy_store::list_applications(db)
-        .map_err(|e| Refusal::Unreadable(e.to_string()))?
-        .into_iter()
-        .find(|a| a.app == app.as_str());
+    let applications = canopy_store::applications_of(db, app.as_str())
+        .map_err(|e| Refusal::Unreadable(e.to_string()))?;
     let held = store::list_reports(db, Some(app.as_str()))
         .map_err(|e| Refusal::Unreadable(e.to_string()))?;
     for record in
