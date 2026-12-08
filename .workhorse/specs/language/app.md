@@ -91,10 +91,11 @@ How the runtime reports an app with a Canopy type is specified in [CNR](../runti
 
 A Canopy type MUST begin with a lowercase ASCII letter, and MUST consist of one or more segments of lowercase ASCII letters and digits joined by single hyphens, as the regular expression `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` gives.
 A Canopy type MUST NOT be `seedling`.
-`app.canopy_type` MUST throw when given any other value.
+`app.canopy_type` MUST throw when given a value these rules refuse.
 
 > [!NOTE]
 > Canopy refuses a whole report when one application in it has a type Canopy does not accept, so a malformed type would stop the host's report for every app on it.
+> `seedling` names the runtime's own account of itself to Canopy, which no app speaks for.
 
 `app.canopy_type` MUST throw when called in the action context.
 
