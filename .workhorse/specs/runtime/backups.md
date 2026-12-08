@@ -34,7 +34,7 @@ What an operator asked of the host and would have to recreate by hand without it
 
 ### Journal logs
 
-The entries the daemon, the [web interface](../web/serving.md), the [infrastructure containers](actuation.md#container-logs) and apps' workload containers write to the [system journal](actuation.md#container-logs), with the [breadcrumbs](actuation.md#breadcrumbs) the runtime writes there.
+The entries in the [system journal](actuation.md#container-logs) that carry `SEEDLING_APP` or `SEEDLING_INFRA`: those of the daemon, the [web interface](../web/serving.md), the infrastructure containers and apps' workload containers, and the [breadcrumbs](actuation.md#breadcrumbs).
 
 ## Configuration contents
 
