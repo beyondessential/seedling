@@ -186,7 +186,7 @@ pub(crate) fn sync_fault_state(
     use crate::defs::{container::image_registry, resource::Resource};
     let app_name = entry.name.clone();
     let script_error = entry.script_error.clone();
-    let canopy_type = entry.app.def.load().canopy_type.clone();
+    let canopy_applications = entry.app.def.load().canopy_applications();
     let used_registries: std::collections::BTreeSet<String> = {
         let def = entry.app.def.load();
         let mut regs = std::collections::BTreeSet::new();
@@ -213,17 +213,18 @@ pub(crate) fn sync_fault_state(
         regs
     };
     db.call(move |db| {
-        // spec: CNR#applications
-        // A definition that failed to evaluate says nothing of its type, and
-        // dropping the type would take the app out of Canopy as if it had none.
+        // spec: CNR#canopy-applications-of-an-app
+        // A definition that failed to evaluate says nothing of its
+        // applications, and dropping them would take the app out of Canopy as
+        // if it had none.
         if script_error.is_none()
-            && let Err(e) = crate::runtime::canopy::store::sync_app_type(
+            && let Err(e) = crate::runtime::canopy::store::sync_applications(
                 db,
                 app_name.as_str(),
-                canopy_type.as_deref(),
+                canopy_applications.as_ref(),
             )
         {
-            tracing::error!(app = %app_name, "cannot record the app's Canopy type: {e}");
+            tracing::error!(app = %app_name, "cannot record the app's Canopy applications: {e}");
         }
         crate::runtime::apps::sync_script_error_fault(
             db,

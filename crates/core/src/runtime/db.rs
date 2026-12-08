@@ -183,6 +183,11 @@ const SQL_V88: &str = include_str!("db/migrations/v88.sql");
 // spec: BKP#configuration-changes
 // spec: BKP#outcome
 const SQL_V89: &str = include_str!("db/migrations/v89.sql");
+// spec: CNR#canopy-applications-of-an-app
+// spec: CNR#application-health
+const SQL_V90: &str = include_str!("db/migrations/v90.sql");
+// spec: META#report-lifetime
+const SQL_V91: &str = include_str!("db/migrations/v91.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -623,6 +628,16 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 89,
         sql: SQL_V89,
+        custom_run: None,
+    },
+    Migration {
+        version: 90,
+        sql: SQL_V90,
+        custom_run: None,
+    },
+    Migration {
+        version: 91,
+        sql: SQL_V91,
         custom_run: None,
     },
 ];

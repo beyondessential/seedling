@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use parking_lot::{Mutex, RwLock};
 use seedling_protocol::names::AppName;
@@ -8,6 +8,7 @@ use crate::{
     defs::resource::{Resource, ResourceKind},
     runtime::{
         barrier::oracle::{container_run_succeeded, derive_lifecycle_state, has_lifecycle},
+        canopy::store::{self, AppApplications},
         db::{Db, DbHandle},
         faults, gates,
         history::{find_instances_for_group, query_observations_for, read_lifecycle},
@@ -138,6 +139,100 @@ impl Snapshot {
     }
 }
 
+/// The status of each of an app's Canopy applications.
+pub struct ApplicationStatuses {
+    /// The app's applications as recorded.
+    pub applications: AppApplications,
+    /// Each application's type and status, the app's own first.
+    pub statuses: Vec<(String, AppStatus)>,
+}
+
+// spec: CNR#application-health
+/// The status of every Canopy application of every registered app relying on
+/// Canopy, by app name.
+///
+/// An application's status is the [app status](of) derived over its own
+/// resources and faults alone: the faults concerning one of its resources
+/// and, for the app's own application, those concerning anything else. An
+/// app of the one application has that application's status as its own.
+///
+/// A failed read fails the whole call, as it does for [`all`].
+pub fn applications(
+    registry: &RwLock<AppRegistry>,
+    scheduler: &Mutex<Scheduler>,
+    db: &DbHandle,
+) -> rusqlite::Result<Vec<(AppName, ApplicationStatuses)>> {
+    let (active, snapshots) = snapshot_all(registry, scheduler, |_| ());
+    db.call(move |db| {
+        let mut recorded: BTreeMap<String, AppApplications> = store::list_applications(db)?
+            .into_iter()
+            .map(|a| (a.app.clone(), a))
+            .collect();
+        let mut out = Vec::new();
+        for (snapshot, ()) in snapshots {
+            let Some(applications) = recorded.remove(snapshot.name.as_str()) else {
+                continue;
+            };
+            let statuses = application_statuses(db, &snapshot, active.as_ref(), &applications)?;
+            out.push((
+                snapshot.name,
+                ApplicationStatuses {
+                    applications,
+                    statuses,
+                },
+            ));
+        }
+        Ok(out)
+    })
+}
+
+fn application_statuses(
+    db: &Db,
+    snapshot: &Snapshot,
+    active: Option<&ActiveOperation>,
+    applications: &AppApplications,
+) -> rusqlite::Result<Vec<(String, AppStatus)>> {
+    let types: Vec<&str> = applications.types().collect();
+    if let Some(status) = settled(snapshot, active) {
+        return Ok(types
+            .iter()
+            .map(|t| ((*t).to_owned(), status.clone()))
+            .collect());
+    }
+    let stopped = stopped::load_stopped(db, &snapshot.name)?;
+    if types.len() == 1 {
+        let faults = faults::fault_standing(db, &snapshot.name)?;
+        let status = steady(db, snapshot, faults, &stopped)?;
+        return Ok(vec![(types[0].to_owned(), status)]);
+    }
+    let active_faults = faults::list_active_faults(db, Some(&snapshot.name))?;
+    let mut statuses = Vec::with_capacity(types.len());
+    for application in types {
+        let resources: Vec<Declared> = snapshot
+            .resources
+            .iter()
+            .filter(|d| applications.application_of(d.kind.type_name(), &d.name) == application)
+            .cloned()
+            .collect();
+        let mut standing = faults::FaultStanding {
+            active: 0,
+            withholding: false,
+        };
+        for fault in active_faults.iter().filter(|f| {
+            applications.application_of(
+                f.resource_type.as_deref().unwrap_or_default(),
+                f.resource_name.as_deref().unwrap_or_default(),
+            ) == application
+        }) {
+            standing.active += 1;
+            standing.withholding |= faults::withholds(&fault.kind, &fault.subject);
+        }
+        let status = steady_over(db, snapshot, &resources, standing, &stopped)?;
+        statuses.push((application.to_owned(), status));
+    }
+    Ok(statuses)
+}
+
 /// The scheduler's active operation and a snapshot of every registered app,
 /// sorted by name, each with what `extra` takes from its entry.
 fn snapshot_all<T>(
@@ -190,6 +285,7 @@ fn status_in(
 }
 
 /// What the status rollup reads of one declared resource.
+#[derive(Clone)]
 struct Declared {
     kind: ResourceKind,
     name: Arc<String>,
@@ -233,6 +329,18 @@ fn steady(
     faults: faults::FaultStanding,
     stopped: &StoppedSet,
 ) -> rusqlite::Result<AppStatus> {
+    steady_over(db, snapshot, &snapshot.resources, faults, stopped)
+}
+
+/// [`steady`] over `resources`, which are all or some of the app's, and the
+/// `faults` that concern them.
+fn steady_over(
+    db: &Db,
+    snapshot: &Snapshot,
+    resources: &[Declared],
+    faults: faults::FaultStanding,
+    stopped: &StoppedSet,
+) -> rusqlite::Result<AppStatus> {
     if faults.withholding {
         return Ok(AppStatus::Faulted);
     }
@@ -252,7 +360,7 @@ fn steady(
         kind,
         name,
         scale_bounds,
-    } in &snapshot.resources
+    } in resources
     {
         // spec: CTL#resource-stop
         // As the steady desired state has it: a stopped resource, or a

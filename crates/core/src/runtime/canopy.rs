@@ -546,7 +546,7 @@ fn check(name: &str, result: Result_, detail: Map<String, Value>) -> HealthCheck
 
 /// One tick's Seedling checks, with the app sweep the report also draws on.
 struct SeedlingChecks {
-    statuses: Vec<(AppName, AppStatus)>,
+    applications: Vec<(AppName, status::ApplicationStatuses)>,
     health: Vec<HealthCheck>,
     apps_total: usize,
     apps_by_status: HashMap<&'static str, usize>,
@@ -558,6 +558,8 @@ async fn run_seedling_checks(state: &Arc<OiState>) -> Result<SeedlingChecks, Str
     // One sweep serves the health check, the totals and the applications.
     let statuses = status::all(&state.registry, &state.scheduler, &state.db)
         .map_err(|e| format!("could not read the apps' status: {e}"))?;
+    let applications = status::applications(&state.registry, &state.scheduler, &state.db)
+        .map_err(|e| format!("could not read the apps' applications: {e}"))?;
     let (apps_check, apps_total, apps_by_status) = apps_check(&statuses);
     let faults_check = faults_check(state);
     let proxy = component_check(
@@ -573,7 +575,7 @@ async fn run_seedling_checks(state: &Arc<OiState>) -> Result<SeedlingChecks, Str
     )
     .await;
     Ok(SeedlingChecks {
-        statuses,
+        applications,
         health: vec![apps_check, faults_check, proxy, resolver],
         apps_total,
         apps_by_status,
@@ -608,7 +610,7 @@ fn build_payload(
     checks: Result<SeedlingChecks, String>,
 ) -> Result<StatusPayload, String> {
     let SeedlingChecks {
-        statuses,
+        applications: reported,
         health,
         apps_total,
         apps_by_status,
@@ -621,7 +623,7 @@ fn build_payload(
     // out without them: an absent application reads to Canopy as unreachable.
     let applications = state
         .db
-        .call(move |db| applications::report_applications(db, &statuses))
+        .call(move |db| applications::report_applications(db, &reported))
         .map_err(|e| format!("cannot read the apps to report: {e}"))?;
 
     // spec: CNR#seedling-detail
