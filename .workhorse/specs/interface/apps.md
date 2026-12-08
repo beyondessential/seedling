@@ -467,16 +467,20 @@ Each reported check has these members.
 | `result` | string | present for a check with a single result: its result, `broken` where its report has expired |
 | `instances` | object | present for a check graded across instances whose report has not expired: its instances as reported |
 | `detail` | object | its detail as reported, or as the runtime sends it where its report has expired |
-| `pod` | string | the pod whose report holds it |
+| `pod` | object | the [reporter](#reporters) whose report holds it, as its `type` and `name` |
 | `reported_at` | string | the [timestamp](#borrowed-terms) at which the runtime accepted that report |
 | `expired` | boolean | whether that report has [expired](../runtime/metadata-endpoint.md#report-lifetime) |
+
+#### Reporters
 
 Each entry of `reporters` has these members.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `pod` | string | the pod's name |
-| `declared` | boolean | whether the current definition declares the pod as reporting checks |
+| `type` | string | the pod's resource [type name](wire.md#resource-type-names) |
+| `name` | string | the pod's name, or its instance's [display name](../runtime/identity.md#display-name) where it is an anonymous job |
+| `anonymous` | boolean | whether the pod is an anonymous job |
+| `declared` | boolean | whether the pod [declares check reports](../runtime/metadata-endpoint.md#governing-declaration) under the declaration that governs it |
 | `reported_at` | string or null | the timestamp at which the runtime accepted the pod's report, or `null` where it holds none |
 | `expires_at` | string or null | the timestamp at which that report expires, or `null` where it holds none |
 

@@ -142,6 +142,7 @@ A pod reports checks with `PUT /checks`, carrying a JSON body:
 
 A report is the pod's complete set of checks: the runtime MUST replace the pod's earlier report with each report it accepts.
 The runtime MUST hold one report for each pod of an app, whichever of the pod's instances made it.
+The runtime MUST tell the pods of an app apart by resource type and name, and an anonymous job by the [identity](identity.md#anonymous-instances) of its instance.
 The runtime MUST bound how many distinct sources the reports of one app may name together.
 
 > [!NOTE]
