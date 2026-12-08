@@ -742,6 +742,22 @@ fn remove_before(
                 continue;
             }
             let path = seg.join(rel);
+            // A file holds one day's entries, so a day before the cutoff's
+            // is removed whole, reading no more than when it begins.
+            if day < cutoff_day {
+                let first = first_recorded(&path, *len)
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| day.to_string(), time_of);
+                let last = format!("the end of {day}");
+                std::fs::remove_file(&path)
+                    .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                log_removal(why, &path, &first, &last, losses);
+                removed_any = true;
+                changed = true;
+                gone.push(rel.clone());
+                continue;
+            }
             let data =
                 std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let spans = export::entries(&data).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -751,7 +767,7 @@ fn remove_before(
             let (Some(first), Some(last)) = (times.clone().min(), times.max()) else {
                 continue;
             };
-            log_removal(why, &path, first, last, old.len(), losses);
+            log_removal(why, &path, &time_of(first), &time_of(last), losses);
             removed_any = true;
             changed = true;
             if kept.is_empty() {
@@ -782,28 +798,28 @@ fn remove_before(
 fn log_removal(
     why: Removal,
     path: &Path,
-    first_us: u64,
-    last_us: u64,
-    count: usize,
+    first: &str,
+    last: &str,
     losses: &mut Vec<(Removal, String)>,
 ) {
-    let time = |us: u64| {
-        Timestamp::from_microsecond(i64::try_from(us).unwrap_or(i64::MAX))
-            .map_or_else(|_| us.to_string(), |t| t.to_string())
-    };
-    let (first, last) = (time(first_us), time(last_us));
     let reason = match why {
         Removal::Age => "past the age limit",
         Removal::Pressure => "to relieve disk pressure",
     };
     tracing::warn!(
-        "removed {count} staged journal log entries from {}, recorded from {first} to {last}, {reason}, before a backup held them",
+        "removed the staged journal log entries recorded from {first} to {last} from {}, {reason}, before a backup held them",
         path.display()
     );
     losses.push((
         why,
         format!("entries recorded from {first} to {last} were removed {reason}"),
     ));
+}
+
+/// A time given in microseconds since the Unix epoch, as text.
+fn time_of(us: u64) -> String {
+    Timestamp::from_microsecond(i64::try_from(us).unwrap_or(i64::MAX))
+        .map_or_else(|_| us.to_string(), |t| t.to_string())
 }
 
 /// When the journal recorded the oldest staged entry.
