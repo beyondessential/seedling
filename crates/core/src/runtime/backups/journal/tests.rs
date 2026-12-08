@@ -582,3 +582,38 @@ async fn a_failure_held_before_a_restart_clears_on_a_quiet_success() {
     .await;
     task.abort();
 }
+
+// spec: BKP#journal-log-files
+#[tokio::test]
+async fn a_seal_after_a_failed_run_merges_the_sealed_segments() {
+    let h = Harness::new(Held::Enrolled).await;
+    h.staging
+        .stage_now(&[entry(app("demo"), "2026-06-30T00:00:01Z", "one")])
+        .unwrap();
+    // A run that failed: what it sealed is not released.
+    h.seal();
+    h.staging
+        .stage_now(&[
+            entry(app("demo"), "2026-06-30T00:00:02Z", "two"),
+            entry(app("other"), "2026-06-30T00:00:03Z", "three"),
+        ])
+        .unwrap();
+    let expected = files(&[
+        ("apps/demo/2026-06-30.export", "one,two"),
+        ("apps/other/2026-06-30.export", "three"),
+    ]);
+    let (_, sealed) = h.seal();
+    assert_eq!(sealed, expected);
+
+    let mut segments: Vec<String> = std::fs::read_dir(h.root().join("segments"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    segments.sort();
+    assert_eq!(segments, ["0"], "the later sealed segment is merged");
+
+    let restarted = h.restarted();
+    let into = tempfile::tempdir().unwrap();
+    restarted.seal(into.path()).unwrap();
+    assert_eq!(messages(into.path()), expected);
+}

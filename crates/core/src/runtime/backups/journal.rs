@@ -338,61 +338,23 @@ impl JournalStaging {
     /// exists. What `into` holds is fixed once this returns, whatever is
     /// removed from the staging directory afterwards.
     pub fn seal(&self, into: &Path) -> Result<Seal, String> {
-        let parts = into.join(".parts");
-        let (through, joins) = self.with_state(|dir, state| {
+        let through = self.with_state(|dir, state| {
             let through = state.open;
             state.open += 1;
             state.segments.entry(state.open).or_default();
             commit(dir, state)?;
-            let mut held: BTreeMap<&String, Vec<PathBuf>> = BTreeMap::new();
-            for (n, segment) in state.segments.range(..=through) {
-                for rel in segment.keys() {
-                    held.entry(rel)
-                        .or_default()
-                        .push(segment_dir(dir, *n).join(rel));
-                }
+            let merged = merge_sealed(dir, state, through)?;
+            // Linked rather than copied: a sealed file is appended to only
+            // when a later seal merges into it, once this run is over, and a
+            // removal unlinks it or renames a cut copy over it, so a link
+            // keeps what was staged as it was.
+            for rel in state.segments[&merged].keys() {
+                let from = segment_dir(dir, merged).join(rel);
+                link_or_copy(&from, &into.join(rel))
+                    .map_err(|e| format!("cannot stage {}: {e}", from.display()))?;
             }
-            // Linked rather than read under the lock: a sealed file is never
-            // appended to, and a removal unlinks it or renames a cut copy
-            // over it, so a link keeps what was staged as it was. A file only
-            // one segment holds is linked into place; the others are joined
-            // from their links once the lock is let go.
-            let mut joins = Vec::new();
-            for (rel, sources) in held {
-                if let [only] = sources.as_slice() {
-                    let to = into.join(rel);
-                    link_or_copy(only, &to)
-                        .map_err(|e| format!("cannot stage {}: {e}", only.display()))?;
-                    continue;
-                }
-                let mut linked = Vec::new();
-                for (i, from) in sources.iter().enumerate() {
-                    let to = parts.join(i.to_string()).join(rel);
-                    link_or_copy(from, &to)
-                        .map_err(|e| format!("cannot stage {}: {e}", from.display()))?;
-                    linked.push(to);
-                }
-                joins.push((rel.clone(), linked));
-            }
-            Ok((through, joins))
+            Ok(through)
         })?;
-        for (rel, linked) in joins {
-            let to = into.join(&rel);
-            if let Some(parent) = to.parent() {
-                private_files::create_private_dir_all(parent)
-                    .map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
-            }
-            let mut out = private_files::open_private_append(&to)
-                .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
-            for part in linked {
-                let mut input = std::fs::File::open(&part)
-                    .map_err(|e| format!("cannot read {}: {e}", part.display()))?;
-                io::copy(&mut input, &mut out)
-                    .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
-            }
-        }
-        remove_dir_if_present(&parts)
-            .map_err(|e| format!("cannot remove {}: {e}", parts.display()))?;
         Ok(Seal { through })
     }
 
@@ -681,54 +643,141 @@ fn commit(dir: &Path, state: &State) -> Result<(), String> {
 /// Append `batch` to the open segment, sync it, and commit it with the
 /// cursor of its last entry.
 fn append(dir: &Path, state: &mut State, batch: &[JournalExport]) -> Result<(), String> {
-    let seg = segment_dir(dir, state.open);
-    let mut written: BTreeMap<String, std::fs::File> = BTreeMap::new();
-    let mut created_dirs = Vec::new();
+    let mut writer = SegmentWriter::new(dir, state.open);
     for entry in batch {
-        let rel = staged_path(&entry.owner, day_of(entry.recorded_at));
-        if !written.contains_key(&rel) {
-            let path = seg.join(&rel);
-            let parent = path.parent().expect("a staged file is in a directory");
-            if !parent.exists() {
-                private_files::create_private_dir_all(parent)
-                    .map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
-                created_dirs.push(parent.to_path_buf());
-            }
-            let file = private_files::open_private_append(&path)
-                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-            written.insert(rel.clone(), file);
-        }
-        let file = written.get_mut(&rel).expect("opened above");
-        file.write_all(&entry.data)
-            .map_err(|e| format!("cannot write {}: {e}", seg.join(&rel).display()))?;
+        writer.write(
+            &staged_path(&entry.owner, day_of(entry.recorded_at)),
+            &entry.data,
+        )?;
     }
-    let files = state.segments.entry(state.open).or_default();
-    for (rel, file) in written {
-        file.sync_all()
-            .map_err(|e| format!("cannot sync {}: {e}", seg.join(&rel).display()))?;
-        let len = file
-            .metadata()
-            .map_err(|e| format!("cannot read {}: {e}", seg.join(&rel).display()))?
-            .len();
-        if let Some(parent) = seg.join(&rel).parent() {
-            sync_dir(parent)?;
-        }
-        files.insert(rel, len);
-    }
-    for created in created_dirs {
-        let mut at = created.as_path();
-        while let Some(parent) = at.parent() {
-            sync_dir(parent)?;
-            if parent == dir {
-                break;
-            }
-            at = parent;
-        }
-    }
+    let lengths = writer.finish()?;
+    state
+        .segments
+        .entry(state.open)
+        .or_default()
+        .extend(lengths);
     let last = batch.last().expect("a batch is not empty");
     state.cursor = Some(last.cursor.clone());
     state.last_recorded = Some(last.recorded_at);
     commit(dir, state)
+}
+
+// spec: BKP#journal-log-files
+/// Append every sealed segment up to `through` onto the oldest of them and
+/// commit, so that a staged file is in one segment alone, and say which
+/// segment that is. Only what was staged since the last seal is copied, as
+/// earlier seals merged the rest.
+fn merge_sealed(dir: &Path, state: &mut State, through: u64) -> Result<u64, String> {
+    let sealed: Vec<u64> = state.segments.range(..=through).map(|(n, _)| *n).collect();
+    let (&base, later) = sealed
+        .split_first()
+        .expect("the segment just sealed is staged");
+    if later.is_empty() {
+        return Ok(base);
+    }
+    let mut writer = SegmentWriter::new(dir, base);
+    for n in later {
+        for (rel, len) in &state.segments[n] {
+            writer.copy(rel, &segment_dir(dir, *n).join(rel), *len)?;
+        }
+    }
+    let lengths = writer.finish()?;
+    for n in later {
+        state.segments.remove(n);
+    }
+    state.segments.entry(base).or_default().extend(lengths);
+    commit(dir, state)?;
+    for n in later {
+        let path = segment_dir(dir, *n);
+        // Recovery removes a segment the state does not name.
+        if let Err(e) = remove_dir_if_present(&path) {
+            tracing::warn!("cannot remove the merged segment {}: {e}", path.display());
+        }
+    }
+    Ok(base)
+}
+
+/// Appends to the files of one segment, then syncs them and the directories
+/// made for them, so that their lengths can be committed.
+struct SegmentWriter<'a> {
+    dir: &'a Path,
+    seg: PathBuf,
+    written: BTreeMap<String, std::fs::File>,
+    created_dirs: Vec<PathBuf>,
+}
+
+impl<'a> SegmentWriter<'a> {
+    fn new(dir: &'a Path, n: u64) -> Self {
+        Self {
+            dir,
+            seg: segment_dir(dir, n),
+            written: BTreeMap::new(),
+            created_dirs: Vec::new(),
+        }
+    }
+
+    fn file(&mut self, rel: &str) -> Result<&mut std::fs::File, String> {
+        if !self.written.contains_key(rel) {
+            let path = self.seg.join(rel);
+            let parent = path.parent().expect("a staged file is in a directory");
+            if !parent.exists() {
+                private_files::create_private_dir_all(parent)
+                    .map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+                self.created_dirs.push(parent.to_path_buf());
+            }
+            let file = private_files::open_private_append(&path)
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            self.written.insert(rel.to_owned(), file);
+        }
+        Ok(self.written.get_mut(rel).expect("opened above"))
+    }
+
+    fn write(&mut self, rel: &str, data: &[u8]) -> Result<(), String> {
+        self.file(rel)?
+            .write_all(data)
+            .map_err(|e| format!("cannot write {}: {e}", self.seg.join(rel).display()))
+    }
+
+    /// Append the first `len` bytes of the file at `from`.
+    fn copy(&mut self, rel: &str, from: &Path, len: u64) -> Result<(), String> {
+        let input = std::fs::File::open(from)
+            .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+        let copied = io::copy(&mut io::Read::take(input, len), self.file(rel)?)
+            .map_err(|e| format!("cannot write {}: {e}", self.seg.join(rel).display()))?;
+        if copied != len {
+            return Err(format!("{} is shorter than was staged", from.display()));
+        }
+        Ok(())
+    }
+
+    /// Sync what was written and say each file's length.
+    fn finish(self) -> Result<Vec<(String, u64)>, String> {
+        let mut lengths = Vec::new();
+        for (rel, file) in self.written {
+            let path = self.seg.join(&rel);
+            file.sync_all()
+                .map_err(|e| format!("cannot sync {}: {e}", path.display()))?;
+            let len = file
+                .metadata()
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+                .len();
+            if let Some(parent) = path.parent() {
+                sync_dir(parent)?;
+            }
+            lengths.push((rel, len));
+        }
+        for created in self.created_dirs {
+            let mut at = created.as_path();
+            while let Some(parent) = at.parent() {
+                sync_dir(parent)?;
+                if parent == self.dir {
+                    break;
+                }
+                at = parent;
+            }
+        }
+        Ok(lengths)
+    }
 }
 
 fn sync_dir(path: &Path) -> Result<(), String> {
