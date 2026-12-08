@@ -6,7 +6,7 @@ use super::app::App;
 use super::deployment::Deployment;
 use super::ingress::Ingress;
 use super::job::Job;
-use super::resource::{ResourceId, ResourceKind, ResourceName};
+use super::resource::{Resource, ResourceId, ResourceKind, ResourceName};
 use super::service::{ExternalService, HttpService, Service};
 use super::volume::{ExternalVolume, Volume};
 use crate::runtime::identity::InstanceId;
@@ -87,7 +87,9 @@ impl Collection {
         let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
         super::app::ensure_not_validating()?;
         for handle in self.resolve() {
-            super::resource::declare_on_handle(&handle.fetch(), &canopy_type);
+            if let Some(resource) = Resource::from_dynamic(handle.kind(), handle.fetch()) {
+                resource.declare_canopy_type(&canopy_type);
+            }
         }
         Ok(())
     }

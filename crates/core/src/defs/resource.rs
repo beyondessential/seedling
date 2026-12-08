@@ -179,6 +179,36 @@ impl Resource {
         }
     }
 
+    /// Declare `canopy_type` on the resource, as its own `canopy_type` does.
+    // spec: APP#resource-canopy-types
+    pub(super) fn declare_canopy_type(&self, canopy_type: &str) {
+        let declared = Some(canopy_type.to_owned());
+        match self {
+            Self::Service(s) => s.def.lock().canopy_type = declared,
+            Self::Ingress(i) => i.def.lock().canopy_type = declared,
+            Self::Deployment(d) => d.def.lock().canopy_type = declared,
+            Self::Job(j) => j.def.lock().canopy_type = declared,
+            Self::Volume(v) => v.def.lock().canopy_type = declared,
+            Self::ExternalVolume(v) => v.def.lock().canopy_type = declared,
+            Self::ExternalService(s) => s.def.lock().canopy_type = declared,
+        }
+    }
+
+    /// The resource a script value of `kind` stands for, or `None` where it is
+    /// not one, or `kind` is not a resource's.
+    pub(super) fn from_dynamic(kind: ResourceKind, value: Dynamic) -> Option<Self> {
+        match kind {
+            ResourceKind::Service => value.try_cast().map(Self::Service),
+            ResourceKind::Ingress => value.try_cast().map(Self::Ingress),
+            ResourceKind::Deployment => value.try_cast().map(Self::Deployment),
+            ResourceKind::Job => value.try_cast().map(Self::Job),
+            ResourceKind::Volume => value.try_cast().map(Self::Volume),
+            ResourceKind::ExternalVolume => value.try_cast().map(Self::ExternalVolume),
+            ResourceKind::ExternalService => value.try_cast().map(Self::ExternalService),
+            ResourceKind::Parameter | ResourceKind::Action => None,
+        }
+    }
+
     pub fn to_dynamic(&self) -> Dynamic {
         match self {
             Self::Service(s) => Dynamic::from(s.clone()),
@@ -198,29 +228,6 @@ impl Resource {
 pub(super) fn declare_canopy_type(value: Dynamic) -> Result<String, Box<EvalAltResult>> {
     super::app::ensure_not_in_action_closure("canopy_type")?;
     super::app::take_canopy_type(value)
-}
-
-/// Declare `canopy_type` on the resource a script handle `value` stands for,
-/// as that resource's own `canopy_type` does. A value that is not a resource
-/// is left alone.
-// spec: APP#resource-canopy-types
-pub(super) fn declare_on_handle(value: &Dynamic, canopy_type: &str) {
-    let declare = |slot: &mut Option<String>| *slot = Some(canopy_type.to_owned());
-    if let Some(r) = value.clone().try_cast::<Deployment>() {
-        declare(&mut r.def.lock().canopy_type);
-    } else if let Some(r) = value.clone().try_cast::<Job>() {
-        declare(&mut r.def.lock().canopy_type);
-    } else if let Some(r) = value.clone().try_cast::<Service>() {
-        declare(&mut r.def.lock().canopy_type);
-    } else if let Some(r) = value.clone().try_cast::<ExternalService>() {
-        declare(&mut r.def.lock().canopy_type);
-    } else if let Some(r) = value.clone().try_cast::<Ingress>() {
-        declare(&mut r.def.lock().canopy_type);
-    } else if let Some(r) = value.clone().try_cast::<Volume>() {
-        declare(&mut r.def.lock().canopy_type);
-    } else if let Some(r) = value.clone().try_cast::<ExternalVolume>() {
-        declare(&mut r.def.lock().canopy_type);
-    }
 }
 
 #[cfg(test)]
