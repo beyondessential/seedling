@@ -136,7 +136,7 @@ The runtime MUST stage an app's entries whether or not the app is still register
 Each file MUST hold its entries in the system journal's [export form](../platform/linux.md#logs), in the order the journal holds them, with every field the journal recorded for each entry.
 
 The runtime MUST record durably the journal position of the last entry it staged, and MUST resume staging after it when it starts, so that no entry the journal still holds is staged twice or skipped.
-When the journal no longer holds that entry, the runtime MUST resume from the oldest entry the journal holds, and MUST log that the entries between were lost.
+When the journal no longer holds that entry, the runtime MUST resume from the oldest entry the journal holds, MUST log that the entries between were lost, and MUST file [`logs_culled`](faults.md#reporting-faults) naming the timestamps either side of the gap.
 With no position recorded, the runtime MUST start from the oldest entry the journal holds.
 
 The runtime MUST write the staging directory readable by its owner only.
