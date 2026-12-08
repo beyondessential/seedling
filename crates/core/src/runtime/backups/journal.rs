@@ -292,7 +292,10 @@ impl JournalStaging {
     }
 
     /// Run `f` on the committed state, reading it first where it has not
-    /// been read.
+    /// been read. Where `f` fails, the state is read again before the next
+    /// use, as recovery would read it after a crash: what `f` wrote or
+    /// changed and did not commit is dropped, so a retry starts from what was
+    /// committed rather than after what a failed attempt left behind.
     fn with_state<R>(
         &self,
         f: impl FnOnce(&Path, &mut State) -> Result<R, String>,
@@ -302,7 +305,11 @@ impl JournalStaging {
         if state.is_none() {
             *state = Some(recover(dir)?);
         }
-        f(dir, state.as_mut().expect("the state was just read"))
+        let result = f(dir, state.as_mut().expect("the state was just read"));
+        if result.is_err() {
+            *state = None;
+        }
+        result
     }
 
     // spec: BKP#journal-log-files

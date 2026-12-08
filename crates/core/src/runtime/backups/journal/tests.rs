@@ -261,6 +261,31 @@ async fn the_staging_directory_is_readable_by_its_owner_alone() {
 
 // spec: BKP#journal-log-files
 #[tokio::test]
+async fn a_retry_after_a_failed_append_starts_from_what_was_committed() {
+    let h = Harness::new(Held::Enrolled).await;
+    let batch = [
+        entry(app("demo"), "2026-06-30T00:00:01Z", "one"),
+        entry(app("other"), "2026-06-30T00:00:02Z", "two"),
+    ];
+    // The second file cannot be opened, after the first has been written to.
+    let blocker = h.root().join("segments/0/apps/other/2026-06-30.export");
+    std::fs::create_dir_all(&blocker).unwrap();
+    assert!(h.staging.stage_now(&batch).is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+
+    h.staging.stage_now(&batch).unwrap();
+    let (_, sealed) = h.seal();
+    assert_eq!(
+        sealed,
+        files(&[
+            ("apps/demo/2026-06-30.export", "one"),
+            ("apps/other/2026-06-30.export", "two"),
+        ])
+    );
+}
+
+// spec: BKP#journal-log-files
+#[tokio::test]
 async fn a_restart_resumes_after_the_last_committed_entry_and_drops_what_was_not_committed() {
     let h = Harness::new(Held::Enrolled).await;
     let first = entry(app("demo"), "2026-06-30T00:00:01Z", "one");
