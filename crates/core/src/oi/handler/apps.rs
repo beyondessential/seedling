@@ -729,7 +729,12 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
             base_json: resource_static_json(id.kind, id.name.as_str(), resource, &def),
             scale_bounds: scale_bounds_of(resource),
             declares_healthcheck: declares_healthcheck(resource),
-            canopy_type: resource.canopy_type(),
+            // spec: APPS#resources
+            // A resource declaring the app's own type belongs to its own
+            // application.
+            canopy_type: resource
+                .canopy_type()
+                .filter(|declared| def.canopy_type.as_ref() != Some(declared)),
         })
         .collect();
 

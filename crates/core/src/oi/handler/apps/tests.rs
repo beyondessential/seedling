@@ -3098,9 +3098,13 @@ fn list_gives_each_apps_canopy_applications_own_first_with_a_status() {
 #[test]
 fn show_carries_canopy_applications_and_each_resources_declared_type() {
     let oi = TestOi::new();
+    let script = format!(
+        "{MULTI_SCRIPT}\napp.deployment(\"worker\").image(\"docker.io/library/nginx:1.29\")\
+         .canopy_type(\"tamanu-central\");"
+    );
     oi.call(
         "/apps/create",
-        json!({ "app": "central", "script": MULTI_SCRIPT }),
+        json!({ "app": "central", "script": script }),
     )
     .unwrap();
     let shown = oi.call("/apps/show", json!({ "app": "central" })).unwrap();
@@ -3116,6 +3120,7 @@ fn show_carries_canopy_applications_and_each_resources_declared_type() {
     };
     assert_eq!(type_of("database"), "postgres");
     assert_eq!(type_of("web"), serde_json::Value::Null);
+    assert_eq!(type_of("worker"), serde_json::Value::Null);
 }
 
 // spec: APPS#reported-checks
