@@ -8,14 +8,14 @@ use serde_json::{Value, json};
 
 use super::{AppParams, HandlerResult};
 use crate::{
-    defs::resource::ResourceId,
     oi::state::OiState,
     runtime::{
         apps::status,
         canopy::reported::sent_checks,
+        desired::list_dynamic_resources_for_app,
         metadata::{
-            callers::{PodKey, pod_declarations},
-            check_reports::store,
+            callers::PodKey,
+            check_reports::{Declaring, store},
         },
     },
 };
@@ -30,7 +30,7 @@ fn internal(what: &str, e: impl std::fmt::Display) -> OiError {
 pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResult {
     let app = params.app;
     let active = status::active_operation(&state.scheduler);
-    let (declaring, applications): (Vec<ResourceId>, _) = {
+    let (mut declaring, applications) = {
         let registry = state.registry.read();
         let Some(entry) = registry.get(app.as_str()) else {
             return Err(OiError::new(
@@ -38,30 +38,28 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
                 format!("app '{app}' is not registered"),
             ));
         };
-        let def = entry.app.def.load();
-        let declaring = def
-            .resources
-            .iter()
-            .filter(|(_, resource)| pod_declarations(resource).is_some_and(|d| d.reports_checks))
-            .map(|(id, _)| id.clone())
-            .collect();
         let applications = status::applications_of(entry, active.as_ref(), &state.db)
             .map_err(|e| internal("the app's Canopy applications", e))?;
-        (declaring, applications)
+        (Declaring::held(entry, &state.shells), applications)
     };
 
     let now = Timestamp::now();
-    let (sent, held) = state
+    let (declaring, held) = state
         .db
         .call({
-            let app = app.as_str().to_owned();
+            let app = app.clone();
             move |db| -> rusqlite::Result<_> {
-                let (_, sent) = sent_checks(db, &store::list_all(db, Some(&app))?, now)?;
-                let sent: Vec<_> = sent.into_iter().filter(|s| s.app == app).collect();
-                Ok((sent, store::list_reports(db, Some(&app))?))
+                for record in list_dynamic_resources_for_app(db, &app)? {
+                    declaring.record(&record);
+                }
+                Ok((declaring, store::list_all(db, Some(app.as_str()))?))
             }
         })
         .map_err(|e| internal("the reported checks", e))?;
+    let sent = applications
+        .as_ref()
+        .map(|standing| sent_checks(std::slice::from_ref(&standing.applications), &held, now))
+        .unwrap_or_default();
 
     let applications: Vec<Value> = applications
         .map(|standing| {
@@ -101,7 +99,7 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
         .unwrap_or_default();
 
     let mut reporters: BTreeMap<PodKey_, Value> = BTreeMap::new();
-    for id in &declaring {
+    for id in declaring.named() {
         let key = (
             id.kind.type_name().to_owned(),
             id.name.as_str().to_owned(),
@@ -119,23 +117,20 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
             }),
         );
     }
-    for report in &held {
+    for (_, report) in &held {
         let PodKey {
             kind,
             name,
             anonymous,
         } = &report.pod;
-        let declared = *anonymous
-            || declaring
-                .iter()
-                .any(|id| id.kind == *kind && id.name.as_str() == name);
         reporters.insert(
             (kind.type_name().to_owned(), name.clone(), *anonymous),
             json!({
                 "type": kind.type_name(),
                 "name": name,
                 "anonymous": anonymous,
-                "declared": declared,
+                // spec: APPS#reported-checks
+                "declared": declaring.declares(&report.pod),
                 "reported_at": report.accepted_at.to_string(),
                 "expires_at": report.expires_at().to_string(),
             }),

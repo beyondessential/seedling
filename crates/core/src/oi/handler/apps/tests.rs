@@ -3231,6 +3231,7 @@ fn checks_describe_the_reported_checks_by_application_and_the_reporters() {
     assert!(web["reported_at"].is_string() && web["expires_at"].is_string());
     let gone = reporters.iter().find(|r| r["name"] == "job-gone").unwrap();
     assert_eq!(gone["anonymous"], true);
+    assert_eq!(gone["declared"], false);
 }
 
 // spec: APPS#reported-checks

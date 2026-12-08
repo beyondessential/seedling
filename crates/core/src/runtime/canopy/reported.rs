@@ -91,20 +91,17 @@ pub(crate) struct Sent {
 }
 
 // spec: CNR#reported-checks
-/// The apps relying on Canopy with their applications, and the reported
-/// checks to send in them as `reports` stand at `now`, ordered by app,
-/// source and qualified name.
+/// The reported checks to send in the applications of the apps `relying` on
+/// Canopy, as `reports` stand at `now`, ordered by app, source and qualified
+/// name.
 ///
 /// The newest report wins where several pods of an app name one check, and a
-/// check of a type that is not one of the app's applications is left out. A
-/// reading that fails fails whole: a reported check read as absent would read
-/// to Canopy as recovered.
+/// check of a type that is not one of the app's applications is left out.
 pub(crate) fn sent_checks(
-    db: &Db,
+    relying: &[AppApplications],
     reports: &[(String, check_reports::store::StoredReport)],
     now: Timestamp,
-) -> rusqlite::Result<(Vec<AppApplications>, Vec<Sent>)> {
-    let relying = store::list_applications(db)?;
+) -> Vec<Sent> {
     let by_app: HashMap<&str, &AppApplications> =
         relying.iter().map(|a| (a.app.as_str(), a)).collect();
 
@@ -145,17 +142,20 @@ pub(crate) fn sent_checks(
     sent.sort_by(|a, b| {
         (&a.app, &a.source, &a.check.check).cmp(&(&b.app, &b.source, &b.check.check))
     });
-    Ok((relying, sent))
+    sent
 }
 
 // spec: CNR#reported-checks
-/// The reported checks to send, as `reports` stand at `now`.
+/// The reported checks to send, as `reports` stand at `now`. A reading that
+/// fails fails whole: a reported check read as absent would read to Canopy as
+/// recovered.
 pub(super) fn gather(
     db: &Db,
     reports: &[(String, check_reports::store::StoredReport)],
     now: Timestamp,
 ) -> rusqlite::Result<Reported> {
-    let (relying, sent) = sent_checks(db, reports, now)?;
+    let relying = store::list_applications(db)?;
+    let sent = sent_checks(&relying, reports, now);
     let mut reported = Reported::default();
     for app in &relying {
         for application in app.types() {

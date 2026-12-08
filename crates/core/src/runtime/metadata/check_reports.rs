@@ -616,7 +616,7 @@ impl Declaring {
     /// What the runtime holds in memory of what the pods of `entry` declare:
     /// its current definition, the anonymous jobs its operations, shell
     /// sessions and gate checks hold, and its shell sessions' jobs.
-    fn held(entry: &AppEntry, shells: &ShellRegistry) -> Self {
+    pub(crate) fn held(entry: &AppEntry, shells: &ShellRegistry) -> Self {
         let named = entry
             .app
             .def
@@ -658,9 +658,14 @@ impl Declaring {
             .collect()
     }
 
+    /// The pods the app's current definition declares check reports on.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &ResourceId> {
+        self.named.iter()
+    }
+
     /// Take account of a recorded dynamic resource. One whose job is not
     /// held in memory may still be live, so what it declares is undetermined.
-    fn record(&mut self, record: &DynamicResourceRecord) {
+    pub(crate) fn record(&mut self, record: &DynamicResourceRecord) {
         let kind = match record.kind.as_str() {
             "Deployment" => ResourceKind::Deployment,
             "Job" => ResourceKind::Job,
@@ -681,7 +686,7 @@ impl Declaring {
     /// is taken to while what it declares cannot be told, so that a job that
     /// may still be reporting does not lose its report.
     // spec: META#governing-declaration
-    fn declares(&self, pod: &PodKey) -> bool {
+    pub(crate) fn declares(&self, pod: &PodKey) -> bool {
         if !pod.anonymous {
             return self.named.contains(&ResourceId {
                 kind: pod.kind,
