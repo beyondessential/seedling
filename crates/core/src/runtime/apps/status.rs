@@ -55,6 +55,9 @@ pub struct Standing {
     pub status: AppStatus,
     pub has_stopped: bool,
     pub fault_count: i64,
+    /// The status of each of the app's Canopy applications, or `None` for an
+    /// app that does not rely on Canopy.
+    pub applications: Option<ApplicationStatuses>,
 }
 
 /// The standing of every registered app, sorted by name, each with what
@@ -70,24 +73,51 @@ pub fn standings<T: Send + 'static>(
 ) -> rusqlite::Result<Vec<(AppName, Standing, T)>> {
     let (active, snapshots) = snapshot_all(registry, scheduler, extra);
     db.call(move |db| {
+        let mut recorded: BTreeMap<String, AppApplications> = store::list_applications(db)?
+            .into_iter()
+            .map(|a| (a.app.clone(), a))
+            .collect();
         snapshots
             .into_iter()
             .map(|(snapshot, extra)| {
-                let faults = faults::fault_standing(db, &snapshot.name)?;
-                let fault_count = faults.active;
-                let stopped = stopped::load_stopped(db, &snapshot.name)?;
-                let status = match settled(&snapshot, active.as_ref()) {
-                    Some(status) => status,
-                    None => steady(db, &snapshot, faults, &stopped)?,
-                };
-                let standing = Standing {
-                    status,
-                    has_stopped: !stopped.is_empty(),
-                    fault_count,
-                };
+                let applications = recorded.remove(snapshot.name.as_str());
+                let standing = standing_in(db, &snapshot, active.as_ref(), applications)?;
                 Ok((snapshot.name, standing, extra))
             })
             .collect()
+    })
+}
+
+/// One app's [`Standing`], with its status and its applications' derived from
+/// the same reads of its faults and stopped resources.
+fn standing_in(
+    db: &Db,
+    snapshot: &Snapshot,
+    active: Option<&ActiveOperation>,
+    applications: Option<AppApplications>,
+) -> rusqlite::Result<Standing> {
+    let faults = faults::fault_standing(db, &snapshot.name)?;
+    let fault_count = faults.active;
+    let stopped = stopped::load_stopped(db, &snapshot.name)?;
+    let (status, applications) = match settled(snapshot, active) {
+        Some(status) => {
+            let applications = applications.map(|a| uniform(a, &status));
+            (status, applications)
+        }
+        None => {
+            let status = steady(db, snapshot, faults, &stopped)?;
+            // spec: CNR#application-health
+            let applications = applications
+                .map(|a| steady_applications(db, snapshot, a, &stopped, || Ok(status.clone())))
+                .transpose()?;
+            (status, applications)
+        }
+    };
+    Ok(Standing {
+        status,
+        has_stopped: !stopped.is_empty(),
+        fault_count,
+        applications,
     })
 }
 
@@ -148,66 +178,71 @@ pub struct ApplicationStatuses {
 }
 
 // spec: CNR#application-health
-/// The status of every Canopy application of every registered app relying on
-/// Canopy, by app name.
+/// The status of each Canopy application of one app, or `None` for an app
+/// that does not rely on Canopy.
+///
+/// `active` is the scheduler's active operation, as for [`of`], and a failed
+/// read is an error, never a status.
+pub fn applications_of(
+    entry: &AppEntry,
+    active: Option<&ActiveOperation>,
+    db: &DbHandle,
+) -> rusqlite::Result<Option<ApplicationStatuses>> {
+    let snapshot = Snapshot::of(entry);
+    let active = active.cloned();
+    db.call(move |db| {
+        let Some(applications) = store::applications_of(db, snapshot.name.as_str())? else {
+            return Ok(None);
+        };
+        let statuses = match settled(&snapshot, active.as_ref()) {
+            Some(status) => uniform(applications, &status),
+            None => {
+                let stopped = stopped::load_stopped(db, &snapshot.name)?;
+                steady_applications(db, &snapshot, applications, &stopped, || {
+                    let faults = faults::fault_standing(db, &snapshot.name)?;
+                    steady(db, &snapshot, faults, &stopped)
+                })?
+            }
+        };
+        Ok(Some(statuses))
+    })
+}
+
+/// Every one of `applications` at `status`, as when the phase or the
+/// scheduler settles the app's status.
+fn uniform(applications: AppApplications, status: &AppStatus) -> ApplicationStatuses {
+    let statuses = applications
+        .types()
+        .map(|t| (t.to_owned(), status.clone()))
+        .collect();
+    ApplicationStatuses {
+        applications,
+        statuses,
+    }
+}
+
+// spec: CNR#application-health
+/// The status of each of `applications` for an installed app with no
+/// operation, whose stopped resources are `stopped`.
 ///
 /// An application's status is the [app status](of) derived over its own
 /// resources and faults alone: the faults concerning one of its resources
 /// and, for the app's own application, those concerning anything else. An
-/// app of the one application has that application's status as its own.
-///
-/// A failed read fails the whole call, as it does for [`all`].
-pub fn applications(
-    registry: &RwLock<AppRegistry>,
-    scheduler: &Mutex<Scheduler>,
-    db: &DbHandle,
-) -> rusqlite::Result<Vec<(AppName, ApplicationStatuses)>> {
-    let (active, snapshots) = snapshot_all(registry, scheduler, |_| ());
-    db.call(move |db| {
-        let mut recorded: BTreeMap<String, AppApplications> = store::list_applications(db)?
-            .into_iter()
-            .map(|a| (a.app.clone(), a))
-            .collect();
-        let mut out = Vec::new();
-        for (snapshot, ()) in snapshots {
-            let Some(applications) = recorded.remove(snapshot.name.as_str()) else {
-                continue;
-            };
-            let statuses = application_statuses(db, &snapshot, active.as_ref(), &applications)?;
-            out.push((
-                snapshot.name,
-                ApplicationStatuses {
-                    applications,
-                    statuses,
-                },
-            ));
-        }
-        Ok(out)
-    })
-}
-
-fn application_statuses(
+/// app of the one application has that application's status as its own,
+/// which `own` gives.
+fn steady_applications(
     db: &Db,
     snapshot: &Snapshot,
-    active: Option<&ActiveOperation>,
-    applications: &AppApplications,
-) -> rusqlite::Result<Vec<(String, AppStatus)>> {
-    let types: Vec<&str> = applications.types().collect();
-    if let Some(status) = settled(snapshot, active) {
-        return Ok(types
-            .iter()
-            .map(|t| ((*t).to_owned(), status.clone()))
-            .collect());
-    }
-    let stopped = stopped::load_stopped(db, &snapshot.name)?;
-    if types.len() == 1 {
-        let faults = faults::fault_standing(db, &snapshot.name)?;
-        let status = steady(db, snapshot, faults, &stopped)?;
-        return Ok(vec![(types[0].to_owned(), status)]);
+    applications: AppApplications,
+    stopped: &StoppedSet,
+    own: impl FnOnce() -> rusqlite::Result<AppStatus>,
+) -> rusqlite::Result<ApplicationStatuses> {
+    if applications.applications.len() == 1 {
+        return Ok(uniform(applications, &own()?));
     }
     let active_faults = faults::list_active_faults(db, Some(&snapshot.name))?;
-    let mut statuses = Vec::with_capacity(types.len());
-    for application in types {
+    let mut statuses = Vec::with_capacity(applications.applications.len());
+    for application in applications.types() {
         let resources: Vec<Declared> = snapshot
             .resources
             .iter()
@@ -227,10 +262,13 @@ fn application_statuses(
             standing.active += 1;
             standing.withholding |= faults::withholds(&fault.kind, &fault.subject);
         }
-        let status = steady_over(db, snapshot, &resources, standing, &stopped)?;
+        let status = steady_over(db, snapshot, &resources, standing, stopped)?;
         statuses.push((application.to_owned(), status));
     }
-    Ok(statuses)
+    Ok(ApplicationStatuses {
+        applications,
+        statuses,
+    })
 }
 
 /// The scheduler's active operation and a snapshot of every registered app,

@@ -29,7 +29,8 @@ fn internal(what: &str, e: impl std::fmt::Display) -> OiError {
 /// the pods that report them.
 pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResult {
     let app = params.app;
-    let declaring: Vec<ResourceId> = {
+    let active = status::active_operation(&state.scheduler);
+    let (declaring, applications): (Vec<ResourceId>, _) = {
         let registry = state.registry.read();
         let Some(entry) = registry.get(app.as_str()) else {
             return Err(OiError::new(
@@ -38,11 +39,15 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
             ));
         };
         let def = entry.app.def.load();
-        def.resources
+        let declaring = def
+            .resources
             .iter()
             .filter(|(_, resource)| pod_declarations(resource).is_some_and(|d| d.reports_checks))
             .map(|(id, _)| id.clone())
-            .collect()
+            .collect();
+        let applications = status::applications_of(entry, active.as_ref(), &state.db)
+            .map_err(|e| internal("the app's Canopy applications", e))?;
+        (declaring, applications)
     };
 
     let now = Timestamp::now();
@@ -58,12 +63,8 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
         })
         .map_err(|e| internal("the reported checks", e))?;
 
-    let applications = status::applications(&state.registry, &state.scheduler, &state.db)
-        .map_err(|e| internal("the app's Canopy applications", e))?
-        .into_iter()
-        .find(|(name, _)| *name == app);
     let applications: Vec<Value> = applications
-        .map(|(_, standing)| {
+        .map(|standing| {
             standing
                 .statuses
                 .iter()

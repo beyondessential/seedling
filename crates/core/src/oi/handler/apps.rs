@@ -438,8 +438,6 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
             format!("could not read the apps' standing: {e}"),
         )
     })?;
-    // spec: APPS#listing
-    let mut applications = canopy_applications_json(state)?;
     let result: Vec<Value> = standings
         .into_iter()
         .map(|(name, standing, description)| {
@@ -460,7 +458,7 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
                     .unwrap_or_default()
                     .as_str(),
                 "description": description,
-                "canopy_applications": applications.remove(&name).unwrap_or_default(),
+                "canopy_applications": canopy_applications_json(standing.applications.as_ref()),
             });
             if let AppStatus::Operating { operation } = &standing.status {
                 match operation {
@@ -475,33 +473,21 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
 }
 
 // spec: APPS#listing
-/// Each app's Canopy applications as the listing and the description report
-/// them, by app name: the app's own first, then the rest in ascending order of
-/// type, each with its type and status. An app that does not rely on Canopy
-/// has none.
-fn canopy_applications_json(
-    state: &OiState,
-) -> Result<std::collections::HashMap<AppName, Vec<Value>>, OiError> {
-    let applications = app_status::applications(&state.registry, &state.scheduler, &state.db)
-        .map_err(|e| {
-            OiError::new(
-                ErrorCode::Internal,
-                format!("could not read the apps' Canopy applications: {e}"),
-            )
-        })?;
-    Ok(applications
-        .into_iter()
-        .map(|(name, standing)| {
-            let entries = standing
+/// An app's Canopy applications as the listing and the description report
+/// them: the app's own first, then the rest in ascending order of type, each
+/// with its type and status. An app that does not rely on Canopy has none.
+fn canopy_applications_json(applications: Option<&app_status::ApplicationStatuses>) -> Vec<Value> {
+    applications
+        .map(|applications| {
+            applications
                 .statuses
                 .iter()
                 .map(
                     |(canopy_type, status)| json!({ "type": canopy_type, "status": status.name() }),
                 )
-                .collect();
-            (name, entries)
+                .collect()
         })
-        .collect())
+        .unwrap_or_default()
 }
 
 // spec: APPS#description
@@ -521,6 +507,14 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
             format!("could not read the app's state to derive its status: {e}"),
         )
     })?;
+    // spec: APPS#description
+    let canopy_applications = app_status::applications_of(entry, active.as_ref(), &state.db)
+        .map_err(|e| {
+            OiError::new(
+                ErrorCode::Internal,
+                format!("could not read the app's Canopy applications: {e}"),
+            )
+        })?;
 
     // Names come from AppDef; values come from the params table. A value in
     // secret storage is never returned: it is read only to match against, and
@@ -993,9 +987,7 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         "description": def.description.as_deref().filter(|d| !sensitive.found_in(d)),
         // spec: APPS#description
         "canopy_type": def.canopy_type,
-        "canopy_applications": canopy_applications_json(state)?
-            .remove(&params.app)
-            .unwrap_or_default(),
+        "canopy_applications": canopy_applications_json(canopy_applications.as_ref()),
         "priority": app_priority.as_str(),
         "faults": app_faults_json,
         "resources": resources_json,

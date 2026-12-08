@@ -661,10 +661,16 @@ struct SeedlingChecks {
 /// Run the Seedling checks, failing when the apps' status cannot be read.
 async fn run_seedling_checks(state: &Arc<OiState>) -> Result<SeedlingChecks, String> {
     // One sweep serves the health check, the totals and the applications.
-    let statuses = status::all(&state.registry, &state.scheduler, &state.db)
+    let standings = status::standings(&state.registry, &state.scheduler, &state.db, |_| ())
         .map_err(|e| format!("could not read the apps' status: {e}"))?;
-    let applications = status::applications(&state.registry, &state.scheduler, &state.db)
-        .map_err(|e| format!("could not read the apps' applications: {e}"))?;
+    let mut statuses = Vec::with_capacity(standings.len());
+    let mut applications = Vec::new();
+    for (name, standing, ()) in standings {
+        if let Some(standing) = standing.applications {
+            applications.push((name.clone(), standing));
+        }
+        statuses.push((name, standing.status));
+    }
     let (apps_check, apps_total, apps_by_status) = apps_check(&statuses);
     let faults_check = faults_check(state);
     let proxy = component_check(

@@ -181,27 +181,45 @@ pub fn list_apps(db: &Db) -> rusqlite::Result<Vec<CanopyApp>> {
 // spec: CNR#canopy-applications-of-an-app
 /// The Canopy applications of every app that relies on Canopy, by app name.
 pub fn list_applications(db: &Db) -> rusqlite::Result<Vec<AppApplications>> {
-    let mut apps: BTreeMap<String, AppApplications> = list_apps(db)?
-        .into_iter()
-        .map(|a| {
-            (
-                a.app.clone(),
+    read_applications(db, None)
+}
+
+// spec: CNR#canopy-applications-of-an-app
+/// The Canopy applications of `app`, or `None` when it does not rely on
+/// Canopy.
+pub fn applications_of(db: &Db, app: &str) -> rusqlite::Result<Option<AppApplications>> {
+    Ok(read_applications(db, Some(app))?.pop())
+}
+
+/// The Canopy applications of `only`, or of every app relying on Canopy when
+/// it is `None`, by app name.
+fn read_applications(db: &Db, only: Option<&str>) -> rusqlite::Result<Vec<AppApplications>> {
+    let mut apps: BTreeMap<String, AppApplications> = {
+        let mut stmt = db
+            .conn
+            .prepare("SELECT app, type FROM canopy_apps WHERE ?1 IS NULL OR app = ?1")?;
+        stmt.query_map([only], |row| {
+            let app: String = row.get(0)?;
+            Ok((
+                app.clone(),
                 AppApplications {
-                    app: a.app,
-                    own: a.canopy_type,
+                    app,
+                    own: row.get(1)?,
                     applications: Vec::new(),
                     resources: BTreeMap::new(),
                 },
-            )
-        })
-        .collect();
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
 
     let mut stmt = db.conn.prepare(
         "SELECT a.app, a.type, a.last_grade FROM canopy_applications a \
          JOIN canopy_apps c ON c.app = a.app \
+         WHERE ?1 IS NULL OR a.app = ?1 \
          ORDER BY a.app, a.type <> c.type, a.type",
     )?;
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map([only], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -216,9 +234,10 @@ pub fn list_applications(db: &Db) -> rusqlite::Result<Vec<AppApplications>> {
     }
 
     let mut stmt = db.conn.prepare(
-        "SELECT app, resource_type, resource_name, type FROM canopy_resource_applications",
+        "SELECT app, resource_type, resource_name, type FROM canopy_resource_applications \
+         WHERE ?1 IS NULL OR app = ?1",
     )?;
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map([only], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -383,5 +402,24 @@ mod tests {
         let before = list_applications(&db).unwrap();
         assert_eq!(list_applications(&db).unwrap(), before);
         assert_eq!(before[0].resources.len(), 1);
+    }
+
+    // spec: CNR#canopy-applications-of-an-app
+    #[test]
+    fn one_apps_applications_are_read_as_the_list_has_them() {
+        let db = db();
+        let apps = declared("x", &[(ResourceKind::Volume, "database-data", "postgres")]);
+        sync_applications(&db, "a", Some(&apps)).unwrap();
+        sync_app_type(&db, "b", Some("y")).unwrap();
+        let listed = list_applications(&db).unwrap();
+        assert_eq!(
+            applications_of(&db, "a").unwrap().as_ref(),
+            Some(&listed[0])
+        );
+        assert_eq!(
+            applications_of(&db, "b").unwrap().as_ref(),
+            Some(&listed[1])
+        );
+        assert_eq!(applications_of(&db, "c").unwrap(), None);
     }
 }
