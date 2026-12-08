@@ -154,7 +154,15 @@ While the app has an active `definition_source_moved` fault, the console MUST sh
 The apps list MUST show, for each app with active faults, how many there are, beside the app's status and in the colour the console uses for faults.
 It MUST NOT show a fault count for an app with none.
 
-The app detail view MUST show the app's [Canopy application type](../language/app.md#canopy-type) when its definition declares one.
+The app detail view MUST show the app's [Canopy application type](../language/app.md#canopy-type) when its definition declares one, and beside each resource that [declares a type](../language/app.md#resource-canopy-types) of another application, that type.
+
+The apps list MUST show, beneath each app relying on Canopy, the types of the app's [Canopy applications](../runtime/canopy-reporting.md#canopy-applications-of-an-app), the app's own type first, each in the colour the console uses for its [application status](../runtime/canopy-reporting.md#application-health).
+Each type MUST lead to the app detail view filtered to that application.
+
+The app detail view MUST let the operator filter it to one of the app's Canopy applications, showing only that application's resources and reported checks, and MUST let the operator clear the filter.
+
+The app detail view MUST show the app's [reported checks](../interface/apps.md#reported-checks), grouped by Canopy application, with each check's source, name, result, reporting pod and when it was reported, marking each whose report has expired.
+It MUST mark each declared reporting pod whose report the runtime does not hold.
 
 For each Deployment with a declared [healthcheck](../language/deployment.md#health-checks), the app detail view MUST show, beside the Deployment's lifecycle state, that it declares one, its `on_failure` response, and its current check state: passing, failing, or within its start period.
 The console MUST show a passing check in its success colour, a failing check in its error colour, and a check within its start period in its warning or neutral colour.
@@ -249,7 +257,7 @@ Where the certificate already has a pending renewal, the console MUST lead to th
 
 The console MUST offer a Canopy view at the path `/canopy`.
 It MUST show whether the host is [enrolled](../runtime/canopy.md#enrolled), not enrolled, or holds a registration the runtime [cannot read](../runtime/canopy.md#unreadable-registration), and while it is enrolled, the server identifier, the API address, when it was enrolled, and when Canopy was last contacted.
-It MUST show the outcome and time of the most recent Seedling report and the most recent host report, each with its error when it failed, and each app relying on Canopy with its type.
+It MUST show the outcome and time of the most recent Seedling report, the most recent host report and the most recent source report of each source, each with its error when it failed, and each Canopy application of each app relying on Canopy, with its app and type.
 
 The console MUST let the operator [enrol](../interface/canopy.md#enrolling) the host with a ticket and passphrase, and [import](../interface/canopy.md#importing) a registration with an export and passphrase, whether or not the host is enrolled.
 It MUST take each passphrase in a field that does not show what is typed.

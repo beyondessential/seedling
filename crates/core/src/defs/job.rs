@@ -18,6 +18,8 @@ pub struct JobDef {
     pub deadline: Option<u64>,
     // spec: BSL#descriptions
     pub description: Option<String>,
+    // spec: APP#resource-canopy-types
+    pub canopy_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +83,16 @@ impl CustomType for Job {
             |this: &mut Self, desc: &str| -> Result<Job, Box<EvalAltResult>> {
                 this.ensure_unfrozen()?;
                 this.def.lock().description = Some(desc.to_owned());
+                Ok(this.clone())
+            },
+        );
+        // spec: APP#resource-canopy-types
+        builder.with_fn(
+            "canopy_type",
+            |this: &mut Self, canopy_type: Dynamic| -> Result<Job, Box<EvalAltResult>> {
+                let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+                this.ensure_unfrozen()?;
+                this.def.lock().canopy_type = Some(canopy_type);
                 Ok(this.clone())
             },
         );

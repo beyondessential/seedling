@@ -43,6 +43,19 @@ In the action context, `pod.canopy_oidc` MUST throw where the app's definition d
 > Canopy grants relying parties to an application as a whole, so a list narrows what one pod of the app may ask for below what the app is granted.
 > A list that falls out of step with Canopy's grants only refuses more.
 
+## Check reports
+
+`pod.reports_checks()` MUST declare that the pod may report checks for its app to the [metadata endpoint](../runtime/metadata-endpoint.md#check-reports), and MUST return `pod`.
+Calling `pod.reports_checks` again MUST leave the declaration as it is.
+A pod that never calls it MUST NOT report checks.
+
+Evaluation of the definition MUST fail once the definition has evaluated, with an error naming the pod, where a pod declares check reports and the app declares no [Canopy type](app.md#canopy-type).
+In the action context, `pod.reports_checks` MUST throw where the app's definition declares no Canopy type.
+
+> [!NOTE]
+> What a pod reports reaches Canopy under its app's name, so the declaration keeps that to the pods the app's author chose, as declaring identity tokens does.
+> Only checks about the app's [Canopy applications](app.md#resource-canopy-types) are kept, so an app with none would have every check set aside.
+
 ## Port bindings
 
 A script binds a port of the pod to a service with these methods, where `port` is a [port number](overview.md#ports) inside the pod:

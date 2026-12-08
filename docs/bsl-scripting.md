@@ -147,6 +147,7 @@ app.deployment("worker")
     .on_update(OnUpdate.Rolling)      // default; or OnUpdate.Replace
     .after(db)                        // wait for a gate, Deployment or Job (or an array of them)
     .canopy_oidc()                    // may obtain Canopy identity tokens; see below
+    .reports_checks()                 // may report checks for its app; see below
     .priority(Priority.Critical)      // claim on host resources (Deployment only)
     .on_exit(OnExit.Restart)          // default for Deployment; Terminate for Job
     .healthcheck(#{                   // see "Healthchecks" below — Deployment only
@@ -950,6 +951,58 @@ app.canopy_type("seedling-demo");
 ```
 
 Seedling then reports the app to Canopy as an application of that type, keyed by the app's name, with its status as health and its faults as detail. A type is lowercase letters and digits in hyphen-separated segments, beginning with a letter; anything else throws. It is declared at the top level only, never inside an action. An app that does not call it is not reported as an application. A type is also what lets Seedling ask Canopy for the certificates of the app's ingress hostnames (see [Deploying](deploying.md#certificates-from-canopy)). Reporting and certificates need the host to be enrolled in Canopy; until it is, the app carries a `canopy_not_enrolled` fault (see [Deploying](deploying.md#enrolling-with-canopy)).
+
+### Parts of an app with a type of their own: `canopy_type` on resources
+
+Every resource takes `canopy_type(type)` too, which says the resource belongs to the Canopy application of that type within the app, instead of the app's own. A resource that never calls it belongs to the app's own application, as does one that declares the app's own type.
+
+```rhai
+app.canopy_type("tamanu-central");
+
+app.deployment("database").image("docker.io/library/postgres:17").canopy_type("postgres");
+app.volume("database-data").canopy_type("postgres");
+app.select(#{ name_patterns: ["database-*"] }).canopy_type("postgres");   // every resource held now
+```
+
+Seedling then reports one application of each type, keyed by the app's name for the app's own and by the name, a `/` and the type for any other (`central/postgres`). Each is graded from its own resources and faults, so a failing database reads in Canopy as a failing database and not also as a failing app. Identity tokens, DNS names and certificates stay with the app's own application whatever a resource declares.
+
+- A type follows the same rules as the app's, and `seedling` is refused. Calling it again replaces the earlier declaration.
+- A collection declares the type on the resources it holds when the call is made; a resource declared afterwards is not covered.
+- A definition where a resource declares a type and the app declares none fails to evaluate, naming the resource.
+- It throws inside an action, on a resource and on a collection.
+
+## Reporting checks: `pod.reports_checks`
+
+A pod declares that its container may report checks about its app, which Seedling sends to Canopy under the app's name:
+
+```rhai
+app.canopy_type("tamanu-central");
+app.deployment("health").image("registry.example.com/health:1").reports_checks();
+```
+
+- Calling it again leaves the declaration as it is. A pod that never calls it cannot report.
+- The app must declare a [Canopy type](#reporting-to-canopy-appcanopy_type), as for `canopy_oidc`.
+- A pod of the app's current definition is held to its current declaration; a job started inside an action keeps the one it started with.
+
+The container reports from `localmeta`, with a session token as for identity tokens, by `PUT /checks`:
+
+```sh
+curl -sf -X PUT -H "Metadata-Token: $session" -H 'Content-Type: application/json' http://localmeta/checks -d '{
+  "valid_for": 300,
+  "checks": [
+    { "source": "alertd", "check": "tamanu-central:sync", "result": "passed" },
+    { "source": "alertd", "check": "postgres:wal", "instances": { "primary": { "result": "failed" } } }
+  ]
+}'
+```
+
+- `valid_for` is how many seconds the checks hold, from 1 to 86400. A report is the pod's complete set of checks: each replaces the pod's last one.
+- A check is named `<type>:<name>`, where the type is the Canopy application type it is about, and carries `source`, the Canopy check source it is reported under. It has either a `result` or `instances`, and may have a `detail` object. A broken check carries a `reason` in its detail.
+- A report that is not as described is refused whole, naming the check at fault. Seedling does not correct or drop any part of it.
+- Checks under the sources `seedling`, `canopy` and `manual`, and checks about a type the app does not declare, are set aside rather than refused, and the answer lists them as `set_aside`.
+- One pod of an app holds a given source and check at a time while its report stands; another pod reporting it is refused with a 409 until the holder's report expires or the holder stops declaring check reports.
+- Once a report expires its checks are sent as `broken` rather than dropped, until the pod reports again.
+- Reported checks never change the app's status or Seedling's own checks. `seedling-ctl apps checks <app>` and the app's page in the console show them.
 
 ## Identity tokens: `pod.canopy_oidc`
 

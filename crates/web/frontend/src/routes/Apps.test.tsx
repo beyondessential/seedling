@@ -51,6 +51,36 @@ const clients: ConnectedClients = {
 };
 
 describe("Apps", () => {
+  // spec: UI#app-status
+  it("shows an app's Canopy application types, coloured by status, each leading to its filtered detail", async () => {
+    renderWithSession(<Apps />, {
+      fixtures: {
+        "/apps/list": [
+          {
+            name: "central",
+            status: "running",
+            canopy_applications: [
+              { type: "tamanu", status: "running" },
+              { type: "postgres", status: "degraded" },
+            ],
+          },
+          { name: "plain", status: "running", canopy_applications: [] },
+        ],
+        "/connected-clients/list": noClients,
+      },
+    });
+    const row = (await screen.findByText("central")).closest("tr")!;
+    const types = within(row)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, link.getAttribute("href")]);
+    expect(types).toEqual([
+      ["tamanu", "/apps/central?application=tamanu"],
+      ["postgres", "/apps/central?application=postgres"],
+    ]);
+    const plain = screen.getByText("plain").closest("tr")!;
+    expect(within(plain).queryAllByRole("link")).toHaveLength(0);
+  });
+
   // spec: ACI#cancellation
   // An installing app often has no operation running, and a cancel then has
   // nothing to cancel.

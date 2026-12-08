@@ -27,6 +27,7 @@ mod app;
 mod barrier;
 mod bsl;
 mod bundle;
+mod canopy_types;
 mod collection;
 mod constants;
 mod container;

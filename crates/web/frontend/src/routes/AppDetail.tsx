@@ -45,7 +45,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   IconActionButton,
   OutlinedActionButton,
@@ -83,6 +83,7 @@ import { generateRandomHex, initialParamValues, intRange, integerProblem, paramF
 import { formatQuantity } from "../lib/quantity";
 import {
   appPriorityColor,
+  checkResultColor,
   deploymentPriorityColor,
   gateStateColor,
   statusColor,
@@ -91,12 +92,14 @@ import {
 import type {
   ActionSchedule,
   AppAction,
+  AppChecks,
   AppDetail,
   AppGate,
   AppParam,
   AppPriority,
   AppResource,
   AppStatus,
+  CheckResult,
   DeploymentPriority,
   DiscoverResponse,
   ExternalMapping,
@@ -747,6 +750,19 @@ function ResourcesSection({
             >
               {r.type}
             </Typography>
+            {/* spec: UI#app-status */}
+            {r.canopy_type && (
+              <Chip
+                label={r.canopy_type}
+                size="small"
+                variant="outlined"
+                sx={{
+                  fontSize: "0.65rem",
+                  height: 18,
+                  "& .MuiChip-label": { px: 0.75 },
+                }}
+              />
+            )}
             {r.stopped && (
               <Chip
                 label="stopped"
@@ -2646,6 +2662,158 @@ function ClearFaultsButton({
   );
 }
 
+// spec: UI#app-status
+/** The app's Canopy applications as chips, to filter the view to one. */
+function ApplicationFilter({
+  applications,
+  selected,
+  onSelect,
+}: {
+  applications: { type: string; status: AppStatus }[];
+  selected: string | null;
+  onSelect: (type: string | null) => void;
+}) {
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
+        Canopy application
+      </Typography>
+      {applications.map((a) => (
+        <Chip
+          key={a.type}
+          label={a.type}
+          size="small"
+          color={statusColor(a.status)}
+          variant={selected === a.type ? "filled" : "outlined"}
+          onClick={() => onSelect(selected === a.type ? null : a.type)}
+        />
+      ))}
+      {selected && (
+        <Chip
+          label="Clear filter"
+          size="small"
+          icon={<ClearIcon />}
+          onClick={() => onSelect(null)}
+        />
+      )}
+    </Box>
+  );
+}
+
+// spec: UI#app-status
+/** The checks the app's pods report, grouped by Canopy application. */
+function ReportedChecksSection({
+  appName,
+  application,
+}: {
+  appName: string;
+  application: string | null;
+}) {
+  const { data, error } = useOiQuery<AppChecks>("/apps/checks", { app: appName });
+  if (error) return <OiErrorAlert error={error} />;
+  if (!data) return null;
+  const applications = data.applications.filter(
+    (a) => application === null || a.type === application,
+  );
+  return (
+    <Stack spacing={2}>
+      {applications.map((a) => (
+        <Box key={a.key}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.5 }}>
+            <Typography variant="subtitle2">{a.type}</Typography>
+            <Chip label={a.status} size="small" color={statusColor(a.status)} />
+          </Box>
+          {a.checks.length === 0 ? (
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              No reported checks.
+            </Typography>
+          ) : (
+            <TableContainer component={Paper} variant="outlined">
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Source</TableCell>
+                    <TableCell>Check</TableCell>
+                    <TableCell>Result</TableCell>
+                    <TableCell>Pod</TableCell>
+                    <TableCell>Reported</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {a.checks.map((c) => (
+                    <TableRow key={`${c.source}/${c.check}`}>
+                      <TableCell sx={{ fontFamily: "monospace" }}>{c.source}</TableCell>
+                      <TableCell sx={{ fontFamily: "monospace" }}>{c.check}</TableCell>
+                      <TableCell>
+                        <Box sx={{ display: "flex", gap: 0.5 }}>
+                          <Chip
+                            label={c.result ?? worstInstance(c.instances)}
+                            size="small"
+                            color={checkResultColor((c.result ?? worstInstance(c.instances)) as CheckResult)}
+                          />
+                          {c.expired && (
+                            <Chip label="expired" size="small" color="warning" variant="outlined" />
+                          )}
+                        </Box>
+                      </TableCell>
+                      <TableCell sx={{ fontFamily: "monospace" }}>{c.pod.name}</TableCell>
+                      <TableCell sx={{ color: "text.secondary" }}>
+                        {new Date(c.reported_at).toLocaleString()}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          )}
+        </Box>
+      ))}
+      {data.reporters.length > 0 && (
+        <Box>
+          <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+            Reporting pods
+          </Typography>
+          <Stack spacing={0.5}>
+            {data.reporters.map((r) => (
+              <Box
+                key={`${r.type}/${r.name}/${r.anonymous}`}
+                sx={{ display: "flex", alignItems: "center", gap: 1 }}
+              >
+                <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
+                  {r.name}
+                </Typography>
+                {r.reported_at ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    reported {new Date(r.reported_at).toLocaleString()}
+                    {r.expires_at && `, expires ${new Date(r.expires_at).toLocaleString()}`}
+                  </Typography>
+                ) : (
+                  r.declared && (
+                    <Chip label="no report held" size="small" color="warning" variant="outlined" />
+                  )
+                )}
+                {!r.declared && (
+                  <Chip label="no longer declared" size="small" variant="outlined" />
+                )}
+              </Box>
+            ))}
+          </Stack>
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
+/** The most urgent result among a check's instances, for its one-line result. */
+function worstInstance(instances: { [key: string]: { result: string } } | undefined): string {
+  const rank: Record<string, number> = { failed: 3, warning: 2, passed: 1, skipped: 0 };
+  let worst = "skipped";
+  for (const instance of Object.values(instances ?? {})) {
+    if ((rank[instance.result] ?? 0) >= (rank[worst] ?? 0)) worst = instance.result;
+  }
+  return worst;
+}
+
 function Section({
   title,
   action,
@@ -2755,6 +2923,8 @@ const APP_DETAIL_EVENTS: Set<string> = new Set([
 export default function AppDetail() {
   const { name } = useParams<{ name: string }>();
   const navigate = useNavigate();
+  // spec: UI#app-status
+  const [searchParams, setSearchParams] = useSearchParams();
   const [removalOpen, setRemovalOpen] = useState(false);
   const { execute: executeUnstopAll, loading: unstoppingAll } = useOiAction();
   // spec: ACI#cancellation
@@ -2779,6 +2949,18 @@ export default function AppDetail() {
     [name],
   );
   useEventRefresh(refetch, matchesApp);
+
+  // spec: UI#app-status
+  const canopyApplications = data?.canopy_applications ?? [];
+  const requested = searchParams.get("application");
+  const application =
+    requested !== null && canopyApplications.some((a) => a.type === requested)
+      ? requested
+      : null;
+  const selectApplication = (type: string | null) =>
+    setSearchParams(type === null ? {} : { application: type }, { replace: true });
+  const inApplication = (r: AppResource) =>
+    application === null || (r.canopy_type ?? data?.canopy_type) === application;
 
   return (
     <Box sx={{ p: 3, maxWidth: 900, mx: "auto" }}>
@@ -3160,6 +3342,15 @@ export default function AppDetail() {
                 <Divider sx={{ my: 3 }} />
 
                 <Section title="Resources">
+                  {canopyApplications.length > 0 && (
+                    <Box sx={{ mb: 1.5 }}>
+                      <ApplicationFilter
+                        applications={canopyApplications}
+                        selected={application}
+                        onSelect={selectApplication}
+                      />
+                    </Box>
+                  )}
                   <ResourcesSection
                     appName={name!}
                     resources={[
@@ -3168,10 +3359,19 @@ export default function AppDetail() {
                         ...r,
                         dynamic: true,
                       })),
-                    ]}
+                    ].filter(inApplication)}
                     onRefresh={refetch}
                   />
                 </Section>
+
+                {canopyApplications.length > 0 && (
+                  <>
+                    <Divider sx={{ my: 3 }} />
+                    <Section title="Reported checks">
+                      <ReportedChecksSection appName={name!} application={application} />
+                    </Section>
+                  </>
+                )}
 
                 <Divider sx={{ my: 3 }} />
 

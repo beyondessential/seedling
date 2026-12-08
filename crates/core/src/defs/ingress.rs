@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rhai::{CustomType, EvalAltResult, TypeBuilder};
+use rhai::{CustomType, Dynamic, EvalAltResult, TypeBuilder};
 
 use crate::runtime::barrier::runtime::is_in_action_closure;
 
@@ -21,6 +21,8 @@ pub struct IngressDef {
     pub redirect: Option<RedirectDef>,
     // spec: BSL#descriptions
     pub description: Option<String>,
+    // spec: APP#resource-canopy-types
+    pub canopy_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +119,7 @@ impl Ingress {
                     http_terminate: None,
                     redirect: None,
                     description: None,
+                    canopy_type: None,
                 }
                 .into(),
             ),
@@ -478,6 +481,16 @@ impl CustomType for Ingress {
                 |this: &mut Self, desc: &str| -> Result<Ingress, Box<EvalAltResult>> {
                     this.ensure_unfrozen()?;
                     this.def.lock().description = Some(desc.to_owned());
+                    Ok(this.clone())
+                },
+            )
+            // spec: APP#resource-canopy-types
+            .with_fn(
+                "canopy_type",
+                |this: &mut Self, canopy_type: Dynamic| -> Result<Ingress, Box<EvalAltResult>> {
+                    let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+                    this.ensure_unfrozen()?;
+                    this.def.lock().canopy_type = Some(canopy_type);
                     Ok(this.clone())
                 },
             );

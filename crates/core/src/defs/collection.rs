@@ -6,7 +6,7 @@ use super::app::App;
 use super::deployment::Deployment;
 use super::ingress::Ingress;
 use super::job::Job;
-use super::resource::{ResourceId, ResourceKind, ResourceName};
+use super::resource::{Resource, ResourceId, ResourceKind, ResourceName};
 use super::service::{ExternalService, HttpService, Service};
 use super::volume::{ExternalVolume, Volume};
 use crate::runtime::identity::InstanceId;
@@ -77,6 +77,22 @@ impl Collection {
             selector: Selector::from_map(criterion)?,
         })))
     }
+
+    /// Declare a Canopy type on each resource the collection holds now.
+    // spec: APP#resource-canopy-types
+    pub fn declare_canopy_type(
+        &self,
+        canopy_type: Dynamic,
+    ) -> Result<(), Box<rhai::EvalAltResult>> {
+        let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+        super::app::ensure_not_validating()?;
+        for handle in self.resolve() {
+            if let Some(resource) = Resource::from_dynamic(handle.kind(), handle.fetch()) {
+                resource.declare_canopy_type(&canopy_type);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CustomType for Collection {
@@ -93,6 +109,16 @@ impl CustomType for Collection {
             .with_fn("except", |this: &mut Self, other: Dynamic| -> Collection {
                 this.clone().except(other)
             })
+            // spec: APP#resource-canopy-types
+            .with_fn(
+                "canopy_type",
+                |this: &mut Self,
+                 canopy_type: Dynamic|
+                 -> Result<Collection, Box<rhai::EvalAltResult>> {
+                    this.declare_canopy_type(canopy_type)?;
+                    Ok(this.clone())
+                },
+            )
             // spec: COL#selection
             .with_fn(
                 "select",

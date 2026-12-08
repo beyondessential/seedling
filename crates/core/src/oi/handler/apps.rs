@@ -186,7 +186,7 @@ pub(crate) fn sync_fault_state(
     use crate::defs::{container::image_registry, resource::Resource};
     let app_name = entry.name.clone();
     let script_error = entry.script_error.clone();
-    let canopy_type = entry.app.def.load().canopy_type.clone();
+    let canopy_applications = entry.app.def.load().canopy_applications();
     let used_registries: std::collections::BTreeSet<String> = {
         let def = entry.app.def.load();
         let mut regs = std::collections::BTreeSet::new();
@@ -213,17 +213,18 @@ pub(crate) fn sync_fault_state(
         regs
     };
     db.call(move |db| {
-        // spec: CNR#applications
-        // A definition that failed to evaluate says nothing of its type, and
-        // dropping the type would take the app out of Canopy as if it had none.
+        // spec: CNR#canopy-applications-of-an-app
+        // A definition that failed to evaluate says nothing of its
+        // applications, and dropping them would take the app out of Canopy as
+        // if it had none.
         if script_error.is_none()
-            && let Err(e) = crate::runtime::canopy::store::sync_app_type(
+            && let Err(e) = crate::runtime::canopy::store::sync_applications(
                 db,
                 app_name.as_str(),
-                canopy_type.as_deref(),
+                canopy_applications.as_ref(),
             )
         {
-            tracing::error!(app = %app_name, "cannot record the app's Canopy type: {e}");
+            tracing::error!(app = %app_name, "cannot record the app's Canopy applications: {e}");
         }
         crate::runtime::apps::sync_script_error_fault(
             db,
@@ -457,6 +458,7 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
                     .unwrap_or_default()
                     .as_str(),
                 "description": description,
+                "canopy_applications": canopy_applications_json(standing.applications.as_ref()),
             });
             if let AppStatus::Operating { operation } = &standing.status {
                 match operation {
@@ -470,6 +472,21 @@ pub(crate) fn list_apps(state: &OiState) -> HandlerResult {
     Ok(json!(result))
 }
 
+// spec: APPS#listing
+/// An app's Canopy applications as the listing and the description report
+/// them: the app's own first, then the rest in ascending order of type, each
+/// with its type and status. An app that does not rely on Canopy has none.
+fn canopy_applications_json(applications: Option<&app_status::ApplicationStatuses>) -> Vec<Value> {
+    applications
+        .map(|applications| {
+            applications
+                .each()
+                .map(|(canopy_type, _, status)| json!({ "type": canopy_type, "status": status.name() }))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 // spec: APPS#description
 pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult {
     let name = params.app.as_str();
@@ -481,7 +498,11 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         .ok_or_else(|| OiError::not_found(format!("app not found: {name}")))?;
     let generation = entry.current_generation;
 
-    let status = app_status::of(entry, active.as_ref(), &state.db).map_err(|e| {
+    let app_status::Standing {
+        status,
+        applications: canopy_applications,
+        ..
+    } = app_status::standing(entry, active.as_ref(), &state.db).map_err(|e| {
         OiError::new(
             ErrorCode::Internal,
             format!("could not read the app's state to derive its status: {e}"),
@@ -682,6 +703,7 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         base_json: Value,
         scale_bounds: Option<(u16, u16)>,
         declares_healthcheck: bool,
+        canopy_type: Option<String>,
     }
     let resource_infos: Vec<ResourceInfo> = def
         .resources
@@ -694,6 +716,12 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
             base_json: resource_static_json(id.kind, id.name.as_str(), resource, &def),
             scale_bounds: scale_bounds_of(resource),
             declares_healthcheck: declares_healthcheck(resource),
+            // spec: APPS#resources
+            // A resource declaring the app's own type belongs to its own
+            // application.
+            canopy_type: resource
+                .canopy_type()
+                .filter(|declared| def.canopy_type.as_ref() != Some(declared)),
         })
         .collect();
 
@@ -767,6 +795,8 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
                     resource_obj["instances"] = json!(instances_json);
                     resource_obj["faults"] = json!(resource_faults);
                     resource_obj["stopped"] = json!(is_stopped);
+                    // spec: APPS#resources
+                    resource_obj["canopy_type"] = json!(info.canopy_type);
                     // spec: APPS#resources
                     resource_obj["held_by"] = json!(info.held_by);
                     if let Some(waiting_on) = info.waiting_on {
@@ -950,6 +980,7 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         "description": def.description.as_deref().filter(|d| !sensitive.found_in(d)),
         // spec: APPS#description
         "canopy_type": def.canopy_type,
+        "canopy_applications": canopy_applications_json(canopy_applications.as_ref()),
         "priority": app_priority.as_str(),
         "faults": app_faults_json,
         "resources": resources_json,
@@ -1682,6 +1713,11 @@ pub(crate) fn deregister_app(
                 crate::runtime::generations::delete_for_app(db, &name_owned)?;
                 // spec: CNR#applications
                 crate::runtime::canopy::store::delete_app(db, name_owned.as_str())?;
+                // spec: META#report-lifetime
+                crate::runtime::metadata::check_reports::store::delete_app(
+                    db,
+                    name_owned.as_str(),
+                )?;
                 scaling::delete_scaling_decisions_for_app(db, &name_owned)?;
                 // spec: CTL#app-priority
                 priority::delete_app_priority_for_app(db, &name_owned)?;
@@ -2712,6 +2748,8 @@ pub(crate) fn rotate_seed(state: &OiState, params: AppParams, ctx: &RequestCtx) 
     }
     Ok(json!({}))
 }
+
+pub(crate) mod checks;
 
 #[cfg(test)]
 mod tests;

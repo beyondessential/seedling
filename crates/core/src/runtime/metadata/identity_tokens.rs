@@ -97,6 +97,7 @@ async fn obtain(tokens: &IdentityTokens, caller: Caller, query: &str) -> Result<
         name: app,
         canopy_oidc: Some(declared),
         canopy_type,
+        ..
     }) = caller.app
     else {
         return Err(Problem::new(

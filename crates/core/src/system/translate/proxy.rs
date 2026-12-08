@@ -510,6 +510,7 @@ mod tests {
             http_terminate: http.then_some(HttpTermination::Http1),
             redirect: None,
             description: None,
+            canopy_type: None,
         }
     }
 

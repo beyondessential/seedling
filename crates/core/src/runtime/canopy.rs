@@ -9,12 +9,13 @@
 //! Reports go out over the runtime's own [link](link) to Canopy, under the
 //! registration it holds, and only while it holds one.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Duration};
 
 use bestool_canopy::{
     CanopyClient, CanopyTransport,
     schema::{CheckResult, HealthCheck, StatusPayload, StatusResponse, TargetReport},
 };
+use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use seedling_protocol::{
     canopy::{LastReports, ReportOutcome},
@@ -28,6 +29,7 @@ use crate::{
         apps::{AppStatus, status},
         faults::{self, FaultKey, FaultMeta},
         host,
+        metadata::check_reports::{Declaring, discard_expired_undeclared},
     },
     system::{host_report::Check, types::ContainerStatus},
 };
@@ -41,6 +43,7 @@ pub mod link;
 pub mod not_enrolled;
 pub(crate) mod problem;
 pub mod registration;
+pub(crate) mod reported;
 pub mod store;
 pub mod unreachable;
 
@@ -75,25 +78,31 @@ const SOURCE: &str = "seedling";
 // spec: CNR#host-report
 const HOST_SOURCE: &str = "alertd";
 
-/// One of the two reports sent on each report tick.
+/// One of the reports sent on each report tick.
 // spec: CNR#report-schedule
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportKind {
     // spec: CNR#seedling-report
     Seedling,
     // spec: CNR#host-report
     Host,
+    /// The report of a source other than `alertd` under which reported checks
+    /// are sent.
+    // spec: CNR#source-reports
+    Source(String),
 }
 
 impl ReportKind {
+    /// The reports sent on every tick, whatever the apps report.
     pub const ALL: [Self; 2] = [Self::Seedling, Self::Host];
 
     /// The subject a failure of this kind of report is filed under.
     // spec: FLT#reporting-faults
-    pub fn subject(self) -> &'static str {
+    pub fn subject(&self) -> Cow<'static, str> {
         match self {
-            Self::Seedling => "seedling",
-            Self::Host => "host",
+            Self::Seedling => Cow::Borrowed("seedling"),
+            Self::Host => Cow::Borrowed("host"),
+            Self::Source(source) => Cow::Owned(format!("source/{source}")),
         }
     }
 
@@ -103,12 +112,15 @@ impl ReportKind {
         FaultKey::new(&seedling_app(), REPORT_FAILED_FAULT, self.subject())
     }
 
-    /// Where the outcome of the latest report of this kind is held.
+    /// Hold `outcome` as the latest of this kind in `reports`.
     // spec: CNR#report-outcome
-    pub fn latest_in(self, reports: &mut LastReports) -> &mut Option<ReportOutcome> {
+    pub fn record_in(&self, reports: &mut LastReports, outcome: ReportOutcome) {
         match self {
-            Self::Seedling => &mut reports.seedling,
-            Self::Host => &mut reports.host,
+            Self::Seedling => reports.seedling = Some(outcome),
+            Self::Host => reports.host = Some(outcome),
+            Self::Source(source) => {
+                reports.sources.insert(source.clone(), outcome);
+            }
         }
     }
 }
@@ -116,6 +128,10 @@ impl ReportKind {
 /// Fault kind filed when a report fails other than for want of contact.
 // spec: FLT#reporting-faults
 pub const REPORT_FAILED_FAULT: &str = "canopy_report_failed";
+
+/// Fault kind held while the runtime cannot read the reported checks.
+// spec: FLT#reporting-faults
+pub const CHECK_REPORTS_UNREADABLE_FAULT: &str = "check_reports_unreadable";
 
 /// The most of a reason from Canopy that is kept.
 pub(crate) const REASON_LIMIT: usize = 500;
@@ -185,6 +201,8 @@ impl Outcome {
 pub(crate) struct TickReports {
     pub seedling: Result<(), String>,
     pub host: Result<(), String>,
+    /// The source reports sent, by source.
+    pub sources: std::collections::BTreeMap<String, Result<(), String>>,
 }
 
 // spec: CNR#report-schedule
@@ -199,6 +217,9 @@ pub fn spawn(state: Arc<OiState>) -> tokio::task::JoinHandle<()> {
         }
     })
 }
+
+/// The most source reports a tick has in flight at once.
+const SOURCE_REPORTS_AT_ONCE: usize = 8;
 
 // spec: CNR#report-schedule
 /// One report tick: the Seedling and host checks, the Seedling and host
@@ -219,11 +240,21 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     // spec: CNR#report-schedule
     // Neither report waits on the other, and one failing to be put together
     // or sent leaves the other to go out.
+    // spec: CNR#reported-checks
+    // Read once for the tick, so the host report and the source reports
+    // describe the same reports.
+    let reported = match &session {
+        Some(_) => read_reported(state).await,
+        None => {
+            discard_expired_reports(state);
+            None
+        }
+    };
     let seedling = async {
         // spec: CNR#seedling-checks
         let checks = run_seedling_checks(state).await;
         record_seedling_checks(state, checks.as_ref().ok());
-        let outcome = send_report(state, session.clone(), ReportKind::Seedling, async {
+        let outcome = send_report(state, session.clone(), &ReportKind::Seedling, async {
             build_payload(state, checks)
         })
         .await;
@@ -261,8 +292,8 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         // spec: CNR#host-report
         // Built from this tick's own checks, so it waits on every one of them
         // finishing or reaching its limit.
-        let outcome = send_report(state, session.clone(), ReportKind::Host, async {
-            build_host_payload(&snapshot)
+        let outcome = send_report(state, session.clone(), &ReportKind::Host, async {
+            build_host_payload(&snapshot, reported.as_ref())
         })
         .await;
         // spec: CNR#report-response
@@ -273,14 +304,121 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         }
         outcome.result()
     };
-    let (seedling, host) = tokio::join!(seedling, host);
+    // spec: CNR#source-reports
+    let sources = async {
+        let mut sent = std::collections::BTreeMap::new();
+        let Some(reported) = &reported else {
+            return sent;
+        };
+        let due = reported.source_reports();
+        // Sent side by side, so a slow Canopy does not hold the tick for
+        // every source in turn.
+        let sends: Vec<_> = due
+            .iter()
+            .map(|(source, applications)| {
+                let source = (*source).to_owned();
+                let payload = build_source_payload(&source, applications.clone());
+                let session = session.clone();
+                async move {
+                    let kind = ReportKind::Source(source.clone());
+                    let outcome = send_report(state, session, &kind, async { Ok(payload) }).await;
+                    (source, outcome)
+                }
+            })
+            .collect();
+        let outcomes: Vec<_> = futures_util::stream::iter(sends)
+            .buffer_unordered(SOURCE_REPORTS_AT_ONCE)
+            .collect()
+            .await;
+        for (source, outcome) in outcomes {
+            if !matches!(outcome, Outcome::Skipped) {
+                sent.insert(source, outcome.result());
+            }
+        }
+        if let Some(session) = &session {
+            // A source nothing is reported under any longer is no report's
+            // to answer for: its outcome and its fault go.
+            for gone in session
+                .active()
+                .last_reports()
+                .sources
+                .keys()
+                .filter(|source| !due.contains_key(source.as_str()))
+            {
+                state.canopy.forget_source_report(session, gone);
+                clear_report_fault(state, session, &ReportKind::Source(gone.clone()));
+            }
+        }
+        sent
+    };
+    let (seedling, host, sources) = tokio::join!(seedling, host, sources);
 
     sync_enrolment_faults(state);
     // spec: CNPY#unreachable-fault
     // At the end of the tick, so every contact the tick made is durable by
     // the next.
     link.flush_contact();
-    TickReports { seedling, host }
+    TickReports {
+        seedling,
+        host,
+        sources,
+    }
+}
+
+// spec: CNR#reported-checks
+// spec: FLT#reporting-faults
+/// The reported checks to send this tick, or `None` while they cannot be
+/// read, which holds [`CHECK_REPORTS_UNREADABLE_FAULT`] until they next can.
+async fn read_reported(state: &Arc<OiState>) -> Option<reported::Reported> {
+    // Read before the database, so no lock on the apps is taken inside it.
+    let declaring = Declaring::held_by_app(&state.registry, &state.shells);
+    let now = Timestamp::now();
+    let read = state.db.call(move |db| {
+        let reports = discard_expired_undeclared(db, declaring, now)?;
+        reported::gather(db, &reports, now)
+    });
+    let key = FaultKey::app_wide(&seedling_app(), CHECK_REPORTS_UNREADABLE_FAULT);
+    match read {
+        Ok(reported) => {
+            state.db.call(move |db| {
+                if let Err(e) = faults::clear_fault_by_key(db, &key) {
+                    tracing::error!("cannot clear {CHECK_REPORTS_UNREADABLE_FAULT}: {e}");
+                }
+            });
+            Some(reported)
+        }
+        Err(e) => {
+            let why = format!("cannot read the checks the apps' pods reported: {e}");
+            tracing::error!("{why}");
+            state.db.call(move |db| {
+                let filed = faults::file_once(db, &key, &FaultMeta::default(), &why)
+                    .and_then(|_| faults::update_description(db, &key, &why));
+                if let Err(e) = filed {
+                    tracing::error!("cannot file {CHECK_REPORTS_UNREADABLE_FAULT}: {e}");
+                }
+            });
+            None
+        }
+    }
+}
+
+// spec: META#report-lifetime
+/// Discard the expired reports of pods that no longer declare check reports,
+/// as a tick that reads the reports to send them does, while there is no
+/// registration to send them under.
+fn discard_expired_reports(state: &Arc<OiState>) {
+    // Read before the database, so no lock on the apps is taken inside it.
+    let declaring = Declaring::held_by_app(&state.registry, &state.shells);
+    let now = Timestamp::now();
+    // Unlike the read a report needs, this one holds no fault when it fails:
+    // `check_reports_unreadable` stands for reports that cannot be sent, and
+    // nothing is sent without a registration.
+    if let Err(e) = state
+        .db
+        .call(move |db| discard_expired_undeclared(db, declaring, now))
+    {
+        tracing::error!("cannot discard the expired reports of the apps' pods: {e}");
+    }
 }
 
 /// Send one report of `kind` under `session`, if there is one, then record
@@ -288,7 +426,7 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
 async fn send_report(
     state: &Arc<OiState>,
     session: Option<link::Session>,
-    kind: ReportKind,
+    kind: &ReportKind,
     build: impl Future<Output = Result<StatusPayload, String>>,
 ) -> Outcome {
     let attempted = Timestamp::now();
@@ -379,11 +517,17 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
 /// File the report fault for `kind` with the latest failure, unless the
 /// registration the report was made under has since been discarded, which
 /// clears it.
-fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: ReportKind, error: &str) {
+fn file_report_fault(
+    state: &Arc<OiState>,
+    session: &link::Session,
+    kind: &ReportKind,
+    error: &str,
+) {
     let token = session.active().token().clone();
     let message = error.to_owned();
+    let kind = kind.clone();
     link::write_if_current(&state.db, token, move |db| {
-        let key = kind.fault_key();
+        let key = kind.clone().fault_key();
         // Successive failures of the same condition are one fault, carrying
         // the latest failure.
         let filed = faults::file_once(db, &key, &FaultMeta::default(), &message)
@@ -400,10 +544,11 @@ fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: Report
 // spec: FLT#reporting-faults
 /// Clear the report fault for `kind` alone, as a report of that kind has
 /// succeeded.
-fn clear_report_fault(state: &Arc<OiState>, session: &link::Session, kind: ReportKind) {
+fn clear_report_fault(state: &Arc<OiState>, session: &link::Session, kind: &ReportKind) {
     let token = session.active().token().clone();
+    let kind = kind.clone();
     link::write_if_current(&state.db, token, move |db| {
-        if let Err(e) = faults::clear_fault_by_key(db, &kind.fault_key()) {
+        if let Err(e) = faults::clear_fault_by_key(db, &kind.clone().fault_key()) {
             tracing::error!(
                 "cannot clear {REPORT_FAILED_FAULT} for the {} report: {e}",
                 kind.subject()
@@ -546,7 +691,7 @@ fn check(name: &str, result: Result_, detail: Map<String, Value>) -> HealthCheck
 
 /// One tick's Seedling checks, with the app sweep the report also draws on.
 struct SeedlingChecks {
-    statuses: Vec<(AppName, AppStatus)>,
+    applications: Vec<(AppName, status::ApplicationStatuses)>,
     health: Vec<HealthCheck>,
     apps_total: usize,
     apps_by_status: HashMap<&'static str, usize>,
@@ -556,8 +701,16 @@ struct SeedlingChecks {
 /// Run the Seedling checks, failing when the apps' status cannot be read.
 async fn run_seedling_checks(state: &Arc<OiState>) -> Result<SeedlingChecks, String> {
     // One sweep serves the health check, the totals and the applications.
-    let statuses = status::all(&state.registry, &state.scheduler, &state.db)
+    let standings = status::standings(&state.registry, &state.scheduler, &state.db, |_| ())
         .map_err(|e| format!("could not read the apps' status: {e}"))?;
+    let mut statuses = Vec::with_capacity(standings.len());
+    let mut applications = Vec::new();
+    for (name, standing, ()) in standings {
+        if let Some(standing) = standing.applications {
+            applications.push((name.clone(), standing));
+        }
+        statuses.push((name, standing.status));
+    }
     let (apps_check, apps_total, apps_by_status) = apps_check(&statuses);
     let faults_check = faults_check(state);
     let proxy = component_check(
@@ -573,7 +726,7 @@ async fn run_seedling_checks(state: &Arc<OiState>) -> Result<SeedlingChecks, Str
     )
     .await;
     Ok(SeedlingChecks {
-        statuses,
+        applications,
         health: vec![apps_check, faults_check, proxy, resolver],
         apps_total,
         apps_by_status,
@@ -608,7 +761,7 @@ fn build_payload(
     checks: Result<SeedlingChecks, String>,
 ) -> Result<StatusPayload, String> {
     let SeedlingChecks {
-        statuses,
+        applications: reported,
         health,
         apps_total,
         apps_by_status,
@@ -621,7 +774,7 @@ fn build_payload(
     // out without them: an absent application reads to Canopy as unreachable.
     let applications = state
         .db
-        .call(move |db| applications::report_applications(db, &statuses))
+        .call(move |db| applications::report_applications(db, &reported))
         .map_err(|e| format!("cannot read the apps to report: {e}"))?;
 
     // spec: CNR#seedling-detail
@@ -659,7 +812,10 @@ fn build_payload(
 
 // spec: CNR#host-report
 /// The host report, from one tick's host checks and facts.
-fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<StatusPayload, String> {
+fn build_host_payload(
+    snapshot: &host::HostSnapshot,
+    reported: Option<&reported::Reported>,
+) -> Result<StatusPayload, String> {
     // spec: CNR#report-payload
     // Each check in bestool's daemon's own wire form.
     let health = snapshot.checks.iter().map(Check::to_health_check).collect();
@@ -668,7 +824,7 @@ fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<StatusPayload, St
     else {
         return Err("the host facts are not an object".to_owned());
     };
-    Ok(StatusPayload::builder()
+    let payload = StatusPayload::builder()
         .health(Vec::new())
         .machine(
             TargetReport::builder()
@@ -676,8 +832,33 @@ fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<StatusPayload, St
                 .detail(detail)
                 .build(),
         )
-        .source(HOST_SOURCE.to_owned())
-        .build())
+        .source(HOST_SOURCE.to_owned());
+    // spec: CNR#reported-checks
+    // Left out where the reported checks could not be read, which says the
+    // runtime cannot tell, where an empty one would say every check recovered.
+    Ok(match reported {
+        Some(reported) => payload.applications(reported.host_applications()).build(),
+        None => payload.build(),
+    })
+}
+
+// spec: CNR#source-reports
+/// The report of `source`, carrying the reported checks sent under it.
+fn build_source_payload(
+    source: &str,
+    applications: HashMap<String, bestool_canopy::schema::ApplicationReport>,
+) -> StatusPayload {
+    StatusPayload::builder()
+        .health(Vec::new())
+        .machine(
+            TargetReport::builder()
+                .health(Vec::new())
+                .detail(Default::default())
+                .build(),
+        )
+        .applications(applications)
+        .source(source.to_owned())
+        .build()
 }
 
 // spec: CNR#seedling-checks
@@ -1104,12 +1285,12 @@ mod tests {
         let state = Arc::clone(&oi.state);
         let snapshot = oi.block_on(async move { host::run_tick(&state, false).await });
 
-        let payload = wire(build_host_payload(&snapshot).unwrap());
+        let payload = wire(build_host_payload(&snapshot, None).unwrap());
         assert_eq!(
             payload["machine"]["detail"]["metricsUrl"],
             "https://host.tailnet.ts.net:443/console/host"
         );
-        let without = wire(build_host_payload(&host::HostSnapshot::default()).unwrap());
+        let without = wire(build_host_payload(&host::HostSnapshot::default(), None).unwrap());
         assert!(without["machine"]["detail"].get("metricsUrl").is_none());
     }
 
@@ -1641,6 +1822,7 @@ mod tests {
                     "health": checks,
                     "detail": serde_json::to_value(&snapshot.facts).unwrap(),
                 },
+                "applications": {},
             })
         );
     }
@@ -1866,6 +2048,194 @@ mod tests {
             .find(|c| c.name == HostCheck::Memory.name())
             .unwrap();
         assert_eq!(memory.summary, "the certificate step ran first");
+    }
+
+    const REPORTING_SCRIPT: &str = r#"
+        app.canopy_type("tamanu-central");
+        app.deployment("web").image("docker.io/library/nginx:1.30").reports_checks();
+        app.deployment("database").image("docker.io/library/postgres:17").canopy_type("postgres");
+    "#;
+
+    fn register_reporting_app(oi: &TestOi) {
+        oi.call(
+            "/apps/create",
+            json!({ "app": "central", "script": REPORTING_SCRIPT }),
+        )
+        .expect("register the app");
+    }
+
+    fn put_report(oi: &TestOi, accepted: &str, valid_for: u32, checks: Vec<(&str, &str)>) {
+        use crate::runtime::metadata::{
+            callers::PodKey,
+            check_reports::{ReportedCheck, store},
+        };
+        let checks: Vec<ReportedCheck> = checks
+            .into_iter()
+            .map(|(source, name)| ReportedCheck {
+                source: source.to_owned(),
+                check: name.to_owned(),
+                result: Some(bestool_canopy::schema::CheckResult::Passed),
+                instances: None,
+                detail: Default::default(),
+            })
+            .collect();
+        let accepted = accepted.parse().unwrap();
+        oi.state.db.call(move |db| {
+            store::record(
+                db,
+                "central",
+                &store::StoredReport {
+                    pod: PodKey {
+                        kind: crate::defs::resource::ResourceKind::Deployment,
+                        name: "web".to_owned(),
+                        anonymous: false,
+                    },
+                    accepted_at: accepted,
+                    valid_for,
+                    checks,
+                },
+            )
+            .unwrap();
+        });
+    }
+
+    // spec: CNR#reported-checks
+    // spec: CNR#source-reports
+    #[test]
+    fn reported_checks_ride_the_host_report_and_other_sources_get_reports_of_their_own() {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(
+            &oi,
+            &now,
+            600,
+            vec![("alertd", "tamanu-central:sync"), ("extra", "postgres:wal")],
+        );
+        let reports_sent = tick(&oi);
+        assert!(reports_sent.sources["extra"].is_ok(), "{reports_sent:?}");
+
+        assert_eq!(sources(&canopy), ["alertd", "extra", "seedling"]);
+        let sent = reports(&canopy);
+        let body = |source: &str| sent.iter().find(|(s, _)| s == source).unwrap().1.clone();
+        let host = body("alertd");
+        assert_eq!(
+            host["applications"]["central"]["health"][0]["check"],
+            "sync"
+        );
+        assert_eq!(
+            host["applications"]["central/postgres"]["health"],
+            json!([])
+        );
+        let extra = body("extra");
+        assert_eq!(extra["health"], json!([]));
+        assert_eq!(extra["machine"], json!({ "health": [], "detail": {} }));
+        assert_eq!(
+            extra["applications"]["central/postgres"]["type"],
+            "postgres"
+        );
+        assert_eq!(
+            extra["applications"].as_object().unwrap().len(),
+            1,
+            "only the applications its checks concern"
+        );
+        assert!(body("seedling")["applications"]["central"]["health"][0]["check"] == "health/app");
+        assert!(
+            !body("seedling")["applications"]["central"]["health"]
+                .to_string()
+                .contains("sync"),
+            "reported checks do not enter the Seedling report"
+        );
+        assert!(last_reports(&oi).sources["extra"].ok);
+    }
+
+    // spec: META#report-lifetime
+    #[test]
+    fn an_unenrolled_tick_discards_the_expired_report_of_a_pod_no_longer_declaring() {
+        let oi = TestOi::new();
+        oi.call(
+            "/apps/create",
+            json!({ "app": "central", "script": r#"app.canopy_type("tamanu-central");
+                app.deployment("web").image("docker.io/library/nginx:1.30");"# }),
+        )
+        .expect("register the app");
+        put_report(
+            &oi,
+            "2026-01-01T00:00:00Z",
+            60,
+            vec![("alertd", "tamanu-central:sync")],
+        );
+        tick(&oi);
+        let left = oi
+            .state
+            .db
+            .call(|db| crate::runtime::metadata::check_reports::store::list_all(db, None))
+            .unwrap();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    // spec: CNR#report-outcome
+    #[test]
+    fn a_source_reports_outcome_is_durable_and_goes_once_no_report_is_due_for_it() {
+        let (oi, _canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(&oi, &now, 600, vec![("extra", "tamanu-central:one")]);
+        tick(&oi);
+        assert!(stored(&oi).last_reports.sources["extra"].ok);
+
+        put_report(&oi, &now, 600, vec![("alertd", "tamanu-central:one")]);
+        tick(&oi);
+        assert!(last_reports(&oi).sources.is_empty());
+        assert!(stored(&oi).last_reports.sources.is_empty());
+    }
+
+    // spec: CNR#report-failure-fault
+    #[test]
+    fn a_source_report_canopy_refuses_files_its_own_fault_and_clears_it_when_no_longer_due() {
+        let (oi, _canopy) = refusing(&["extra"]);
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(&oi, &now, 600, vec![("extra", "tamanu-central:one")]);
+        let ticked = tick(&oi);
+        assert!(ticked.sources["extra"].is_err());
+        assert_eq!(report_fault_subjects(&oi), ["source/extra"]);
+        assert!(!last_reports(&oi).sources["extra"].ok);
+
+        put_report(&oi, &now, 600, vec![]);
+        tick(&oi);
+        assert!(report_fault_subjects(&oi).is_empty());
+    }
+
+    // spec: CNR#reported-checks
+    #[test]
+    fn reports_that_cannot_be_read_send_the_host_report_without_applications_and_no_source_report()
+    {
+        let (oi, canopy) = enrolled(|_| Ok((200, EMPTY_STATUS.as_bytes().to_vec())));
+        register_reporting_app(&oi);
+        let now = Timestamp::now().to_string();
+        put_report(&oi, &now, 600, vec![("extra", "tamanu-central:one")]);
+        oi.state.db.call(|db| {
+            db.conn
+                .execute("UPDATE check_reports SET checks = 'not json'", [])
+                .unwrap();
+        });
+        tick(&oi);
+
+        assert_eq!(sources(&canopy), ["alertd", "seedling"]);
+        let host = reports(&canopy)
+            .into_iter()
+            .find(|(s, _)| s == "alertd")
+            .unwrap()
+            .1;
+        assert!(host.get("applications").is_none());
+        assert!(active_kinds(&oi).contains(&CHECK_REPORTS_UNREADABLE_FAULT.to_owned()));
+
+        oi.state.db.call(|db| {
+            db.conn.execute("DELETE FROM check_reports", []).unwrap();
+        });
+        tick(&oi);
+        assert!(!active_kinds(&oi).contains(&CHECK_REPORTS_UNREADABLE_FAULT.to_owned()));
     }
 
     // spec: CNPY#not-enrolled-fault

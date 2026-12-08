@@ -3136,6 +3136,19 @@ impl Reconciler {
                             );
                             return false;
                         }
+                        // spec: META#report-lifetime
+                        // The checks its pods reported are not about an app
+                        // that is no longer installed.
+                        if let Err(e) = crate::runtime::metadata::check_reports::store::delete_app(
+                            db,
+                            app_name_owned.as_str(),
+                        ) {
+                            error!(
+                                app = %app_name_owned,
+                                "uninstall: could not discard the pods' check reports; trying again next tick: {e}"
+                            );
+                            return false;
+                        }
                         if let Err(e) = transition_phase(
                             &phase_handle,
                             AppPhase::NotInstalled,

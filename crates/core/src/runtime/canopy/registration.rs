@@ -22,7 +22,10 @@ use rusqlite::{OptionalExtension as _, params};
 use secrecy::SecretString;
 use seedling_protocol::canopy::{LastReports, ReportOutcome};
 
-use super::{ReportKind, dns, not_enrolled, seedling_app, unreachable};
+use super::{
+    CHECK_REPORTS_UNREADABLE_FAULT, REPORT_FAILED_FAULT, ReportKind, dns, not_enrolled,
+    seedling_app, unreachable,
+};
 use crate::runtime::{
     backups,
     db::Db,
@@ -133,7 +136,7 @@ struct StoredOutcome {
 impl StoredOutcome {
     /// The outcome, `None` where no report of its kind was recorded, and an
     /// error where it is only half recorded, which is not read as no outcome.
-    fn read(self, kind: ReportKind) -> Result<Option<ReportOutcome>, String> {
+    fn read(self, kind: &ReportKind) -> Result<Option<ReportOutcome>, String> {
         let what = kind.subject();
         match (self.at, self.ok) {
             (Some(at), Some(ok)) => Ok(Some(ReportOutcome {
@@ -161,6 +164,62 @@ impl StoredOutcome {
 fn timestamp(what: &str, text: &str) -> Result<Timestamp, String> {
     text.parse()
         .map_err(|e| format!("the Canopy registration's {what} {text:?} cannot be read: {e}"))
+}
+
+// spec: CNR#report-outcome
+/// The outcome of the latest report for each source, under the registration
+/// `registration_id`.
+fn read_source_reports(
+    db: &Db,
+    registration_id: &str,
+) -> Result<std::collections::BTreeMap<String, ReportOutcome>, String> {
+    let cannot = |e: rusqlite::Error| {
+        format!("the Canopy registration's source report outcomes cannot be read: {e}")
+    };
+    let mut stmt = db
+        .conn
+        .prepare(
+            "SELECT source, at, ok, error FROM canopy_source_reports WHERE registration_id = ?1",
+        )
+        .map_err(cannot)?;
+    let rows = stmt
+        .query_map([registration_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(cannot)?;
+    let mut sources = std::collections::BTreeMap::new();
+    for row in rows {
+        let (source, at, ok, error) = row.map_err(cannot)?;
+        sources.insert(
+            source.clone(),
+            ReportOutcome {
+                at: timestamp(&format!("latest source/{source} report time"), &at)?,
+                ok,
+                error: if ok {
+                    None
+                } else {
+                    Some(error.unwrap_or_else(|| "the failure was not recorded".to_owned()))
+                },
+            },
+        );
+    }
+    Ok(sources)
+}
+
+/// Forget the outcome of the latest report for `source`, under the
+/// registration `registration_id`, as no report is due for it any longer.
+// spec: CNR#report-outcome
+pub fn forget_source_report(db: &Db, registration_id: &str, source: &str) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "DELETE FROM canopy_source_reports WHERE registration_id = ?1 AND source = ?2",
+        params![registration_id, source],
+    )?;
+    Ok(())
 }
 
 fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
@@ -210,8 +269,9 @@ fn read(db: &Db, cipher: &Cipher) -> Result<Option<Held>, String> {
         .map(|t| timestamp("last contact time", t))
         .transpose()?;
     let last_reports = LastReports {
-        seedling: row.seedling_report.read(ReportKind::Seedling)?,
-        host: row.host_report.read(ReportKind::Host)?,
+        seedling: row.seedling_report.read(&ReportKind::Seedling)?,
+        host: row.host_report.read(&ReportKind::Host)?,
+        sources: read_source_reports(db, &row.registration_id)?,
     };
 
     Ok(Some(Held {
@@ -311,9 +371,9 @@ fn deregister(db: &Db) -> rusqlite::Result<Option<Discarded>> {
     // The row carries the last contact and both reports' outcomes, so they
     // go with it.
     db.conn.execute("DELETE FROM canopy_registration", [])?;
-    for kind in ReportKind::ALL {
-        faults::clear_fault_by_key(db, &kind.fault_key())?;
-    }
+    db.conn.execute("DELETE FROM canopy_source_reports", [])?;
+    faults::clear_faults_by_kind(db, &seedling_app(), REPORT_FAILED_FAULT)?;
+    faults::clear_faults_by_kind(db, &seedling_app(), CHECK_REPORTS_UNREADABLE_FAULT)?;
     faults::clear_fault_by_key(
         db,
         &FaultKey::app_wide(&seedling_app(), unreachable::FAULT_KIND),
@@ -365,10 +425,27 @@ pub fn record_contact(db: &Db, registration_id: &str, at: Timestamp) -> rusqlite
 pub fn record_report(
     db: &Db,
     registration_id: &str,
-    kind: ReportKind,
+    kind: &ReportKind,
     outcome: &ReportOutcome,
 ) -> rusqlite::Result<()> {
     let sql = match kind {
+        ReportKind::Source(source) => {
+            db.conn.execute(
+                "INSERT INTO canopy_source_reports (registration_id, source, at, ok, error) \
+                 SELECT registration_id, ?2, ?3, ?4, ?5 FROM canopy_registration \
+                 WHERE registration_id = ?1 \
+                 ON CONFLICT(registration_id, source) DO UPDATE SET \
+                     at = excluded.at, ok = excluded.ok, error = excluded.error",
+                params![
+                    registration_id,
+                    source,
+                    outcome.at.to_string(),
+                    outcome.ok,
+                    outcome.error,
+                ],
+            )?;
+            return Ok(());
+        }
         ReportKind::Seedling => {
             "UPDATE canopy_registration SET report_at = ?2, report_ok = ?3, report_error = ?4
              WHERE registration_id = ?1"

@@ -916,6 +916,7 @@ fn redirecting_tls_ingress(hostname: &str, port: u16) -> crate::defs::ingress::I
             code: 307,
         }),
         description: None,
+        canopy_type: None,
     }
 }
 
@@ -974,6 +975,7 @@ fn plaintext_ingress(hostname: &str, port: u16) -> crate::defs::ingress::Ingress
         http_terminate: Some(HttpTermination::Http1),
         redirect: None,
         description: None,
+        canopy_type: None,
     }
 }
 

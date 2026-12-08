@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rhai::{Dynamic, Map};
+use rhai::{Dynamic, EvalAltResult, Map};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -164,6 +164,51 @@ impl Resource {
         }
     }
 
+    /// The Canopy type the resource declares, or `None` where it belongs to
+    /// the app's own Canopy application.
+    // spec: APP#resource-canopy-types
+    pub fn canopy_type(&self) -> Option<String> {
+        match self {
+            Self::Service(s) => s.def.lock().canopy_type.clone(),
+            Self::Ingress(i) => i.def.lock().canopy_type.clone(),
+            Self::Deployment(d) => d.def.lock().canopy_type.clone(),
+            Self::Job(j) => j.def.lock().canopy_type.clone(),
+            Self::Volume(v) => v.def.lock().canopy_type.clone(),
+            Self::ExternalVolume(v) => v.def.lock().canopy_type.clone(),
+            Self::ExternalService(s) => s.def.lock().canopy_type.clone(),
+        }
+    }
+
+    /// Declare `canopy_type` on the resource, as its own `canopy_type` does.
+    // spec: APP#resource-canopy-types
+    pub(super) fn declare_canopy_type(&self, canopy_type: &str) {
+        let declared = Some(canopy_type.to_owned());
+        match self {
+            Self::Service(s) => s.def.lock().canopy_type = declared,
+            Self::Ingress(i) => i.def.lock().canopy_type = declared,
+            Self::Deployment(d) => d.def.lock().canopy_type = declared,
+            Self::Job(j) => j.def.lock().canopy_type = declared,
+            Self::Volume(v) => v.def.lock().canopy_type = declared,
+            Self::ExternalVolume(v) => v.def.lock().canopy_type = declared,
+            Self::ExternalService(s) => s.def.lock().canopy_type = declared,
+        }
+    }
+
+    /// The resource a script value of `kind` stands for, or `None` where it is
+    /// not one, or `kind` is not a resource's.
+    pub(super) fn from_dynamic(kind: ResourceKind, value: Dynamic) -> Option<Self> {
+        match kind {
+            ResourceKind::Service => value.try_cast().map(Self::Service),
+            ResourceKind::Ingress => value.try_cast().map(Self::Ingress),
+            ResourceKind::Deployment => value.try_cast().map(Self::Deployment),
+            ResourceKind::Job => value.try_cast().map(Self::Job),
+            ResourceKind::Volume => value.try_cast().map(Self::Volume),
+            ResourceKind::ExternalVolume => value.try_cast().map(Self::ExternalVolume),
+            ResourceKind::ExternalService => value.try_cast().map(Self::ExternalService),
+            ResourceKind::Parameter | ResourceKind::Action => None,
+        }
+    }
+
     pub fn to_dynamic(&self) -> Dynamic {
         match self {
             Self::Service(s) => Dynamic::from(s.clone()),
@@ -175,6 +220,14 @@ impl Resource {
             Self::ExternalService(s) => Dynamic::from(s.clone()),
         }
     }
+}
+
+/// The Canopy type a call of a resource's `canopy_type` names, or the throw
+/// for a call in the action context or a type the rules refuse.
+// spec: APP#resource-canopy-types
+pub(super) fn declare_canopy_type(value: Dynamic) -> Result<String, Box<EvalAltResult>> {
+    super::app::ensure_not_in_action_closure("canopy_type")?;
+    super::app::take_canopy_type(value)
 }
 
 #[cfg(test)]

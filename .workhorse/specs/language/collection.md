@@ -78,3 +78,10 @@ An anonymous resource has no name, so it MUST NOT match a criterion holding `nam
 
 A name pattern MUST match a resource's whole name, case-sensitively.
 In a pattern, `*` matches any sequence of zero or more characters, `?` matches exactly one character, and every other character matches itself.
+
+## Canopy types
+
+A `Collection` MUST offer the method `canopy_type`, which declares a Canopy type on the resources it holds, as [resource Canopy types](app.md#resource-canopy-types) specifies.
+
+> [!NOTE]
+> `app.canopy_type` is the app's own [Canopy type](app.md#canopy-type), not this method applied to `col(app)`.

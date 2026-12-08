@@ -105,6 +105,7 @@ The result is `{}`.
 | `priority` | string | the app's [app priority](app-control.md#app-priority) |
 | `has_stopped_resources` | boolean | whether any of the app's resources is [stopped](app-control.md#resource-stop) |
 | `description` | string or null | the [app description](../language/app.md#app-description) its definition declares |
+| `canopy_applications` | array | the app's [Canopy applications](../runtime/canopy-reporting.md#canopy-applications-of-an-app), the one of the app's own type first and the rest in ascending order of type, each an object with `type`, its type, and `status`, its [application status](../runtime/canopy-reporting.md#application-health); empty where the app does not rely on Canopy |
 
 If the server cannot read the state any member reports, it MUST refuse the request with `internal`.
 
@@ -143,6 +144,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | `definition` | object | the [definition provenance](definitions.md#provenance-reporting) of the current definition |
 | `description` | string or null | the app description its definition declares |
 | `canopy_type` | string or null | the [Canopy application type](../language/app.md#canopy-type) its definition declares |
+| `canopy_applications` | array | as in [listing](#listing) |
 | `priority` | string | the app's [app priority](app-control.md#app-priority) |
 | `faults` | array | the [fault records](faults.md#fault-records) of the app's active faults that concern no resource, such as a script error |
 | `resources` | array | the app's declared [resources](#resources) |
@@ -167,6 +169,7 @@ Each entry of `resources` has these members.
 | `def` | object | the resource's declared configuration, below |
 | `instances` | array | the resource's instances, below |
 | `faults` | array | the fault records of the active faults concerning the resource |
+| `canopy_type` | string or null | the [Canopy type](../language/app.md#resource-canopy-types) the resource declares, or `null` where it belongs to the app's own Canopy application |
 | `stopped` | boolean | whether the resource is stopped |
 | `held_by` | array of strings | in ascending order, the names of the gates whose [holds](../runtime/reconciliation.md#gate-holds) keep the resource stopped |
 | `waiting_on` | array | for a Deployment or Job, what its starts wait on, as below |
@@ -435,3 +438,50 @@ Each entry of `params` has these members.
 | `redacted` | boolean | present, and true, when the values are withheld |
 
 The server MUST withhold both values of an entry whose parameter is secret under the current definition, or either of whose values was [protected](../runtime/secrets.md#storage) when the change was recorded or contains a [sensitive value](../runtime/secrets.md#sensitive-value) of the app.
+
+## Reported checks
+
+`/apps/checks` takes an `app` parameter and describes the checks the app's pods [report](../runtime/metadata-endpoint.md#check-reports).
+The server MUST refuse it with `not_found` if the app is not registered.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `applications` | array | the app's Canopy applications, ordered as in [listing](#listing), each as below |
+| `reporters` | array | each pod whose declaration in the current definition [declares check reports](../language/pod.md#check-reports), and each other pod whose report the runtime still holds, as below |
+
+Each entry of `applications` has these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `type` | string | the application's type |
+| `key` | string | the application's [key](../runtime/canopy-reporting.md#applications) |
+| `status` | string | the application's [status](../runtime/canopy-reporting.md#application-health) |
+| `checks` | array | the reported checks the runtime sends in the application, ordered by source and then by name, each as below |
+
+Each reported check has these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `source` | string | the check source it is reported under |
+| `check` | string | its bare name |
+| `result` | string | present for a check with a single result: its result, `broken` where its report has expired |
+| `instances` | object | present for a check graded across instances whose report has not expired: its instances as reported |
+| `detail` | object | its detail as reported, or as the runtime sends it where its report has expired |
+| `pod` | object | the [reporter](#reporters) whose report holds it, as its `type` and `name` |
+| `reported_at` | string | the [timestamp](#borrowed-terms) at which the runtime accepted that report |
+| `expired` | boolean | whether that report has [expired](../runtime/metadata-endpoint.md#report-lifetime) |
+
+### Reporters
+
+Each entry of `reporters` has these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `type` | string | the pod's resource [type name](wire.md#resource-type-names) |
+| `name` | string | the pod's name, or its instance's [display name](../runtime/identity.md#display-name) where it is an anonymous job |
+| `anonymous` | boolean | whether the pod is an anonymous job |
+| `declared` | boolean | whether the pod [declares check reports](../runtime/metadata-endpoint.md#governing-declaration) under the declaration that governs it |
+| `reported_at` | string or null | the timestamp at which the runtime accepted the pod's report, or `null` where it holds none |
+| `expires_at` | string or null | the timestamp at which that report expires, or `null` where it holds none |
+
+If the server cannot read the state any member reports, it MUST refuse the request with `internal`.

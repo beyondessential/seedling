@@ -344,6 +344,9 @@ export default function Canopy() {
                 <TableBody>
                   <ReportRows label="Seedling report" outcome={data.last_reports?.seedling} />
                   <ReportRows label="Host report" outcome={data.last_reports?.host} />
+                  {Object.entries(data.last_reports?.sources ?? {}).map(([source, outcome]) => (
+                    <ReportRows key={source} label={`Report for ${source}`} outcome={outcome} />
+                  ))}
                 </TableBody>
               </Table>
             </Paper>
@@ -358,7 +361,7 @@ export default function Canopy() {
                 <Table size="small" sx={tableSx}>
                   <TableBody>
                     {data.applications.map((a) => (
-                      <TableRow key={a.app}>
+                      <TableRow key={a.key}>
                         <TableCell sx={{ width: 240 }}>
                           <Link to={`/apps/${a.app}`}>{a.app}</Link>
                         </TableCell>

@@ -1,6 +1,6 @@
 use std::ops::{Range, RangeInclusive};
 
-use rhai::{CustomType, EvalAltResult, TypeBuilder};
+use rhai::{CustomType, Dynamic, EvalAltResult, TypeBuilder};
 
 use crate::runtime::barrier::runtime::is_in_action_closure;
 
@@ -26,6 +26,8 @@ pub struct DeploymentDef {
     pub priority: Priority,
     // spec: BSL#descriptions
     pub description: Option<String>,
+    // spec: APP#resource-canopy-types
+    pub canopy_type: Option<String>,
 }
 
 impl Default for DeploymentDef {
@@ -37,6 +39,7 @@ impl Default for DeploymentDef {
             on_terminate: OnTerminate::default(),
             priority: Priority::default(),
             description: None,
+            canopy_type: None,
         }
     }
 }
@@ -170,6 +173,16 @@ impl CustomType for Deployment {
                 |this: &mut Self, desc: &str| -> Result<Deployment, Box<EvalAltResult>> {
                     this.ensure_unfrozen()?;
                     this.def.lock().description = Some(desc.to_owned());
+                    Ok(this.clone())
+                },
+            )
+            // spec: APP#resource-canopy-types
+            .with_fn(
+                "canopy_type",
+                |this: &mut Self, canopy_type: Dynamic| -> Result<Deployment, Box<EvalAltResult>> {
+                    let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+                    this.ensure_unfrozen()?;
+                    this.def.lock().canopy_type = Some(canopy_type);
                     Ok(this.clone())
                 },
             );

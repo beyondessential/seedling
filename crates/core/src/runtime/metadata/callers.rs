@@ -28,15 +28,16 @@ use seedling_protocol::names::AppName;
 use super::sessions::pod_network_of;
 use crate::{
     defs::{
-        pod::{CanopyOidc, PodDef},
+        pod::{CanopyOidc, Declarations, PodDef},
         resource::{Resource, ResourceId, ResourceKind},
     },
     oi::shells::{SessionCaller, ShellRegistry},
     runtime::{
-        apps::AppRegistry,
+        apps::{AppEntry, AppRegistry},
         db::DbHandle,
         desired::list_dynamic_resources,
         history::instances_for_app,
+        identity::ResourceInstance,
         pod_networks::{recorded_prefix, recorded_prefixes},
     },
     system::actuator::{pod_network_name, pod_network_name_of},
@@ -70,17 +71,34 @@ pub trait Callers: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     /// The app the caller belongs to; `None` for a volume shell, which
-    /// belongs to no app and declares no identity tokens.
+    /// belongs to no app and declares neither identity tokens nor check reports.
     pub app: Option<AppCaller>,
+}
+
+/// The pod a caller is an instance of, within its app.
+// spec: META#check-reports
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PodKey {
+    pub kind: ResourceKind,
+    /// The pod's name, or the display name of the instance, for an anonymous
+    /// job.
+    pub name: String,
+    /// Whether the pod is an anonymous job, told apart by its instance.
+    pub anonymous: bool,
 }
 
 /// A caller belonging to an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppCaller {
     pub name: AppName,
+    /// The pod the caller is an instance of.
+    pub pod: PodKey,
     /// The identity tokens the calling pod may obtain, from its governing
     /// declaration; `None` where it declares none.
     pub canopy_oidc: Option<CanopyOidc>,
+    /// Whether the calling pod may report checks, from its governing
+    /// declaration.
+    pub reports_checks: bool,
     /// The Canopy application type the app's current definition declares;
     /// `None` while the app is not relying on Canopy.
     pub canopy_type: Option<String>,
@@ -93,8 +111,9 @@ enum Source {
     /// current definition declares under this id when it calls.
     Declared(ResourceId),
     /// A dynamic instance an action, shell or gate check started, governed by
-    /// the declaration the evaluation that started it gave.
-    Started(Option<CanopyOidc>),
+    /// the declarations the evaluation that started it gave, and named by the
+    /// display name of its instance.
+    Started(Declarations, String),
     /// A dynamic instance whose own declaration is not held in memory, as
     /// before an interrupted operation is replayed.
     Unheld,
@@ -272,36 +291,19 @@ impl CallerTable {
                 (record.app, kind, Source::Unheld),
             );
         }
-        {
-            let registry = self.registry.read();
-            for entry in registry.iter() {
-                let slots = std::iter::once(Arc::clone(&entry.active_progress))
-                    .chain(entry.sessions.slots())
-                    .chain(entry.checks.slots());
-                for slot in slots {
-                    let progress = slot.read();
-                    let Some(progress) = progress.as_ref() else {
-                        continue;
-                    };
-                    for (instance, definition) in &progress.dynamic_defs {
-                        if instance.is_declared() || !is_pod(instance.kind) {
-                            continue;
-                        }
-                        // spec: META#governing-declaration
-                        // The stand-in an instance is torn down with says
-                        // nothing of what that instance declared.
-                        let source = if progress.is_stand_in(instance) {
-                            Source::Unheld
-                        } else {
-                            started(definition)
-                        };
-                        on_network.insert(
-                            pod_network_name(instance),
-                            (instance.app.clone(), instance.kind, source),
-                        );
+        for entry in self.registry.read().iter() {
+            held_dynamic_pods(entry, |instance, declarations| {
+                let source = match declarations {
+                    Some(declarations) => {
+                        Source::Started(declarations, instance.display_name.clone())
                     }
-                }
-            }
+                    None => Source::Unheld,
+                };
+                on_network.insert(
+                    pod_network_name(instance),
+                    (instance.app.clone(), instance.kind, source),
+                );
+            });
         }
 
         Ok(recorded
@@ -369,17 +371,38 @@ impl CallerTable {
             return Lookup::Unknown;
         };
         let def = app.app.def.load();
-        let canopy_oidc = match entry.source {
+        let (pod, declarations) = match entry.source {
             // An instance of a pod the current definition no longer declares
             // declares nothing.
-            Source::Declared(id) => def.resources.get(&id).and_then(pod_declaration),
-            Source::Started(canopy_oidc) => canopy_oidc,
+            Source::Declared(id) => {
+                let declarations = def
+                    .resources
+                    .get(&id)
+                    .and_then(pod_declarations)
+                    .unwrap_or_default();
+                let pod = PodKey {
+                    kind: id.kind,
+                    name: id.name.as_str().to_owned(),
+                    anonymous: false,
+                };
+                (pod, declarations)
+            }
+            Source::Started(declarations, identity) => (
+                PodKey {
+                    kind: entry.kind,
+                    name: identity,
+                    anonymous: true,
+                },
+                declarations,
+            ),
             Source::Unheld => unreachable!("an unheld declaration is answered as undetermined"),
         };
         Lookup::Found(Caller {
             app: Some(AppCaller {
                 name: entry.app,
-                canopy_oidc,
+                pod,
+                canopy_oidc: declarations.canopy_oidc,
+                reports_checks: declarations.reports_checks,
                 canopy_type: def.canopy_type.clone(),
             }),
         })
@@ -391,7 +414,11 @@ impl CallerTable {
     fn session_caller(&self, session: SessionCaller) -> Lookup<Caller> {
         match session {
             SessionCaller::Volume => Lookup::Found(Caller { app: None }),
-            SessionCaller::Job { app, canopy_oidc } => {
+            SessionCaller::Job {
+                app,
+                job_name,
+                declarations,
+            } => {
                 let registry = self.registry.read();
                 let Some(entry) = registry.get(app.as_str()) else {
                     return Lookup::Unknown;
@@ -400,7 +427,13 @@ impl CallerTable {
                 Lookup::Found(Caller {
                     app: Some(AppCaller {
                         name: app,
-                        canopy_oidc,
+                        pod: PodKey {
+                            kind: ResourceKind::Job,
+                            name: job_name,
+                            anonymous: true,
+                        },
+                        canopy_oidc: declarations.canopy_oidc,
+                        reports_checks: declarations.reports_checks,
                         canopy_type,
                     }),
                 })
@@ -441,17 +474,39 @@ fn pod_of(resource: &Resource) -> Option<Arc<parking_lot::Mutex<PodDef>>> {
 }
 
 /// What a pod resource declares.
-fn pod_declaration(resource: &Resource) -> Option<CanopyOidc> {
-    pod_of(resource)?.lock().canopy_oidc.clone()
+pub(crate) fn pod_declarations(resource: &Resource) -> Option<Declarations> {
+    Some(pod_of(resource)?.lock().declarations())
 }
 
-/// Where a dynamic instance's declaration comes from, given the definition an
-/// operation holds for it.
+/// Visit each anonymous pod instance the operations, shell sessions and gate
+/// checks of `entry` hold, with the declarations the evaluation that started
+/// it gave, or `None` where they are not held.
 // spec: META#governing-declaration
-fn started(definition: &Resource) -> Source {
-    match pod_of(definition) {
-        Some(pod) => Source::Started(pod.lock().canopy_oidc.clone()),
-        None => Source::Unheld,
+pub(crate) fn held_dynamic_pods(
+    entry: &AppEntry,
+    mut visit: impl FnMut(&ResourceInstance, Option<Declarations>),
+) {
+    let slots = std::iter::once(Arc::clone(&entry.active_progress))
+        .chain(entry.sessions.slots())
+        .chain(entry.checks.slots());
+    for slot in slots {
+        let progress = slot.read();
+        let Some(progress) = progress.as_ref() else {
+            continue;
+        };
+        for (instance, definition) in &progress.dynamic_defs {
+            if instance.is_declared() || !is_pod(instance.kind) {
+                continue;
+            }
+            // The stand-in an instance is torn down with says nothing of
+            // what that instance declared.
+            let declarations = if progress.is_stand_in(instance) {
+                None
+            } else {
+                pod_of(definition).map(|pod| pod.lock().declarations())
+            };
+            visit(instance, declarations);
+        }
     }
 }
 

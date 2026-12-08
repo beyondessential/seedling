@@ -944,28 +944,29 @@ async fn main() {
             .read()
             .iter()
             .map(|e| {
-                // spec: CNR#applications — only a definition that evaluated
-                // says what its type is; one that did not says nothing.
-                let canopy_type = e
+                // spec: CNR#canopy-applications-of-an-app — only a definition
+                // that evaluated says what its applications are; one that did
+                // not says nothing.
+                let canopy_applications = e
                     .script_error
                     .is_none()
-                    .then(|| e.app.def.load().canopy_type.clone());
-                (e.name.clone(), Arc::clone(&e.bundle), canopy_type)
+                    .then(|| e.app.def.load().canopy_applications());
+                (e.name.clone(), Arc::clone(&e.bundle), canopy_applications)
             })
             .collect();
         db.call(move |db| {
-            for (app, bundle, canopy_type) in definitions {
+            for (app, bundle, canopy_applications) in definitions {
                 seedling_core::runtime::definition::faults::sync_unsupported(
                     db, &app, &bundle, &running,
                 );
-                if let Some(canopy_type) = canopy_type
-                    && let Err(e) = seedling_core::runtime::canopy::store::sync_app_type(
+                if let Some(canopy_applications) = canopy_applications
+                    && let Err(e) = seedling_core::runtime::canopy::store::sync_applications(
                         db,
                         app.as_str(),
-                        canopy_type.as_deref(),
+                        canopy_applications.as_ref(),
                     )
                 {
-                    tracing::error!(%app, "cannot record the app's Canopy type: {e}");
+                    tracing::error!(%app, "cannot record the app's Canopy applications: {e}");
                 }
             }
         });
@@ -1004,6 +1005,11 @@ async fn main() {
             seedling_core::runtime::metadata::identity_tokens::IdentityTokens::new(Arc::clone(
                 &oi_state.canopy,
             )),
+            seedling_core::runtime::metadata::check_reports::CheckReports::new(
+                oi_state.db.clone(),
+                Arc::clone(&oi_state.registry),
+                Arc::clone(&oi_state.shells),
+            ),
         ))
         .await;
 

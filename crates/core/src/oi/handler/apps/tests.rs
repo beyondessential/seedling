@@ -3051,3 +3051,216 @@ fn removing_an_app_discards_its_breakers() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+const MULTI_SCRIPT: &str = r#"
+    app.canopy_type("tamanu-central");
+    app.deployment("web").image("docker.io/library/nginx:1.29").reports_checks();
+    app.deployment("database").image("docker.io/library/postgres:17").canopy_type("postgres");
+"#;
+
+// spec: APPS#listing
+#[test]
+fn list_gives_each_apps_canopy_applications_own_first_with_a_status() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "central", "script": MULTI_SCRIPT }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "plain", "script": r#"app.description("x");"# }),
+    )
+    .unwrap();
+    let listed = oi.call("/apps/list", json!({})).unwrap();
+    let entry = |name: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let applications = entry("central")["canopy_applications"].clone();
+    let types: Vec<_> = applications
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["type"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(types, ["tamanu-central", "postgres"]);
+    assert!(applications[0]["status"].is_string());
+    assert_eq!(entry("plain")["canopy_applications"], json!([]));
+}
+
+// spec: APPS#description
+#[test]
+fn show_carries_canopy_applications_and_each_resources_declared_type() {
+    let oi = TestOi::new();
+    let script = format!(
+        "{MULTI_SCRIPT}\napp.deployment(\"worker\").image(\"docker.io/library/nginx:1.29\")\
+         .canopy_type(\"tamanu-central\");"
+    );
+    oi.call(
+        "/apps/create",
+        json!({ "app": "central", "script": script }),
+    )
+    .unwrap();
+    let shown = oi.call("/apps/show", json!({ "app": "central" })).unwrap();
+    assert_eq!(shown["canopy_applications"].as_array().unwrap().len(), 2);
+    let type_of = |name: &str| {
+        shown["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap()["canopy_type"]
+            .clone()
+    };
+    assert_eq!(type_of("database"), "postgres");
+    assert_eq!(type_of("web"), serde_json::Value::Null);
+    assert_eq!(type_of("worker"), serde_json::Value::Null);
+}
+
+// spec: APPS#reported-checks
+#[test]
+fn checks_describe_the_reported_checks_by_application_and_the_reporters() {
+    use crate::{
+        defs::resource::ResourceKind,
+        runtime::metadata::{
+            callers::PodKey,
+            check_reports::{
+                ReportedCheck,
+                store::{self, StoredReport},
+            },
+        },
+    };
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "central", "script": MULTI_SCRIPT }),
+    )
+    .unwrap();
+    let now = jiff::Timestamp::now();
+    let check =
+        |source: &str, name: &str, result: bestool_canopy::schema::CheckResult| ReportedCheck {
+            source: source.to_owned(),
+            check: name.to_owned(),
+            result: Some(result),
+            instances: None,
+            detail: Default::default(),
+        };
+    oi.state.db.call(move |db| {
+        store::record(
+            db,
+            "central",
+            &StoredReport {
+                pod: PodKey {
+                    kind: ResourceKind::Deployment,
+                    name: "web".to_owned(),
+                    anonymous: false,
+                },
+                accepted_at: now,
+                valid_for: 600,
+                checks: vec![
+                    check(
+                        "alertd",
+                        "tamanu-central:sync",
+                        bestool_canopy::schema::CheckResult::Passed,
+                    ),
+                    check(
+                        "alertd",
+                        "postgres:wal",
+                        bestool_canopy::schema::CheckResult::Failed,
+                    ),
+                ],
+            },
+        )
+        .unwrap();
+        store::record(
+            db,
+            "central",
+            &StoredReport {
+                pod: PodKey {
+                    kind: ResourceKind::Job,
+                    name: "job-gone".to_owned(),
+                    anonymous: true,
+                },
+                accepted_at: now
+                    .checked_add(jiff::SignedDuration::from_secs(-1000))
+                    .unwrap(),
+                valid_for: 10,
+                checks: vec![check(
+                    "extra",
+                    "tamanu-central:old",
+                    bestool_canopy::schema::CheckResult::Passed,
+                )],
+            },
+        )
+        .unwrap();
+    });
+
+    let described = oi
+        .call("/apps/checks", json!({ "app": "central" }))
+        .unwrap();
+    let applications = described["applications"].as_array().unwrap();
+    assert_eq!(applications[0]["type"], "tamanu-central");
+    assert_eq!(applications[0]["key"], "central");
+    assert_eq!(applications[1]["key"], "central/postgres");
+    let own = applications[0]["checks"].as_array().unwrap();
+    assert_eq!(own.len(), 2);
+    assert_eq!(own[0]["source"], "alertd");
+    assert_eq!(own[0]["check"], "sync");
+    assert_eq!(own[0]["result"], "passed");
+    assert_eq!(
+        own[0]["pod"],
+        json!({ "type": "deployment", "name": "web" })
+    );
+    assert_eq!(own[0]["expired"], false);
+    assert_eq!(own[0]["detail"], json!({}));
+    assert_eq!(own[1]["source"], "extra");
+    assert_eq!(own[1]["result"], "broken");
+    assert_eq!(own[1]["expired"], true);
+    assert!(own[1]["detail"]["reason"].is_string());
+    assert_eq!(applications[1]["checks"][0]["check"], "wal");
+
+    let reporters = described["reporters"].as_array().unwrap();
+    let web = reporters.iter().find(|r| r["name"] == "web").unwrap();
+    assert_eq!(web["declared"], true);
+    assert!(web["reported_at"].is_string() && web["expires_at"].is_string());
+    let gone = reporters.iter().find(|r| r["name"] == "job-gone").unwrap();
+    assert_eq!(gone["anonymous"], true);
+    assert_eq!(gone["declared"], false);
+}
+
+// spec: APPS#reported-checks
+#[test]
+fn a_declared_pod_with_no_report_is_listed_without_times() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "central", "script": MULTI_SCRIPT }),
+    )
+    .unwrap();
+    let described = oi
+        .call("/apps/checks", json!({ "app": "central" }))
+        .unwrap();
+    assert_eq!(
+        described["reporters"],
+        json!([{
+            "type": "deployment", "name": "web", "anonymous": false, "declared": true,
+            "reported_at": null, "expires_at": null,
+        }])
+    );
+}
+
+// spec: APPS#reported-checks
+#[test]
+fn checks_of_an_app_that_is_not_registered_are_not_found() {
+    let oi = TestOi::new();
+    let err = oi
+        .call("/apps/checks", json!({ "app": "nowhere" }))
+        .unwrap_err();
+    assert_eq!(err.0, "not_found");
+}

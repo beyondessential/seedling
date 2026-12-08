@@ -7,7 +7,11 @@ use seedling_protocol::names::AppName;
 use serde_json::{Value, json};
 
 use super::{Result_, check, detail, store};
-use crate::runtime::{apps::AppStatus, db::Db, faults};
+use crate::runtime::{
+    apps::{AppStatus, status::ApplicationStatuses},
+    db::Db,
+    faults,
+};
 
 /// What grading an app's status gave.
 #[derive(Debug, PartialEq, Eq)]
@@ -77,77 +81,83 @@ fn fault_detail(fault: &faults::FaultRecord) -> Value {
 }
 
 // spec: CNR#applications
-/// The `applications` section of a report: one entry per registered app that
-/// declares a Canopy type, keyed by the app's name.
+/// The `applications` section of the Seedling report: one entry for each
+/// Canopy application of each app that relies on Canopy, keyed as
+/// [`store::application_key`] gives.
 ///
-/// Records each grade that a following operation will re-send. An app that is
-/// in the type table but not in `statuses` is not reported: it is not
-/// registered, so it has no status to report.
+/// Records each grade that a following operation will re-send. An app not in
+/// `apps` is not reported: it is not registered, so it has no status to
+/// report.
 pub(super) fn report_applications(
     db: &Db,
-    statuses: &[(AppName, AppStatus)],
+    apps: &[(AppName, ApplicationStatuses)],
 ) -> rusqlite::Result<HashMap<String, ApplicationReport>> {
-    // The report runs every minute. Looking each app's status up by scanning
-    // the list, or asking for its faults in a query of its own, would grow the
-    // tick's cost with the app count on top of the work itself, so both are
-    // gathered once and only for the apps that will be reported.
-    let by_name: HashMap<&str, &AppStatus> = statuses
-        .iter()
-        .map(|(name, status)| (name.as_str(), status))
-        .collect();
-
-    let reported: Vec<(store::CanopyApp, &AppStatus)> = store::list_apps(db)?
-        .into_iter()
-        .filter_map(|app| {
-            let status = by_name.get(app.app.as_str()).copied()?;
-            Some((app, status))
-        })
-        .collect();
-
-    let reporting: HashSet<&str> = reported.iter().map(|(app, _)| app.app.as_str()).collect();
-    let mut faults_by_app: HashMap<&str, Vec<Value>> = HashMap::new();
+    // The report runs every minute. Asking for each app's faults in a query of
+    // its own would grow the tick's cost with the app count on top of the work
+    // itself, so they are gathered once and only for the apps that will be
+    // reported.
+    let reporting: HashSet<&str> = apps.iter().map(|(name, _)| name.as_str()).collect();
+    let mut faults_by_app: HashMap<&str, Vec<&faults::FaultRecord>> = HashMap::new();
     let active = faults::list_active_faults(db, None)?;
     for fault in &active {
         let app = fault.app.as_str();
         if reporting.contains(app) {
-            faults_by_app
-                .entry(app)
-                .or_default()
-                .push(fault_detail(fault));
+            faults_by_app.entry(app).or_default().push(fault);
         }
     }
 
     let mut applications = HashMap::new();
-    for (app, status) in reported {
-        let held = app.last_grade.as_deref();
-        let graded = grade(status, held.and_then(Result_::from_stored));
-        // Only when it differs: the grade is the same from one minute to the
-        // next for as long as nothing happens to the app, and a write that
-        // stores what is already there costs a WAL write for nothing.
-        match graded.hold {
-            Hold::Graded if held != Some(graded.result.as_str()) => {
-                store::set_last_grade(db, &app.app, Some(graded.result.as_str()))?;
+    for (name, standing) in apps {
+        let scope = &standing.applications;
+        let app_faults = faults_by_app.get(name.as_str());
+        for (application, held, status) in standing.each() {
+            let graded = grade(status, held.and_then(Result_::from_stored));
+            // Only when it differs: the grade is the same from one minute to
+            // the next for as long as nothing happens to the app, and a write
+            // that stores what is already there costs a WAL write for nothing.
+            match graded.hold {
+                Hold::Graded if held != Some(graded.result.as_str()) => {
+                    store::set_last_grade(
+                        db,
+                        name.as_str(),
+                        application,
+                        Some(graded.result.as_str()),
+                    )?;
+                }
+                Hold::Dropped if held.is_some() => {
+                    store::set_last_grade(db, name.as_str(), application, None)?;
+                }
+                _ => {}
             }
-            Hold::Dropped if held.is_some() => store::set_last_grade(db, &app.app, None)?,
-            _ => {}
-        }
 
-        let health = check(
-            "health/app",
-            graded.result,
-            detail!(
-                "status": status.name(),
-                "faults": faults_by_app.remove(app.app.as_str()).unwrap_or_default(),
-            ),
-        );
-        applications.insert(
-            app.app,
-            ApplicationReport::builder()
-                .type_(app.canopy_type)
-                .health(vec![health])
-                .detail(Default::default())
-                .build(),
-        );
+            let concerning: Vec<Value> = app_faults
+                .into_iter()
+                .flatten()
+                .filter(|fault| {
+                    scope.application_of(
+                        fault.resource_type.as_deref().unwrap_or_default(),
+                        fault.resource_name.as_deref().unwrap_or_default(),
+                    ) == application
+                })
+                .map(|fault| fault_detail(fault))
+                .collect();
+            let health = check(
+                "health/app",
+                graded.result,
+                detail!(
+                    "status": status.name(),
+                    "faults": concerning,
+                ),
+            );
+            applications.insert(
+                scope.key(application),
+                ApplicationReport::builder()
+                    .type_(application.to_owned())
+                    .health(vec![health])
+                    .detail(Default::default())
+                    .build(),
+            );
+        }
     }
     Ok(applications)
 }

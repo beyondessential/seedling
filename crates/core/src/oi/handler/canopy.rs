@@ -107,12 +107,18 @@ pub(crate) fn status(state: &Arc<OiState>) -> HandlerResult {
     let standing = state.canopy.standing();
     let applications = state
         .db
-        .call(store::list_apps)
+        .call(store::list_applications)
         .map_err(|e| OiError::internal(format!("cannot read the apps relying on Canopy: {e}")))?
         .into_iter()
-        .map(|a| Application {
-            app: a.app,
-            canopy_type: a.canopy_type,
+        .flat_map(|scope| {
+            scope
+                .types()
+                .map(|canopy_type| Application {
+                    app: scope.app.clone(),
+                    canopy_type: canopy_type.to_owned(),
+                    key: scope.key(canopy_type),
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     let status = match standing {
