@@ -501,20 +501,16 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         .ok_or_else(|| OiError::not_found(format!("app not found: {name}")))?;
     let generation = entry.current_generation;
 
-    let status = app_status::of(entry, active.as_ref(), &state.db).map_err(|e| {
+    let app_status::Standing {
+        status,
+        applications: canopy_applications,
+        ..
+    } = app_status::standing(entry, active.as_ref(), &state.db).map_err(|e| {
         OiError::new(
             ErrorCode::Internal,
             format!("could not read the app's state to derive its status: {e}"),
         )
     })?;
-    // spec: APPS#description
-    let canopy_applications = app_status::applications_of(entry, active.as_ref(), &state.db)
-        .map_err(|e| {
-            OiError::new(
-                ErrorCode::Internal,
-                format!("could not read the app's Canopy applications: {e}"),
-            )
-        })?;
 
     // Names come from AppDef; values come from the params table. A value in
     // secret storage is never returned: it is read only to match against, and
