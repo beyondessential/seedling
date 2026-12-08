@@ -123,7 +123,7 @@ A run MUST fail when the live file's directory cannot be read, and MUST NOT fail
 ### Journal log files
 
 The runtime MUST stage the [journal logs](#journal-logs) into a staging directory on the host as they are written to the system journal, whether or not the host is [enrolled](canopy.md#enrolled).
-A `seedling-logs` snapshot MUST hold under `journal/` every staged entry that no earlier successful run's snapshot holds.
+A `seedling-logs` snapshot MUST hold under `journal/` every entry staged by the snapshot moment that no earlier successful run's snapshot holds, up to the last complete entry.
 
 | path under `journal/` | holds |
 | --- | --- |
@@ -135,13 +135,15 @@ An entry belongs to an app by its `SEEDLING_APP` field and to an infrastructure 
 The runtime MUST stage an app's entries whether or not the app is still registered.
 
 Each file MUST hold its entries in the journal export format, in the order the journal holds them, with every field the journal recorded for each entry.
-The snapshot MUST hold the entries staged by the snapshot moment, up to the last complete entry.
 
 The runtime MUST record durably the journal position of the last entry it staged, and MUST resume staging after it when it starts, so that no entry the journal still holds is staged twice or skipped.
 When the journal no longer holds that entry, the runtime MUST resume from the oldest entry the journal holds, and MUST log that the entries between were lost.
 With no position recorded, the runtime MUST start from the oldest entry the journal holds.
 
 The runtime MUST write the staging directory readable by its owner only.
+
+When the runtime cannot read the journal or write the staging directory, it MUST log the failure, file [`log_staging_failed`](faults.md#reporting-faults), and retry, with a wait that starts at one second, doubles with each consecutive failure, and is capped at one minute.
+A run MUST snapshot the entries already staged whether or not staging is failing, and MUST fail when the staging directory cannot be read.
 
 > [!NOTE]
 > The journal's own retention is often only a few days, so staging as entries are written keeps them through a gap in runs, including on a host not yet enrolled.
@@ -155,8 +157,14 @@ While the host is not enrolled, the runtime MUST remove staged entries more than
 While the host is enrolled, the runtime MUST remove staged entries more than 30 days old.
 An entry's age is the time since its journal timestamp.
 
+The filesystem holding the staging directory is under pressure while less than 10% of its size is free to unprivileged users.
+The runtime MUST check for pressure at least once a minute.
+While the filesystem is under pressure, the runtime MUST remove staged entries oldest first until it is not, and MUST NOT remove an entry less than 7 days old for pressure.
+The runtime MUST log each removal of staged entries that no successful run's snapshot holds.
+When a removal for pressure takes such entries, the runtime MUST also file [`logs_culled`](faults.md#reporting-faults).
+
 > [!NOTE]
-> In normal running the staging directory holds only what the next run carries; the age limits bound it while runs are not succeeding.
+> In normal running the staging directory holds only what the next run carries; the age limits bound it while runs are not succeeding, and pressure bounds it before it can crowd out the apps whose storage shares the filesystem.
 > A host still enrolled but cut off from Canopy keeps the longest record, as that is when the logs are most wanted afterwards, while a host with no registration may never upload what it stages.
 >
 > Each snapshot holds only the entries staged since the previous successful run, so one day's entries are spread over several snapshots, and an entry leaves the repository with the snapshot holding it.
