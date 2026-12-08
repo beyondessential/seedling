@@ -65,7 +65,7 @@ A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records
 
 A snapshot MUST hold secret parameter values, seeds, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
 The runtime MUST NOT put the [secret key](secrets.md#secret-key) in a snapshot, or anything protected under it.
-Where the runtime stages a snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
+Where the runtime stages a `seedling-config` snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
 
 > [!NOTE]
 > A host whose secret key is sealed to hardware that has failed can only be recovered from a snapshot that does not depend on that key.
