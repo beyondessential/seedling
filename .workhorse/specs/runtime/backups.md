@@ -15,6 +15,7 @@ Applies to the backups the [runtime](../overview.md#runtime) runs through [Canop
 | snapshot moment | the moment a run froze the data it backs up, per BAK |
 | backup target | the coordinates and passphrase of the group's repository that Canopy hands a machine agent, per BAK's [target](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#target) |
 | repository | the kopia repository a backup target names, in the [kopia](https://kopia.io/docs/) repository format |
+| journal export format | the serialisation of journal entries with all their fields defined in systemd's [journal export formats](https://systemd.io/JOURNAL_EXPORT_FORMATS/#journal-export-format) |
 
 ## Terminology
 
@@ -118,6 +119,36 @@ A run MUST fail when the live file's directory cannot be read, and MUST NOT fail
 > Other files an operator keeps beside the audit log are not Seedling's to back up.
 >
 > An entry still being written at the snapshot moment is in the next snapshot instead, so no snapshot holds a part of an entry.
+
+### Journal log files
+
+The runtime MUST stage the [journal logs](#journal-logs) into a staging directory on the host as they are written to the system journal, whether or not the host is [enrolled](canopy.md#enrolled).
+A `seedling-logs` snapshot MUST hold the staging directory under `journal/`.
+
+| path under `journal/` | holds |
+| --- | --- |
+| `infra/<component>/<date>.export` | the entries of the infrastructure component `proxy` or `resolver` |
+| `apps/<app>/<date>.export` | the entries of the app's workload containers, and its breadcrumbs |
+
+`<date>` is the UTC day of an entry's timestamp, as `YYYY-MM-DD`.
+An entry belongs to an app by its `SEEDLING_APP` field and to an infrastructure component by its `SEEDLING_INFRA` field, as [container logs](actuation.md#container-logs) attaches them.
+The runtime MUST stage an app's entries whether or not the app is still registered.
+
+Each file MUST hold its entries in the journal export format, in the order the journal holds them, with every field the journal recorded for each entry.
+The snapshot MUST hold each file as it stood at the snapshot moment, up to its last complete entry.
+
+The runtime MUST record durably the journal position of the last entry it staged, and MUST resume staging after it when it starts, so that no entry the journal still holds is staged twice or skipped.
+When the journal no longer holds that entry, the runtime MUST resume from the oldest entry the journal holds, and MUST log that the entries between were lost.
+With no position recorded, the runtime MUST start from the oldest entry the journal holds.
+
+The runtime MUST write the staging directory readable by its owner only.
+
+> [!NOTE]
+> Staging as entries are written keeps the logs whatever the backup schedule, including on a host not yet enrolled or one whose `seedling-logs` backups are manual-only, where the journal's own rotation could otherwise discard them between runs.
+>
+> A day's file stops changing once the day has passed, so the repository stores it once however many snapshots hold it.
+>
+> Container output carries whatever an app prints, secrets included, which is why the staging directory is as private as the configuration staging.
 
 ## Registration
 
