@@ -197,6 +197,10 @@ The runtime MUST send the reported checks of an app under one source in an appli
 | `detail` | object | empty |
 
 > [!NOTE]
+> Canopy files a check reported for an application under the application's type, and never under its key, so a check sent in an application keyed for an app still meets Canopy's settings and policies for that type and check.
+> The key only tells apart the applications of one type on the machine.
+
+> [!NOTE]
 > An app's name holds no `/`, so a key for another type can never be another app's key, and the keys of one app's applications never meet another app's.
 > Canopy correlates an application by its key and type together, so the application of the app's own type under `alertd` is the same application the Seedling report reports, holding both sources' checks.
 
