@@ -64,12 +64,11 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
     let applications: Vec<Value> = applications
         .map(|standing| {
             standing
-                .statuses
-                .iter()
-                .map(|(application_type, application_status)| {
+                .each()
+                .map(|(application_type, _, application_status)| {
                     let checks: Vec<Value> = sent
                         .iter()
-                        .filter(|s| &s.application_type == application_type)
+                        .filter(|s| s.application_type == application_type)
                         .map(|s| {
                             // The check as Canopy is sent it, with who reported it.
                             let mut check = serde_json::to_value(

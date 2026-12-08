@@ -110,9 +110,7 @@ pub(super) fn report_applications(
     for (name, standing) in apps {
         let scope = &standing.applications;
         let app_faults = faults_by_app.get(name.as_str());
-        for ((application, status), (_, held)) in standing.statuses.iter().zip(&scope.applications)
-        {
-            let held = held.as_deref();
+        for (application, held, status) in standing.each() {
             let graded = grade(status, held.and_then(Result_::from_stored));
             // Only when it differs: the grade is the same from one minute to
             // the next for as long as nothing happens to the app, and a write
@@ -154,7 +152,7 @@ pub(super) fn report_applications(
             applications.insert(
                 scope.key(application),
                 ApplicationReport::builder()
-                    .type_(application.clone())
+                    .type_(application.to_owned())
                     .health(vec![health])
                     .detail(Default::default())
                     .build(),

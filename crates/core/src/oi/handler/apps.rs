@@ -480,11 +480,8 @@ fn canopy_applications_json(applications: Option<&app_status::ApplicationStatuse
     applications
         .map(|applications| {
             applications
-                .statuses
-                .iter()
-                .map(
-                    |(canopy_type, status)| json!({ "type": canopy_type, "status": status.name() }),
-                )
+                .each()
+                .map(|(canopy_type, _, status)| json!({ "type": canopy_type, "status": status.name() }))
                 .collect()
         })
         .unwrap_or_default()

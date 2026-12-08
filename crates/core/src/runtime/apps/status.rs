@@ -229,8 +229,24 @@ impl Snapshot {
 pub struct ApplicationStatuses {
     /// The app's applications as recorded.
     pub applications: AppApplications,
-    /// Each application's type and status, the app's own first.
-    pub statuses: Vec<(String, AppStatus)>,
+    /// Each application's status, by its type.
+    pub statuses: BTreeMap<String, AppStatus>,
+}
+
+impl ApplicationStatuses {
+    /// Each application's type, the result held for it, and its status, the
+    /// app's own first and the rest in ascending order of type.
+    ///
+    /// An application with no status is left out rather than given one.
+    pub fn each(&self) -> impl Iterator<Item = (&str, Option<&str>, &AppStatus)> {
+        self.applications
+            .applications
+            .iter()
+            .filter_map(|(application, held)| {
+                let status = self.statuses.get(application)?;
+                Some((application.as_str(), held.as_deref(), status))
+            })
+    }
 }
 
 /// Every one of `applications` at `status`, as when the phase or the
@@ -386,7 +402,7 @@ impl<'a> Steady<'a> {
         records: &[faults::FaultRecord],
     ) -> rusqlite::Result<ApplicationStatuses> {
         let snapshot = self.snapshot;
-        let mut statuses = Vec::with_capacity(applications.applications.len());
+        let mut statuses = BTreeMap::new();
         for application in applications.types() {
             let resources = snapshot
                 .resources
@@ -403,7 +419,7 @@ impl<'a> Steady<'a> {
                 ) == application
             }));
             let status = self.status(resources, faults)?;
-            statuses.push((application.to_owned(), status));
+            statuses.insert(application.to_owned(), status);
         }
         Ok(ApplicationStatuses {
             applications,
