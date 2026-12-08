@@ -231,6 +231,9 @@ A source report carries the reported checks of a source other than `seedling` an
 > [!NOTE]
 > Canopy reads the applications of a report only beside a `machine`, and treats each source's reports apart from every other's, so a source the runtime does not itself report on is given a machine section with nothing in it.
 
+> [!NOTE]
+> Once no reported check names a source, the runtime sends no further reports for it, and Canopy treats the source's silence as its reachability setting for that source says.
+
 ## Report outcome
 
 The runtime MUST record durably the outcome of the latest Seedling report, of the latest host report, and of the latest source report for each source: when each was attempted, whether it succeeded, and the failure when it did not.

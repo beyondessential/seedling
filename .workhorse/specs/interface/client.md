@@ -320,6 +320,11 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 
 `host` MUST show the [host facts and checks](status.md#host-checks), with when the checks last ran, each check's result, and each instance's key and result for a check graded across instances.
 
+## Reported checks
+
+`apps checks <app>` MUST show the app's [reported checks](apps.md#reported-checks) grouped by Canopy application, each application headed by its type and status, with each check's source, name, result, reporting pod and when it was reported, marking each whose report has expired.
+It MUST list each reporting pod with when its report was accepted and when it expires, and MUST mark each declared pod whose report the runtime does not hold.
+
 ## Metrics
 
 `metrics list` MUST list the metrics the runtime samples, as [metric listing](metrics.md#metric-listing) reports them.

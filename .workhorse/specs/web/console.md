@@ -156,7 +156,13 @@ It MUST NOT show a fault count for an app with none.
 
 The app detail view MUST show the app's [Canopy application type](../language/app.md#canopy-type) when its definition declares one, and beside each resource that [declares a type](../language/app.md#resource-canopy-types) of another application, that type.
 
-The apps list MUST show, beneath each app relying on Canopy, the types of the app's [Canopy applications](../runtime/canopy-reporting.md#canopy-applications-of-an-app), the app's own type first.
+The apps list MUST show, beneath each app relying on Canopy, the types of the app's [Canopy applications](../runtime/canopy-reporting.md#canopy-applications-of-an-app), the app's own type first, each in the colour the console uses for its [application status](../runtime/canopy-reporting.md#application-health).
+Each type MUST lead to the app detail view filtered to that application.
+
+The app detail view MUST let the operator filter it to one of the app's Canopy applications, showing only that application's resources and reported checks, and MUST let the operator clear the filter.
+
+The app detail view MUST show the app's [reported checks](../interface/apps.md#reported-checks), grouped by Canopy application, with each check's source, name, result, reporting pod and when it was reported, marking each whose report has expired.
+It MUST mark each declared reporting pod whose report the runtime does not hold.
 
 For each Deployment with a declared [healthcheck](../language/deployment.md#health-checks), the app detail view MUST show, beside the Deployment's lifecycle state, that it declares one, its `on_failure` response, and its current check state: passing, failing, or within its start period.
 The console MUST show a passing check in its success colour, a failing check in its error colour, and a check within its start period in its warning or neutral colour.
