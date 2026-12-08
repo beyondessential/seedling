@@ -207,7 +207,8 @@ Reported checks MUST NOT affect an app's status, its `health/app` check, any [Se
 
 ### Reported applications
 
-The runtime MUST send the reported checks of an app under one source in an application object for each of the app's Canopy applications they concern, under the application's [key](#applications):
+The runtime MUST send the reported checks of an app under one source in an application object for each of the app's Canopy applications they concern, under the application's [key](#applications).
+The host report MUST carry an application object for every Canopy application of every app relying on Canopy, with an empty `health` where no reported check under `alertd` concerns it.
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -217,6 +218,10 @@ The runtime MUST send the reported checks of an app under one source in an appli
 
 > [!NOTE]
 > Canopy correlates an application by its key and type together, so the application under `alertd` is the same application the Seedling report reports, holding both sources' checks.
+
+> [!NOTE]
+> Canopy reads an application left out of a source's report as unreachable from that source, with its checks as last reported, and reads a check left out of an application's `health` as recovered.
+> Sending every application with whatever it holds lets the checks of a reporter that is gone recover, rather than stay open against an application Canopy thinks it can no longer see.
 
 ### Source reports
 
