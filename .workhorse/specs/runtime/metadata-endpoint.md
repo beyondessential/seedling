@@ -21,7 +21,7 @@ The runtime MUST serve HTTP/1.1 at the metadata endpoint.
 The runtime MUST attribute each connection to the pod instance, or [shell session](../interface/shells.md#shell-session), whose [pod network](infrastructure.md#pod-network) the connection arrives on.
 The runtime MUST refuse a connection whose source address lies outside the prefix of the pod network it arrives on.
 A connection from a shell session's container is attributed to the session's [job](../language/job.md), and so to the job's app.
-A connection from a [volume shell](../interface/shells.md#volume-shells)'s container is attributed to the session alone, which belongs to no app and declares no identity tokens.
+A connection from a [volume shell](../interface/shells.md#volume-shells)'s container is attributed to the session alone, which belongs to no app and declares neither identity tokens nor check reports.
 
 The runtime MUST send every packet it sends from the metadata endpoint with a hop limit of 1, so that it reaches the containers of the pod network and no further.
 
