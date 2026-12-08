@@ -43,6 +43,7 @@ const idle = (type: string, extra: Partial<BackupTypeStatus> = {}): BackupTypeSt
   last_success: null,
   retry_after: null,
   change_pending: type === "seedling-config" ? false : null,
+  staging: type === "seedling-logs" ? { oldest_entry: null, bytes: 0, error: null } : null,
   ...extra,
 });
 
@@ -74,6 +75,32 @@ function callsTo(request: { mock: { calls: unknown[][] } }, method: string) {
 describe("Backups", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  // spec: UI#backups
+  it.each([
+    [null, null],
+    [0.5, null],
+    [1.2, "1 day out of date"],
+    [3.9, "3 days out of date"],
+  ])("marks the logs as out of date from a day's unsent entries (%s days)", async (days, badge) => {
+    const oldest = days === null ? null : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    const status: BackupsStatus = {
+      types: [
+        idle("seedling-config"),
+        idle("seedling-logs", { staging: { oldest_entry: oldest, bytes: 10, error: null } }),
+      ],
+    };
+    renderWithSession(<Backups />, {
+      fixtures: { "/backups/status": status, "/canopy/status": enrolled },
+    });
+    await screen.findByText("seedling-logs");
+    const logs = within(section("seedling-logs"));
+    if (badge === null) {
+      expect(logs.queryByText(/out of date/)).toBeNull();
+    } else {
+      expect(logs.getByText(badge)).toBeTruthy();
+    }
   });
 
   // spec: UI#backups

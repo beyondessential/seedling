@@ -50,6 +50,6 @@ The runtime follows the system journal for every entry carrying `SEEDLING_APP` o
 ## Status and surfaces
 
 - [x] `crates/protocol/src/backups.rs`: `TypeStatus.staging` with `oldest_entry`, `bytes` and `error`, `null` for `seedling-config`; `Backups::status` fills it from the stager (BKPM#status)
-- [ ] `crates/ctl/src/backups.rs`: print the staging state
-- [ ] `crates/web/frontend/src/lib/types.ts` and `routes/Backups.tsx`: the "1 day out of date" / "N days out of date" badge, nothing under a day (UI#backups); `Backups.test.tsx` covers none, singular, plural and `null`
-- [ ] Docs: `docs/deploying.md` backups section, `docs/runtime-overview.md`'s `seedling-logs` line, and `docs/skill/debugging-runtime.md`'s infrastructure logs commands
+- [x] `crates/ctl/src/backups.rs`: the staging state is printed with the rest of the status it prints whole
+- [x] `crates/web/frontend/src/lib/types.ts` and `routes/Backups.tsx`: the "1 day out of date" / "N days out of date" badge, nothing under a day (UI#backups); `Backups.test.tsx` covers none, singular, plural and `null`
+- [x] Docs: `docs/deploying.md` backups section, `docs/runtime-overview.md`'s `seedling-logs` line, and `docs/skill/debugging-runtime.md`'s infrastructure logs commands
