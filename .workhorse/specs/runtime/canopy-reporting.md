@@ -24,7 +24,7 @@ Each of the app's resources belongs to exactly one of them.
 ## Report schedule
 
 The runtime MUST run a report tick every 60 seconds for as long as it runs.
-On each tick, while the host is [enrolled](canopy.md#enrolled), the runtime MUST send one [Seedling report](#seedling-report), one [host report](#host-report), and one [source report](#source-reports) for each source the [reported checks](#reported-checks) name other than `alertd`.
+On each tick, while the host is [enrolled](canopy.md#enrolled), the runtime MUST send one [Seedling report](#seedling-report), one [host report](#host-report), and one [source report](#source-reports) for each source other than `alertd` under which it sends a [reported check](#reported-checks).
 A failure to put together or send one of them MUST NOT keep the runtime from sending the others.
 While the host is not enrolled, the runtime MUST NOT attempt a report.
 

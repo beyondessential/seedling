@@ -142,6 +142,7 @@ A pod reports checks with `PUT /checks`, carrying a JSON body:
 
 A report is the pod's complete set of checks: the runtime MUST replace the pod's earlier report with each report it accepts.
 The runtime MUST hold one report for each pod of an app, whichever of the pod's instances made it.
+The runtime MUST bound how many distinct sources the reports of one app may name together.
 
 > [!NOTE]
 > A reporter sends every check it has each time, passing ones included, so a check it stops sending is one it no longer has rather than one that went missing.
@@ -173,7 +174,7 @@ The runtime MUST check a report against these conditions in order, after those e
 | --- | --- | --- | --- |
 | 1 | the calling pod does not [declare check reports](../language/pod.md#check-reports) | 403 | `/errors/check-reports-not-declared` |
 | 2 | the body is larger than the runtime accepts | 413 | `/errors/check-report-too-large` |
-| 3 | the body is not a report as [check reports](#check-reports) and [reported checks](#reported-checks) describe, or names one source and qualified name twice | 400 | `/errors/check-report-invalid` |
+| 3 | the body is not a report as [check reports](#check-reports) and [reported checks](#reported-checks) describe, names one source and qualified name twice, or would bring the sources the app's reports name together past the bound the runtime sets | 400 | `/errors/check-report-invalid` |
 | 4 | the report names a source and qualified name that another pod of the app holds in its report | 409 | `/errors/check-held-elsewhere` |
 | 5 | the runtime cannot record the report durably | 503 | `/errors/check-report-unrecorded` |
 
