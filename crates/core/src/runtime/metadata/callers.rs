@@ -77,7 +77,7 @@ pub struct Caller {
 
 /// The pod a caller is an instance of, within its app.
 // spec: META#check-reports
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PodKey {
     pub kind: ResourceKind,
     /// The pod's name, or the display name of the instance, for an anonymous

@@ -97,42 +97,25 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
         })
         .unwrap_or_default();
 
-    let mut reporters: BTreeMap<PodKey_, Value> = BTreeMap::new();
+    let mut reporters: BTreeMap<PodKey, Value> = BTreeMap::new();
     for id in declaring.named() {
-        let key = (
-            id.kind.type_name().to_owned(),
-            id.name.as_str().to_owned(),
-            false,
-        );
-        reporters.insert(
-            key,
-            json!({
-                "type": id.kind.type_name(),
-                "name": id.name.as_str(),
-                "anonymous": false,
-                "declared": true,
-                "reported_at": null,
-                "expires_at": null,
-            }),
-        );
+        let pod = PodKey {
+            kind: id.kind,
+            name: id.name.as_str().to_owned(),
+            anonymous: false,
+        };
+        let entry = reporter(&pod, true, None);
+        reporters.insert(pod, entry);
     }
     for (_, report) in &held {
-        let PodKey {
-            kind,
-            name,
-            anonymous,
-        } = &report.pod;
         reporters.insert(
-            (kind.type_name().to_owned(), name.clone(), *anonymous),
-            json!({
-                "type": kind.type_name(),
-                "name": name,
-                "anonymous": anonymous,
+            report.pod.clone(),
+            reporter(
+                &report.pod,
                 // spec: APPS#reported-checks
-                "declared": declaring.declares(&report.pod),
-                "reported_at": report.accepted_at.to_string(),
-                "expires_at": report.expires_at().to_string(),
-            }),
+                declaring.declares(&report.pod),
+                Some(report),
+            ),
         );
     }
 
@@ -142,4 +125,15 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
     }))
 }
 
-type PodKey_ = (String, String, bool);
+/// A reporter as `/apps/checks` describes it, with the report it holds, if
+/// any.
+fn reporter(pod: &PodKey, declared: bool, report: Option<&store::StoredReport>) -> Value {
+    json!({
+        "type": pod.kind.type_name(),
+        "name": pod.name,
+        "anonymous": pod.anonymous,
+        "declared": declared,
+        "reported_at": report.map(|r| r.accepted_at.to_string()),
+        "expires_at": report.map(|r| r.expires_at().to_string()),
+    })
+}
