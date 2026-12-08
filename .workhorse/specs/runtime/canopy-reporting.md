@@ -161,7 +161,7 @@ Several apps MAY declare the same type, and each MUST be reported as an applicat
 The runtime MUST grade each application's `health/app` check from the application's status, which is the [app status](../interface/apps.md#status-derivation) derived over the application's own resources and faults alone:
 
 - the faults concerning one of the application's resources;
-- for the application of the app's own type, also the faults concerning no resource.
+- for the application of the app's own type, also the faults concerning anything other than one of the app's resources, such as the app as a whole, a gate, an action or a shell.
 
 | status | result |
 | --- | --- |
