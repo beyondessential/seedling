@@ -15,6 +15,7 @@ use bestool_canopy::{
     CanopyClient, CanopyTransport,
     schema::{CheckResult, HealthCheck, StatusPayload, StatusResponse, TargetReport},
 };
+use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use seedling_protocol::{
     canopy::{LastReports, ReportOutcome},
@@ -217,6 +218,9 @@ pub fn spawn(state: Arc<OiState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// The most source reports a tick has in flight at once.
+const SOURCE_REPORTS_AT_ONCE: usize = 8;
+
 // spec: CNR#report-schedule
 /// One report tick: the Seedling and host checks, the Seedling and host
 /// reports, the certificate work and name registrations the Seedling report
@@ -304,14 +308,28 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
             return sent;
         };
         let due = reported.source_reports();
-        for (source, applications) in &due {
-            let kind = ReportKind::Source((*source).to_owned());
-            let outcome = send_report(state, session.clone(), &kind, async {
-                Ok(build_source_payload(source, applications.clone()))
+        // Sent side by side, so a slow Canopy does not hold the tick for
+        // every source in turn.
+        let sends: Vec<_> = due
+            .iter()
+            .map(|(source, applications)| {
+                let source = (*source).to_owned();
+                let payload = build_source_payload(&source, applications.clone());
+                let session = session.clone();
+                async move {
+                    let kind = ReportKind::Source(source.clone());
+                    let outcome = send_report(state, session, &kind, async { Ok(payload) }).await;
+                    (source, outcome)
+                }
             })
+            .collect();
+        let outcomes: Vec<_> = futures_util::stream::iter(sends)
+            .buffer_unordered(SOURCE_REPORTS_AT_ONCE)
+            .collect()
             .await;
+        for (source, outcome) in outcomes {
             if !matches!(outcome, Outcome::Skipped) {
-                sent.insert((*source).to_owned(), outcome.result());
+                sent.insert(source, outcome.result());
             }
         }
         if let Some(session) = &session {
