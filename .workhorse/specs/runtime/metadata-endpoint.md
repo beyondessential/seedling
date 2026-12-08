@@ -147,6 +147,7 @@ The runtime MUST bound how many distinct sources the reports of one app may name
 
 > [!NOTE]
 > A reporter sends every check it has each time, passing ones included, so a check it stops sending is one it no longer has rather than one that went missing.
+> Each instance of a pod replaces the one report the pod has, so a pod that runs several instances at once reports from whichever wrote last, and a reporter is best run as a single instance.
 
 ### Reported checks
 
