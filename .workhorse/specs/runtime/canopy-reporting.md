@@ -21,6 +21,12 @@ An app relies on Canopy while its current definition declares a [Canopy applicat
 The applications an app relying on Canopy is reported as: one of the app's own type, and one of each other type its resources [declare](../language/app.md#resource-canopy-types).
 Each of the app's resources belongs to exactly one of them.
 
+The runtime MUST take an app's Canopy applications, and the application each resource belongs to, from the latest successful evaluation of the app's current definition, and MUST record them durably with it.
+While the definition fails to evaluate, the runtime MUST go on using the applications it recorded.
+
+> [!NOTE]
+> A definition that fails to evaluate says nothing about which applications the app runs, so the applications it last ran stay reported rather than reading to Canopy as gone.
+
 ## Report schedule
 
 The runtime MUST run a report tick every 60 seconds for as long as it runs.
