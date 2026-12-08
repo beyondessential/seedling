@@ -115,6 +115,7 @@ Evaluation of the definition MUST fail once the definition has evaluated, with a
 `canopy_type` MUST throw when called on a resource in the action context, and `collection.canopy_type` MUST throw when called in the action context.
 
 How the runtime reports the applications its resources make up is specified in [CNR](../runtime/canopy-reporting.md#applications).
+Identity tokens, Canopy DNS names and Canopy certificates belong to the app's own Canopy application whatever type a resource declares, as [META](../runtime/metadata-endpoint.md#identity-tokens), [CDNS](../runtime/canopy-dns.md) and [TCAN](../runtime/tls/canopy.md) specify.
 
 > [!NOTE]
 > An app that runs a part Canopy knows as software of its own, such as the database server it keeps inside itself, declares that part's type on the resources that make it up, so Canopy grades and settles that part as it does the same software anywhere else.
