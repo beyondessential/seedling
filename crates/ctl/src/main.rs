@@ -8,10 +8,10 @@ use seedling_protocol::{
     keys::ClientIdentity,
 };
 
+mod app_checks;
 mod apps;
 mod backups;
 mod canopy;
-mod app_checks;
 mod client;
 mod definition;
 mod forward;

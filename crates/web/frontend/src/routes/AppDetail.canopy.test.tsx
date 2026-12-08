@@ -82,7 +82,7 @@ function mount(route = "/apps/myapp") {
 }
 
 describe("AppDetail Canopy applications", () => {
-  // spec: UI#app-detail
+  // spec: UI#app-status
   it("shows the type a resource declares beside the resource", async () => {
     mount();
     await screen.findAllByText("database");
@@ -92,7 +92,7 @@ describe("AppDetail Canopy applications", () => {
     expect(within(heading("web")).queryByText("postgres")).toBeNull();
   });
 
-  // spec: UI#app-detail
+  // spec: UI#app-status
   it("filters the resources and checks to one application, and clears the filter", async () => {
     mount();
     expect((await screen.findAllByText("database")).length).toBeGreaterThan(0);
@@ -113,7 +113,7 @@ describe("AppDetail Canopy applications", () => {
     expect(resourceHeading("data")).toHaveLength(1);
   });
 
-  // spec: UI#app-detail
+  // spec: UI#app-status
   it("preselects the application a link names", async () => {
     mount("/apps/myapp?application=postgres");
     expect(await screen.findByText("wal")).toBeTruthy();
@@ -121,7 +121,7 @@ describe("AppDetail Canopy applications", () => {
     expect(screen.getByText("Clear filter")).toBeTruthy();
   });
 
-  // spec: UI#app-detail
+  // spec: UI#app-status
   it("shows each reported check with its result and marks an expired report", async () => {
     mount();
     const sync = (await screen.findByText("sync")).closest("tr")!;
@@ -131,7 +131,7 @@ describe("AppDetail Canopy applications", () => {
     expect(within(wal).getByText("expired")).toBeTruthy();
   });
 
-  // spec: UI#app-detail
+  // spec: UI#app-status
   it("marks a declared reporting pod whose report is not held", async () => {
     mount();
     const worker = (await screen.findByText("worker")).parentElement!;

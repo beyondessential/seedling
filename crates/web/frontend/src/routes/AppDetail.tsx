@@ -750,7 +750,7 @@ function ResourcesSection({
             >
               {r.type}
             </Typography>
-            {/* spec: UI#app-detail */}
+            {/* spec: UI#app-status */}
             {r.canopy_type && (
               <Chip
                 label={r.canopy_type}
@@ -2662,7 +2662,7 @@ function ClearFaultsButton({
   );
 }
 
-// spec: UI#app-detail
+// spec: UI#app-status
 /** The app's Canopy applications as chips, to filter the view to one. */
 function ApplicationFilter({
   applications,
@@ -2700,7 +2700,7 @@ function ApplicationFilter({
   );
 }
 
-// spec: UI#app-detail
+// spec: UI#app-status
 /** The checks the app's pods report, grouped by Canopy application. */
 function ReportedChecksSection({
   appName,
@@ -2923,7 +2923,7 @@ const APP_DETAIL_EVENTS: Set<string> = new Set([
 export default function AppDetail() {
   const { name } = useParams<{ name: string }>();
   const navigate = useNavigate();
-  // spec: UI#app-detail
+  // spec: UI#app-status
   const [searchParams, setSearchParams] = useSearchParams();
   const [removalOpen, setRemovalOpen] = useState(false);
   const { execute: executeUnstopAll, loading: unstoppingAll } = useOiAction();
@@ -2950,7 +2950,7 @@ export default function AppDetail() {
   );
   useEventRefresh(refetch, matchesApp);
 
-  // spec: UI#app-detail
+  // spec: UI#app-status
   const canopyApplications = data?.canopy_applications ?? [];
   const requested = searchParams.get("application");
   const application =

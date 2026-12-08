@@ -128,9 +128,17 @@ fn render(checks: &Checks, out: &mut impl Write) -> io::Result<()> {
             };
             [
                 reporter.name.clone(),
-                if reporter.declared { "declared" } else { "not declared" }.to_owned(),
+                if reporter.declared {
+                    "declared"
+                } else {
+                    "not declared"
+                }
+                .to_owned(),
                 reported,
-                reporter.expires_at.clone().unwrap_or_else(|| "-".to_owned()),
+                reporter
+                    .expires_at
+                    .clone()
+                    .unwrap_or_else(|| "-".to_owned()),
                 String::new(),
             ]
         })
@@ -222,7 +230,10 @@ mod tests {
         assert!(fhir.contains("failed"), "{fhir}");
         let worker = text.lines().find(|l| l.contains("worker")).unwrap();
         assert!(worker.contains("no report held"), "{worker}");
-        let web = text.lines().find(|l| l.contains("web") && l.contains("declared")).unwrap();
+        let web = text
+            .lines()
+            .find(|l| l.contains("web") && l.contains("declared"))
+            .unwrap();
         assert!(web.contains("2026-12-08T00:10:00Z"), "{web}");
     }
 

@@ -51,7 +51,7 @@ const clients: ConnectedClients = {
 };
 
 describe("Apps", () => {
-  // spec: UI#apps-list
+  // spec: UI#app-status
   it("shows an app's Canopy application types, coloured by status, each leading to its filtered detail", async () => {
     renderWithSession(<Apps />, {
       fixtures: {

@@ -159,7 +159,7 @@ export default function Apps() {
                         <Markdown text={app.description.split(/\n\s*\n/, 1)[0]} inline />
                       </Typography>
                     )}
-                    {/* spec: UI#apps-list */}
+                    {/* spec: UI#app-status */}
                     {(app.canopy_applications ?? []).length > 0 && (
                       <Box sx={{ display: "flex", gap: 0.5, mt: 0.5, flexWrap: "wrap" }}>
                         {(app.canopy_applications ?? []).map((a) => (
