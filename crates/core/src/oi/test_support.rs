@@ -266,6 +266,14 @@ impl TestOi {
         });
         std::fs::create_dir_all(data_dir.path().join("logs")).expect("create the log directory");
         let backup_runner = FakeRunner::new();
+        let journal_staging = crate::runtime::backups::journal::JournalStaging::new(
+            db.clone(),
+            Arc::clone(&canopy),
+            Arc::new(crate::system::stub::StubJournal),
+            data_dir.path().join("journal-staging"),
+            crate::runtime::backups::journal::testing::roomy(),
+            Arc::new(jiff::Timestamp::now),
+        );
         let backups = Backups::with_runner(
             db.clone(),
             Arc::clone(&canopy),
@@ -275,6 +283,7 @@ impl TestOi {
                 staging: data_dir.path().join("backup-staging"),
                 audit_log: data_dir.path().join("logs").join("audit.log"),
             },
+            journal_staging,
             Arc::clone(&backup_runner) as _,
             Arc::new(jiff::Timestamp::now),
         );

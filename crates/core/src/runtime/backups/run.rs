@@ -353,11 +353,13 @@ impl Backups {
 
         let mut taken_at = None;
         let mut config_seq = None;
+        let mut seal = None;
         let outcome: Result<Snapshot, String> = match self.stage(ty).await {
             Ok(staged) => {
                 run.set_taken_at(staged.taken_at);
                 taken_at = Some(staged.taken_at);
                 config_seq = staged.config_seq;
+                seal = staged.seal;
                 let snapshot = run.snapshot(&staged.source, progress).await;
                 // The staged copy goes as soon as it has been read.
                 drop(staged);
@@ -368,6 +370,14 @@ impl Backups {
             }
             Err(error) => Err(error),
         };
+        // spec: BKP#staging-retention
+        // The journal logs the snapshot holds are no longer kept on the host.
+        if let (Ok(_), Some(seal)) = (&outcome, seal) {
+            let journal = Arc::clone(&self.journal);
+            if let Err(e) = tokio::task::spawn_blocking(move || journal.release(seal)).await {
+                tracing::error!("releasing the backed-up journal logs stopped: {e}");
+            }
+        }
         let report = run.report(outcome.clone()).await;
         match outcome {
             Ok(snapshot) => Finished {

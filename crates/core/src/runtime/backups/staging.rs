@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use super::{Backups, OwnType, config, logs};
+use super::{Backups, OwnType, config, journal::Seal, logs};
 use crate::runtime::private_files;
 
 /// What a run snapshots, and what it knew when it froze it.
@@ -16,6 +16,8 @@ pub(super) struct Staged {
     /// For the configuration, the value of the change counter in the view it
     /// was read from.
     pub config_seq: Option<i64>,
+    /// For the logs, the journal log segments the run holds.
+    pub seal: Option<Seal>,
     _guard: Cleanup,
 }
 
@@ -89,7 +91,7 @@ impl Backups {
             .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         // Removed on every way out, including this one failing.
         let guard = Cleanup(dir.clone());
-        let (taken_at, config_seq, guard) = match ty {
+        let (taken_at, config_seq, seal, guard) = match ty {
             OwnType::Config => {
                 let clock = std::sync::Arc::clone(&self.clock);
                 // Only the read is on the database thread: decrypting and
@@ -103,23 +105,26 @@ impl Backups {
                 })?;
                 let config_seq = export.change_seq;
                 let cipher = std::sync::Arc::clone(&self.cipher);
-                let guard = off_executor(guard, move |dir| {
+                let (guard, ()) = off_executor(guard, move |dir| {
                     export.write(&cipher, dir).map_err(|e| e.to_string())
                 })
                 .await?;
-                (taken_at, Some(config_seq), guard)
+                (taken_at, Some(config_seq), None, guard)
             }
             OwnType::Logs => {
                 let taken_at = self.now();
                 let audit_log = self.paths.audit_log.clone();
-                let guard = off_executor(guard, move |dir| logs::stage(&audit_log, dir)).await?;
-                (taken_at, None, guard)
+                let journal = std::sync::Arc::clone(&self.journal);
+                let (guard, seal) =
+                    off_executor(guard, move |dir| logs::stage(&audit_log, &journal, dir)).await?;
+                (taken_at, None, Some(seal), guard)
             }
         };
         Ok(Staged {
             source: dir,
             taken_at,
             config_seq,
+            seal,
             _guard: guard,
         })
     }
@@ -130,11 +135,11 @@ impl Backups {
 ///
 /// The guard goes with the work, so a run dropped while it is under way still
 /// has the folder removed, once the work stops writing into it.
-async fn off_executor(
+async fn off_executor<T: Send + 'static>(
     guard: Cleanup,
-    fill: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
-) -> Result<Cleanup, String> {
-    tokio::task::spawn_blocking(move || fill(&guard.0).map(|()| guard))
+    fill: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<(Cleanup, T), String> {
+    tokio::task::spawn_blocking(move || fill(&guard.0).map(|value| (guard, value)))
         .await
         .map_err(|e| format!("staging stopped: {e}"))?
 }

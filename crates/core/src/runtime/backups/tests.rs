@@ -40,6 +40,7 @@ struct Harness {
     answers: Arc<Mutex<Answers>>,
     runner: Arc<FakeRunner>,
     backups: Arc<Backups>,
+    journal: Arc<JournalStaging>,
     events: EventSender,
     now: Arc<Mutex<Timestamp>>,
     paths: Paths,
@@ -93,7 +94,20 @@ impl Harness {
         let runner = FakeRunner::new();
         let events = new_event_channel();
         let now = Arc::new(Mutex::new("2026-06-01T12:00:00Z".parse().unwrap()));
-        let backups = Self::backups_over(&db, &link, &cipher, &events, &paths, &runner, &now);
+        let journal = JournalStaging::new(
+            db.clone(),
+            Arc::clone(&link),
+            Arc::new(crate::system::stub::StubJournal),
+            dir.path().join("journal-staging"),
+            journal::testing::roomy(),
+            {
+                let now = Arc::clone(&now);
+                Arc::new(move || *now.lock())
+            },
+        );
+        let backups = Self::backups_over(
+            &db, &link, &cipher, &events, &paths, &journal, &runner, &now,
+        );
         Self {
             db,
             cipher,
@@ -102,6 +116,7 @@ impl Harness {
             answers,
             runner,
             backups,
+            journal,
             events,
             now,
             paths,
@@ -121,12 +136,17 @@ impl Harness {
             .await;
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the harness's parts, passed through to the backups"
+    )]
     fn backups_over(
         db: &DbHandle,
         link: &Arc<CanopyLink>,
         cipher: &Arc<Cipher>,
         events: &EventSender,
         paths: &Paths,
+        journal: &Arc<JournalStaging>,
         runner: &Arc<FakeRunner>,
         now: &Arc<Mutex<Timestamp>>,
     ) -> Arc<Backups> {
@@ -137,6 +157,7 @@ impl Harness {
             Arc::clone(cipher),
             events.clone(),
             paths.clone(),
+            Arc::clone(journal),
             Arc::clone(runner) as _,
             Arc::new(move || *now.lock()),
         )
@@ -151,6 +172,7 @@ impl Harness {
             &self.cipher,
             &self.events,
             &self.paths,
+            &self.journal,
             &self.runner,
             &self.now,
         )
@@ -841,34 +863,57 @@ async fn staging_left_behind_by_a_killed_daemon_is_removed_when_it_starts() {
     task.abort();
 }
 
-// spec: BKP#log-contents
-#[tokio::test(start_paused = true)]
-async fn the_logs_snapshot_holds_the_audit_log_and_its_rotated_files_alone() {
-    let h = Harness::enrolled().await;
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    h.runner.inspecting({
-        let seen = Arc::clone(&seen);
-        move |source| {
-            let mut files: Vec<_> = std::fs::read_dir(source)
+/// Every file under `dir`, by its path within it, with its contents.
+fn tree(dir: &std::path::Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for e in std::fs::read_dir(&at).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = path
+                .strip_prefix(dir)
                 .unwrap()
-                .map(|e| {
-                    let e = e.unwrap();
-                    let body = std::fs::read_to_string(e.path()).unwrap();
-                    (e.file_name().to_string_lossy().into_owned(), body)
-                })
-                .collect();
-            files.sort();
-            *seen.lock() = files;
+                .to_string_lossy()
+                .into_owned();
+            out.push((
+                rel,
+                String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned(),
+            ));
         }
+    }
+    out.sort();
+    out
+}
+
+/// Look at what the next snapshot holds, once it is taken.
+fn seen_by(runner: &FakeRunner) -> Arc<Mutex<Vec<(String, String)>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    runner.inspecting({
+        let seen = Arc::clone(&seen);
+        move |source| *seen.lock() = tree(source)
     });
+    seen
+}
+
+// spec: BKP#log-contents
+// spec: BKP#audit-log-files
+#[tokio::test(start_paused = true)]
+async fn the_logs_snapshot_holds_its_format_and_the_audit_log_and_its_rotated_files_alone() {
+    let h = Harness::enrolled().await;
+    let seen = seen_by(&h.runner);
     h.ask(&["seedling-logs"]).await;
     let file = |name: &str, body: &str| (name.to_owned(), body.to_owned());
     assert_eq!(
         *seen.lock(),
         [
-            file("audit.log", "live\n"),
-            file("audit.log-20261203", "dated\n"),
-            file("audit.log.1.gz", "rotated\n"),
+            file("FORMAT", "seedling-logs 1"),
+            file("audit/audit.log", "live\n"),
+            file("audit/audit.log-20261203", "dated\n"),
+            file("audit/audit.log.1.gz", "rotated\n"),
         ]
     );
     let staged = h.paths.staging.join("seedling-logs");
@@ -883,7 +928,42 @@ async fn the_logs_snapshot_holds_the_audit_log_and_its_rotated_files_alone() {
     );
 }
 
-// spec: BKP#log-contents
+// spec: BKP#journal-log-files
+// spec: BKP#staging-retention
+#[tokio::test(start_paused = true)]
+async fn the_logs_snapshot_carries_the_staged_journal_logs_until_a_run_succeeds() {
+    let h = Harness::enrolled().await;
+    let owner =
+        crate::system::journal::Owner::App(seedling_protocol::names::AppName::new("demo").unwrap());
+    let staged = journal::testing::entry(owner.clone(), "2026-06-01T11:00:00Z", "kept");
+    h.journal.stage_now(std::slice::from_ref(&staged)).unwrap();
+    let body = String::from_utf8(staged.data.clone()).unwrap();
+
+    h.runner.then_snapshot(Err("the bucket refused it".into()));
+    let seen = seen_by(&h.runner);
+    h.ask(&["seedling-logs"]).await;
+    assert!(seen.lock().contains(&(
+        "journal/apps/demo/2026-06-01.export".to_owned(),
+        body.clone()
+    )));
+    assert_eq!(
+        h.status(OwnType::Logs).staging.unwrap().oldest_entry,
+        Some(staged.recorded_at),
+        "a failed run leaves the entries staged"
+    );
+
+    h.advance(Duration::from_secs(3600)).await;
+    let seen = seen_by(&h.runner);
+    h.backups.run_now("seedling-logs", None).unwrap();
+    h.idle().await;
+    assert!(
+        seen.lock()
+            .contains(&("journal/apps/demo/2026-06-01.export".to_owned(), body))
+    );
+    assert_eq!(h.status(OwnType::Logs).staging.unwrap().oldest_entry, None);
+}
+
+// spec: BKP#audit-log-files
 #[tokio::test(start_paused = true)]
 async fn a_missing_audit_log_directory_fails_the_run_naming_it() {
     let h = Harness::enrolled().await;
@@ -895,7 +975,7 @@ async fn a_missing_audit_log_directory_fails_the_run_naming_it() {
     assert!(last.error.unwrap().contains(&logs.display().to_string()));
 }
 
-// spec: BKP#log-contents
+// spec: BKP#audit-log-files
 #[tokio::test(start_paused = true)]
 async fn an_absent_live_audit_log_does_not_fail_the_run() {
     let h = Harness::enrolled().await;

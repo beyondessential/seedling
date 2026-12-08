@@ -2,12 +2,26 @@
 //! from `/proc/meminfo`, and the rest through the portable detections in
 //! `seedling-core`.
 
+use std::path::Path;
+
 use seedling_core::{
+    runtime::backups::journal::Space,
     sysconst,
     system::{BoxFuture, host_probes::ProbeSource, nat64},
 };
 
 use crate::netinfo;
+
+/// The space on the filesystem holding `path`: what unprivileged users may
+/// still use, and its size.
+// spec: BKP#staging-retention
+pub fn space(path: &Path) -> std::io::Result<Space> {
+    let stat = rustix::fs::statvfs(path)?;
+    Ok(Space {
+        available: stat.f_bavail.saturating_mul(stat.f_frsize),
+        total: stat.f_blocks.saturating_mul(stat.f_frsize),
+    })
+}
 
 /// The host's machine identifier.
 // spec: LINUX#host-facilities

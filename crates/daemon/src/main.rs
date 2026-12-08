@@ -790,6 +790,16 @@ async fn main() {
         Instant::now(),
     ));
 
+    // spec: BKP#journal-log-files
+    let journal_staging = seedling_core::runtime::backups::journal::JournalStaging::new(
+        db.clone(),
+        Arc::clone(&canopy),
+        Arc::clone(&driver.journal),
+        data_dir.join("journal-staging"),
+        Arc::new(seedling_linux::host::space),
+        Arc::new(jiff::Timestamp::now),
+    );
+
     // spec: BKP#registration
     let backups = seedling_core::runtime::backups::Backups::new(
         db.clone(),
@@ -800,6 +810,7 @@ async fn main() {
             staging: data_dir.join("backup-staging"),
             audit_log: args.audit_log.clone(),
         },
+        Arc::clone(&journal_staging),
     );
 
     let engine = Arc::new(seedling_core::runtime::operations::Engine {
@@ -999,6 +1010,9 @@ async fn main() {
     // spec: BKP#registration
     // spec: BKP#configuration-changes
     let _backups_handle = oi_state.backups.spawn();
+    // spec: BKP#journal-log-files
+    // spec: BKP#staging-retention
+    let _journal_staging_handle = journal_staging.spawn();
 
     // Spawn the reconciler + schedule ticker now that OiState is available.
     {

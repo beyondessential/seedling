@@ -530,6 +530,69 @@ pub fn clear_metrics_unrecorded(db: &crate::runtime::db::Db) {
     }
 }
 
+/// The fault held against `seedling` while the journal logs cannot be staged.
+// spec: FLT#reporting-faults
+pub const LOG_STAGING_FAILED: &str = "log_staging_failed";
+
+/// The fault filed against `seedling` when journal log entries are lost before
+/// a backup holds them.
+// spec: FLT#reporting-faults
+pub const LOGS_CULLED: &str = "logs_culled";
+
+/// Hold [`LOG_STAGING_FAILED`] with the latest failure, logging it alongside.
+// spec: BKP#journal-log-files
+// spec: FLT#reporting-faults
+pub fn hold_log_staging_failed(db: &crate::runtime::db::Db, why: &str) {
+    tracing::error!("cannot stage the journal logs: {why}");
+    let key = FaultKey::app_wide(&crate::runtime::canopy::seedling_app(), LOG_STAGING_FAILED);
+    let description = format!("the journal logs cannot be staged for backup: {why}");
+    let held = file_once(db, &key, &FaultMeta::default(), &description).and_then(|filed| {
+        if filed {
+            Ok(true)
+        } else {
+            update_description(db, &key, &description)
+        }
+    });
+    if let Err(e) = held {
+        tracing::warn!("could not file {LOG_STAGING_FAILED}: {e}");
+    }
+}
+
+/// Clear [`LOG_STAGING_FAILED`] once an attempt to stage succeeds.
+// spec: FLT#reporting-faults
+pub fn clear_log_staging_failed(db: &crate::runtime::db::Db) {
+    let key = FaultKey::app_wide(&crate::runtime::canopy::seedling_app(), LOG_STAGING_FAILED);
+    if let Err(e) = clear_fault_by_key(db, &key) {
+        tracing::warn!("could not clear {LOG_STAGING_FAILED}: {e}");
+    }
+}
+
+/// File [`LOGS_CULLED`] for a loss of journal log entries, described as
+/// `loss`, adding it to the losses the fault already states while it is
+/// active.
+// spec: FLT#reporting-faults
+pub fn record_logs_culled(db: &crate::runtime::db::Db, loss: &str) {
+    let app = crate::runtime::canopy::seedling_app();
+    let key = FaultKey::app_wide(&app, LOGS_CULLED);
+    const LEAD: &str = "journal log entries were lost before a backup held them: ";
+    let recorded = (|| {
+        let active = list_active_faults(db, Some(&app))?
+            .into_iter()
+            .find(|f| f.kind == LOGS_CULLED && f.subject.is_empty());
+        match active {
+            Some(fault) => {
+                update_description(db, &key, &format!("{}; {loss}", fault.description)).map(|_| ())
+            }
+            None => {
+                file_once(db, &key, &FaultMeta::default(), &format!("{LEAD}{loss}")).map(|_| ())
+            }
+        }
+    })();
+    if let Err(e) = recorded {
+        tracing::warn!("could not file {LOGS_CULLED}: {e}");
+    }
+}
+
 /// The kinds of fault under which the runtime stops acting on the fault's
 /// subject until it clears.
 // spec: FLT#withholding-faults
