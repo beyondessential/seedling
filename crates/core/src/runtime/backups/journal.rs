@@ -206,9 +206,11 @@ impl JournalStaging {
             .blocking(|staging| staging.with_state(|_, state| Ok(state.cursor.clone())))
             .await?;
         let resumed_from = after.is_some();
-        let mut rx = self
-            .source
-            .follow(after)
+        // Opening the journal can walk all of it on a first start.
+        let source = Arc::clone(&self.source);
+        let mut rx = tokio::task::spawn_blocking(move || source.follow(after))
+            .await
+            .map_err(|e| format!("staging stopped: {e}"))?
             .map_err(|e| format!("cannot read the journal: {e}"))?;
         let mut gap = false;
         loop {
