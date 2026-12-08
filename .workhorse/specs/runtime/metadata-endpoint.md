@@ -188,7 +188,7 @@ The runtime MUST NOT correct, default or drop any part of a report it finds at f
 
 ### Checks set aside
 
-The runtime MUST set aside each reported check whose source is `seedling`, matched without regard to case, and each whose qualified name gives a type that is not one of the app's [Canopy applications](canopy-reporting.md#canopy-applications-of-an-app), and MUST keep the rest of the report.
+The runtime MUST set aside each reported check whose source is `seedling`, `canopy` or `manual`, matched without regard to case, and each whose qualified name gives a type that is not one of the app's [Canopy applications](canopy-reporting.md#canopy-applications-of-an-app), and MUST keep the rest of the report.
 A check set aside MUST NOT be recorded, reported to Canopy or shown.
 
 The runtime MUST answer a report it accepts with status 200 and a JSON body:
@@ -198,7 +198,7 @@ The runtime MUST answer a report it accepts with status 200 and a JSON body:
 | `set_aside` | array | each check set aside, as an object with `source`, `check` and `reason` |
 
 > [!NOTE]
-> The `seedling` source is the runtime's own account of itself, which no app speaks for, and an app speaks only for the applications its definition declares.
+> The `seedling` source is the runtime's own account of itself, which no app speaks for, Canopy reserves `canopy` and `manual` to itself and refuses any report naming one, and an app speaks only for the applications its definition declares.
 > A reporter can therefore send every check it knows how to run, on any host, and learns from the answer what the runtime left out.
 
 ### Report lifetime
