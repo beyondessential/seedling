@@ -15,7 +15,6 @@ Applies to the backups the [runtime](../overview.md#runtime) runs through [Canop
 | snapshot moment | the moment a run froze the data it backs up, per BAK |
 | backup target | the coordinates and passphrase of the group's repository that Canopy hands a machine agent, per BAK's [target](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#target) |
 | repository | the kopia repository a backup target names, in the [kopia](https://kopia.io/docs/) repository format |
-| journal export format | the serialisation of journal entries with all their fields defined in systemd's [journal export formats](https://systemd.io/JOURNAL_EXPORT_FORMATS/#journal-export-format) |
 
 ## Terminology
 
@@ -134,7 +133,7 @@ A `seedling-logs` snapshot MUST hold under `journal/` every entry staged by the 
 An entry belongs to an app by its `SEEDLING_APP` field, and otherwise to an infrastructure component by its `SEEDLING_INFRA` field, as [container logs](actuation.md#container-logs) attaches them.
 The runtime MUST stage an app's entries whether or not the app is still registered.
 
-Each file MUST hold its entries in the journal export format, in the order the journal holds them, with every field the journal recorded for each entry.
+Each file MUST hold its entries in the system journal's [export form](../platform/linux.md#logs), in the order the journal holds them, with every field the journal recorded for each entry.
 
 The runtime MUST record durably the journal position of the last entry it staged, and MUST resume staging after it when it starts, so that no entry the journal still holds is staged twice or skipped.
 When the journal no longer holds that entry, the runtime MUST resume from the oldest entry the journal holds, and MUST log that the entries between were lost.

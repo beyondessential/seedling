@@ -112,6 +112,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 6891](https://www.rfc-editor.org/rfc/rfc6891) | EDNS(0) payload sizes, under [FWD](interface/port-forwards.md) |
 | [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424) | syslog severity levels, under [LOG](interface/logs.md) |
 | [systemd](https://systemd.io/), [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html), [systemd.slice(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.slice.html), [systemd-journald.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-journald.service.html) and [systemd-resolved.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html) | supervision, slices, the journal and the host resolver on Linux, under [LINUX](platform/linux.md) |
+| [Journal export formats](https://systemd.io/JOURNAL_EXPORT_FORMATS/) | backed-up journal log files on Linux, under [LINUX](platform/linux.md) |
 | [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) | control groups on Linux, under [LINUX](platform/linux.md) |
 | [proc(5)](https://man7.org/linux/man-pages/man5/proc.5.html) | OOM score adjustment on Linux, under [LINUX](platform/linux.md) |
 | [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir-spec/latest/) | per-user state on Linux, under [LINUX](platform/linux.md) |
