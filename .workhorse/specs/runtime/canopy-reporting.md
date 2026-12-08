@@ -255,5 +255,5 @@ The runtime MUST act on that list as [starting a run](backups.md#starting-a-run)
 If a report fails for any reason other than a failure to make [contact](canopy.md#contact) with Canopy, the runtime MUST file a [`canopy_report_failed`](faults.md#reporting-faults) fault whose subject is `seedling` for the Seedling report, `host` for the host report, and `source/` followed by the source for a source report, and MUST log the failure.
 
 > [!NOTE]
-> Canopy answering a report with an error points to a defect on one side or the other, so it is filed at once.
+> Canopy answering a report with an error points to a defect on one side or the other, or to an administrator refusing a source by policy, and either way the report's checks are not reaching Canopy, so it is filed at once.
 > A host that cannot reach Canopy is covered by [`canopy_unreachable`](canopy.md#unreachable-fault), which waits out short outages.
