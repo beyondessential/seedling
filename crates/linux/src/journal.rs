@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 use seedling_core::system::{
     BoxError,
     journal::{
-        APP_FIELD, INFRA_FIELD, INSTANCE_FIELD, InfraComponent, JournalRecord, JournalSink,
-        JournalSource, LogEntry, LogLevel, LogStreamOptions, LogTarget, RESOURCE_FIELD,
-        RESOURCE_KIND_FIELD, RT_CALL_FIELD, SCRIPT_POS_FIELD,
+        APP_FIELD, Followed, INFRA_FIELD, INSTANCE_FIELD, JournalExport, JournalRecord,
+        JournalSink, JournalSource, LogEntry, LogLevel, LogStreamOptions, LogTarget,
+        RESOURCE_FIELD, RESOURCE_KIND_FIELD, RT_CALL_FIELD, SCRIPT_POS_FIELD,
+        export::{self, REALTIME_FIELD},
+        owner,
     },
 };
 
@@ -30,6 +32,13 @@ impl JournalSource for Journal {
         opts: LogStreamOptions,
     ) -> Result<tokio::sync::mpsc::Receiver<LogEntry>, BoxError> {
         spawn_log_reader(opts)
+    }
+
+    fn follow(
+        &self,
+        after: Option<String>,
+    ) -> Result<tokio::sync::mpsc::Receiver<Followed>, BoxError> {
+        spawn_follower(after)
     }
 }
 
@@ -106,17 +115,26 @@ fn open_journal(opts: &LogStreamOptions) -> Result<systemd::journal::Journal, Bo
             }
         }
         LogTarget::Infra(component) => {
-            let value = match component {
-                InfraComponent::Proxy => "proxy",
-                InfraComponent::Resolver => "resolver",
-            };
-            journal.match_add(INFRA_FIELD, value)?;
+            journal.match_add(INFRA_FIELD, component.as_str())?;
         }
     }
 
     // spec: LOG#entry-selection
-    seek_tail_window(&mut journal, opts.tail)?;
+    seek_tail_window(&mut journal, opts.tail, |journal| {
+        delivered(journal, &opts.target)
+    })?;
     Ok(journal)
+}
+
+// spec: LOG#entry-selection
+/// Whether the entry `journal` is on goes out on a stream of `target`: an
+/// infrastructure stream leaves out entries that belong to an app, such as the
+/// breadcrumbs the daemon writes under its unit's infrastructure field.
+fn delivered(journal: &mut systemd::Journal, target: &LogTarget) -> systemd::Result<bool> {
+    match target {
+        LogTarget::App { .. } => Ok(true),
+        LogTarget::Infra(_) => Ok(journal.get_data(APP_FIELD)?.is_none()),
+    }
 }
 
 fn journal_reader_thread(
@@ -137,6 +155,8 @@ fn journal_reader_thread(
 
     loop {
         match journal.next_entry()? {
+            Some(entry)
+                if matches!(opts.target, LogTarget::Infra(_)) && entry.contains_key(APP_FIELD) => {}
             Some(entry) => {
                 // timestamp_usec() reads from the entry the cursor is currently
                 // positioned on. next_entry() leaves the cursor on the entry it
@@ -185,19 +205,156 @@ impl JournalCursor for systemd::Journal {
 /// Position `journal` so that the next entry read is the oldest of its last
 /// `tail` entries.
 ///
-/// Reading advances before it reads, so the cursor goes one entry further
-/// back than the window. Running out of entries first means the window is
-/// the whole journal, which is then read from the head.
-fn seek_tail_window(journal: &mut impl JournalCursor, tail: u64) -> systemd::Result<()> {
+/// Only the entries `delivered` says a reader passes on count towards the
+/// window. Reading advances before it reads, so the cursor goes one entry
+/// further back than the window. Running out of entries first means the
+/// window is the whole journal, which is then read from the head.
+fn seek_tail_window<J: JournalCursor>(
+    journal: &mut J,
+    tail: u64,
+    mut delivered: impl FnMut(&mut J) -> systemd::Result<bool>,
+) -> systemd::Result<()> {
     journal.seek_tail()?;
-    let mut stepped = 0;
-    while stepped <= tail && journal.previous()? {
-        stepped += 1;
+    let mut counted = 0;
+    while counted < tail {
+        if !journal.previous()? {
+            return journal.seek_head();
+        }
+        if delivered(journal)? {
+            counted += 1;
+        }
     }
-    if stepped <= tail {
+    if !journal.previous()? {
         journal.seek_head()?;
     }
     Ok(())
+}
+
+/// Spawn the follower of the journal logs on a dedicated OS thread and return
+/// a channel of what it reads.
+// spec: BKP#journal-log-files
+fn spawn_follower(
+    after: Option<String>,
+) -> Result<tokio::sync::mpsc::Receiver<Followed>, BoxError> {
+    let (tx, rx) = tokio::sync::mpsc::channel(1024);
+    let (opened_tx, opened_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    std::thread::Builder::new()
+        .name("journal-follower".into())
+        .spawn(move || {
+            let (mut journal, gap) = match open_follower(after.as_deref()) {
+                Ok(opened) => {
+                    let _ = opened_tx.send(Ok(()));
+                    opened
+                }
+                Err(e) => {
+                    let _ = opened_tx.send(Err(e.to_string()));
+                    return;
+                }
+            };
+            if gap && tx.blocking_send(Followed::Gap).is_err() {
+                return;
+            }
+            if let Err(e) = follow_entries(&mut journal, &tx) {
+                let _ = tx.blocking_send(Followed::Failed(e.to_string()));
+            }
+        })?;
+    match opened_rx.recv() {
+        Ok(Ok(())) => Ok(rx),
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Err("the journal follower ended before opening the journal".into()),
+    }
+}
+
+/// Open the system journal positioned so that the next entry read is the one
+/// after `after`, or the oldest it holds, and say whether the journal no
+/// longer holds the entry at `after`.
+// spec: BKP#journal-log-files
+fn open_follower(after: Option<&str>) -> Result<(systemd::Journal, bool), BoxError> {
+    use systemd::journal::OpenOptions;
+
+    let mut journal = OpenOptions::default().system(true).open()?;
+    // Every field is staged whole, however long.
+    journal.set_data_threshold(0)?;
+    let Some(after) = after else {
+        journal.seek_head()?;
+        return Ok((journal, false));
+    };
+    journal.seek_cursor(after)?;
+    // Seeking a cursor lands near the entry, so it is held only if the entry
+    // read next is that very one; reading on from it then reads what follows.
+    if journal.next()? != 0 && journal.test_cursor(after)? {
+        return Ok((journal, false));
+    }
+    journal.seek_head()?;
+    Ok((journal, true))
+}
+
+/// Pass each entry of the journal logs to `tx` as it is written, until the
+/// receiver goes.
+fn follow_entries(
+    journal: &mut systemd::Journal,
+    tx: &tokio::sync::mpsc::Sender<Followed>,
+) -> Result<(), BoxError> {
+    loop {
+        if journal.next()? == 0 {
+            if tx.is_closed() {
+                return Ok(());
+            }
+            journal.wait(Some(std::time::Duration::from_secs(1)))?;
+            continue;
+        }
+        let Some(entry) = export_entry(journal)? else {
+            continue;
+        };
+        if tx.blocking_send(Followed::Entry(entry)).is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// The entry `journal` is on, serialised whole, where it is one of the
+/// journal logs.
+// spec: BKP#journal-log-files
+// spec: LINUX#logs
+fn export_entry(journal: &mut systemd::Journal) -> Result<Option<JournalExport>, BoxError> {
+    let value = |journal: &mut systemd::Journal, field: &str| -> systemd::Result<Option<Vec<u8>>> {
+        Ok(journal
+            .get_data(field)?
+            .and_then(|f| f.value().map(<[u8]>::to_vec)))
+    };
+    let app = value(journal, APP_FIELD)?;
+    let infra = value(journal, INFRA_FIELD)?;
+    let Some(owner) = owner(app.as_deref(), infra.as_deref()) else {
+        return Ok(None);
+    };
+    let cursor = journal.cursor()?;
+    let realtime_us = journal.timestamp_usec()?;
+    let (monotonic_us, _) = journal.monotonic_timestamp()?;
+    let recorded_at = jiff::Timestamp::from_microsecond(i64::try_from(realtime_us)?)?;
+
+    let mut data = Vec::new();
+    export::write_field(&mut data, b"__CURSOR", cursor.as_bytes());
+    export::write_field(
+        &mut data,
+        REALTIME_FIELD.as_bytes(),
+        realtime_us.to_string().as_bytes(),
+    );
+    export::write_field(
+        &mut data,
+        b"__MONOTONIC_TIMESTAMP",
+        monotonic_us.to_string().as_bytes(),
+    );
+    journal.restart_data();
+    while let Some(field) = journal.enumerate_data()? {
+        export::write_field(&mut data, field.name(), field.value().unwrap_or_default());
+    }
+    export::end_entry(&mut data);
+    Ok(Some(JournalExport {
+        cursor,
+        recorded_at,
+        owner,
+        data,
+    }))
 }
 
 fn record_to_entry(timestamp_us: u64, fields: &BTreeMap<String, String>) -> LogEntry {
@@ -264,7 +421,9 @@ mod tests {
             Self { len, at: None }
         }
 
-        fn read_all(&mut self) -> Vec<usize> {
+        /// Read every entry from the cursor on, leaving out those `skip`
+        /// names as a reader does.
+        fn read_all(&mut self, skip: &[usize]) -> Vec<usize> {
             let mut read = Vec::new();
             loop {
                 let next = self.at.map_or(0, |i| i + 1);
@@ -272,7 +431,9 @@ mod tests {
                     return read;
                 }
                 self.at = Some(next);
-                read.push(next);
+                if !skip.contains(&next) {
+                    read.push(next);
+                }
             }
         }
     }
@@ -300,9 +461,25 @@ mod tests {
     }
 
     fn fake_window(len: usize, tail: u64) -> Vec<usize> {
+        fake_window_skipping(len, tail, &[])
+    }
+
+    fn fake_window_skipping(len: usize, tail: u64, skip: &[usize]) -> Vec<usize> {
         let mut journal = FakeJournal::new(len);
-        seek_tail_window(&mut journal, tail).unwrap();
-        journal.read_all()
+        seek_tail_window(&mut journal, tail, |j| {
+            Ok(!j.at.is_some_and(|at| skip.contains(&at)))
+        })
+        .unwrap();
+        journal.read_all(skip)
+    }
+
+    // spec: LOG#entry-selection
+    #[test]
+    fn entries_left_out_of_a_stream_do_not_count_towards_its_tail() {
+        assert_eq!(fake_window_skipping(5, 2, &[3]), [2, 4]);
+        assert_eq!(fake_window_skipping(5, 2, &[4]), [2, 3]);
+        assert_eq!(fake_window_skipping(3, 5, &[0]), [1, 2]);
+        assert!(fake_window_skipping(3, 1, &[0, 1, 2]).is_empty());
     }
 
     // spec: LOG#entry-selection
@@ -362,7 +539,7 @@ mod tests {
 
     fn read_window(marker: &str, tail: u64) -> Vec<String> {
         let mut journal = open_marked(marker);
-        seek_tail_window(&mut journal, tail).expect("seek");
+        seek_tail_window(&mut journal, tail, |_| Ok(true)).expect("seek");
         let mut messages = Vec::new();
         while let Some(entry) = journal.next_entry().expect("read") {
             messages.push(entry["MESSAGE"].clone());

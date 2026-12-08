@@ -29,6 +29,19 @@ describe("InfraLogs", () => {
     });
   });
 
+  it("streams the daemon's own logs", async () => {
+    const { streamLogs } = renderWithSession(<InfraLogs />, {
+      route: "/infra/daemon/logs",
+      path: "/infra/:component/logs",
+    });
+    expect(await screen.findByText("Daemon")).toBeTruthy();
+    expect(streamLogs.mock.calls[0][0]).toEqual({
+      infra: "daemon",
+      follow: true,
+      tail: 100,
+    });
+  });
+
   it("labels the resolver component and shows the empty state", async () => {
     const { streamLogs } = renderWithSession(<InfraLogs />, {
       route: "/infra/resolver/logs",

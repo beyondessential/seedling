@@ -21,19 +21,19 @@ The runtime follows the system journal for every entry carrying `SEEDLING_APP` o
 
 ## Daemon and web interface journal fields
 
-- [ ] `services/seedling.service` and `services/seedling-web.service`: `LogExtraFields=SEEDLING_INFRA=daemon` and `LogExtraFields=SEEDLING_INFRA=web` (DEB#contents)
-- [ ] `crates/core/src/system/journal.rs`: `InfraComponent::{Daemon, Web}` with their field values; a shared `owner(fields)` giving app before infrastructure (ACTU#container-logs)
-- [ ] `crates/core/src/oi/logs.rs`: accept `daemon` and `web`; reject others as before
-- [ ] `crates/linux/src/journal.rs`: map the new components; leave entries carrying `SEEDLING_APP` out of `infra` streams (LOG#entry-selection)
-- [ ] `crates/ctl`: `seedling-ctl infra logs <proxy|resolver|daemon|web>`, keeping `proxy logs` and `dns logs`
-- [ ] `crates/web/frontend/src/routes/InfraLogs.tsx`: labels for `daemon` and `web`, and links to them wherever the proxy and resolver logs are reached
-- [ ] Tests: OI parse of the new components; the infra filter drops an entry carrying both fields
+- [x] `services/seedling.service` and `services/seedling-web.service`: `LogExtraFields=SEEDLING_INFRA=daemon` and `LogExtraFields=SEEDLING_INFRA=web` (DEB#contents)
+- [x] `crates/core/src/system/journal.rs`: `InfraComponent::{Daemon, Web}` with their field values; a shared `owner(fields)` giving app before infrastructure (ACTU#container-logs)
+- [x] `crates/core/src/oi/logs.rs`: accept `daemon` and `web`; reject others as before
+- [x] `crates/linux/src/journal.rs`: map the new components; leave entries carrying `SEEDLING_APP` out of `infra` streams (LOG#entry-selection)
+- [x] `crates/ctl`: `seedling-ctl infra logs <proxy|resolver|daemon|web>`, keeping `proxy logs` and `dns logs`
+- [x] `crates/web/frontend/src/routes/InfraLogs.tsx`: labels for `daemon` and `web`, and links to them wherever the proxy and resolver logs are reached
+- [x] Tests: OI parse of the new components; the infra filter drops an entry carrying both fields
 
 ## Journal export reading
 
-- [ ] Export format writer and reader in core (winnow for the reader), covering text fields, binary fields with length prefixes and entry boundaries, with round-trip tests including values holding newlines
-- [ ] `crates/core/src/system/journal.rs`: a `JournalSource` method that follows Seedling's entries after an optional cursor and yields each with its cursor, recorded time, owner and export bytes, or a gap naming the times either side when the cursor is no longer held; `system/stub.rs` implements it from a scripted list
-- [ ] `crates/linux/src/journal.rs`: the follower thread: seek to the cursor or report the gap and start from the head, keep entries carrying either field, serialise every field with `__CURSOR`, `__REALTIME_TIMESTAMP`, `__MONOTONIC_TIMESTAMP` and `_BOOT_ID`, then wait for new entries (LINUX#logs)
+- [x] Export format writer and reader in core (winnow for the reader), covering text fields, binary fields with length prefixes and entry boundaries, with round-trip tests including values holding newlines
+- [x] `crates/core/src/system/journal.rs`: a `JournalSource` method that follows Seedling's entries after an optional cursor and yields each with its cursor, recorded time, owner and export bytes, or a gap naming the times either side when the cursor is no longer held; `system/stub.rs` implements it from a scripted list
+- [x] `crates/linux/src/journal.rs`: the follower thread: seek to the cursor or report the gap and start from the head, keep entries carrying either field, serialise every field with `__CURSOR`, `__REALTIME_TIMESTAMP`, `__MONOTONIC_TIMESTAMP` and `_BOOT_ID`, then wait for new entries (LINUX#logs)
 
 ## Staging
 

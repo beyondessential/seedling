@@ -1265,6 +1265,15 @@ impl super::journal::JournalSource for StubJournal {
         let (_, rx) = tokio::sync::mpsc::channel(1);
         Ok(rx)
     }
+
+    /// There is no journal, so there is nothing to follow.
+    fn follow(
+        &self,
+        _after: Option<String>,
+    ) -> Result<tokio::sync::mpsc::Receiver<super::journal::Followed>, BoxError> {
+        let (_, rx) = tokio::sync::mpsc::channel(1);
+        Ok(rx)
+    }
 }
 
 /// Stub host: there is no host to check, so every check skips and no fact is
