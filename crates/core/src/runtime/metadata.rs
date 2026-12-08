@@ -25,12 +25,14 @@ use ipnet::Ipv6Net;
 
 use self::{
     callers::{Caller, Callers, Lookup},
+    check_reports::{CHECKS_PATH, CheckReports},
     identity_tokens::{IDENTITY_TOKEN_PATH, IdentityTokens},
     problem::Problem,
     sessions::{Sessions, pod_network_of},
 };
 
 pub mod callers;
+pub mod check_reports;
 pub mod connections;
 pub mod identity_tokens;
 pub mod listener;
@@ -84,11 +86,13 @@ impl<C> FromRef<ServiceState<C>> for Sessions {
     }
 }
 
-/// The endpoint's service, obtaining identity tokens through `tokens`, to be
+/// The endpoint's service, obtaining identity tokens through `tokens` and
+/// recording check reports through `reports`, to be
 /// served with the connection's peer address as [`ConnectInfo`].
 pub fn service<C: Callers<Caller = Caller>>(
     state: ServiceState<C>,
     tokens: IdentityTokens,
+    reports: CheckReports,
 ) -> Router {
     checked(
         Router::new()
@@ -96,6 +100,10 @@ pub fn service<C: Callers<Caller = Caller>>(
             .route(
                 IDENTITY_TOKEN_PATH,
                 get(identity_tokens::get_identity_token).with_state(tokens),
+            )
+            .route(
+                CHECKS_PATH,
+                put(check_reports::put_checks).with_state(reports),
             ),
         state,
     )

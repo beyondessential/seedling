@@ -413,7 +413,11 @@ pub(crate) async fn open_volume_shell_session(
     // the container's first request to the metadata endpoint is attributed
     // to the session. A volume session's tools job is the runtime's own,
     // declared by no evaluation.
-    if stop.is_requested() || !state.shells.prepare(&session_id, net_prefix, None) {
+    if stop.is_requested()
+        || !state
+            .shells
+            .prepare(&session_id, net_prefix, Default::default())
+    {
         abort_startup(
             &state,
             &events,

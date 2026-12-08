@@ -120,13 +120,47 @@ fn found_in(
     canopy_oidc: Option<CanopyOidc>,
     canopy_type: Option<&str>,
 ) -> Lookup<Caller> {
+    found_declaring(app, canopy_oidc, false, canopy_type)
+}
+
+fn found_declaring(
+    app: &str,
+    canopy_oidc: Option<CanopyOidc>,
+    reports_checks: bool,
+    canopy_type: Option<&str>,
+) -> Lookup<Caller> {
     Lookup::Found(Caller {
         app: Some(AppCaller {
             name: AppName::new_unchecked(app),
+            pod: unnamed_pod(),
             canopy_oidc,
+            reports_checks,
             canopy_type: canopy_type.map(str::to_owned),
         }),
     })
+}
+
+/// The pod every lookup answered by [`lookup_unpodded`] is given, which the
+/// tests that are not about the pod's identity do not compare.
+fn unnamed_pod() -> PodKey {
+    PodKey {
+        kind: ResourceKind::Job,
+        name: String::new(),
+        anonymous: false,
+    }
+}
+
+/// The lookup of `source`, with the pod of the caller found set aside.
+async fn lookup_unpodded(table: &CallerTable, source: Ipv6Addr) -> Lookup<Caller> {
+    match table.lookup(source).await {
+        Lookup::Found(mut caller) => {
+            if let Some(app) = caller.app.as_mut() {
+                app.pod = unnamed_pod();
+            }
+            Lookup::Found(caller)
+        }
+        other => other,
+    }
 }
 
 fn is_undetermined(lookup: &Lookup<Caller>) -> bool {
@@ -142,12 +176,15 @@ fn a_declared_pod_is_found_and_an_address_on_no_pod_network_is_unknown() {
     let table = table(&oi);
 
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(audiences(&["a", "b"]))
     );
-    assert_eq!(oi.block_on(table.lookup(report)), found(None));
+    assert_eq!(oi.block_on(lookup_unpodded(&table, report)), found(None));
     let nowhere = within("fd5e:ed11:9000:4ff::/64".parse().unwrap());
-    assert_eq!(oi.block_on(table.lookup(nowhere)), Lookup::Unknown);
+    assert_eq!(
+        oi.block_on(lookup_unpodded(&table, nowhere)),
+        Lookup::Unknown
+    );
 }
 
 // spec: META#callers
@@ -155,7 +192,10 @@ fn a_declared_pod_is_found_and_an_address_on_no_pod_network_is_unknown() {
 fn a_pod_of_an_app_not_registered_is_unknown() {
     let oi = oi_with(SCRIPT);
     let gone = declared(&oi, "gone", ResourceKind::Deployment, "web");
-    assert_eq!(oi.block_on(table(&oi).lookup(gone)), Lookup::Unknown);
+    assert_eq!(
+        oi.block_on(lookup_unpodded(&table(&oi), gone)),
+        Lookup::Unknown
+    );
 }
 
 // spec: META#callers
@@ -166,7 +206,7 @@ fn a_pod_network_allocated_after_the_table_was_built_is_found() {
     oi.block_on(table.rebuild());
     let web = declared(&oi, "demo", ResourceKind::Deployment, "web");
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(audiences(&["a", "b"]))
     );
 }
@@ -179,8 +219,14 @@ fn lookups_from_callers_the_table_does_not_know_rebuild_it_at_most_once_an_inter
     let nowhere = within("fd5e:ed11:9000:4ff::/64".parse().unwrap());
 
     let first = Instant::now();
-    assert_eq!(oi.block_on(table.lookup(nowhere)), Lookup::Unknown);
-    assert_eq!(oi.block_on(table.lookup(nowhere)), Lookup::Unknown);
+    assert_eq!(
+        oi.block_on(lookup_unpodded(&table, nowhere)),
+        Lookup::Unknown
+    );
+    assert_eq!(
+        oi.block_on(lookup_unpodded(&table, nowhere)),
+        Lookup::Unknown
+    );
     assert!(
         first.elapsed() >= interval,
         "the second lookup waited for the interval to pass before building again"
@@ -188,7 +234,7 @@ fn lookups_from_callers_the_table_does_not_know_rebuild_it_at_most_once_an_inter
 
     let web = declared(&oi, "demo", ResourceKind::Deployment, "web");
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(audiences(&["a", "b"])),
         "a pod allocated within the interval is still found"
     );
@@ -206,7 +252,7 @@ fn a_prefix_passed_to_another_pod_is_attributed_to_that_pod() {
     let table = table(&oi);
     let first = declared(&oi, "demo", ResourceKind::Deployment, "web");
     assert_eq!(
-        oi.block_on(table.lookup(first)),
+        oi.block_on(lookup_unpodded(&table, first)),
         found(audiences(&["a", "b"]))
     );
 
@@ -217,7 +263,7 @@ fn a_prefix_passed_to_another_pod_is_attributed_to_that_pod() {
     let second = declared(&oi, "other", ResourceKind::Deployment, "web");
     assert_eq!(first, second, "the freed prefix is allocated again");
     assert_eq!(
-        oi.block_on(table.lookup(second)),
+        oi.block_on(lookup_unpodded(&table, second)),
         found_in("other", None, None)
     );
 }
@@ -229,7 +275,7 @@ fn a_failed_build_leaves_callers_undetermined_rather_than_unknown() {
     let web = declared(&oi, "demo", ResourceKind::Deployment, "web");
     let table = table(&oi);
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(audiences(&["a", "b"]))
     );
 
@@ -237,14 +283,16 @@ fn a_failed_build_leaves_callers_undetermined_rather_than_unknown() {
         .db
         .call(|db| db.conn.execute_batch("DROP TABLE pod_networks"))
         .unwrap();
-    assert!(is_undetermined(&oi.block_on(table.lookup(web))));
+    assert!(is_undetermined(&oi.block_on(lookup_unpodded(&table, web))));
     let nowhere = within("fd5e:ed11:9000:4ff::/64".parse().unwrap());
     assert!(
-        is_undetermined(&oi.block_on(table.lookup(nowhere))),
+        is_undetermined(&oi.block_on(lookup_unpodded(&table, nowhere))),
         "a table that could not be built knows of no caller it can call unknown"
     );
     oi.block_on(table.rebuild());
-    assert!(is_undetermined(&oi.block_on(table.lookup(nowhere))));
+    assert!(is_undetermined(
+        &oi.block_on(lookup_unpodded(&table, nowhere))
+    ));
 }
 
 // spec: META#governing-declaration
@@ -254,7 +302,7 @@ fn a_declared_pod_is_held_to_the_current_definition() {
     let web = declared(&oi, "demo", ResourceKind::Deployment, "web");
     let table = table(&oi);
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(audiences(&["a", "b"]))
     );
 
@@ -266,7 +314,7 @@ fn a_declared_pod_is_held_to_the_current_definition() {
         "#,
     );
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(audiences(&["a"])),
         "a narrowed declaration applies at once"
     );
@@ -279,7 +327,7 @@ fn a_declared_pod_is_held_to_the_current_definition() {
         "#,
     );
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(None),
         "a withdrawn declaration applies at once"
     );
@@ -292,7 +340,7 @@ fn a_declared_pod_is_held_to_the_current_definition() {
         "#,
     );
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found(None),
         "a pod the definition no longer declares declares nothing"
     );
@@ -302,7 +350,7 @@ fn a_declared_pod_is_held_to_the_current_definition() {
         r#"app.deployment("web").image("docker.io/library/nginx:1.30");"#,
     );
     assert_eq!(
-        oi.block_on(table.lookup(web)),
+        oi.block_on(lookup_unpodded(&table, web)),
         found_in("demo", None, None),
         "an app whose definition drops its Canopy type stops relying on Canopy"
     );
@@ -324,7 +372,10 @@ fn an_action_job_is_held_to_its_own_evaluation_s_declaration() {
         .write() = Some(progress);
     let address = connect(&oi, &job);
     let table = table(&oi);
-    assert_eq!(oi.block_on(table.lookup(address)), found(audiences(&["x"])));
+    assert_eq!(
+        oi.block_on(lookup_unpodded(&table, address)),
+        found(audiences(&["x"]))
+    );
 
     update(
         &oi,
@@ -334,7 +385,7 @@ fn an_action_job_is_held_to_its_own_evaluation_s_declaration() {
         "#,
     );
     assert_eq!(
-        oi.block_on(table.lookup(address)),
+        oi.block_on(lookup_unpodded(&table, address)),
         found(audiences(&["x"])),
         "a change of definition leaves the job's own declaration in force"
     );
@@ -355,7 +406,7 @@ fn a_dynamic_job_whose_declaration_is_not_held_is_undetermined_until_it_is() {
     let address = connect(&oi, &job);
     let table = table(&oi);
     assert!(
-        is_undetermined(&oi.block_on(table.lookup(address))),
+        is_undetermined(&oi.block_on(lookup_unpodded(&table, address))),
         "an operation awaiting replay holds no declaration yet"
     );
 
@@ -369,7 +420,7 @@ fn a_dynamic_job_whose_declaration_is_not_held_is_undetermined_until_it_is() {
         .active_progress
         .write() = Some(progress);
     assert_eq!(
-        oi.block_on(table.lookup(address)),
+        oi.block_on(lookup_unpodded(&table, address)),
         found(Some(CanopyOidc::Any)),
         "the replayed operation's declaration is found"
     );
@@ -390,7 +441,9 @@ fn a_dynamic_job_held_only_by_its_teardown_stand_in_is_undetermined() {
         .active_progress
         .write() = Some(progress);
     let address = connect(&oi, &job);
-    assert!(is_undetermined(&oi.block_on(table(&oi).lookup(address))));
+    assert!(is_undetermined(
+        &oi.block_on(lookup_unpodded(&table(&oi), address))
+    ));
 }
 
 /// A session of `app`, starting, with its job about to start on `network`.
@@ -413,7 +466,14 @@ fn session_on(
     oi.state
         .shells
         .insert(if volume { session.volume() } else { session });
-    assert!(oi.state.shells.prepare(&id, network, canopy_oidc));
+    assert!(oi.state.shells.prepare(
+        &id,
+        network,
+        Declarations {
+            canopy_oidc,
+            reports_checks: false,
+        }
+    ));
     id
 }
 
@@ -426,13 +486,16 @@ fn a_shell_session_s_job_is_held_to_its_own_evaluation_s_declaration() {
     let id = session_on(&oi, "demo", network, audiences(&["x"]), false);
     let table = table(&oi);
     assert_eq!(
-        oi.block_on(table.lookup(within(network))),
+        oi.block_on(lookup_unpodded(&table, within(network))),
         found(audiences(&["x"])),
         "the current definition's report job declares nothing"
     );
 
     oi.state.shells.detach(&id);
-    assert_eq!(oi.block_on(table.lookup(within(network))), Lookup::Unknown);
+    assert_eq!(
+        oi.block_on(lookup_unpodded(&table, within(network))),
+        Lookup::Unknown
+    );
 }
 
 // spec: META#callers
@@ -442,7 +505,7 @@ fn a_volume_shell_belongs_to_no_app() {
     let network: Ipv6Net = "fd5e:ed11:9000:402::/64".parse().unwrap();
     session_on(&oi, "_volumes", network, None, true);
     assert_eq!(
-        oi.block_on(table(&oi).lookup(within(network))),
+        oi.block_on(lookup_unpodded(&table(&oi), within(network))),
         Lookup::Found(Caller { app: None })
     );
 }

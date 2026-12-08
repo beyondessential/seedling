@@ -17,7 +17,8 @@ use crate::runtime::{
     db::DbHandle,
     metadata::{
         Peer, ServiceState,
-        callers::{Callers, Lookup},
+        callers::{Callers, Lookup, PodKey},
+        check_reports::CheckReports,
         service,
         sessions::{Sessions, tests::manual_clock},
     },
@@ -57,9 +58,19 @@ fn app_caller(canopy_oidc: Option<CanopyOidc>, canopy_type: Option<&str>) -> Cal
     Caller {
         app: Some(AppCaller {
             name: AppName::new_unchecked("demo"),
+            pod: web_pod(),
             canopy_oidc,
+            reports_checks: false,
             canopy_type: canopy_type.map(str::to_owned),
         }),
+    }
+}
+
+fn web_pod() -> PodKey {
+    PodKey {
+        kind: crate::defs::resource::ResourceKind::Deployment,
+        name: "web".to_owned(),
+        anonymous: false,
     }
 }
 
@@ -125,6 +136,7 @@ impl Rig {
                 callers: Arc::clone(&self.caller),
             },
             self.tokens.clone(),
+            CheckReports::new(self.db.clone(), Default::default()),
         )
         .layer(MockConnectInfo(FROM.parse::<SocketAddr>().unwrap()))
     }
@@ -357,7 +369,9 @@ async fn an_app_asking_too_fast_is_refused_with_when_to_ask_again() {
     rig.set_caller(Caller {
         app: Some(AppCaller {
             name: AppName::new_unchecked("other"),
+            pod: web_pod(),
             canopy_oidc: Some(CanopyOidc::Any),
+            reports_checks: false,
             canopy_type: Some("tamanu-facility".to_owned()),
         }),
     });

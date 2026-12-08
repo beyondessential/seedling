@@ -1683,6 +1683,11 @@ pub(crate) fn deregister_app(
                 crate::runtime::generations::delete_for_app(db, &name_owned)?;
                 // spec: CNR#applications
                 crate::runtime::canopy::store::delete_app(db, name_owned.as_str())?;
+                // spec: META#report-lifetime
+                crate::runtime::metadata::check_reports::store::delete_app(
+                    db,
+                    name_owned.as_str(),
+                )?;
                 scaling::delete_scaling_decisions_for_app(db, &name_owned)?;
                 // spec: CTL#app-priority
                 priority::delete_app_priority_for_app(db, &name_owned)?;

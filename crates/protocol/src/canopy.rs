@@ -5,6 +5,8 @@
 //! unenrol, move a registration between hosts, observe the host's Canopy
 //! state, and set how it publishes DNS names through Canopy.
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +116,10 @@ pub enum RegistrationState {
 pub struct LastReports {
     pub seedling: Option<ReportOutcome>,
     pub host: Option<ReportOutcome>,
+    /// The outcome of the latest report for each source one is due for, by
+    /// source.
+    #[serde(default)]
+    pub sources: BTreeMap<String, ReportOutcome>,
 }
 
 // spec: CNPM#status
@@ -128,12 +134,14 @@ pub struct ReportOutcome {
 }
 
 // spec: CNPM#status
-/// An app relying on Canopy, and its Canopy application type.
+/// A Canopy application of an app relying on Canopy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Application {
     pub app: String,
     #[serde(rename = "type")]
     pub canopy_type: String,
+    /// The key the application is reported under.
+    pub key: String,
 }
 
 // spec: CNPM#dns-status
@@ -311,12 +319,24 @@ mod tests {
                 error: None,
             }),
             host: None,
+            sources: [(
+                "tamanu-sync".to_owned(),
+                ReportOutcome {
+                    at,
+                    ok: false,
+                    error: Some("refused".into()),
+                },
+            )]
+            .into(),
         };
         assert_eq!(
             serde_json::to_value(&reports).unwrap(),
             json!({
                 "seedling": { "at": "2026-01-02T03:04:05Z", "ok": true },
                 "host": null,
+                "sources": {
+                    "tamanu-sync": { "at": "2026-01-02T03:04:05Z", "ok": false, "error": "refused" },
+                },
             })
         );
     }
@@ -327,10 +347,11 @@ mod tests {
         let app = Application {
             app: "central".into(),
             canopy_type: "tamanu-central".into(),
+            key: "central".into(),
         };
         assert_eq!(
             serde_json::to_value(&app).unwrap(),
-            json!({ "app": "central", "type": "tamanu-central" })
+            json!({ "app": "central", "type": "tamanu-central", "key": "central" })
         );
     }
 

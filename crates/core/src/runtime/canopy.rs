@@ -9,7 +9,7 @@
 //! Reports go out over the runtime's own [link](link) to Canopy, under the
 //! registration it holds, and only while it holds one.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Duration};
 
 use bestool_canopy::{
     CanopyClient, CanopyTransport,
@@ -75,25 +75,31 @@ const SOURCE: &str = "seedling";
 // spec: CNR#host-report
 const HOST_SOURCE: &str = "alertd";
 
-/// One of the two reports sent on each report tick.
+/// One of the reports sent on each report tick.
 // spec: CNR#report-schedule
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportKind {
     // spec: CNR#seedling-report
     Seedling,
     // spec: CNR#host-report
     Host,
+    /// The report of a source other than `alertd` under which reported checks
+    /// are sent.
+    // spec: CNR#source-reports
+    Source(String),
 }
 
 impl ReportKind {
+    /// The reports sent on every tick, whatever the apps report.
     pub const ALL: [Self; 2] = [Self::Seedling, Self::Host];
 
     /// The subject a failure of this kind of report is filed under.
     // spec: FLT#reporting-faults
-    pub fn subject(self) -> &'static str {
+    pub fn subject(&self) -> Cow<'static, str> {
         match self {
-            Self::Seedling => "seedling",
-            Self::Host => "host",
+            Self::Seedling => Cow::Borrowed("seedling"),
+            Self::Host => Cow::Borrowed("host"),
+            Self::Source(source) => Cow::Owned(format!("source/{source}")),
         }
     }
 
@@ -103,12 +109,15 @@ impl ReportKind {
         FaultKey::new(&seedling_app(), REPORT_FAILED_FAULT, self.subject())
     }
 
-    /// Where the outcome of the latest report of this kind is held.
+    /// Hold `outcome` as the latest of this kind in `reports`.
     // spec: CNR#report-outcome
-    pub fn latest_in(self, reports: &mut LastReports) -> &mut Option<ReportOutcome> {
+    pub fn record_in(&self, reports: &mut LastReports, outcome: ReportOutcome) {
         match self {
-            Self::Seedling => &mut reports.seedling,
-            Self::Host => &mut reports.host,
+            Self::Seedling => reports.seedling = Some(outcome),
+            Self::Host => reports.host = Some(outcome),
+            Self::Source(source) => {
+                reports.sources.insert(source.clone(), outcome);
+            }
         }
     }
 }
@@ -223,7 +232,7 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         // spec: CNR#seedling-checks
         let checks = run_seedling_checks(state).await;
         record_seedling_checks(state, checks.as_ref().ok());
-        let outcome = send_report(state, session.clone(), ReportKind::Seedling, async {
+        let outcome = send_report(state, session.clone(), &ReportKind::Seedling, async {
             build_payload(state, checks)
         })
         .await;
@@ -261,7 +270,7 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         // spec: CNR#host-report
         // Built from this tick's own checks, so it waits on every one of them
         // finishing or reaching its limit.
-        let outcome = send_report(state, session.clone(), ReportKind::Host, async {
+        let outcome = send_report(state, session.clone(), &ReportKind::Host, async {
             build_host_payload(&snapshot)
         })
         .await;
@@ -288,7 +297,7 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
 async fn send_report(
     state: &Arc<OiState>,
     session: Option<link::Session>,
-    kind: ReportKind,
+    kind: &ReportKind,
     build: impl Future<Output = Result<StatusPayload, String>>,
 ) -> Outcome {
     let attempted = Timestamp::now();
@@ -379,11 +388,11 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
 /// File the report fault for `kind` with the latest failure, unless the
 /// registration the report was made under has since been discarded, which
 /// clears it.
-fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: ReportKind, error: &str) {
+fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: &ReportKind, error: &str) {
     let token = session.active().token().clone();
     let message = error.to_owned();
     link::write_if_current(&state.db, token, move |db| {
-        let key = kind.fault_key();
+        let key = kind.clone().fault_key();
         // Successive failures of the same condition are one fault, carrying
         // the latest failure.
         let filed = faults::file_once(db, &key, &FaultMeta::default(), &message)
@@ -400,10 +409,10 @@ fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: Report
 // spec: FLT#reporting-faults
 /// Clear the report fault for `kind` alone, as a report of that kind has
 /// succeeded.
-fn clear_report_fault(state: &Arc<OiState>, session: &link::Session, kind: ReportKind) {
+fn clear_report_fault(state: &Arc<OiState>, session: &link::Session, kind: &ReportKind) {
     let token = session.active().token().clone();
     link::write_if_current(&state.db, token, move |db| {
-        if let Err(e) = faults::clear_fault_by_key(db, &kind.fault_key()) {
+        if let Err(e) = faults::clear_fault_by_key(db, &kind.clone().fault_key()) {
             tracing::error!(
                 "cannot clear {REPORT_FAILED_FAULT} for the {} report: {e}",
                 kind.subject()

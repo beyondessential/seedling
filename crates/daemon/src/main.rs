@@ -1005,6 +1005,10 @@ async fn main() {
             seedling_core::runtime::metadata::identity_tokens::IdentityTokens::new(Arc::clone(
                 &oi_state.canopy,
             )),
+            seedling_core::runtime::metadata::check_reports::CheckReports::new(
+                oi_state.db.clone(),
+                Arc::clone(&oi_state.registry),
+            ),
         ))
         .await;
 

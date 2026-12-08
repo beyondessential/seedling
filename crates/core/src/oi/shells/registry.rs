@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use seedling_protocol::actor::Actor;
 use seedling_protocol::names::{AppName, SessionId};
 
-use crate::{defs::pod::CanopyOidc, runtime::barrier::CancelToken, system::types::RawPty};
+use crate::{defs::pod::Declarations, runtime::barrier::CancelToken, system::types::RawPty};
 
 /// Tells a session to end. Cloned into whoever must notice a stop, whether
 /// that is async code waiting for it or the script's blocking thread.
@@ -62,10 +62,10 @@ pub struct ShellSession {
     /// The pod network the session's job is connected to, from just before
     /// its container starts until it is detached.
     pub pod_network: Option<Ipv6Net>,
-    /// The identity tokens the session's job may obtain, as the evaluation
-    /// that attached it declared them. `None` while no job is attached, or
-    /// where the job declares none.
-    pub canopy_oidc: Option<CanopyOidc>,
+    /// What the session's job declares for the metadata endpoint, as the
+    /// evaluation that attached it declared it. Nothing while no job is
+    /// attached.
+    pub declarations: Declarations,
     /// Whether this is a volume shell, which belongs to no app.
     pub volume: bool,
     pub(crate) stop: StopSignal,
@@ -74,11 +74,13 @@ pub struct ShellSession {
 /// Who a connection from a shell session's pod network belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionCaller {
-    /// The job of an app's shell session, with the identity tokens the
-    /// evaluation that attached it declared.
+    /// The job of an app's shell session, with what the evaluation that
+    /// attached it declared.
     Job {
         app: AppName,
-        canopy_oidc: Option<CanopyOidc>,
+        /// The session, which names the job where it reports checks.
+        session: String,
+        declarations: Declarations,
     },
     /// A volume shell, which belongs to no app and declares nothing.
     Volume,
@@ -105,7 +107,7 @@ impl ShellSession {
             size,
             pty_master_fd: None,
             pod_network: None,
-            canopy_oidc: None,
+            declarations: Declarations::default(),
             volume: false,
             stop,
         }
@@ -165,7 +167,7 @@ impl ShellRegistry {
     }
 
     /// Records the pod network a starting session's job is about to start on,
-    /// and the identity tokens the job declares, before its container starts,
+    /// and what the job declares, before its container starts,
     /// so that the job's first request to the metadata endpoint finds them.
     /// Returns `false` if the session is no longer registered, because it was
     /// stopped while its job was starting.
@@ -173,7 +175,7 @@ impl ShellRegistry {
         &self,
         id: &SessionId,
         pod_network: Ipv6Net,
-        canopy_oidc: Option<CanopyOidc>,
+        declarations: Declarations,
     ) -> bool {
         let mut sessions = self.sessions.lock();
         let Some(session) = sessions.get_mut(id) else {
@@ -182,7 +184,7 @@ impl ShellRegistry {
         // spec: META#callers
         session.pod_network = Some(pod_network);
         // spec: META#governing-declaration
-        session.canopy_oidc = canopy_oidc;
+        session.declarations = declarations;
         true
     }
 
@@ -215,7 +217,7 @@ impl ShellRegistry {
             session.container_name = None;
             session.pty_master_fd = None;
             session.pod_network = None;
-            session.canopy_oidc = None;
+            session.declarations = Declarations::default();
         }
     }
 
@@ -232,7 +234,8 @@ impl ShellRegistry {
         } else {
             SessionCaller::Job {
                 app: session.app.clone(),
-                canopy_oidc: session.canopy_oidc.clone(),
+                session: session.session_id.to_string(),
+                declarations: session.declarations.clone(),
             }
         })
     }
@@ -306,6 +309,8 @@ impl ShellRegistry {
 
 #[cfg(test)]
 mod tests {
+    use crate::defs::pod::CanopyOidc;
+
     use super::*;
 
     fn starting(registry: &ShellRegistry, size: (u16, u16)) -> (SessionId, StopSignal) {
@@ -465,10 +470,15 @@ mod tests {
         let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
         assert_eq!(registry.caller_on(&network), None);
 
-        assert!(registry.prepare(&id, network, Some(CanopyOidc::Any)));
+        let declarations = Declarations {
+            canopy_oidc: Some(CanopyOidc::Any),
+            reports_checks: true,
+        };
+        assert!(registry.prepare(&id, network, declarations.clone()));
         let job = SessionCaller::Job {
             app: AppName::new_unchecked("app"),
-            canopy_oidc: Some(CanopyOidc::Any),
+            session: id.to_string(),
+            declarations,
         };
         assert_eq!(registry.caller_on(&network), Some(job.clone()));
         assert_eq!(
@@ -504,7 +514,7 @@ mod tests {
             .volume(),
         );
         let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
-        assert!(registry.prepare(&id, network, None));
+        assert!(registry.prepare(&id, network, Declarations::default()));
         assert_eq!(registry.caller_on(&network), Some(SessionCaller::Volume));
     }
 
@@ -515,7 +525,7 @@ mod tests {
         let (id, _) = starting(&registry, (24, 80));
         assert!(registry.stop(&id));
         let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
-        assert!(!registry.prepare(&id, network, None));
+        assert!(!registry.prepare(&id, network, Declarations::default()));
         assert_eq!(registry.caller_on(&network), None);
     }
 

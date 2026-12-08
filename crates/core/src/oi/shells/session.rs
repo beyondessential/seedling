@@ -1185,10 +1185,10 @@ impl AppShellHost {
         // spec: META#callers
         // Recorded before the container starts, so the job's first request to
         // the metadata endpoint is attributed to it.
-        let canopy_oidc = exec_target.job_def.pod.lock().canopy_oidc.clone();
+        let declarations = exec_target.job_def.pod.lock().declarations();
         if !state
             .shells
-            .prepare(&self.session_id, net_prefix, canopy_oidc)
+            .prepare(&self.session_id, net_prefix, declarations)
         {
             super::remove_session_network(state, &net_name).await;
             return Ok(None);

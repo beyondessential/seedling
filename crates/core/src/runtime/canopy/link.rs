@@ -521,23 +521,45 @@ impl CanopyLink {
     // spec: CNR#report-outcome
     /// Record the outcome of a report of `kind` made under `session`'s
     /// registration. Nothing is recorded once that registration is gone.
-    pub fn record_report(&self, session: &Session, kind: ReportKind, outcome: ReportOutcome) {
+    pub fn record_report(&self, session: &Session, kind: &ReportKind, outcome: ReportOutcome) {
         let active = Arc::clone(&session.active);
         let id = active.registration_id().to_owned();
         let token = active.token().clone();
         let stored = outcome.clone();
+        let recorded = kind.clone();
         // spec: CNPY#deregistration
         // A report cut short by a change to the registration has no outcome of
         // its own.
         match write_if_current(&self.db, token, move |db| {
-            registration::record_report(db, &id, kind, &stored)
+            registration::record_report(db, &id, &recorded, &stored)
         }) {
             // Durable before it is observable.
-            Some(Ok(())) => *kind.latest_in(&mut active.last_reports.lock()) = Some(outcome),
+            Some(Ok(())) => kind.record_in(&mut active.last_reports.lock(), outcome),
             None => {}
             Some(Err(e)) => tracing::error!(
                 "cannot record the outcome of the Canopy {} report: {e}",
                 kind.subject()
+            ),
+        }
+    }
+
+    // spec: CNR#report-outcome
+    /// Forget the outcome of the latest report for `source`, made under
+    /// `session`'s registration, as no report is due for it any longer.
+    pub fn forget_source_report(&self, session: &Session, source: &str) {
+        let active = Arc::clone(&session.active);
+        let id = active.registration_id().to_owned();
+        let token = active.token().clone();
+        let named = source.to_owned();
+        match write_if_current(&self.db, token, move |db| {
+            registration::forget_source_report(db, &id, &named)
+        }) {
+            Some(Ok(())) => {
+                active.last_reports.lock().sources.remove(source);
+            }
+            None => {}
+            Some(Err(e)) => tracing::error!(
+                "cannot forget the outcome of the Canopy source/{source} report: {e}"
             ),
         }
     }
