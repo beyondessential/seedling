@@ -130,7 +130,7 @@ A `seedling-logs` snapshot MUST hold under `journal/` every entry staged by the 
 | `infra/<component>/<date>.export` | the snapshot's entries of that day from the infrastructure component `proxy`, `resolver`, `daemon` or `web` |
 | `apps/<app>/<date>.export` | the snapshot's entries of that day from the app's workload containers, and its breadcrumbs |
 
-`<date>` is the UTC day of an entry's timestamp, as `YYYY-MM-DD`.
+`<date>` is the UTC day on which the journal recorded an entry, as `YYYY-MM-DD`.
 An entry belongs to an app by its `SEEDLING_APP` field, and otherwise to an infrastructure component by its `SEEDLING_INFRA` field, as [container logs](actuation.md#container-logs) attaches them.
 The runtime MUST stage an app's entries whether or not the app is still registered.
 
@@ -155,7 +155,7 @@ A run MUST snapshot the entries already staged whether or not staging is failing
 The runtime MUST remove a staged entry once a successful run's snapshot holds it.
 While the host is not enrolled, the runtime MUST remove staged entries more than 3 days old.
 While the host is enrolled, or the [registration](canopy.md#unreadable-registration) cannot be read, the runtime MUST remove staged entries more than 30 days old.
-An entry's age is the time since its journal timestamp.
+An entry's age is the time since the journal recorded it.
 
 The filesystem holding the staging directory is under pressure while less than 10% of its size is free to unprivileged users.
 The runtime MUST check for pressure at least once a minute.
