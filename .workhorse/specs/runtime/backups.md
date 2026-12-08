@@ -154,7 +154,7 @@ A run MUST snapshot the entries already staged whether or not staging is failing
 
 The runtime MUST remove a staged entry once a successful run's snapshot holds it.
 While the host is not enrolled, the runtime MUST remove staged entries more than 3 days old.
-While the host is enrolled, the runtime MUST remove staged entries more than 30 days old.
+While the host is enrolled, or the [registration](canopy.md#unreadable-registration) cannot be read, the runtime MUST remove staged entries more than 30 days old.
 An entry's age is the time since its journal timestamp.
 
 The filesystem holding the staging directory is under pressure while less than 10% of its size is free to unprivileged users.
