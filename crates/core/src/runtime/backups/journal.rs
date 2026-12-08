@@ -476,8 +476,8 @@ impl JournalStaging {
         };
         let mut losses = Vec::new();
         let retained = self.with_state(|dir, state| {
-            remove_before(dir, state, now - limit, Removal::Age, &mut losses)?;
-            let floor = now - PRESSURE_FLOOR;
+            remove_before(dir, state, hour_of(now - limit), Removal::Age, &mut losses)?;
+            let floor = hour_of(now - PRESSURE_FLOOR);
             while self.under_pressure(dir)? {
                 let Some(oldest) = oldest_day(state) else {
                     break;
@@ -833,6 +833,13 @@ fn log_removal(
         why,
         format!("entries recorded from {first} to {last} were removed {reason}"),
     ));
+}
+
+/// The start of the hour `at` falls in. Retention's cutoffs move an hour at a
+/// time, so the day file a cutoff falls in is cut at most hourly rather than
+/// on every pass; an earlier cutoff keeps entries longer, never shorter.
+fn hour_of(at: Timestamp) -> Timestamp {
+    Timestamp::from_second(at.as_second() - at.as_second().rem_euclid(3600)).unwrap_or(at)
 }
 
 /// A time given in microseconds since the Unix epoch, as text.
