@@ -16,6 +16,11 @@ One turn of the runtime's reporting schedule, which recurs whether or not a repo
 
 An app relies on Canopy while its current definition declares a [Canopy application type](../language/app.md#canopy-type).
 
+### Canopy applications of an app
+
+The applications an app relying on Canopy is reported as: one of the app's own type, and one of each other type its resources [declare](../language/app.md#resource-canopy-types).
+Each of the app's resources belongs to exactly one of them.
+
 ## Report schedule
 
 The runtime MUST run a report tick every 60 seconds for as long as it runs.
@@ -60,7 +65,7 @@ The Seedling report describes the Seedling daemon and the apps it runs.
 | `source` | string | `seedling` |
 | `healthy` | boolean | false when any Seedling check's result is `failed` or `warning`, otherwise true |
 | `machine` | object | `health`, an array of the [Seedling checks](#seedling-checks), and `detail`, the [Seedling detail](#seedling-detail) |
-| `applications` | object | the [applications](#applications), keyed by app name |
+| `applications` | object | the [applications](#applications), keyed by application key |
 
 If the runtime cannot read the apps to report, the Seedling report MUST fail, and MUST NOT be sent without them.
 
@@ -124,40 +129,59 @@ It MUST NOT be sent before each of those checks has finished or reached its boun
 
 ## Applications
 
-Each registered app relying on Canopy MUST be reported as an application of its declared type, keyed by its app name.
+Each registered app relying on Canopy MUST be reported as each of its [Canopy applications](#canopy-applications-of-an-app), keyed as the table gives:
+
+| application | key |
+| --- | --- |
+| of the app's own type | the app's name |
+| of any other type | the app's name, `/`, and the type |
+
 Several apps MAY declare the same type, and each MUST be reported as an application of its own.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `type` | string | the app's Canopy application type |
+| `type` | string | the application's type |
 | `health` | array | the one check `health/app` |
 | `detail` | object | empty |
 
 > [!NOTE]
 > Canopy identifies an application by its key and type together.
 > An app replaced by one of another name, or reported with another type, is a new application to Canopy, and starts without the permissions an operator granted the old one, such as managing its DNS names and TLS certificates.
-> An app no longer reported reads to Canopy as unreachable, with its checks as last reported, until an operator archives it.
+> An app no longer reported reads to Canopy as unreachable, with its checks as last reported, until an operator archives it, and so does an application whose type no resource declares any longer.
+
+> [!NOTE]
+> An app's name holds no `/`, so the key of an application of another type can never be another app's key, and the keys of one app's applications never meet another app's.
+
+> [!NOTE]
+> Canopy files a check reported for an application under the application's type, and never under its key, so a check sent in an application keyed for an app still meets Canopy's settings and policies for that type and check.
+> The key only tells apart the applications of one type on the machine.
 
 ## Application health
 
-The runtime MUST grade an application's `health/app` check from the app's status:
+The runtime MUST grade each application's `health/app` check from the application's status, which is the [app status](../interface/apps.md#status-derivation) derived over the application's own resources and faults alone:
+
+- the faults concerning one of the application's resources;
+- for the application of the app's own type, also the faults concerning no resource.
 
 | status | result |
 | --- | --- |
 | `running` | `passed` |
 | `degraded` | `warning` |
 | `faulted` | `failed` |
-| `operating` | the result last graded before the operation began, or `skipped` if there is none |
+| `operating` | the result last graded for the application before the operation began, or `skipped` if there is none |
 | `not_installed`, `installing`, `uninstalling` | `skipped` |
 
 The runtime MUST record each `passed`, `warning` or `failed` result durably, so that a restart during an operation does not change the result the operation reports.
-When an app becomes `not_installed`, the runtime MUST discard its recorded result.
+When an app becomes `not_installed`, the runtime MUST discard the recorded results of all its applications.
 
 > [!NOTE]
 > A lifecycle operation is neither a failure nor evidence of recovery.
 > Canopy closes a check's issue when the check is `skipped`, so an operating app carries its earlier result instead.
 
-The check's detail members are `status`, the app's status name, and `faults`, the app's active faults.
+> [!NOTE]
+> Grading each application from its own resources raises a fault once, against the part of the app it concerns, so a failing database inside an app reads in Canopy as a failing database and not also as a failing app.
+
+The check's detail members are `status`, the application's status name, and `faults`, the application's active faults.
 Each fault is an object with members `kind` and `description`, and `resource` where the fault records a resource type or name.
 `resource` is `<type>/<name>` where the fault records both, and otherwise whichever one it records.
 
@@ -167,7 +191,7 @@ The reported checks of an app are the checks in its pods' [check reports](metada
 The runtime MUST send the reported checks of each app [relying on Canopy](#relying-on-canopy), and of no other app.
 
 The runtime MUST send a reported check in the report for its source: the host report's `applications` for the source `alertd`, and that source's [source report](#source-reports) for any other.
-It MUST send it in the application its qualified name's type names, under the check's bare name.
+It MUST send it in the app's [Canopy application](#canopy-applications-of-an-app) of the type its qualified name gives, under the check's bare name.
 
 A reported check from a report that has not [expired](metadata-endpoint.md#report-lifetime) MUST be sent with the result, instances and detail it was reported with.
 A reported check from a report that has expired MUST be sent as `broken`, with a single result, and with a `reason` detail member saying when the report was accepted.
@@ -183,26 +207,16 @@ Reported checks MUST NOT affect an app's status, its `health/app` check, any [Se
 
 ### Reported applications
 
-The runtime MUST send the reported checks of an app under one source in an application object for each type their qualified names give:
-
-| type | key |
-| --- | --- |
-| the app's [Canopy type](../language/app.md#canopy-type) | the app's name |
-| any other type | the app's name, `/`, and the type |
+The runtime MUST send the reported checks of an app under one source in an application object for each of the app's Canopy applications they concern, under the application's [key](#applications):
 
 | member | type | meaning |
 | --- | --- | --- |
-| `type` | string | the type |
+| `type` | string | the application's type |
 | `health` | array | the app's reported checks under the source whose qualified names give the type |
 | `detail` | object | empty |
 
 > [!NOTE]
-> Canopy files a check reported for an application under the application's type, and never under its key, so a check sent in an application keyed for an app still meets Canopy's settings and policies for that type and check.
-> The key only tells apart the applications of one type on the machine.
-
-> [!NOTE]
-> An app's name holds no `/`, so a key for another type can never be another app's key, and the keys of one app's applications never meet another app's.
-> Canopy correlates an application by its key and type together, so the application of the app's own type under `alertd` is the same application the Seedling report reports, holding both sources' checks.
+> Canopy correlates an application by its key and type together, so the application under `alertd` is the same application the Seedling report reports, holding both sources' checks.
 
 ### Source reports
 

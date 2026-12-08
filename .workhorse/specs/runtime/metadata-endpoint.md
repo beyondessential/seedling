@@ -159,7 +159,7 @@ A reported check MUST carry no more than 1000 instances.
 `check` MUST be the check's qualified name, `<type>:<name>`, where `<type>` is the Canopy application type of the application the check is about, in the form a [Canopy type](../language/app.md#canopy-type) takes, and `<name>` is the check's bare name.
 
 > [!NOTE]
-> The qualified name lets one reporter speak for parts of its app that Canopy knows as applications of other types, such as the database server an app runs inside itself.
+> The qualified name lets one reporter speak for each part of its app that the definition declares as a Canopy application of its own, such as the database server an app runs inside itself.
 
 ### Check report refusals
 
@@ -184,7 +184,7 @@ The runtime MUST NOT correct, default or drop any part of a report it finds at f
 
 ### Checks set aside
 
-The runtime MUST set aside each reported check whose source is `seedling`, matched without regard to case, and MUST keep the rest of the report.
+The runtime MUST set aside each reported check whose source is `seedling`, matched without regard to case, and each whose qualified name gives a type that is not one of the app's [Canopy applications](canopy-reporting.md#canopy-applications-of-an-app), and MUST keep the rest of the report.
 A check set aside MUST NOT be recorded, reported to Canopy or shown.
 
 The runtime MUST answer a report it accepts with status 200 and a JSON body:
@@ -194,8 +194,8 @@ The runtime MUST answer a report it accepts with status 200 and a JSON body:
 | `set_aside` | array | each check set aside, as an object with `source`, `check` and `reason` |
 
 > [!NOTE]
-> The `seedling` source is the runtime's own account of itself, which no app speaks for.
-> A reporter that also runs where Seedling does not can send the same checks everywhere, and learns from the answer what the runtime left out.
+> The `seedling` source is the runtime's own account of itself, which no app speaks for, and an app speaks only for the applications its definition declares.
+> A reporter can therefore send every check it knows how to run, on any host, and learns from the answer what the runtime left out.
 
 ### Report lifetime
 

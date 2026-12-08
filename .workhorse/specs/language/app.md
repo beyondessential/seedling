@@ -90,9 +90,30 @@ A definition that never calls it declares no Canopy type.
 How the runtime reports an app with a Canopy type is specified in [CNR](../runtime/canopy-reporting.md), and how it publishes the app's hostnames in [CDNS](../runtime/canopy-dns.md).
 
 A Canopy type MUST begin with a lowercase ASCII letter, and MUST consist of one or more segments of lowercase ASCII letters and digits joined by single hyphens, as the regular expression `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` gives.
+A Canopy type MUST NOT be `seedling`.
 `app.canopy_type` MUST throw when given any other value.
 
 > [!NOTE]
 > Canopy refuses a whole report when one application in it has a type Canopy does not accept, so a malformed type would stop the host's report for every app on it.
 
 `app.canopy_type` MUST throw when called in the action context.
+
+### Resource Canopy types
+
+Every resource type MUST offer a `canopy_type(type: string)` builder method, which declares that the resource belongs to the Canopy application of `type` within its app, and returns the resource.
+Calling `canopy_type` again on the same resource MUST replace the earlier declaration.
+A resource that never calls it belongs to the app's own Canopy application, as does a resource that declares the app's own type.
+`canopy_type` MUST accept and refuse a type as `app.canopy_type` does.
+
+`collection.canopy_type(type: string)` MUST declare `type` on each resource the [collection](collection.md) holds when it is called, as each resource's own `canopy_type` does, and MUST return the collection.
+
+> [!NOTE]
+> A collection is resolved when it is used, so a resource declared after the call is not covered by it.
+
+Evaluation of the definition MUST fail once the definition has evaluated, with an error naming the resource, where a resource declares a Canopy type and the app declares none.
+`canopy_type` MUST throw when called on a resource in the action context, and `collection.canopy_type` MUST throw when called in the action context.
+
+How the runtime reports the applications its resources make up is specified in [CNR](../runtime/canopy-reporting.md#applications).
+
+> [!NOTE]
+> An app that runs a part Canopy knows as software of its own, such as the database server it keeps inside itself, declares that part's type on the resources that make it up, so Canopy grades and settles that part as it does the same software anywhere else.

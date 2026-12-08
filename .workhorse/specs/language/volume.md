@@ -63,7 +63,7 @@ An `options` map with any other key MUST throw.
 ## External volumes
 
 A script declares an [external volume](#external-volume) with `app.external_volume(name: string)`, which returns an `ExternalVolume`.
-An `ExternalVolume` has no builder methods other than [`description`](overview.md#descriptions).
+An `ExternalVolume` has no builder methods other than [`description`](overview.md#descriptions) and [`canopy_type`](app.md#resource-canopy-types).
 
 In the [action context](app.md#action-context), `app.external_volume(name)` MUST return the static external volume `name` if the static context declared one.
 Otherwise it MUST return a [dynamic](app.md#dynamic-resource) external volume named `name`.

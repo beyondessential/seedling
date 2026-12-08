@@ -154,7 +154,9 @@ While the app has an active `definition_source_moved` fault, the console MUST sh
 The apps list MUST show, for each app with active faults, how many there are, beside the app's status and in the colour the console uses for faults.
 It MUST NOT show a fault count for an app with none.
 
-The app detail view MUST show the app's [Canopy application type](../language/app.md#canopy-type) when its definition declares one.
+The app detail view MUST show the app's [Canopy application type](../language/app.md#canopy-type) when its definition declares one, and beside each resource that [declares a type](../language/app.md#resource-canopy-types) of another application, that type.
+
+The apps list MUST show, beneath each app relying on Canopy, the types of the app's [Canopy applications](../runtime/canopy-reporting.md#canopy-applications-of-an-app), the app's own type first.
 
 For each Deployment with a declared [healthcheck](../language/deployment.md#health-checks), the app detail view MUST show, beside the Deployment's lifecycle state, that it declares one, its `on_failure` response, and its current check state: passing, failing, or within its start period.
 The console MUST show a passing check in its success colour, a failing check in its error colour, and a check within its start period in its warning or neutral colour.

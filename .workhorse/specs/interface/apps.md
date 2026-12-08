@@ -105,6 +105,7 @@ The result is `{}`.
 | `priority` | string | the app's [app priority](app-control.md#app-priority) |
 | `has_stopped_resources` | boolean | whether any of the app's resources is [stopped](app-control.md#resource-stop) |
 | `description` | string or null | the [app description](../language/app.md#app-description) its definition declares |
+| `canopy_types` | array of strings | the types of the app's [Canopy applications](../runtime/canopy-reporting.md#canopy-applications-of-an-app), the app's own type first and the rest in ascending order, empty where the app does not rely on Canopy |
 
 If the server cannot read the state any member reports, it MUST refuse the request with `internal`.
 
@@ -143,6 +144,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | `definition` | object | the [definition provenance](definitions.md#provenance-reporting) of the current definition |
 | `description` | string or null | the app description its definition declares |
 | `canopy_type` | string or null | the [Canopy application type](../language/app.md#canopy-type) its definition declares |
+| `canopy_types` | array of strings | as in [listing](#listing) |
 | `priority` | string | the app's [app priority](app-control.md#app-priority) |
 | `faults` | array | the [fault records](faults.md#fault-records) of the app's active faults that concern no resource, such as a script error |
 | `resources` | array | the app's declared [resources](#resources) |
@@ -167,6 +169,7 @@ Each entry of `resources` has these members.
 | `def` | object | the resource's declared configuration, below |
 | `instances` | array | the resource's instances, below |
 | `faults` | array | the fault records of the active faults concerning the resource |
+| `canopy_type` | string or null | the [Canopy type](../language/app.md#resource-canopy-types) the resource declares, or `null` where it belongs to the app's own Canopy application |
 | `stopped` | boolean | whether the resource is stopped |
 | `held_by` | array of strings | in ascending order, the names of the gates whose [holds](../runtime/reconciliation.md#gate-holds) keep the resource stopped |
 | `waiting_on` | array | for a Deployment or Job, what its starts wait on, as below |
