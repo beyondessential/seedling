@@ -471,7 +471,7 @@ Each reported check has these members.
 | `reported_at` | string | the [timestamp](#borrowed-terms) at which the runtime accepted that report |
 | `expired` | boolean | whether that report has [expired](../runtime/metadata-endpoint.md#report-lifetime) |
 
-#### Reporters
+### Reporters
 
 Each entry of `reporters` has these members.
 
