@@ -603,10 +603,81 @@ enum Anonymous {
     Undetermined,
 }
 
+/// What the runtime holds in memory of which pods of one app declare check
+/// reports, read before the database is. It tells nothing until it is
+/// completed with the app's recorded dynamic resources, since a job recorded
+/// but not held may still be live.
+#[derive(Debug, Default)]
+pub(crate) struct HeldDeclarations {
+    named: HashSet<ResourceId>,
+    anonymous: HashMap<(ResourceKind, String), Anonymous>,
+}
+
+impl HeldDeclarations {
+    /// Complete what is held with the dynamic resources recorded for `app`.
+    pub(crate) fn read(
+        mut self,
+        db: &Db,
+        app: &seedling_protocol::names::AppName,
+    ) -> rusqlite::Result<Declaring> {
+        for record in list_dynamic_resources_for_app(db, app)? {
+            self.record(&record);
+        }
+        Ok(self.complete())
+    }
+
+    /// Take account of a recorded dynamic resource. One whose job is not
+    /// held in memory may still be live, so what it declares is undetermined.
+    fn record(&mut self, record: &DynamicResourceRecord) {
+        let kind = match record.kind.as_str() {
+            "Deployment" => ResourceKind::Deployment,
+            "Job" => ResourceKind::Job,
+            _ => return,
+        };
+        // A shell session's job reports under the session's id.
+        let name = match record.creator {
+            DynamicCreator::ShellSession => record.operation_id.clone(),
+            DynamicCreator::Operation | DynamicCreator::GateCheck => record.display_name.clone(),
+        };
+        self.anonymous
+            .entry((kind, name))
+            .or_insert(Anonymous::Undetermined);
+    }
+
+    fn complete(self) -> Declaring {
+        Declaring {
+            named: self.named,
+            anonymous: self.anonymous,
+        }
+    }
+}
+
+/// What the runtime holds in memory of which pods of every registered app
+/// declare check reports, by app, read before the database is.
+#[derive(Debug)]
+pub(crate) struct HeldDeclarationsByApp(HashMap<String, HeldDeclarations>);
+
+impl HeldDeclarationsByApp {
+    /// Complete what is held with every recorded dynamic resource.
+    pub(crate) fn read(mut self, db: &Db) -> rusqlite::Result<HashMap<String, Declaring>> {
+        for record in list_dynamic_resources(db)? {
+            self.0
+                .entry(record.app.to_string())
+                .or_default()
+                .record(&record);
+        }
+        Ok(self
+            .0
+            .into_iter()
+            .map(|(app, held)| (app, held.complete()))
+            .collect())
+    }
+}
+
 /// Which pods of one app declare check reports: those its current definition
 /// declares them on, and the anonymous jobs live now that declared them.
 // spec: META#governing-declaration
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Declaring {
     named: HashSet<ResourceId>,
     anonymous: HashMap<(ResourceKind, String), Anonymous>,
@@ -616,7 +687,7 @@ impl Declaring {
     /// What the runtime holds in memory of what the pods of `entry` declare:
     /// its current definition, the anonymous jobs its operations, shell
     /// sessions and gate checks hold, and its shell sessions' jobs.
-    pub(crate) fn held(entry: &AppEntry, shells: &ShellRegistry) -> Self {
+    pub(crate) fn held(entry: &AppEntry, shells: &ShellRegistry) -> HeldDeclarations {
         let named = entry
             .app
             .def
@@ -642,7 +713,7 @@ impl Declaring {
                 Anonymous::Live { reports_checks },
             );
         }
-        Self { named, anonymous }
+        HeldDeclarations { named, anonymous }
     }
 
     /// What every registered app's pods declare, as [`Declaring::held`] reads
@@ -650,35 +721,19 @@ impl Declaring {
     pub(crate) fn held_by_app(
         registry: &RwLock<AppRegistry>,
         shells: &ShellRegistry,
-    ) -> HashMap<String, Self> {
-        registry
-            .read()
-            .iter()
-            .map(|entry| (entry.name.to_string(), Self::held(entry, shells)))
-            .collect()
+    ) -> HeldDeclarationsByApp {
+        HeldDeclarationsByApp(
+            registry
+                .read()
+                .iter()
+                .map(|entry| (entry.name.to_string(), Self::held(entry, shells)))
+                .collect(),
+        )
     }
 
     /// The pods the app's current definition declares check reports on.
     pub(crate) fn named(&self) -> impl Iterator<Item = &ResourceId> {
         self.named.iter()
-    }
-
-    /// Take account of a recorded dynamic resource. One whose job is not
-    /// held in memory may still be live, so what it declares is undetermined.
-    pub(crate) fn record(&mut self, record: &DynamicResourceRecord) {
-        let kind = match record.kind.as_str() {
-            "Deployment" => ResourceKind::Deployment,
-            "Job" => ResourceKind::Job,
-            _ => return,
-        };
-        // A shell session's job reports under the session's id.
-        let name = match record.creator {
-            DynamicCreator::ShellSession => record.operation_id.clone(),
-            DynamicCreator::Operation | DynamicCreator::GateCheck => record.display_name.clone(),
-        };
-        self.anonymous
-            .entry((kind, name))
-            .or_insert(Anonymous::Undetermined);
     }
 
     /// Whether `pod` declares check reports. An anonymous job declares them
@@ -709,18 +764,16 @@ fn decide(
     reports_checks: bool,
     pod: PodKey,
     body: Result<Vec<u8>, Unread>,
-    mut declaring: Declaring,
+    declaring: HeldDeclarations,
     now: Timestamp,
 ) -> Result<Vec<SetAside>, Refusal> {
     let applications = canopy_store::applications_of(db, app.as_str())
         .map_err(|e| Refusal::Unreadable(e.to_string()))?;
     let held = store::list_reports(db, Some(app.as_str()))
         .map_err(|e| Refusal::Unreadable(e.to_string()))?;
-    for record in
-        list_dynamic_resources_for_app(db, app).map_err(|e| Refusal::Unreadable(e.to_string()))?
-    {
-        declaring.record(&record);
-    }
+    let declaring = declaring
+        .read(db, app)
+        .map_err(|e| Refusal::Unreadable(e.to_string()))?;
 
     if !reports_checks {
         return Err(Refusal::NotDeclared);
@@ -792,19 +845,14 @@ fn decide(
 // spec: META#report-lifetime
 pub(crate) fn discard_expired_undeclared(
     db: &Db,
-    mut declaring: HashMap<String, Declaring>,
+    declaring: HeldDeclarationsByApp,
     now: Timestamp,
 ) -> rusqlite::Result<Vec<(String, store::StoredReport)>> {
     let reports = store::list_all(db, None)?;
     if !reports.iter().any(|(_, report)| report.expired(now)) {
         return Ok(reports);
     }
-    for record in list_dynamic_resources(db)? {
-        declaring
-            .entry(record.app.to_string())
-            .or_default()
-            .record(&record);
-    }
+    let declaring = declaring.read(db)?;
     let mut kept = Vec::with_capacity(reports.len());
     for (app, report) in reports {
         if report.expired(now)

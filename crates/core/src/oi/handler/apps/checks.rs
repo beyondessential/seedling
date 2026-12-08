@@ -12,7 +12,6 @@ use crate::{
     runtime::{
         apps::status,
         canopy::reported::sent_checks,
-        desired::list_dynamic_resources_for_app,
         metadata::{
             callers::PodKey,
             check_reports::{Declaring, store},
@@ -30,7 +29,7 @@ fn internal(what: &str, e: impl std::fmt::Display) -> OiError {
 pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResult {
     let app = params.app;
     let active = status::active_operation(&state.scheduler);
-    let (mut declaring, applications) = {
+    let (declaring, applications) = {
         let registry = state.registry.read();
         let Some(entry) = registry.get(app.as_str()) else {
             return Err(OiError::new(
@@ -49,10 +48,10 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
         .call({
             let app = app.clone();
             move |db| -> rusqlite::Result<_> {
-                for record in list_dynamic_resources_for_app(db, &app)? {
-                    declaring.record(&record);
-                }
-                Ok((declaring, store::list_all(db, Some(app.as_str()))?))
+                Ok((
+                    declaring.read(db, &app)?,
+                    store::list_all(db, Some(app.as_str()))?,
+                ))
             }
         })
         .map_err(|e| internal("the reported checks", e))?;
