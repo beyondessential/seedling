@@ -1056,18 +1056,30 @@ fn a_shell_session_s_job_holds_its_checks_only_while_it_is_live() {
         (24, 80),
         StopSignal::new(),
     ));
+    let job_name = "demo-tools-5e55";
     assert!(rig.oi.state.shells.prepare(
         &id,
         "fd5e:ed11:9000:401::/64".parse().unwrap(),
+        job_name.to_owned(),
         Declarations {
             canopy_oidc: None,
             reports_checks: true,
         },
     ));
-    rig.as_caller(anonymous(&id.to_string()));
+    rig.as_caller(anonymous(job_name));
     assert_eq!(rig.put(expiring(sync("passed"))).0, StatusCode::OK);
     rig.as_pod("web");
     assert_eq!(rig.refusal(report(sync("failed"))).0, StatusCode::CONFLICT);
+    // spec: APPS#reporters
+    rig.advance(60);
+    rig.discard();
+    let stored = rig.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].pod,
+        pod(ResourceKind::Job, job_name, true),
+        "the live job reports under its instance's display name"
+    );
 
     rig.oi.state.shells.detach(&id);
     assert_eq!(rig.put(report(sync("failed"))).0, StatusCode::OK);
@@ -1082,15 +1094,26 @@ fn a_shell_session_s_job_holds_its_checks_only_while_it_is_live() {
 // spec: META#report-lifetime
 #[test]
 fn a_recorded_job_whose_declaration_is_not_held_keeps_its_report_and_its_checks() {
+    recorded_job_keeps_its_report_and_its_checks(DynamicCreator::Operation);
+}
+
+// spec: META#governing-declaration
+// spec: META#report-lifetime
+#[test]
+fn a_recorded_job_a_shell_session_started_is_found_by_its_display_name() {
+    recorded_job_keeps_its_report_and_its_checks(DynamicCreator::ShellSession);
+}
+
+/// A dynamic job `creator` recorded, whose declaration is not held, keeps its
+/// report and its checks until its record is gone.
+fn recorded_job_keeps_its_report_and_its_checks(creator: DynamicCreator) {
     let rig = Rig::new();
     let job = dynamic_job();
     let recorded = job.clone();
     rig.oi
         .state
         .db
-        .call(move |db| {
-            insert_dynamic_resource(db, &recorded, "operation", DynamicCreator::Operation, None)
-        })
+        .call(move |db| insert_dynamic_resource(db, &recorded, "creator", creator, None))
         .unwrap();
     rig.as_caller(anonymous(&job.display_name));
     assert_eq!(rig.put(expiring(sync("passed"))).0, StatusCode::OK);

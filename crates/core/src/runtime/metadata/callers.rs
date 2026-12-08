@@ -416,7 +416,7 @@ impl CallerTable {
             SessionCaller::Volume => Lookup::Found(Caller { app: None }),
             SessionCaller::Job {
                 app,
-                session,
+                job_name,
                 declarations,
             } => {
                 let registry = self.registry.read();
@@ -429,7 +429,7 @@ impl CallerTable {
                         name: app,
                         pod: PodKey {
                             kind: ResourceKind::Job,
-                            name: session,
+                            name: job_name,
                             anonymous: true,
                         },
                         canopy_oidc: declarations.canopy_oidc,

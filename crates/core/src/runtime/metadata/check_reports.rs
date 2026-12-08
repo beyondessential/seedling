@@ -36,10 +36,7 @@ use crate::{
         apps::{AppEntry, AppRegistry},
         canopy::store as canopy_store,
         db::{Db, DbHandle},
-        desired::{
-            DynamicCreator, DynamicResourceRecord, list_dynamic_resources,
-            list_dynamic_resources_for_app,
-        },
+        desired::{DynamicResourceRecord, list_dynamic_resources, list_dynamic_resources_for_app},
     },
 };
 
@@ -634,13 +631,8 @@ impl HeldDeclarations {
             "Job" => ResourceKind::Job,
             _ => return,
         };
-        // A shell session's job reports under the session's id.
-        let name = match record.creator {
-            DynamicCreator::ShellSession => record.operation_id.clone(),
-            DynamicCreator::Operation | DynamicCreator::GateCheck => record.display_name.clone(),
-        };
         self.anonymous
-            .entry((kind, name))
+            .entry((kind, record.display_name.clone()))
             .or_insert(Anonymous::Undetermined);
     }
 
@@ -706,11 +698,12 @@ impl Declaring {
             });
             anonymous.insert((instance.kind, instance.display_name.clone()), held);
         });
-        for (session, declarations) in shells.job_declarations(entry.name.as_str()) {
-            let reports_checks = declarations.is_some_and(|declared| declared.reports_checks);
+        for (job_name, declarations) in shells.job_declarations(entry.name.as_str()) {
             anonymous.insert(
-                (ResourceKind::Job, session),
-                Anonymous::Live { reports_checks },
+                (ResourceKind::Job, job_name),
+                Anonymous::Live {
+                    reports_checks: declarations.reports_checks,
+                },
             );
         }
         HeldDeclarations { named, anonymous }

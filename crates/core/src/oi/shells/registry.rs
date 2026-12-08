@@ -62,6 +62,9 @@ pub struct ShellSession {
     /// The pod network the session's job is connected to, from just before
     /// its container starts until it is detached.
     pub pod_network: Option<Ipv6Net>,
+    /// The display name of the session's job instance, which names the job
+    /// where it reports checks, for as long as its pod network is recorded.
+    pub job_name: Option<String>,
     /// What the session's job declares for the metadata endpoint, as the
     /// evaluation that attached it declared it. Nothing while no job is
     /// attached.
@@ -78,8 +81,9 @@ pub enum SessionCaller {
     /// attached it declared.
     Job {
         app: AppName,
-        /// The session, which names the job where it reports checks.
-        session: String,
+        /// The display name of the job's instance, which names the job where
+        /// it reports checks.
+        job_name: String,
         declarations: Declarations,
     },
     /// A volume shell, which belongs to no app and declares nothing.
@@ -107,6 +111,7 @@ impl ShellSession {
             size,
             pty_master_fd: None,
             pod_network: None,
+            job_name: None,
             declarations: Declarations::default(),
             volume: false,
             stop,
@@ -167,7 +172,8 @@ impl ShellRegistry {
     }
 
     /// Records the pod network a starting session's job is about to start on,
-    /// and what the job declares, before its container starts,
+    /// the display name of its instance and what it declares, before its
+    /// container starts,
     /// so that the job's first request to the metadata endpoint finds them.
     /// Returns `false` if the session is no longer registered, because it was
     /// stopped while its job was starting.
@@ -175,6 +181,7 @@ impl ShellRegistry {
         &self,
         id: &SessionId,
         pod_network: Ipv6Net,
+        job_name: String,
         declarations: Declarations,
     ) -> bool {
         let mut sessions = self.sessions.lock();
@@ -183,6 +190,8 @@ impl ShellRegistry {
         };
         // spec: META#callers
         session.pod_network = Some(pod_network);
+        // spec: APPS#reporters
+        session.job_name = Some(job_name);
         // spec: META#governing-declaration
         session.declarations = declarations;
         true
@@ -217,6 +226,7 @@ impl ShellRegistry {
             session.container_name = None;
             session.pty_master_fd = None;
             session.pod_network = None;
+            session.job_name = None;
             session.declarations = Declarations::default();
         }
     }
@@ -234,24 +244,21 @@ impl ShellRegistry {
         } else {
             SessionCaller::Job {
                 app: session.app.clone(),
-                session: session.session_id.to_string(),
+                job_name: session.job_name.clone()?,
                 declarations: session.declarations.clone(),
             }
         })
     }
 
-    /// The sessions of `app`, each by the name its job reports checks under,
-    /// with what its job declares while one is live; `None` while it has none.
+    /// The live jobs of `app`'s sessions, each by the name it reports checks
+    /// under, with what it declares.
     // spec: META#governing-declaration
-    pub fn job_declarations(&self, app: &str) -> Vec<(String, Option<Declarations>)> {
+    pub fn job_declarations(&self, app: &str) -> Vec<(String, Declarations)> {
         self.sessions
             .lock()
             .values()
             .filter(|s| !s.volume && s.app == app)
-            .map(|s| {
-                let live = s.pod_network.is_some().then(|| s.declarations.clone());
-                (s.session_id.to_string(), live)
-            })
+            .filter_map(|s| Some((s.job_name.clone()?, s.declarations.clone())))
             .collect()
     }
 
@@ -489,11 +496,16 @@ mod tests {
             canopy_oidc: Some(CanopyOidc::Any),
             reports_checks: true,
         };
-        assert!(registry.prepare(&id, network, declarations.clone()));
+        assert!(registry.prepare(
+            &id,
+            network,
+            "app-shell-5e55".to_owned(),
+            declarations.clone()
+        ));
         let job = SessionCaller::Job {
             app: AppName::new_unchecked("app"),
-            session: id.to_string(),
-            declarations,
+            job_name: "app-shell-5e55".to_owned(),
+            declarations: declarations.clone(),
         };
         assert_eq!(registry.caller_on(&network), Some(job.clone()));
         assert_eq!(
@@ -508,8 +520,18 @@ mod tests {
             "the declaration is held while the job runs"
         );
 
+        assert_eq!(
+            registry.job_declarations("app"),
+            [("app-shell-5e55".to_owned(), declarations)],
+            "the live job is listed by its instance's display name"
+        );
+
         registry.detach(&id);
         assert_eq!(registry.caller_on(&network), None);
+        assert!(
+            registry.job_declarations("app").is_empty(),
+            "a session whose job is detached has no live job"
+        );
     }
 
     // spec: META#callers
@@ -529,7 +551,7 @@ mod tests {
             .volume(),
         );
         let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
-        assert!(registry.prepare(&id, network, Declarations::default()));
+        assert!(registry.prepare(&id, network, "tools".to_owned(), Declarations::default()));
         assert_eq!(registry.caller_on(&network), Some(SessionCaller::Volume));
     }
 
@@ -540,7 +562,12 @@ mod tests {
         let (id, _) = starting(&registry, (24, 80));
         assert!(registry.stop(&id));
         let network: Ipv6Net = "fd5e:1:2:301::/64".parse().unwrap();
-        assert!(!registry.prepare(&id, network, Declarations::default()));
+        assert!(!registry.prepare(
+            &id,
+            network,
+            "app-shell-5e55".to_owned(),
+            Declarations::default()
+        ));
         assert_eq!(registry.caller_on(&network), None);
     }
 

@@ -446,6 +446,9 @@ fn a_dynamic_job_held_only_by_its_teardown_stand_in_is_undetermined() {
     ));
 }
 
+/// The display name of the job instance [`session_on`] starts.
+const SESSION_JOB: &str = "demo-tools-5e55";
+
 /// A session of `app`, starting, with its job about to start on `network`.
 fn session_on(
     oi: &TestOi,
@@ -469,6 +472,7 @@ fn session_on(
     assert!(oi.state.shells.prepare(
         &id,
         network,
+        SESSION_JOB.to_owned(),
         Declarations {
             canopy_oidc,
             reports_checks: false,
@@ -489,6 +493,20 @@ fn a_shell_session_s_job_is_held_to_its_own_evaluation_s_declaration() {
         oi.block_on(lookup_unpodded(&table, within(network))),
         found(audiences(&["x"])),
         "the current definition's report job declares nothing"
+    );
+    // spec: APPS#reporters
+    let Lookup::Found(Caller { app: Some(caller) }) = oi.block_on(table.lookup(within(network)))
+    else {
+        panic!("the session's job is found as its app's");
+    };
+    assert_eq!(
+        caller.pod,
+        PodKey {
+            kind: ResourceKind::Job,
+            name: SESSION_JOB.to_owned(),
+            anonymous: true,
+        },
+        "the job is named by its instance's display name"
     );
 
     oi.state.shells.detach(&id);

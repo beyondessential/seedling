@@ -1186,10 +1186,12 @@ impl AppShellHost {
         // Recorded before the container starts, so the job's first request to
         // the metadata endpoint is attributed to it.
         let declarations = exec_target.job_def.pod.lock().declarations();
-        if !state
-            .shells
-            .prepare(&self.session_id, net_prefix, declarations)
-        {
+        if !state.shells.prepare(
+            &self.session_id,
+            net_prefix,
+            instance.display_name.clone(),
+            declarations,
+        ) {
             super::remove_session_network(state, &net_name).await;
             return Ok(None);
         }
