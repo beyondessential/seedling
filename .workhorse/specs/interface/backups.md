@@ -18,6 +18,7 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 | `last_success` | string or null | when the latest successful run ended, `null` when none has |
 | `retry_after` | string or null | when the [back-off](../runtime/backups.md#starting-a-run) in force for the type ends, `null` when none is |
 | `change_pending` | boolean or null | for `seedling-config`, whether a [configuration change](../runtime/backups.md#configuration-changes) is waiting for a run; `null` for any other type, and while the registration cannot be read and nothing has been written since the latest successful run |
+| `staging` | object or null | for `seedling-logs`, the state of the [journal log staging](../runtime/backups.md#journal-log-files); `null` for any other type |
 
 `running` carries `run_id`, `started_at`, `trigger`, and `progress`.
 `trigger` is `canopy`, `change` or `operator`, naming what started the run.
@@ -26,6 +27,8 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 `last_run` carries `run_id`, `started_at`, `ended_at`, `trigger`, and `outcome`, `success`, `failure` or `skipped`.
 A successful run also carries `snapshot_id` and `snapshot_taken_at`, the [snapshot moment](../runtime/backups.md#borrowed-terms).
 A failed run also carries `error`, a string describing the failure, and a [skipped run](../runtime/backups.md#skipped-runs) carries `error`, Canopy's reason for withholding the target.
+
+`staging` carries `oldest_entry`, the timestamp of the oldest staged entry no successful run's snapshot holds, or `null` when there is none; `bytes`, the size of what is staged; and `error`, the latest staging failure while [`log_staging_failed`](../runtime/faults.md#reporting-faults) is active, otherwise `null`.
 
 Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 

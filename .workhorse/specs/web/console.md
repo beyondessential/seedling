@@ -282,6 +282,7 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 The console MUST offer a Backups view at the path `/backups`, reached from its navigation.
 It MUST show each [own backup type](../runtime/backups.md#own-backup-type) with what the [backup status](../interface/backups.md#status) reports of it: the latest run with when it ended, its outcome, and its snapshot identifier or its error; the run in progress with what it has uploaded against what it expects; when a back-off in force ends; and for `seedling-config`, whether a configuration change is waiting for a run.
 It MUST follow runs starting and ending without the operator reloading the view.
+When the oldest staged journal entry of `seedling-logs` is a day old or more, the view MUST mark the type with how many whole days old it is, as "N days out of date", and MUST show nothing of staging otherwise.
 
 While the host is enrolled, the console MUST let the operator [back up](../interface/backups.md#running-a-backup) each type now, in the `write` [safety mode](#guarded-controls), unless a run of that type is in progress.
 While the host is not enrolled, the view MUST say so and link to the [Canopy view](#canopy).
