@@ -475,7 +475,7 @@ impl JournalStaging {
             Standing::Enrolled(_) | Standing::Unreadable(_) => ENROLLED_LIMIT,
         };
         let mut losses = Vec::new();
-        self.with_state(|dir, state| {
+        let retained = self.with_state(|dir, state| {
             remove_before(dir, state, now - limit, Removal::Age, &mut losses)?;
             let floor = now - PRESSURE_FLOOR;
             while self.under_pressure(dir)? {
@@ -491,7 +491,8 @@ impl JournalStaging {
                 }
             }
             Ok(())
-        })?;
+        });
+        // Removals made before a failure stand, as recovery finds them gone.
         let culled: Vec<String> = losses
             .into_iter()
             .filter(|(removal, _)| *removal == Removal::Pressure)
@@ -504,7 +505,7 @@ impl JournalStaging {
                 }
             });
         }
-        Ok(())
+        retained
     }
 
     // spec: BKP#staging-retention
