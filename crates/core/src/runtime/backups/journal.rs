@@ -255,7 +255,6 @@ impl JournalStaging {
     }
 
     fn failed(&self, why: &str) {
-        tracing::error!("cannot stage the journal logs: {why}");
         *self.error.lock() = Some(why.to_owned());
         self.fault_may_be_held.store(true, Ordering::SeqCst);
         let why = why.to_owned();
