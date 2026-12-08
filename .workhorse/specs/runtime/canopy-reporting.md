@@ -194,7 +194,7 @@ The runtime MUST send a reported check in the report for its source: the host re
 It MUST send it in the app's [Canopy application](#canopy-applications-of-an-app) of the type its qualified name gives, under the check's bare name.
 
 A reported check from a report that has not [expired](metadata-endpoint.md#report-lifetime) MUST be sent with the result, instances and detail it was reported with.
-A reported check from a report that has expired MUST be sent as `broken`, with a single result, and with a `reason` detail member saying when the report was accepted.
+A reported check from a report that has expired MUST be sent as `broken`, with a single result, carrying the check's own detail as reported, without its instances, with a `reason` detail member saying when the report was accepted in place of any `reason` it was reported with.
 
 > [!NOTE]
 > A reporter that has stopped is not evidence that what it checked recovered, and Canopy neither opens nor closes an issue on `broken`, so each finding keeps its standing until the reporter is back.
