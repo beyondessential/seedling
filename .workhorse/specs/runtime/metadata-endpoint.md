@@ -218,7 +218,8 @@ The runtime MUST discard a pod's report once it has expired, where the pod does 
 
 > [!NOTE]
 > A pod removed from the definition, or no longer declaring check reports, has its checks reported until its last report expires, and then has none.
-> Canopy reads a check that is no longer reported as recovered, so the checks of a reporter that was removed on purpose close rather than stay broken.
+> Canopy reads a check left out of a report it still receives as recovered, so where the runtime goes on reporting the source, the checks of a reporter that was removed on purpose close rather than stay broken.
+> A source the runtime stops reporting altogether goes stale in Canopy instead, as [source reports](canopy-reporting.md#source-reports) describe.
 
 ## Refusals
 
