@@ -245,6 +245,7 @@ async fn entries_are_staged_by_owner_and_utc_day_in_the_export_format() {
 }
 
 // spec: BKP#journal-log-files
+#[cfg(unix)]
 #[tokio::test]
 async fn the_staging_directory_is_readable_by_its_owner_alone() {
     use std::os::unix::fs::PermissionsExt;
