@@ -566,32 +566,30 @@ fn recover(dir: &Path) -> Result<State, String> {
     for (n, files) in &mut state.segments {
         let seg = segment_dir(dir, *n);
         remove_unnamed(&seg, &seg, files)?;
-        files.retain(|rel, committed| {
+        let mut missing = Vec::new();
+        for (rel, committed) in files.iter_mut() {
             let path = seg.join(rel);
             match std::fs::metadata(&path) {
                 // A removal cut the file and did not get to commit it.
-                Ok(meta) if meta.len() <= *committed => {
-                    *committed = meta.len();
-                    true
-                }
-                // An append did not get to commit what it wrote.
-                Ok(_) => match std::fs::OpenOptions::new()
+                Ok(meta) if meta.len() <= *committed => *committed = meta.len(),
+                // An append did not get to commit what it wrote. A file left
+                // longer would have the next append written after it.
+                Ok(_) => std::fs::OpenOptions::new()
                     .write(true)
                     .open(&path)
                     .and_then(|f| f.set_len(*committed))
-                {
-                    Ok(()) => true,
-                    Err(e) => {
-                        tracing::error!(
+                    .map_err(|e| {
+                        format!(
                             "cannot cut {} back to what was committed: {e}",
                             path.display()
-                        );
-                        true
-                    }
-                },
-                Err(_) => false,
+                        )
+                    })?,
+                Err(_) => missing.push(rel.clone()),
             }
-        });
+        }
+        for rel in missing {
+            files.remove(&rel);
+        }
     }
     if state != before {
         commit(dir, &state)?;
