@@ -85,28 +85,32 @@ describe("AppDetail Canopy applications", () => {
   // spec: UI#app-detail
   it("shows the type a resource declares beside the resource", async () => {
     mount();
-    const database = (await screen.findAllByText("database"))[0].parentElement!;
-    expect(within(database).getByText("postgres")).toBeTruthy();
-    const web = screen.getAllByText("web")[0].parentElement!;
-    expect(within(web).queryByText("postgres")).toBeNull();
+    await screen.findAllByText("database");
+    const heading = (name: string) =>
+      screen.getAllByText(name, { selector: ".MuiTypography-subtitle2" })[0].parentElement!;
+    expect(within(heading("database")).getByText("postgres")).toBeTruthy();
+    expect(within(heading("web")).queryByText("postgres")).toBeNull();
   });
 
   // spec: UI#app-detail
   it("filters the resources and checks to one application, and clears the filter", async () => {
     mount();
-    expect(await screen.findByText("database")).toBeTruthy();
+    expect((await screen.findAllByText("database")).length).toBeGreaterThan(0);
     expect(await screen.findByText("sync")).toBeTruthy();
+    const resourceHeading = (name: string) =>
+      screen.queryAllByText(name, { selector: ".MuiTypography-subtitle2" });
+    expect(resourceHeading("data")).toHaveLength(1);
 
     const filter = screen.getByText("Canopy application").parentElement!;
     fireEvent.click(within(filter).getByText("postgres"));
-    expect(screen.getByText("database")).toBeTruthy();
-    expect(screen.queryByText("data")).toBeNull();
+    expect(resourceHeading("database")).toHaveLength(1);
+    expect(resourceHeading("data")).toHaveLength(0);
     expect(screen.queryByText("sync")).toBeNull();
     expect(screen.getByText("wal")).toBeTruthy();
 
     fireEvent.click(screen.getByText("Clear filter"));
     expect(screen.getByText("sync")).toBeTruthy();
-    expect(screen.getByText("data")).toBeTruthy();
+    expect(resourceHeading("data")).toHaveLength(1);
   });
 
   // spec: UI#app-detail
