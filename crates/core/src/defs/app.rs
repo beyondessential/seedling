@@ -479,7 +479,45 @@ pub struct AppDef {
     pub derived: crate::runtime::redact::SensitiveValues,
 }
 
+/// The Canopy applications an app is reported as, and which of its resources
+/// belong to one other than its own.
+// spec: CNR#canopy-applications-of-an-app
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanopyApplications {
+    /// The app's own Canopy application type.
+    pub own: String,
+    /// The type of each resource that belongs to another application. A
+    /// resource not listed belongs to the app's own application.
+    pub others: BTreeMap<ResourceId, String>,
+}
+
+impl CanopyApplications {
+    /// The application types, the app's own first and the rest in ascending
+    /// order.
+    pub fn types(&self) -> Vec<&str> {
+        let rest: BTreeSet<&str> = self.others.values().map(String::as_str).collect();
+        std::iter::once(self.own.as_str()).chain(rest).collect()
+    }
+}
+
 impl AppDef {
+    /// The Canopy applications the definition declares, or `None` where the
+    /// app declares no Canopy type and so relies on none.
+    // spec: CNR#canopy-applications-of-an-app
+    // spec: APP#resource-canopy-types
+    pub fn canopy_applications(&self) -> Option<CanopyApplications> {
+        let own = self.canopy_type.clone()?;
+        let others = self
+            .resources
+            .iter()
+            .filter_map(|(id, resource)| {
+                let declared = resource.canopy_type()?;
+                (declared != own).then(|| (id.clone(), declared))
+            })
+            .collect();
+        Some(CanopyApplications { own, others })
+    }
+
     // spec: SEC#matching
     /// The sensitive values of an app with this definition and `stored`
     /// parameter values: the stored and default values of the parameters it
@@ -524,13 +562,46 @@ fn extract_description(options: &Map) -> Result<Option<String>, Box<rhai::EvalAl
 
 /// Whether `value` is a type Canopy accepts: lowercase letters and digits in
 /// hyphen-separated segments, beginning with a letter.
-fn is_valid_canopy_type(value: &str) -> bool {
+pub(crate) fn is_valid_canopy_type(value: &str) -> bool {
     value.split('-').all(|segment| {
         !segment.is_empty()
             && segment
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     }) && value.starts_with(|c: char| c.is_ascii_lowercase())
+}
+
+/// The Canopy type the runtime reports its own account of itself under, which
+/// no app declares.
+pub(crate) const RESERVED_CANOPY_TYPE: &str = "seedling";
+
+/// Why `value` is not a Canopy type an app or resource may declare, or `None`
+/// where it is one.
+// spec: APP#canopy-type
+pub(crate) fn canopy_type_refusal(value: &str) -> Option<String> {
+    if value == RESERVED_CANOPY_TYPE {
+        return Some(format!(
+            "canopy_type {value:?} is reserved for the runtime's own account of itself"
+        ));
+    }
+    (!is_valid_canopy_type(value)).then(|| {
+        format!(
+            "canopy_type {value:?} must be lowercase letters and digits in hyphen-separated \
+             segments, beginning with a letter"
+        )
+    })
+}
+
+/// The Canopy type a script's argument names, or the throw for one the rules
+/// refuse. Shared by every call that declares one.
+// spec: APP#canopy-type
+// spec: APP#resource-canopy-types
+pub(crate) fn take_canopy_type(value: Dynamic) -> Result<String, Box<rhai::EvalAltResult>> {
+    let canopy_type = crate::defs::take::take_string("canopy_type", value)?;
+    match canopy_type_refusal(&canopy_type) {
+        Some(why) => Err(why.into()),
+        None => Ok(canopy_type),
+    }
 }
 
 thread_local! {
@@ -693,14 +764,7 @@ impl CustomType for App {
                 if crate::runtime::barrier::runtime::is_in_action_closure() {
                     return Err("canopy_type cannot be called from within an action closure".into());
                 }
-                let canopy_type = crate::defs::take::take_string("canopy_type", canopy_type)?;
-                if !is_valid_canopy_type(&canopy_type) {
-                    return Err(format!(
-                        "canopy_type {canopy_type:?} must be lowercase letters and digits in \
-                         hyphen-separated segments, beginning with a letter"
-                    )
-                    .into());
-                }
+                let canopy_type = take_canopy_type(canopy_type)?;
                 this.def.rcu(|d| {
                     let mut d = (**d).clone();
                     d.canopy_type = Some(canopy_type.clone());

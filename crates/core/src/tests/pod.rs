@@ -446,3 +446,58 @@ fn a_job_started_in_the_action_context_carries_its_declaration() {
         .collect();
     assert_eq!(declarations, [Some(audiences(&["a"]))]);
 }
+
+// spec: POD#check-reports
+#[test]
+fn reports_checks_declares_check_reports_and_returns_the_pod() {
+    let app = run_test_script_app(
+        r#"
+        app.canopy_type("tamanu-central");
+        let web = app.deployment("web").image("docker.io/library/nginx:latest").reports_checks();
+        if web.type_of() != "Deployment" { throw "expected Deployment"; }
+        app.job("task").image("docker.io/library/tools:latest").reports_checks().reports_checks();
+        app.deployment("plain").image("docker.io/library/nginx:latest");
+    "#,
+    );
+    assert!(declared_pod(&app, "web").reports_checks);
+    assert!(declared_pod(&app, "task").reports_checks);
+    assert!(!declared_pod(&app, "plain").reports_checks);
+}
+
+// spec: POD#check-reports
+#[test]
+fn a_pod_declaring_check_reports_in_an_untyped_app_fails_evaluation_naming_it() {
+    for (script, pod) in [
+        (
+            r#"app.deployment("web").image("docker.io/library/nginx:latest").reports_checks();"#,
+            "deployment 'web'",
+        ),
+        (
+            r#"app.job("task").image("docker.io/library/tools:latest").reports_checks();"#,
+            "job 'task'",
+        ),
+    ] {
+        let err = evaluate(script).expect("the definition fails to evaluate");
+        assert!(err.message().contains(pod), "names the pod: {err}");
+        assert!(err.message().contains("Canopy type"), "{err}");
+    }
+    assert!(
+        evaluate(
+            r#"app.deployment("web").image("docker.io/library/nginx:latest").reports_checks();
+            app.canopy_type("tamanu-central");"#
+        )
+        .is_none()
+    );
+}
+
+// spec: POD#check-reports
+#[test]
+fn reports_checks_in_the_action_context_throws_for_an_untyped_app() {
+    let err = run_action_err(
+        r#"app.on_action("run", |rt, p| {
+            rt.start(app.job().image("docker.io/library/tools:latest").reports_checks());
+        });"#,
+        "run",
+    );
+    assert!(err.contains("Canopy type"), "{err}");
+}

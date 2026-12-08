@@ -1,6 +1,6 @@
 use std::sync::Weak;
 
-use rhai::{CustomType, EvalAltResult, Map, TypeBuilder};
+use rhai::{CustomType, Dynamic, EvalAltResult, Map, TypeBuilder};
 
 use crate::runtime::barrier::runtime::is_in_action_closure;
 
@@ -36,6 +36,8 @@ pub struct ServiceDef {
     pub exported: Option<ExportOptions>,
     // spec: BSL#descriptions
     pub description: Option<String>,
+    // spec: APP#resource-canopy-types
+    pub canopy_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +208,16 @@ impl CustomType for Service {
                 |this: &mut Self, desc: &str| -> Result<Service, Box<EvalAltResult>> {
                     this.ensure_unfrozen()?;
                     this.def.lock().description = Some(desc.to_owned());
+                    Ok(this.clone())
+                },
+            )
+            // spec: APP#resource-canopy-types
+            .with_fn(
+                "canopy_type",
+                |this: &mut Self, canopy_type: Dynamic| -> Result<Service, Box<EvalAltResult>> {
+                    let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+                    this.ensure_unfrozen()?;
+                    this.def.lock().canopy_type = Some(canopy_type);
                     Ok(this.clone())
                 },
             );
@@ -869,6 +881,8 @@ impl HttpServiceRoute {
 pub struct ExternalServiceDef {
     // spec: BSL#descriptions
     pub description: Option<String>,
+    // spec: APP#resource-canopy-types
+    pub canopy_type: Option<String>,
 }
 
 // spec: SVC#external-services
@@ -927,6 +941,16 @@ impl CustomType for ExternalService {
                 |this: &mut Self, desc: &str| -> Result<Self, Box<EvalAltResult>> {
                     this.ensure_unfrozen()?;
                     this.def.lock().description = Some(desc.to_owned());
+                    Ok(this.clone())
+                },
+            )
+            // spec: APP#resource-canopy-types
+            .with_fn(
+                "canopy_type",
+                |this: &mut Self, canopy_type: Dynamic| -> Result<Self, Box<EvalAltResult>> {
+                    let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+                    this.ensure_unfrozen()?;
+                    this.def.lock().canopy_type = Some(canopy_type);
                     Ok(this.clone())
                 },
             );

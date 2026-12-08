@@ -41,6 +41,30 @@ pub struct PodDef {
     /// The identity tokens the pod may obtain; `None` where it declares none.
     // spec: POD#identity-tokens
     pub canopy_oidc: Option<CanopyOidc>,
+    /// Whether the pod may report checks for its app.
+    // spec: POD#check-reports
+    pub reports_checks: bool,
+}
+
+/// What a pod declares that the metadata endpoint holds its requests to.
+// spec: META#governing-declaration
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declarations {
+    /// The identity tokens the pod may obtain; `None` where it declares none.
+    pub canopy_oidc: Option<CanopyOidc>,
+    /// Whether the pod may report checks.
+    pub reports_checks: bool,
+}
+
+impl PodDef {
+    /// What the pod declares for the metadata endpoint.
+    // spec: META#governing-declaration
+    pub fn declarations(&self) -> Declarations {
+        Declarations {
+            canopy_oidc: self.canopy_oidc.clone(),
+            reports_checks: self.reports_checks,
+        }
+    }
 }
 
 /// The audiences a pod may obtain Canopy identity tokens for.
@@ -80,46 +104,68 @@ impl CanopyOidc {
     }
 }
 
-/// Refuse `canopy_oidc` in the action context where the app's definition
-/// declares no Canopy type.
+/// Refuse a declaration that needs the app to declare a Canopy type, made in
+/// the action context where the app's definition declares none.
 // spec: POD#identity-tokens
-fn ensure_canopy_type_in_action() -> Result<(), Box<EvalAltResult>> {
+// spec: POD#check-reports
+fn ensure_canopy_type_in_action(what: &str) -> Result<(), Box<EvalAltResult>> {
     if !is_in_action_closure() {
         return Ok(());
     }
     let Some(def) = action_def() else {
-        return Err(
-            "canopy_oidc cannot be checked: the action closure's app definition is missing".into(),
-        );
+        return Err(format!(
+            "{what} cannot be checked: the action closure's app definition is missing"
+        )
+        .into());
     };
     if def.load().canopy_type.is_none() {
-        return Err(NO_CANOPY_TYPE.into());
+        return Err(no_canopy_type(what).into());
     }
     Ok(())
 }
 
-const NO_CANOPY_TYPE: &str =
-    "canopy_oidc needs the app to declare a Canopy type; call app.canopy_type(...)";
+fn no_canopy_type(what: &str) -> String {
+    format!("{what} needs the app to declare a Canopy type; call app.canopy_type(...)")
+}
 
-/// Fail a definition in which a pod declares identity tokens and the app
-/// declares no Canopy type, naming the pod.
+/// Fail a definition in which a pod declares identity tokens or check
+/// reports, or a resource declares a Canopy type, and the app declares no
+/// Canopy type, naming the pod or resource.
 // spec: POD#identity-tokens
-pub(crate) fn check_identity_tokens(def: &AppDef) -> Result<(), String> {
+// spec: POD#check-reports
+// spec: APP#resource-canopy-types
+pub(crate) fn check_canopy_declarations(def: &AppDef) -> Result<(), String> {
     if def.canopy_type.is_some() {
         return Ok(());
     }
     for (id, resource) in &def.resources {
-        let (kind, declares) = match resource {
-            Resource::Deployment(d) => {
-                ("deployment", d.def.lock().pod.lock().canopy_oidc.is_some())
-            }
-            Resource::Job(j) => ("job", j.def.lock().pod.lock().canopy_oidc.is_some()),
-            _ => continue,
+        let pod = match resource {
+            Resource::Deployment(d) => Some(d.def.lock().pod.lock().clone()),
+            Resource::Job(j) => Some(j.def.lock().pod.lock().clone()),
+            _ => None,
         };
-        if declares {
+        let kind = id.kind.type_name();
+        if let Some(pod) = pod {
+            if pod.canopy_oidc.is_some() {
+                return Err(format!(
+                    "{kind} '{}' declares identity tokens: {}",
+                    id.name,
+                    no_canopy_type("canopy_oidc")
+                ));
+            }
+            if pod.reports_checks {
+                return Err(format!(
+                    "{kind} '{}' declares check reports: {}",
+                    id.name,
+                    no_canopy_type("reports_checks")
+                ));
+            }
+        }
+        if resource.canopy_type().is_some() {
             return Err(format!(
-                "{kind} '{}' declares identity tokens: {NO_CANOPY_TYPE}",
-                id.name
+                "{kind} '{}' declares a Canopy type: {}",
+                id.name,
+                no_canopy_type("a resource's canopy_type")
             ));
         }
     }
@@ -195,7 +241,7 @@ impl PodDef {
             "canopy_oidc",
             move |this: &mut T| -> Result<T, Box<EvalAltResult>> {
                 this.ensure_unfrozen()?;
-                ensure_canopy_type_in_action()?;
+                ensure_canopy_type_in_action("canopy_oidc")?;
                 ext(this).lock().canopy_oidc = Some(CanopyOidc::Any);
                 Ok(this.clone())
             },
@@ -206,9 +252,20 @@ impl PodDef {
             "canopy_oidc",
             move |this: &mut T, audiences: Dynamic| -> Result<T, Box<EvalAltResult>> {
                 this.ensure_unfrozen()?;
-                ensure_canopy_type_in_action()?;
+                ensure_canopy_type_in_action("canopy_oidc")?;
                 let declaration = CanopyOidc::from_audiences(audiences)?;
                 ext(this).lock().canopy_oidc = Some(declaration);
+                Ok(this.clone())
+            },
+        );
+
+        // spec: POD#check-reports
+        builder.with_fn(
+            "reports_checks",
+            move |this: &mut T| -> Result<T, Box<EvalAltResult>> {
+                this.ensure_unfrozen()?;
+                ensure_canopy_type_in_action("reports_checks")?;
+                ext(this).lock().reports_checks = true;
                 Ok(this.clone())
             },
         );

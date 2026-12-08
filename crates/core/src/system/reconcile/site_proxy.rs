@@ -237,6 +237,7 @@ fn resolve_attachment(
         // their own (port, protocol).
         redirect: None,
         description: None,
+        canopy_type: None,
     };
 
     match &att.target {
@@ -919,6 +920,7 @@ mod tests {
             http_terminate: Some(HttpTermination::Http1),
             redirect: None,
             description: None,
+            canopy_type: None,
         }
     }
 

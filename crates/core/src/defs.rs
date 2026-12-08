@@ -239,7 +239,9 @@ pub fn finish_evaluation(app: &app::App, limits: &crate::ScriptLimits) -> Result
     service::check_route_balances(&def)?;
     param::check_params(&def, &limits.helpers())?;
     // spec: POD#identity-tokens
-    pod::check_identity_tokens(&def)?;
+    // spec: POD#check-reports
+    // spec: APP#resource-canopy-types
+    pod::check_canopy_declarations(&def)?;
     gate::check_gates(&def)
 }
 

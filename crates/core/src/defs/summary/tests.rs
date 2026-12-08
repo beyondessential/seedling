@@ -226,6 +226,7 @@ fn volume_summary_captures_writes_and_export() {
                 description: Some("shared data".to_owned()),
             }),
             description: Some("main volume".to_owned()),
+            canopy_type: None,
         };
     }
 
@@ -275,6 +276,7 @@ fn service_summary_flags_http_and_export() {
                 description: Some("database".to_owned()),
             }),
             description: None,
+            canopy_type: None,
         })),
         app_def: None,
         frozen: false,

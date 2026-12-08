@@ -1,7 +1,7 @@
 use std::path::{Component, PathBuf};
 
 use bytes::Bytes;
-use rhai::{CustomType, EvalAltResult, Map, TypeBuilder};
+use rhai::{CustomType, Dynamic, EvalAltResult, Map, TypeBuilder};
 
 use crate::runtime::barrier::runtime::is_in_action_closure;
 
@@ -78,6 +78,8 @@ pub struct VolumeDef {
     pub exported: Option<ExportOptions>,
     // spec: BSL#descriptions
     pub description: Option<String>,
+    // spec: APP#resource-canopy-types
+    pub canopy_type: Option<String>,
 }
 
 // spec: VOL#declaration
@@ -233,6 +235,16 @@ impl CustomType for Volume {
                     this.def.lock().description = Some(desc.to_owned());
                     Ok(this.clone())
                 },
+            )
+            // spec: APP#resource-canopy-types
+            .with_fn(
+                "canopy_type",
+                |this: &mut Self, canopy_type: Dynamic| -> Result<Volume, Box<EvalAltResult>> {
+                    let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+                    this.ensure_unfrozen()?;
+                    this.def.lock().canopy_type = Some(canopy_type);
+                    Ok(this.clone())
+                },
             );
     }
 }
@@ -324,6 +336,8 @@ where
 pub struct ExternalVolumeDef {
     // spec: BSL#descriptions
     pub description: Option<String>,
+    // spec: APP#resource-canopy-types
+    pub canopy_type: Option<String>,
 }
 
 // spec: VOL#external-volumes
@@ -357,6 +371,16 @@ impl CustomType for ExternalVolume {
                 |this: &mut Self, desc: &str| -> Result<Self, Box<EvalAltResult>> {
                     this.ensure_unfrozen()?;
                     this.def.lock().description = Some(desc.to_owned());
+                    Ok(this.clone())
+                },
+            )
+            // spec: APP#resource-canopy-types
+            .with_fn(
+                "canopy_type",
+                |this: &mut Self, canopy_type: Dynamic| -> Result<Self, Box<EvalAltResult>> {
+                    let canopy_type = super::resource::declare_canopy_type(canopy_type)?;
+                    this.ensure_unfrozen()?;
+                    this.def.lock().canopy_type = Some(canopy_type);
                     Ok(this.clone())
                 },
             );
