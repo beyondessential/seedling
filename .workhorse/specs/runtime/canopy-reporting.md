@@ -190,6 +190,12 @@ Each fault is an object with members `kind` and `description`, and `resource` wh
 The reported checks of an app are the checks in its pods' [check reports](metadata-endpoint.md#check-reports).
 The runtime MUST send the reported checks of each app [relying on Canopy](#relying-on-canopy), and of no other app.
 
+If the runtime cannot read the reported checks, it MUST send the host report without `applications`, MUST send no source report, and MUST hold a [`check_reports_unreadable`](faults.md#reporting-faults) fault until it next reads them.
+
+> [!NOTE]
+> Canopy reads a check left out of an application as recovered, but an application left out of a source's report as unreachable from that source, with its checks as they stood.
+> Leaving the applications out says the runtime cannot tell, where sending them without their checks would say every check recovered, and the host report still carries the host's checks and brings back the backups to start.
+
 The runtime MUST send a reported check in the report for its source: the host report's `applications` for the source `alertd`, and that source's [source report](#source-reports) for any other.
 It MUST send it in the app's [Canopy application](#canopy-applications-of-an-app) of the type its qualified name gives, under the check's bare name.
 
