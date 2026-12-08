@@ -714,25 +714,29 @@ fn decide(
         )));
     }
 
-    for other in &others {
-        if other.expired(now) || !declaring.declares(&other.pod) {
-            continue;
-        }
-        if let Some(check) = kept.iter().find(|mine| {
+    let holders: HashMap<(&str, &str), &PodKey> = others
+        .iter()
+        .filter(|other| !other.expired(now) && declaring.declares(&other.pod))
+        .flat_map(|other| {
             other
                 .checks
                 .iter()
-                .any(|theirs| theirs.source == mine.source && theirs.check == mine.check)
-        }) {
-            return Err(Refusal::Held(format!(
-                "the check {:?} of source {:?} is held by {} {:?}; only one pod of an app may \
-                 report a check",
-                check.check,
-                check.source,
-                other.pod.kind.type_name(),
-                other.pod.name,
-            )));
-        }
+                .map(|theirs| ((theirs.source.as_str(), theirs.check.as_str()), &other.pod))
+        })
+        .collect();
+    if let Some((check, holder)) = kept.iter().find_map(|mine| {
+        holders
+            .get(&(mine.source.as_str(), mine.check.as_str()))
+            .map(|holder| (mine, holder))
+    }) {
+        return Err(Refusal::Held(format!(
+            "the check {:?} of source {:?} is held by {} {:?}; only one pod of an app may \
+             report a check",
+            check.check,
+            check.source,
+            holder.kind.type_name(),
+            holder.name,
+        )));
     }
 
     let record = store::StoredReport {
