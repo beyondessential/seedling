@@ -340,27 +340,44 @@ impl JournalStaging {
     /// removed from the staging directory afterwards.
     pub fn seal(&self, into: &Path) -> Result<Seal, String> {
         let parts = into.join(".parts");
-        let (through, files) = self.with_state(|dir, state| {
+        let (through, joins) = self.with_state(|dir, state| {
             let through = state.open;
             state.open += 1;
             state.segments.entry(state.open).or_default();
             commit(dir, state)?;
-            // Linked rather than read under the lock: a sealed file is never
-            // appended to, and a removal unlinks it or renames a cut copy
-            // over it, so a link keeps what was staged as it was.
-            let mut files = Vec::new();
+            let mut held: BTreeMap<&String, Vec<PathBuf>> = BTreeMap::new();
             for (n, segment) in state.segments.range(..=through) {
                 for rel in segment.keys() {
-                    let from = segment_dir(dir, *n).join(rel);
-                    let to = parts.join(n.to_string()).join(rel);
-                    link_or_copy(&from, &to)
-                        .map_err(|e| format!("cannot stage {}: {e}", from.display()))?;
-                    files.push((rel.clone(), to));
+                    held.entry(rel)
+                        .or_default()
+                        .push(segment_dir(dir, *n).join(rel));
                 }
             }
-            Ok((through, files))
+            // Linked rather than read under the lock: a sealed file is never
+            // appended to, and a removal unlinks it or renames a cut copy
+            // over it, so a link keeps what was staged as it was. A file only
+            // one segment holds is linked into place; the others are joined
+            // from their links once the lock is let go.
+            let mut joins = Vec::new();
+            for (rel, sources) in held {
+                if let [only] = sources.as_slice() {
+                    let to = into.join(rel);
+                    link_or_copy(only, &to)
+                        .map_err(|e| format!("cannot stage {}: {e}", only.display()))?;
+                    continue;
+                }
+                let mut linked = Vec::new();
+                for (i, from) in sources.iter().enumerate() {
+                    let to = parts.join(i.to_string()).join(rel);
+                    link_or_copy(from, &to)
+                        .map_err(|e| format!("cannot stage {}: {e}", from.display()))?;
+                    linked.push(to);
+                }
+                joins.push((rel.clone(), linked));
+            }
+            Ok((through, joins))
         })?;
-        for (rel, part) in files {
+        for (rel, linked) in joins {
             let to = into.join(&rel);
             if let Some(parent) = to.parent() {
                 private_files::create_private_dir_all(parent)
@@ -368,10 +385,12 @@ impl JournalStaging {
             }
             let mut out = private_files::open_private_append(&to)
                 .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
-            let mut input = std::fs::File::open(&part)
-                .map_err(|e| format!("cannot read {}: {e}", part.display()))?;
-            io::copy(&mut input, &mut out)
-                .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+            for part in linked {
+                let mut input = std::fs::File::open(&part)
+                    .map_err(|e| format!("cannot read {}: {e}", part.display()))?;
+                io::copy(&mut input, &mut out)
+                    .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+            }
         }
         remove_dir_if_present(&parts)
             .map_err(|e| format!("cannot remove {}: {e}", parts.display()))?;
