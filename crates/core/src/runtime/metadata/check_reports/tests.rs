@@ -453,6 +453,14 @@ fn a_report_that_is_not_a_report_is_refused_saying_what_is_at_fault() {
             ]),
             "more than once",
         ),
+        (
+            report(vec![check("alert\u{1b}[2Jd", "tamanu-central:n", "passed")]),
+            "control character",
+        ),
+        (
+            report(vec![check("alertd", "tamanu-central:n\nfake", "passed")]),
+            "control character",
+        ),
     ];
     for (body, mentions) in cases {
         let (status, answer) = rig.put(body.clone());

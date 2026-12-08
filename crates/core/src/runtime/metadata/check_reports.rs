@@ -236,6 +236,11 @@ fn parse_check(index: usize, value: &Value) -> Result<ReportedCheck, String> {
             )));
         }
     };
+    if source.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "{named}: the source must not contain a control character"
+        )));
+    }
     let check = map
         .get("check")
         .and_then(Value::as_str)
@@ -249,6 +254,11 @@ fn parse_check(index: usize, value: &Value) -> Result<ReportedCheck, String> {
                  and a name that is not empty"
             )));
         }
+    }
+    if check.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "{named}: the check name must not contain a control character"
+        )));
     }
 
     let detail = detail_of(map, &named)?;
