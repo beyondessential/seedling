@@ -4,7 +4,7 @@ id: BKP
 
 # Backups
 
-Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state: the backup types it registers, what starts a run, and how a run reaches Canopy's repository and reports to it.
+Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs: the backup types it registers, how it stages the journal logs they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
 
 ## Borrowed terms
 

@@ -28,7 +28,7 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 A successful run also carries `snapshot_id` and `snapshot_taken_at`, the [snapshot moment](../runtime/backups.md#borrowed-terms).
 A failed run also carries `error`, a string describing the failure, and a [skipped run](../runtime/backups.md#skipped-runs) carries `error`, Canopy's reason for withholding the target.
 
-`staging` carries `oldest_entry`, the timestamp of the oldest staged entry no successful run's snapshot holds, or `null` when there is none; `bytes`, the size of what is staged; and `error`, the latest staging failure while [`log_staging_failed`](../runtime/faults.md#reporting-faults) is active, otherwise `null`.
+`staging` carries `oldest_entry`, the timestamp of the oldest staged entry no successful run's snapshot holds, or `null` when there is none; `bytes`, the bytes the staging directory holds; and `error`, the latest staging failure while [`log_staging_failed`](../runtime/faults.md#reporting-faults) is active, otherwise `null`.
 
 Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 
