@@ -747,19 +747,16 @@ fn decide(
 
 /// Discard the reports that have expired of pods that do not declare check
 /// reports, as of `now`, given what the runtime holds in memory of what each
-/// app's pods declare, read before `db` was.
+/// app's pods declare, read before `db` was, and give the reports kept.
 // spec: META#report-lifetime
 pub(crate) fn discard_expired_undeclared(
     db: &Db,
     mut declaring: HashMap<String, Declaring>,
     now: Timestamp,
-) -> rusqlite::Result<()> {
-    let expired: Vec<_> = store::list_all(db, None)?
-        .into_iter()
-        .filter(|(_, report)| report.expired(now))
-        .collect();
-    if expired.is_empty() {
-        return Ok(());
+) -> rusqlite::Result<Vec<(String, store::StoredReport)>> {
+    let reports = store::list_all(db, None)?;
+    if !reports.iter().any(|(_, report)| report.expired(now)) {
+        return Ok(reports);
     }
     for record in list_dynamic_resources(db)? {
         declaring
@@ -767,15 +764,19 @@ pub(crate) fn discard_expired_undeclared(
             .or_default()
             .record(&record);
     }
-    for (app, report) in expired {
-        if !declaring
-            .get(&app)
-            .is_some_and(|declaring| declaring.declares(&report.pod))
+    let mut kept = Vec::with_capacity(reports.len());
+    for (app, report) in reports {
+        if report.expired(now)
+            && !declaring
+                .get(&app)
+                .is_some_and(|declaring| declaring.declares(&report.pod))
         {
             store::delete_report(db, &app, &report.pod)?;
+        } else {
+            kept.push((app, report));
         }
     }
-    Ok(())
+    Ok(kept)
 }
 
 impl store::StoredReport {

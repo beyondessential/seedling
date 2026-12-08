@@ -15,6 +15,10 @@ use crate::{
     },
 };
 
+fn gather(db: &Db, now: Timestamp) -> rusqlite::Result<Reported> {
+    super::gather(db, &check_reports::store::list_all(db, None)?, now)
+}
+
 fn db() -> Db {
     Db::open_in_memory().expect("in-memory db")
 }

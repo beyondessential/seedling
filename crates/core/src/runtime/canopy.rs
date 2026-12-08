@@ -353,8 +353,8 @@ async fn read_reported(state: &Arc<OiState>) -> Option<reported::Reported> {
     let declaring = Declaring::held_by_app(&state.registry, &state.shells);
     let now = Timestamp::now();
     let read = state.db.call(move |db| {
-        discard_expired_undeclared(db, declaring, now)?;
-        reported::gather(db, now)
+        let reports = discard_expired_undeclared(db, declaring, now)?;
+        reported::gather(db, &reports, now)
     });
     let key = FaultKey::app_wide(&seedling_app(), CHECK_REPORTS_UNREADABLE_FAULT);
     match read {

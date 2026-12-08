@@ -92,7 +92,7 @@ pub(crate) struct Sent {
 
 // spec: CNR#reported-checks
 /// The apps relying on Canopy with their applications, and the reported
-/// checks to send in them as the reports stand at `now`, ordered by app,
+/// checks to send in them as `reports` stand at `now`, ordered by app,
 /// source and qualified name.
 ///
 /// The newest report wins where several pods of an app name one check, and a
@@ -101,15 +101,15 @@ pub(crate) struct Sent {
 /// to Canopy as recovered.
 pub(crate) fn sent_checks(
     db: &Db,
+    reports: &[(String, check_reports::store::StoredReport)],
     now: Timestamp,
 ) -> rusqlite::Result<(Vec<AppApplications>, Vec<Sent>)> {
     let relying = store::list_applications(db)?;
-    let reports = check_reports::store::list_all(db, None)?;
     let by_app: HashMap<&str, &AppApplications> =
         relying.iter().map(|a| (a.app.as_str(), a)).collect();
 
     let mut newest: HashMap<(&str, &str, &str), Sent> = HashMap::new();
-    for (app, report) in &reports {
+    for (app, report) in reports {
         let Some(scope) = by_app.get(app.as_str()) else {
             continue;
         };
@@ -149,9 +149,13 @@ pub(crate) fn sent_checks(
 }
 
 // spec: CNR#reported-checks
-/// The reported checks to send, as the reports stand at `now`.
-pub(super) fn gather(db: &Db, now: Timestamp) -> rusqlite::Result<Reported> {
-    let (relying, sent) = sent_checks(db, now)?;
+/// The reported checks to send, as `reports` stand at `now`.
+pub(super) fn gather(
+    db: &Db,
+    reports: &[(String, check_reports::store::StoredReport)],
+    now: Timestamp,
+) -> rusqlite::Result<Reported> {
+    let (relying, sent) = sent_checks(db, reports, now)?;
     let mut reported = Reported::default();
     for app in &relying {
         for application in app.types() {

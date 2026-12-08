@@ -51,7 +51,7 @@ pub(crate) fn reported_checks(state: &OiState, params: AppParams) -> HandlerResu
         .call({
             let app = app.as_str().to_owned();
             move |db| -> rusqlite::Result<_> {
-                let (_, sent) = sent_checks(db, now)?;
+                let (_, sent) = sent_checks(db, &store::list_all(db, Some(&app))?, now)?;
                 let sent: Vec<_> = sent.into_iter().filter(|s| s.app == app).collect();
                 Ok((sent, store::list_reports(db, Some(&app))?))
             }
