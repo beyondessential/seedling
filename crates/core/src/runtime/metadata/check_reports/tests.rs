@@ -461,6 +461,18 @@ fn a_report_that_is_not_a_report_is_refused_saying_what_is_at_fault() {
             report(vec![check("alertd", "tamanu-central:n\nfake", "passed")]),
             "control character",
         ),
+        (
+            report(vec![check(&"s".repeat(257), "tamanu-central:n", "passed")]),
+            "at most 256",
+        ),
+        (
+            report(vec![check(
+                "alertd",
+                &format!("tamanu-central:{}", "n".repeat(257)),
+                "passed",
+            )]),
+            "at most 256",
+        ),
     ];
     for (body, mentions) in cases {
         let (status, answer) = rig.put(body.clone());

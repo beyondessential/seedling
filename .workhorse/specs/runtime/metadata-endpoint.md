@@ -161,10 +161,10 @@ A reported check MUST carry no more than 1000 instances.
 Each instance key MUST be at least 1 and at most 256 characters long, and each instance MUST carry no member other than `result` and `detail`.
 
 `check` MUST be the check's qualified name, `<type>:<name>`, where `<type>` is the Canopy application type of the application the check is about, in the form a [Canopy type](../language/app.md#canopy-type) takes, and `<name>` is the check's bare name, which MUST NOT be empty.
-`source` and the bare name MUST NOT contain a control character.
+`source` and the bare name MUST each be at most 256 characters long, and MUST NOT contain a control character.
 
 > [!NOTE]
-> A source and a bare name reach operators' terminals and fault subjects as they were reported, where a control character could disguise or rewrite what is shown.
+> A source and a bare name are stored, sent to Canopy, and reach operators' terminals and fault subjects as they were reported, where a long one would crowd out the rest and a control character could disguise or rewrite what is shown.
 
 > [!NOTE]
 > Canopy refuses a whole report when any check in it breaks its rules, so a check from one app that Canopy would refuse is refused here instead, before it can stop the report for every app on the host.

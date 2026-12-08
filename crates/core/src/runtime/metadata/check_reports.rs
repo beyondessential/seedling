@@ -59,6 +59,8 @@ const MAX_VALID_FOR: u64 = 86_400;
 
 const MAX_INSTANCES: usize = 1000;
 const MAX_INSTANCE_KEY: usize = 256;
+/// The most characters a reported check's source or bare name may have.
+const MAX_NAME: usize = 256;
 
 /// The sources no app speaks for: the runtime's own account of itself, and
 /// the two Canopy keeps to itself.
@@ -220,6 +222,7 @@ fn parse_check(index: usize, value: &Value) -> Result<ReportedCheck, String> {
     let named = map
         .get("check")
         .and_then(Value::as_str)
+        .filter(|name| name.chars().count() <= MAX_NAME)
         .map(|name| format!("{at} ({name:?})"))
         .unwrap_or_else(|| at.clone());
     only_members(
@@ -236,6 +239,11 @@ fn parse_check(index: usize, value: &Value) -> Result<ReportedCheck, String> {
             )));
         }
     };
+    if source.chars().count() > MAX_NAME {
+        return Err(invalid(format!(
+            "{named}: the source must be at most {MAX_NAME} characters long"
+        )));
+    }
     if source.chars().any(char::is_control) {
         return Err(invalid(format!(
             "{named}: the source must not contain a control character"
@@ -245,15 +253,23 @@ fn parse_check(index: usize, value: &Value) -> Result<ReportedCheck, String> {
         .get("check")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid(format!("{named} must carry a check name that is a string")))?;
-    match check.split_once(':') {
+    let bare = match check.split_once(':') {
         Some((application, name))
-            if crate::defs::app::is_valid_canopy_type(application) && !name.is_empty() => {}
+            if crate::defs::app::is_valid_canopy_type(application) && !name.is_empty() =>
+        {
+            name
+        }
         _ => {
             return Err(invalid(format!(
                 "{named}: the check name must be <type>:<name>, with a Canopy application type \
                  and a name that is not empty"
             )));
         }
+    };
+    if bare.chars().count() > MAX_NAME {
+        return Err(invalid(format!(
+            "{named}: the check's bare name must be at most {MAX_NAME} characters long"
+        )));
     }
     if check.chars().any(char::is_control) {
         return Err(invalid(format!(
