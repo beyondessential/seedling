@@ -4,7 +4,7 @@ id: META
 
 # Metadata endpoint
 
-Applies to the HTTP service the [runtime](../overview.md#runtime) serves to pods at the [metadata endpoint](infrastructure.md#metadata-endpoint), how it tells which app is calling, the sessions a caller holds with it, and the Canopy identity tokens it obtains for apps.
+Applies to the HTTP service the [runtime](../overview.md#runtime) serves to pods at the [metadata endpoint](infrastructure.md#metadata-endpoint), how it tells which app is calling, the sessions a caller holds with it, the Canopy identity tokens it obtains for apps, and the checks pods report to it.
 
 ## Borrowed terms
 
@@ -75,6 +75,16 @@ A session token MAY stop being valid sooner, when the runtime restarts.
 > A caller refused for want of a session obtains a new session token and asks again, so a token the runtime no longer honours costs the caller one request.
 > A caller may hold one session token for many requests, until it is refused.
 
+## Governing declaration
+
+The runtime MUST check a request from an instance of a pod the app's current definition declares against that pod's declarations of [identity tokens](../language/pod.md#identity-tokens) and [check reports](../language/pod.md#check-reports) in the current definition, whichever definition the instance was started under, from the moment the definition becomes current, unless the instance is one of the jobs below.
+An instance of a pod the current definition does not declare MUST be treated as declaring neither.
+The runtime MUST check a request from a job an action closure or a [gate check](gates.md#checks) creates, or from a shell session's job, against the declarations the evaluation that created the job gave, for as long as the job runs, whether or not the current definition declares a job of that name.
+
+> [!NOTE]
+> A narrowed or withdrawn declaration then takes effect without restarting anything.
+> During a rolling update, an instance from the earlier definition is held to the new declaration, and may be refused an audience it still uses.
+
 ## Identity tokens
 
 A pod asks for an identity token with `GET /identity-token?audience=<audience>`, where `<audience>` is the audience of the relying party the token is for.
@@ -99,16 +109,6 @@ The runtime MUST answer a token Canopy issues with status 200, the token alone a
 > Canopy limits the rate of token requests from each device, and the host is one device, so an app asking too often would otherwise use up the limit for every app on the host.
 > A pod retrying a request the runtime refuses itself costs Canopy nothing, so it holds back no other app.
 
-### Governing declaration
-
-The runtime MUST check a request from an instance of a pod the app's current definition declares against that pod's [declaration](../language/pod.md#identity-tokens) in the current definition, whichever definition the instance was started under, from the moment the definition becomes current, unless the instance is one of the jobs below.
-An instance of a pod the current definition does not declare MUST be treated as declaring no identity tokens.
-The runtime MUST check a request from a job an action closure or a [gate check](gates.md#checks) creates, or from a shell session's job, against the declaration the evaluation that created the job gave, for as long as the job runs, whether or not the current definition declares a job of that name.
-
-> [!NOTE]
-> A narrowed or withdrawn declaration then takes effect without restarting anything.
-> During a rolling update, an instance from the earlier definition is held to the new declaration, and may be refused an audience it still uses.
-
 ### Identity token refusals
 
 The runtime MUST check a request for an identity token against these conditions in order, after those every request is checked against, and MUST refuse it for the first that holds, as [refusals](#refusals) describes:
@@ -130,6 +130,86 @@ Where Canopy refuses the token, the runtime MUST answer with Canopy's status and
 
 > [!NOTE]
 > A pod declaring no identity tokens is refused before its app's Canopy standing is considered, so a pod with no business asking learns nothing about the app's enrolment or grants.
+
+## Check reports
+
+A pod reports checks with `PUT /checks`, carrying a JSON body:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `valid_for` | integer | the number of seconds the reported checks hold, from 1 to 86400 |
+| `checks` | array | the [reported checks](#reported-checks) |
+
+A report is the pod's complete set of checks: the runtime MUST replace the pod's earlier report with each report it accepts.
+The runtime MUST hold one report for each pod of an app, whichever of the pod's instances made it.
+
+> [!NOTE]
+> A reporter sends every check it has each time, passing ones included, so a check it stops sending is one it no longer has rather than one that went missing.
+
+### Reported checks
+
+Each reported check is a check in the shape [report payload](canopy-reporting.md#report-payload) gives the checks the runtime reports to Canopy, carrying `source` beside its other members:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `source` | string | the name of the Canopy check source the check is reported under, not empty |
+
+A reported check MUST carry no more than 1000 instances.
+
+`check` MUST be the check's qualified name, `<type>:<name>`, where `<type>` is the Canopy application type of the application the check is about, in the form a [Canopy type](../language/app.md#canopy-type) takes, and `<name>` is the check's bare name.
+
+> [!NOTE]
+> The qualified name lets one reporter speak for parts of its app that Canopy knows as applications of other types, such as the database server an app runs inside itself.
+
+### Check report refusals
+
+The runtime MUST check a report against these conditions in order, after those every request is checked against, and MUST refuse it for the first that holds, as [refusals](#refusals) describes:
+
+| order | condition | status | problem type |
+| --- | --- | --- | --- |
+| 1 | the calling pod does not [declare check reports](../language/pod.md#check-reports) | 403 | `/errors/check-reports-not-declared` |
+| 2 | the body is larger than the runtime accepts | 413 | `/errors/check-report-too-large` |
+| 3 | the body is not a report as [check reports](#check-reports) and [reported checks](#reported-checks) describe, or names one source and qualified name twice | 400 | `/errors/check-report-invalid` |
+| 4 | the report names a source and qualified name that another pod of the app holds in its report | 409 | `/errors/check-held-elsewhere` |
+| 5 | the runtime cannot record the report durably | 503 | `/errors/check-report-unrecorded` |
+
+A refusal as invalid MUST say in its `detail` which check, or which member, it found at fault.
+A refusal as held elsewhere MUST name the check and the pod that holds it.
+A refused report MUST leave the pod's earlier report as it was.
+
+The runtime MUST NOT correct, default or drop any part of a report it finds at fault, and MUST refuse the report instead.
+
+> [!NOTE]
+> A report the runtime changed would reach Canopy saying something its reporter never said.
+
+### Checks set aside
+
+The runtime MUST set aside each reported check whose source is `seedling`, matched without regard to case, and MUST keep the rest of the report.
+A check set aside MUST NOT be recorded, reported to Canopy or shown.
+
+The runtime MUST answer a report it accepts with status 200 and a JSON body:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `set_aside` | array | each check set aside, as an object with `source`, `check` and `reason` |
+
+> [!NOTE]
+> The `seedling` source is the runtime's own account of itself, which no app speaks for.
+> A reporter that also runs where Seedling does not can send the same checks everywhere, and learns from the answer what the runtime left out.
+
+### Report lifetime
+
+A report has expired once `valid_for` seconds have passed since the runtime accepted it.
+The runtime MUST keep an expired report until a later report replaces it, and MUST report its checks as the [reporting](canopy-reporting.md#reported-checks) of an expired check describes.
+
+The runtime MUST record each report it accepts durably before answering, with the time it was accepted, so that a restart neither discards a report nor renews its lifetime.
+
+The runtime MUST discard every report of an app when the app becomes `not_installed` or is deregistered.
+The runtime MUST discard a pod's report once it has expired, where the pod does not [declare check reports](#governing-declaration).
+
+> [!NOTE]
+> A pod removed from the definition, or no longer declaring check reports, has its checks reported until its last report expires, and then has none.
+> Canopy reads a check that is no longer reported as recovered, so the checks of a reporter that was removed on purpose close rather than stay broken.
 
 ## Refusals
 

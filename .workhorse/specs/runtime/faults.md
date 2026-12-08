@@ -252,7 +252,7 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
 | `audit_log_unavailable` | the runtime cannot open the [audit log](audit-log.md#write-failures), or cannot write an entry to it | the runtime next writes an entry | condition |
 
-The runtime MUST file `canopy_report_failed` with the subject `seedling` for the Seedling report and `host` for the host report.
+The runtime MUST file `canopy_report_failed` with the subject `seedling` for the Seedling report, `host` for the host report, and `source/` followed by the source for a [source report](canopy-reporting.md#source-reports).
 A `canopy_report_failed` fault MUST carry the latest failure.
 A `canopy_registration_unreadable` fault MUST carry the failure.
 The runtime MUST file `backup_failed` with the backup type as its subject, and the fault MUST carry the latest failure of that type.

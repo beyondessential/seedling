@@ -19,8 +19,8 @@ An app relies on Canopy while its current definition declares a [Canopy applicat
 ## Report schedule
 
 The runtime MUST run a report tick every 60 seconds for as long as it runs.
-On each tick, while the host is [enrolled](canopy.md#enrolled), the runtime MUST send one [Seedling report](#seedling-report) and one [host report](#host-report).
-A failure to put together or send one of them MUST NOT keep the runtime from sending the other.
+On each tick, while the host is [enrolled](canopy.md#enrolled), the runtime MUST send one [Seedling report](#seedling-report), one [host report](#host-report), and one [source report](#source-reports) for each source the [reported checks](#reported-checks) name other than `alertd`.
+A failure to put together or send one of them MUST NOT keep the runtime from sending the others.
 While the host is not enrolled, the runtime MUST NOT attempt a report.
 
 Reports travel over the runtime's [Canopy connection](canopy.md#connection), and the paths below are relative to the registration's API address.
@@ -110,6 +110,7 @@ The host report describes the host itself, carrying its [host facts and checks](
 | --- | --- | --- |
 | `source` | string | `alertd` |
 | `machine` | object | `health`, an array of the [host checks](host.md#host-checks), and `detail`, the [host facts](host.md#host-facts) |
+| `applications` | object | the [reported applications](#reported-applications) of the `alertd` source, keyed by application key |
 
 The host report MUST carry the results of the host checks run on its own tick.
 It MUST NOT be sent before each of those checks has finished or reached its bound.
@@ -160,9 +161,61 @@ The check's detail members are `status`, the app's status name, and `faults`, th
 Each fault is an object with members `kind` and `description`, and `resource` where the fault records a resource type or name.
 `resource` is `<type>/<name>` where the fault records both, and otherwise whichever one it records.
 
+## Reported checks
+
+The reported checks of an app are the checks in its pods' [check reports](metadata-endpoint.md#check-reports).
+The runtime MUST send the reported checks of each app [relying on Canopy](#relying-on-canopy), and of no other app.
+
+The runtime MUST send a reported check in the report for its source: the host report's `applications` for the source `alertd`, and that source's [source report](#source-reports) for any other.
+It MUST send it in the application its qualified name's type names, under the check's bare name.
+
+A reported check from a report that has not [expired](metadata-endpoint.md#report-lifetime) MUST be sent with the result, instances and detail it was reported with.
+A reported check from a report that has expired MUST be sent as `broken`, with a single result, and with a `reason` detail member saying when the report was accepted.
+
+> [!NOTE]
+> A reporter that has stopped is not evidence that what it checked recovered, and Canopy neither opens nor closes an issue on `broken`, so each finding keeps its standing until the reporter is back.
+
+Reported checks MUST NOT affect an app's status, its `health/app` check, any [Seedling check](#seedling-checks), or the Seedling report's `healthy`.
+
+> [!NOTE]
+> App status is the runtime's own account of an app's workloads.
+> A reported check is the app's account of itself, graded in Canopy by Canopy's policy for it, and counting it in the status as well would raise one finding twice.
+
+### Reported applications
+
+The runtime MUST send the reported checks of an app under one source in an application object for each type their qualified names give:
+
+| type | key |
+| --- | --- |
+| the app's [Canopy type](../language/app.md#canopy-type) | the app's name |
+| any other type | the app's name, `/`, and the type |
+
+| member | type | meaning |
+| --- | --- | --- |
+| `type` | string | the type |
+| `health` | array | the app's reported checks under the source whose qualified names give the type |
+| `detail` | object | empty |
+
+> [!NOTE]
+> An app's name holds no `/`, so a key for another type can never be another app's key, and the keys of one app's applications never meet another app's.
+> Canopy correlates an application by its key and type together, so the application of the app's own type under `alertd` is the same application the Seedling report reports, holding both sources' checks.
+
+### Source reports
+
+A source report carries the reported checks of a source other than `seedling` and `alertd`, in the shape of the host report:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `source` | string | the source |
+| `machine` | object | `health`, an empty array, and `detail`, an empty object |
+| `applications` | object | the [reported applications](#reported-applications) of the source, keyed by application key |
+
+> [!NOTE]
+> Canopy reads the applications of a report only beside a `machine`, and treats each source's reports apart from every other's, so a source the runtime does not itself report on is given a machine section with nothing in it.
+
 ## Report outcome
 
-The runtime MUST record durably the outcome of the latest Seedling report and of the latest host report: when each was attempted, whether it succeeded, and the failure when it did not.
+The runtime MUST record durably the outcome of the latest Seedling report, of the latest host report, and of the latest source report for each source: when each was attempted, whether it succeeded, and the failure when it did not.
 
 ## Report response
 
@@ -173,7 +226,7 @@ The runtime MUST act on that list as [starting a run](backups.md#starting-a-run)
 
 ## Report failure fault
 
-If a report fails for any reason other than a failure to make [contact](canopy.md#contact) with Canopy, the runtime MUST file a [`canopy_report_failed`](faults.md#reporting-faults) fault whose subject is `seedling` for the Seedling report and `host` for the host report, and MUST log the failure.
+If a report fails for any reason other than a failure to make [contact](canopy.md#contact) with Canopy, the runtime MUST file a [`canopy_report_failed`](faults.md#reporting-faults) fault whose subject is `seedling` for the Seedling report, `host` for the host report, and `source/` followed by the source for a source report, and MUST log the failure.
 
 > [!NOTE]
 > Canopy answering a report with an error points to a defect on one side or the other, so it is filed at once.
