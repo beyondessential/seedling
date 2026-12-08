@@ -13,7 +13,7 @@ use crate::runtime::{db::Db, metadata::check_reports};
 
 /// Every Canopy application of every app relying on Canopy, and the reported
 /// checks to send in them, by source.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub(super) struct Reported {
     /// Each application's type, by its key.
     applications: BTreeMap<String, String>,

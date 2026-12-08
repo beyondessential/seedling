@@ -22,7 +22,7 @@ use rusqlite::{OptionalExtension as _, params};
 use secrecy::SecretString;
 use seedling_protocol::canopy::{LastReports, ReportOutcome};
 
-use super::{REPORT_FAILED_FAULT, ReportKind, dns, not_enrolled, seedling_app, unreachable};
+use super::{CHECK_REPORTS_UNREADABLE_FAULT, REPORT_FAILED_FAULT, ReportKind, dns, not_enrolled, seedling_app, unreachable};
 use crate::runtime::{
     backups,
     db::Db,
@@ -368,6 +368,7 @@ fn deregister(db: &Db) -> rusqlite::Result<Option<Discarded>> {
     db.conn.execute("DELETE FROM canopy_registration", [])?;
     db.conn.execute("DELETE FROM canopy_source_reports", [])?;
     faults::clear_faults_by_kind(db, &seedling_app(), REPORT_FAILED_FAULT)?;
+    faults::clear_faults_by_kind(db, &seedling_app(), CHECK_REPORTS_UNREADABLE_FAULT)?;
     faults::clear_fault_by_key(
         db,
         &FaultKey::app_wide(&seedling_app(), unreachable::FAULT_KIND),

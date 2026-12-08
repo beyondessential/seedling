@@ -650,6 +650,32 @@ fn decide(
     Ok(aside)
 }
 
+// spec: META#report-lifetime
+/// Discard the reports that have expired of pods that do not declare check
+/// reports, as of `now`.
+pub fn discard_expired_undeclared(
+    db: &crate::runtime::db::Db,
+    registry: &RwLock<AppRegistry>,
+    now: Timestamp,
+) -> rusqlite::Result<()> {
+    let mut declaring: std::collections::HashMap<String, HashSet<ResourceId>> = Default::default();
+    for (app, report) in store::list_all(db, None)? {
+        if !report.expired(now) {
+            continue;
+        }
+        let declaring = declaring.entry(app.clone()).or_insert_with(|| {
+            declaring_pods(
+                registry,
+                &seedling_protocol::names::AppName::new_unchecked(&app),
+            )
+        });
+        if !declares(&report.pod, declaring) {
+            store::delete_report(db, &app, &report.pod)?;
+        }
+    }
+    Ok(())
+}
+
 impl store::StoredReport {
     /// When the report expires.
     pub fn expires_at(&self) -> Timestamp {

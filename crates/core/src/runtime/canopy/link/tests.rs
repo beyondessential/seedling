@@ -574,12 +574,12 @@ async fn a_report_cut_short_by_a_change_records_no_outcome() {
         error: None,
     };
     h.link
-        .record_report(&session, ReportKind::Seedling, reported.clone());
+        .record_report(&session, &ReportKind::Seedling, reported.clone());
 
     session.active().token().cancel();
     h.link.record_report(
         &session,
-        ReportKind::Host,
+        &ReportKind::Host,
         ReportOutcome {
             at: "2026-06-01T12:05:00Z".parse().unwrap(),
             ok: false,
@@ -590,6 +590,7 @@ async fn a_report_cut_short_by_a_change_records_no_outcome() {
     let recorded = LastReports {
         seedling: Some(reported),
         host: None,
+        sources: Default::default(),
     };
     assert_eq!(session.active().last_reports(), recorded);
     let Standing::Enrolled(restarted) = h.restarted().standing() else {

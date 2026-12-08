@@ -41,6 +41,7 @@ pub mod link;
 pub mod not_enrolled;
 pub(crate) mod problem;
 pub mod registration;
+mod reported;
 pub mod store;
 pub mod unreachable;
 
@@ -126,6 +127,10 @@ impl ReportKind {
 // spec: FLT#reporting-faults
 pub const REPORT_FAILED_FAULT: &str = "canopy_report_failed";
 
+/// Fault kind held while the runtime cannot read the reported checks.
+// spec: FLT#reporting-faults
+pub const CHECK_REPORTS_UNREADABLE_FAULT: &str = "check_reports_unreadable";
+
 /// The most of a reason from Canopy that is kept.
 pub(crate) const REASON_LIMIT: usize = 500;
 
@@ -194,6 +199,8 @@ impl Outcome {
 pub(crate) struct TickReports {
     pub seedling: Result<(), String>,
     pub host: Result<(), String>,
+    /// The source reports sent, by source.
+    pub sources: std::collections::BTreeMap<String, Result<(), String>>,
 }
 
 // spec: CNR#report-schedule
@@ -228,6 +235,13 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
     // spec: CNR#report-schedule
     // Neither report waits on the other, and one failing to be put together
     // or sent leaves the other to go out.
+    // spec: CNR#reported-checks
+    // Read once for the tick, so the host report and the source reports
+    // describe the same reports.
+    let reported = match &session {
+        Some(_) => read_reported(state).await,
+        None => None,
+    };
     let seedling = async {
         // spec: CNR#seedling-checks
         let checks = run_seedling_checks(state).await;
@@ -271,7 +285,7 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         // Built from this tick's own checks, so it waits on every one of them
         // finishing or reaching its limit.
         let outcome = send_report(state, session.clone(), &ReportKind::Host, async {
-            build_host_payload(&snapshot)
+            build_host_payload(&snapshot, reported.as_ref())
         })
         .await;
         // spec: CNR#report-response
@@ -282,14 +296,87 @@ pub(crate) async fn report(state: &Arc<OiState>) -> TickReports {
         }
         outcome.result()
     };
-    let (seedling, host) = tokio::join!(seedling, host);
+    // spec: CNR#source-reports
+    let sources = async {
+        let mut sent = std::collections::BTreeMap::new();
+        let Some(reported) = &reported else {
+            return sent;
+        };
+        let due = reported.source_reports();
+        for (source, applications) in &due {
+            let kind = ReportKind::Source((*source).to_owned());
+            let outcome = send_report(state, session.clone(), &kind, async {
+                Ok(build_source_payload(source, applications.clone()))
+            })
+            .await;
+            if !matches!(outcome, Outcome::Skipped) {
+                sent.insert((*source).to_owned(), outcome.result());
+            }
+        }
+        if let Some(session) = &session {
+            // A source nothing is reported under any longer is no report's
+            // to answer for: its outcome and its fault go.
+            for gone in session
+                .active()
+                .last_reports()
+                .sources
+                .keys()
+                .filter(|source| !due.contains_key(source.as_str()))
+            {
+                state.canopy.forget_source_report(session, gone);
+                clear_report_fault(state, session, &ReportKind::Source(gone.clone()));
+            }
+        }
+        sent
+    };
+    let (seedling, host, sources) = tokio::join!(seedling, host, sources);
 
     sync_enrolment_faults(state);
     // spec: CNPY#unreachable-fault
     // At the end of the tick, so every contact the tick made is durable by
     // the next.
     link.flush_contact();
-    TickReports { seedling, host }
+    TickReports {
+        seedling,
+        host,
+        sources,
+    }
+}
+
+// spec: CNR#reported-checks
+// spec: FLT#reporting-faults
+/// The reported checks to send this tick, or `None` while they cannot be
+/// read, which holds [`CHECK_REPORTS_UNREADABLE_FAULT`] until they next can.
+async fn read_reported(state: &Arc<OiState>) -> Option<reported::Reported> {
+    let registry = Arc::clone(&state.registry);
+    let now = Timestamp::now();
+    let read = state.db.call(move |db| {
+        crate::runtime::metadata::check_reports::discard_expired_undeclared(db, &registry, now)?;
+        reported::gather(db, now)
+    });
+    let key = FaultKey::app_wide(&seedling_app(), CHECK_REPORTS_UNREADABLE_FAULT);
+    match read {
+        Ok(reported) => {
+            state.db.call(move |db| {
+                if let Err(e) = faults::clear_fault_by_key(db, &key) {
+                    tracing::error!("cannot clear {CHECK_REPORTS_UNREADABLE_FAULT}: {e}");
+                }
+            });
+            Some(reported)
+        }
+        Err(e) => {
+            let why = format!("cannot read the checks the apps' pods reported: {e}");
+            tracing::error!("{why}");
+            state.db.call(move |db| {
+                let filed = faults::file_once(db, &key, &FaultMeta::default(), &why)
+                    .and_then(|_| faults::update_description(db, &key, &why));
+                if let Err(e) = filed {
+                    tracing::error!("cannot file {CHECK_REPORTS_UNREADABLE_FAULT}: {e}");
+                }
+            });
+            None
+        }
+    }
 }
 
 /// Send one report of `kind` under `session`, if there is one, then record
@@ -391,6 +478,7 @@ fn sync_enrolment_faults(state: &Arc<OiState>) {
 fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: &ReportKind, error: &str) {
     let token = session.active().token().clone();
     let message = error.to_owned();
+    let kind = kind.clone();
     link::write_if_current(&state.db, token, move |db| {
         let key = kind.clone().fault_key();
         // Successive failures of the same condition are one fault, carrying
@@ -411,6 +499,7 @@ fn file_report_fault(state: &Arc<OiState>, session: &link::Session, kind: &Repor
 /// succeeded.
 fn clear_report_fault(state: &Arc<OiState>, session: &link::Session, kind: &ReportKind) {
     let token = session.active().token().clone();
+    let kind = kind.clone();
     link::write_if_current(&state.db, token, move |db| {
         if let Err(e) = faults::clear_fault_by_key(db, &kind.clone().fault_key()) {
             tracing::error!(
@@ -670,7 +759,10 @@ fn build_payload(
 
 // spec: CNR#host-report
 /// The host report, from one tick's host checks and facts.
-fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<StatusPayload, String> {
+fn build_host_payload(
+    snapshot: &host::HostSnapshot,
+    reported: Option<&reported::Reported>,
+) -> Result<StatusPayload, String> {
     // spec: CNR#report-payload
     // Each check in bestool's daemon's own wire form.
     let health = snapshot.checks.iter().map(Check::to_health_check).collect();
@@ -679,7 +771,7 @@ fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<StatusPayload, St
     else {
         return Err("the host facts are not an object".to_owned());
     };
-    Ok(StatusPayload::builder()
+    let payload = StatusPayload::builder()
         .health(Vec::new())
         .machine(
             TargetReport::builder()
@@ -687,8 +779,33 @@ fn build_host_payload(snapshot: &host::HostSnapshot) -> Result<StatusPayload, St
                 .detail(detail)
                 .build(),
         )
-        .source(HOST_SOURCE.to_owned())
-        .build())
+        .source(HOST_SOURCE.to_owned());
+    // spec: CNR#reported-checks
+    // Left out where the reported checks could not be read, which says the
+    // runtime cannot tell, where an empty one would say every check recovered.
+    Ok(match reported {
+        Some(reported) => payload.applications(reported.host_applications()).build(),
+        None => payload.build(),
+    })
+}
+
+// spec: CNR#source-reports
+/// The report of `source`, carrying the reported checks sent under it.
+fn build_source_payload(
+    source: &str,
+    applications: HashMap<String, bestool_canopy::schema::ApplicationReport>,
+) -> StatusPayload {
+    StatusPayload::builder()
+        .health(Vec::new())
+        .machine(
+            TargetReport::builder()
+                .health(Vec::new())
+                .detail(Default::default())
+                .build(),
+        )
+        .applications(applications)
+        .source(source.to_owned())
+        .build()
 }
 
 // spec: CNR#seedling-checks
@@ -1115,12 +1232,12 @@ mod tests {
         let state = Arc::clone(&oi.state);
         let snapshot = oi.block_on(async move { host::run_tick(&state, false).await });
 
-        let payload = wire(build_host_payload(&snapshot).unwrap());
+        let payload = wire(build_host_payload(&snapshot, None).unwrap());
         assert_eq!(
             payload["machine"]["detail"]["metricsUrl"],
             "https://host.tailnet.ts.net:443/console/host"
         );
-        let without = wire(build_host_payload(&host::HostSnapshot::default()).unwrap());
+        let without = wire(build_host_payload(&host::HostSnapshot::default(), None).unwrap());
         assert!(without["machine"]["detail"].get("metricsUrl").is_none());
     }
 

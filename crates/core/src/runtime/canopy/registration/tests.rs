@@ -173,8 +173,8 @@ fn contact_and_the_report_outcomes_are_kept_for_their_own_registration_only() {
     record_contact(&db, &first.registration_id, at).unwrap();
     let failed = outcome("2026-06-01T12:00:00Z", Some("canopy answered 500"));
     let reported = outcome("2026-06-01T12:00:20Z", None);
-    record_report(&db, &first.registration_id, ReportKind::Seedling, &failed).unwrap();
-    record_report(&db, &first.registration_id, ReportKind::Host, &reported).unwrap();
+    record_report(&db, &first.registration_id, &ReportKind::Seedling, &failed).unwrap();
+    record_report(&db, &first.registration_id, &ReportKind::Host, &reported).unwrap();
     let read = held(&db, &cipher);
     assert_eq!(read.last_contact, Some(at));
     assert_eq!(
@@ -182,6 +182,7 @@ fn contact_and_the_report_outcomes_are_kept_for_their_own_registration_only() {
         LastReports {
             seedling: Some(failed.clone()),
             host: Some(reported.clone()),
+            sources: Default::default(),
         },
         "each kind's outcome is read back from storage alone"
     );
@@ -190,7 +191,7 @@ fn contact_and_the_report_outcomes_are_kept_for_their_own_registration_only() {
     commit_change(&db, Some(&second)).unwrap();
     record_contact(&db, &first.registration_id, at).unwrap();
     for kind in ReportKind::ALL {
-        record_report(&db, &first.registration_id, kind, &failed).unwrap();
+        record_report(&db, &first.registration_id, &kind, &failed).unwrap();
     }
     let read = held(&db, &cipher);
     assert_eq!(
@@ -209,24 +210,25 @@ fn recording_one_kind_of_report_leaves_the_other_as_it_was() {
     commit_change(&db, Some(&sealed)).unwrap();
 
     let host = outcome("2026-06-01T12:00:00Z", Some("canopy answered 500"));
-    record_report(&db, &sealed.registration_id, ReportKind::Host, &host).unwrap();
+    record_report(&db, &sealed.registration_id, &ReportKind::Host, &host).unwrap();
     let seedling = outcome("2026-06-01T12:01:00Z", None);
     record_report(
         &db,
         &sealed.registration_id,
-        ReportKind::Seedling,
+        &ReportKind::Seedling,
         &seedling,
     )
     .unwrap();
     assert_eq!(held(&db, &cipher).last_reports.host, Some(host));
 
     let later = outcome("2026-06-01T12:02:00Z", None);
-    record_report(&db, &sealed.registration_id, ReportKind::Host, &later).unwrap();
+    record_report(&db, &sealed.registration_id, &ReportKind::Host, &later).unwrap();
     assert_eq!(
         held(&db, &cipher).last_reports,
         LastReports {
             seedling: Some(seedling),
             host: Some(later),
+            sources: Default::default(),
         }
     );
 }
@@ -277,7 +279,7 @@ fn a_deregistration_discards_what_was_recorded_under_the_registration() {
         record_report(
             &db,
             &first.registration_id,
-            kind,
+            &kind,
             &outcome("2026-06-01T12:00:00Z", None),
         )
         .unwrap();
