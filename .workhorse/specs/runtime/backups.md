@@ -162,6 +162,7 @@ The runtime MUST check for pressure at least once a minute.
 While the filesystem is under pressure, the runtime MUST remove staged entries oldest first until it is not, and MUST NOT remove an entry less than 7 days old for pressure.
 The runtime MUST log each removal of staged entries that no successful run's snapshot holds.
 When a removal for pressure takes such entries, the runtime MUST also file [`logs_culled`](faults.md#reporting-faults).
+A removal MUST NOT fail a run in progress, nor change what its snapshot holds.
 
 > [!NOTE]
 > In normal running the staging directory holds only what the next run carries; the age limits bound it while runs are not succeeding, and pressure bounds it before it can crowd out the apps whose storage shares the filesystem.
