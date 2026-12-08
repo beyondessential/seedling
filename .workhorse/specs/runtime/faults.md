@@ -243,7 +243,7 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 
 | kind | filed when | clears when | shape |
 | --- | --- | --- | --- |
-| `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact | a later report of the same kind succeeds, or a [deregistration](canopy.md#deregistration) | condition |
+| `canopy_report_failed` | a [report](canopy-reporting.md#report-failure-fault) to Canopy fails other than for want of contact | a later report of the same kind succeeds, no report of that kind is due any longer, or a [deregistration](canopy.md#deregistration) | condition |
 | `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable-fault) specifies | the runtime makes contact with Canopy, or a [deregistration](canopy.md#deregistration) | latched |
 | `canopy_registration_unreadable` | the runtime cannot read the [Canopy registration](canopy.md#unreadable-registration) or decrypt its device key | the runtime next reads it, or an enrolment, import or unenrolment replaces or discards it | condition |
 | `backup_failed` | a [backup run](backups.md#failure-fault) fails | a run of the same type succeeds, or a [deregistration](canopy.md#deregistration) | condition |
