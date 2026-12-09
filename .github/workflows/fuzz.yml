@@ -14,12 +14,14 @@ jobs:
   wire-decode:
     name: Fuzz wire decoders
     runs-on: ubuntu-latest
+    # cargo-fuzz needs nightly, and rust-toolchain.toml pins the repo to stable;
+    # RUSTUP_TOOLCHAIN outranks the toolchain file for every cargo call here.
+    env:
+      RUSTUP_TOOLCHAIN: nightly
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Configure toolchain
-        run: |
-          rustup toolchain install --profile minimal --no-self-update nightly
-          rustup default nightly
+        run: rustup toolchain install --profile minimal --no-self-update nightly
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: cargo-fuzz
