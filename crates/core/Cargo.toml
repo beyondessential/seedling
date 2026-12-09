@@ -79,7 +79,7 @@ saphyr-parser = "0.4.1"
 hifijson = "0.5.1"
 cpu-time = "1.0.0"
 tokio-util = "0.7.20"
-bestool-alertd = { version = "31.0.1", default-features = false }
+bestool-alertd = { version = "32.0.2", default-features = false }
 bes-errors = "0.1.0"
 prometheus-parse = "0.2.5"
 socket2 = { version = "0.6.5", features = ["all"] }

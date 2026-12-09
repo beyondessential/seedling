@@ -160,6 +160,8 @@ mod tests {
             filesystems: vec![Filesystem {
                 mountpoint: "/".to_owned(),
                 fs_type: "ext4".to_owned(),
+                encryption: None,
+                unlock: None,
             }],
             ipv4: Some(false),
             ipv6: Some(false),
