@@ -46,6 +46,7 @@ updates:
         - "algae-cli"
         - "bes-*"
         - "bestool-*"
+        - "seedling-*"
     groups:
       deps-patches:
         patterns:
