@@ -4,11 +4,12 @@
 # version refuses it when it is installed. `||` separates alternatives, and a
 # version must satisfy every comparator of at least one of them; commas join
 # comparators within one alternative. Each comparator is in Cargo's version
-# requirement syntax: `~0.12` is any 0.12.x release, and `>=0.13.0-rc.1, <0.14`
-# is the 0.13 series. A pre-release such as 0.13.0-rc.2 matches only an
-# alternative that names a pre-release of the same 0.13.0, as the second does;
-# 0.12.1-rc.1 matches neither. Widen this when Seedling moves past 0.13.
-seedling = "~0.12 || >=0.13.0-rc.1, <0.14"
+# requirement syntax, for example `~0.12` for any 0.12.x release or
+# `>=0.13.0-rc.1, <0.14` for the 0.13 series including its pre-releases.
+# A definition published on its own should cap the versions it supports. This
+# demo lives next to Seedling's source and is checked against every release,
+# so it only sets a lower bound.
+seedling = ">=0.12"
 
 # The script files, concatenated in this order into one script. The first is
 # copied in from demos/shared (see `[include]`), the second reads the metadata
