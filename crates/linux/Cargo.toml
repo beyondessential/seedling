@@ -28,7 +28,7 @@ tracing.workspace = true
 zbus = { version = "6.3.0", features = ["tokio"] }
 tss-esapi = "7.7.0"
 secrecy = "0.10.3"
-bestool-alertd = { version = "32.0.2", default-features = false }
+bestool-alertd = { version = "33.0.0", default-features = false }
 sd-notify = { version = "0.5.0", features = ["fdstore"] }
 
 [dev-dependencies]

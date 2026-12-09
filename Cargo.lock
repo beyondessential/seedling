@@ -106,9 +106,9 @@ dependencies = [
 
 [[package]]
 name = "algae-cli"
-version = "1.2.0"
+version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25748feb81c9d7c1276d9878087e72525171941479238fd240e98a23ac1fa421"
+checksum = "4a8be235236d35bb711104fb3b109fa442a3b934a65578c21f157160ef5d3290"
 dependencies = [
  "age",
  "age-core",
@@ -849,16 +849,16 @@ checksum = "efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8"
 
 [[package]]
 name = "bes-canopy-api"
-version = "3.1.2"
+version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b589adfa000deeff6bd1842f106c981171c808ce39611d3aecca1743d16fed2"
+checksum = "4a392eda2e88c3b2046e44d2624e4afdd05da35a7b5f722b92546ffb586860f4"
 dependencies = [
  "async-trait",
  "bon",
  "bytes",
  "flate2",
  "http",
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -876,9 +876,9 @@ dependencies = [
 
 [[package]]
 name = "bestool-alertd"
-version = "32.0.2"
+version = "33.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6751cd9959be9e0af8fd939cda365857a687022b3a0c7245cd39b283da2c802"
+checksum = "3cb4e39d78ef8fbef4f029afd37e324a7b8afb7a45dea6e4d1151ee77fa558cd"
 dependencies = [
  "bestool-canopy",
  "futures",
@@ -901,9 +901,9 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a4fc329466e99d997c37c186e5a9ebe40bb0e8839f3fe8fb5d917d842e40d18"
+checksum = "b559e29f7d3bc2136bbbe886dba57b19ffbe88d4cdc70949fc63ed0a723760c7"
 dependencies = [
  "algae-cli",
  "async-trait",
@@ -916,6 +916,7 @@ dependencies = [
  "hickory-resolver",
  "http",
  "jiff 0.2.46",
+ "jiff 1.1.1",
  "machine-uid",
  "p384",
  "rcgen",
@@ -935,9 +936,9 @@ dependencies = [
 
 [[package]]
 name = "bestool-kopia"
-version = "0.8.2"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d76ddbfaed0cbfcabdbc47d1b9bc387ca0f35b2df06e945ebdfa8a9ddb310216"
+checksum = "fe639b97442ea8891e496dd6210d69509e2cd2aa7244c46398925554d19e8ca5"
 dependencies = [
  "bes-errors",
  "bestool-canopy",
@@ -3220,12 +3221,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
- "jiff-core 1.1.0",
- "jiff-static 1.1.0",
+ "jiff-core 1.1.1",
+ "jiff-static 1.1.1",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -3245,9 +3246,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
@@ -3266,11 +3267,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
- "jiff-core 1.1.0",
+ "jiff-core 1.1.1",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -5321,7 +5322,7 @@ dependencies = [
  "clap",
  "futures-util",
  "if-addrs",
- "jiff 1.1.0",
+ "jiff 1.1.1",
  "lloggs",
  "parking_lot 0.13.0",
  "quinn",
@@ -5392,7 +5393,7 @@ dependencies = [
  "idna",
  "instant-acme",
  "ipnet",
- "jiff 1.1.0",
+ "jiff 1.1.1",
  "libc",
  "libversion",
  "num-bigint 0.5.1",
@@ -5456,7 +5457,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "futures-util",
- "jiff 1.1.0",
+ "jiff 1.1.1",
  "lloggs",
  "pathdiff",
  "quinn",
@@ -5485,7 +5486,7 @@ dependencies = [
  "futures-util",
  "http",
  "ipnet",
- "jiff 1.1.0",
+ "jiff 1.1.1",
  "libc",
  "nftables",
  "nix 0.32.0",
@@ -5514,7 +5515,7 @@ version = "0.14.2"
 dependencies = [
  "compact_str",
  "dirs",
- "jiff 1.1.0",
+ "jiff 1.1.1",
  "quinn",
  "rcgen",
  "rusqlite",
@@ -5541,7 +5542,7 @@ dependencies = [
  "dirs",
  "flate2",
  "if-addrs",
- "jiff 1.1.0",
+ "jiff 1.1.1",
  "lloggs",
  "mime_guess",
  "parking_lot 0.13.0",
