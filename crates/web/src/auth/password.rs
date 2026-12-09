@@ -63,13 +63,11 @@ pub fn verify_session_token(sessions: &Sessions, token: &str) -> Option<Arc<Acto
 mod tests {
     use super::*;
     use argon2::PasswordHasher;
-    use argon2::password_hash::SaltString;
     use std::collections::HashMap;
 
     fn hash(password: &str) -> String {
-        let salt = SaltString::encode_b64(b"testsalt0123456").unwrap();
         Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password_with_salt(password.as_bytes(), b"testsalt0123456")
             .unwrap()
             .to_string()
     }

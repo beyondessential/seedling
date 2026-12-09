@@ -163,7 +163,6 @@ fn resolve_actor(
 
 #[cfg(test)]
 mod tests {
-    use argon2::password_hash::SaltString;
     use argon2::{Argon2, PasswordHasher};
 
     use super::*;
@@ -210,9 +209,8 @@ mod tests {
     // spec: WEB#authentication
     #[tokio::test]
     async fn unauthenticated_connect_asks_for_a_password_only_when_one_can_work() {
-        let salt = SaltString::encode_b64(b"testsalt0123456").unwrap();
         let hash = Argon2::default()
-            .hash_password(b"secret", &salt)
+            .hash_password_with_salt(b"secret", b"testsalt0123456")
             .unwrap()
             .to_string();
 
