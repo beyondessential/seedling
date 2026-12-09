@@ -41,6 +41,11 @@ updates:
     cooldown:
       default-days: 7
       semver-major-days: 14
+      # Beyond Essential's own crates are taken as soon as they are published.
+      exclude:
+        - "algae-cli"
+        - "bes-*"
+        - "bestool-*"
     groups:
       deps-patches:
         patterns:
