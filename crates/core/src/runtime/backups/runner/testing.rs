@@ -135,14 +135,12 @@ impl Runner for FakeRunner {
 struct FakeRun {
     runner: FakeRunner,
     identity: Identity,
-    taken_at: Mutex<Option<cronexpr::jiff::Timestamp>>,
+    taken_at: Mutex<Option<Timestamp>>,
 }
 
 #[async_trait]
 impl Running for FakeRun {
     fn set_taken_at(&self, at: Timestamp) {
-        let at = cronexpr::jiff::Timestamp::from_nanosecond(at.as_nanosecond())
-            .expect("a moment the driver's clock holds");
         // Write-once, as the driver keeps it.
         self.taken_at.lock().get_or_insert(at);
     }
