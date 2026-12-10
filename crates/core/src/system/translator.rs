@@ -330,6 +330,37 @@ pub enum Inspection {
     Partial(String),
 }
 
+/// What the reconciler last found of the translator.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Seen {
+    /// Not yet looked at in this run, or last looked at by a check that could
+    /// not be made.
+    #[default]
+    Unknown,
+    SetUp,
+    NotSetUp,
+}
+
+/// The reconciler's latest finding about the translator, kept for those who
+/// report the translator's state rather than act on it.
+///
+/// An inspection reads the database, the container runtime and the host's
+/// networking, which the reconciler does once an iteration anyway; a status
+/// request that did it again would pay that every time, for an answer the
+/// reconciler has just given.
+#[derive(Default)]
+pub struct Observed(parking_lot::Mutex<Seen>);
+
+impl Observed {
+    pub fn get(&self) -> Seen {
+        *self.0.lock()
+    }
+
+    pub fn set(&self, seen: Seen) {
+        *self.0.lock() = seen;
+    }
+}
+
 /// Whether the translator is set up, from the record, its device and its
 /// container. Any of them that cannot be read is an error, never absence.
 // spec: NAT64#set-up-translator

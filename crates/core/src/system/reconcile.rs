@@ -2396,6 +2396,7 @@ impl Reconciler {
                 match translator::tear_down(&env).await {
                     Ok(()) => {
                         self.nat64_translator = Nat64Translator::Removed;
+                        self.driver.nat64_seen.set(translator::Seen::NotSetUp);
                         // spec: FLT#host-faults
                         self.clear_system_fault("nat64_teardown_failed");
                         self.clear_system_fault("nat64_setup_failed");
@@ -2404,6 +2405,8 @@ impl Reconciler {
                     Err(e) => {
                         // Left as it was, so the next iteration tries the
                         // teardown again rather than concluding it is gone.
+                        // What remains of it is not known.
+                        self.driver.nat64_seen.set(translator::Seen::Unknown);
                         error!(error = %e, "NAT64 translator teardown failed");
                         self.file_system_fault(
                             "nat64_teardown_failed",
@@ -2418,6 +2421,7 @@ impl Reconciler {
                 match ensure_action(inspection, self.nat64_translator) {
                     EnsureAction::Keep => {
                         self.nat64_translator = Nat64Translator::Installed;
+                        self.driver.nat64_seen.set(translator::Seen::SetUp);
                         // spec: FLT#host-faults
                         self.clear_system_fault("nat64_setup_failed");
                         self.clear_system_fault("nat64_teardown_failed");
@@ -2430,6 +2434,7 @@ impl Reconciler {
                         // found wanting: it says nothing about the translator,
                         // which may be carrying traffic throughout, so it is
                         // reported as what it is.
+                        self.driver.nat64_seen.set(translator::Seen::Unknown);
                         error!(error = %why, "cannot establish whether the NAT64 translator is set up");
                         self.file_system_fault(
                             "nat64_state_undetermined",
@@ -2461,6 +2466,7 @@ impl Reconciler {
                         match translator::ensure(&env, TRANSLATOR_BUDGET).await {
                             Ok(()) => {
                                 self.nat64_translator = Nat64Translator::Installed;
+                                self.driver.nat64_seen.set(translator::Seen::SetUp);
                                 // spec: FLT#host-faults
                                 // A translator found not set up keeps its
                                 // fault until an iteration finds it set up.
@@ -2472,6 +2478,7 @@ impl Reconciler {
                             }
                             Err(e) => {
                                 self.nat64_translator = Nat64Translator::Unknown;
+                                self.driver.nat64_seen.set(translator::Seen::NotSetUp);
                                 error!(error = %e, "NAT64 translator set-up failed; holding workloads");
                                 self.file_system_fault(
                                     "nat64_setup_failed",

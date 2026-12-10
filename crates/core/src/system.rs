@@ -452,6 +452,9 @@ pub struct System {
     /// Whether the isolation rules are installed. While they are not, no
     /// workload container and no shell session starts.
     pub isolation: isolation::Isolation,
+    /// What the reconciler last found of the NAT64 translator, for what
+    /// reports it rather than acts on it.
+    pub nat64_seen: translator::Observed,
     /// Whether the metadata endpoint is served. While it is not, no workload
     /// container and no shell session starts.
     pub metadata: metadata_endpoint::MetadataEndpoint,
@@ -684,6 +687,7 @@ impl System {
             translator: platform.translator,
             backends,
             isolation,
+            nat64_seen: translator::Observed::default(),
             metadata,
             session_mounts,
             networks_checked: AtomicBool::new(networks_checked),
@@ -738,6 +742,7 @@ impl System {
             translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,
             isolation: isolation::Isolation::default(),
+            nat64_seen: translator::Observed::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
@@ -772,6 +777,7 @@ impl System {
             translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,
             isolation: isolation::Isolation::default(),
+            nat64_seen: translator::Observed::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
@@ -802,6 +808,7 @@ impl System {
             translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,
             isolation: isolation::Isolation::default(),
+            nat64_seen: translator::Observed::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
