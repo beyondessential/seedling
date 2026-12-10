@@ -35,7 +35,7 @@ Routes (main table, owned by the daemon through rtnetlink, as `routes.rs` alread
 
 - **Set-up:** ensure forwarding, ensure the TUN device exists and is persistent, ensure the routes, then ensure the container is running and ready. The TUN device is made persistent (Tayga's `--mktun`, or the daemon creating it) so the routes survive a container restart. Set-up is idempotent, as `AddressTranslator::set_up` already promises.
 - **Teardown:** remove the container, then delete the TUN device, which takes its routes with it. Removal has to confirm absence: a container or device listing that can't be read is a failed teardown, never "already gone" (`nat64_teardown_failed`). The current `parse_instance_names` discipline carries over to the container and link listings.
-- **Ownership:** the container name and TUN device name are names the daemon grants itself in operator-shared namespaces, so they go in `crates/core/src/reserved.rs`. Teardown matches them exactly, never by prefix.
+- **Ownership:** the runtime records the TUN device, addresses and routes it sets up before creating them, and judges what is the translator's own only by that record. Container and device names are matched exactly, never by prefix. `reserved.rs` covers operator-facing names validated at creation; host interfaces and container names aren't among them, so nothing goes there.
 - **Image:** pin it like `RESOLVER_IMAGE` (an upstream image by exact tag), or build our own under `docker/tayga/` the way the Caddy image is. Building our own only pays off if the upstream image's entrypoint can't take a generated config and run in the foreground with journal logging. Check that first.
 - **Supervision:** if the Tayga container exits while NAT64 is active, the reconciler treats it like a failed set-up. It files `nat64_setup_failed` and retries on each iteration, at the existing reconcile cadence and with the back-off used for infrastructure containers.
 
@@ -43,7 +43,7 @@ Routes (main table, owned by the daemon through rtnetlink, as `routes.rs` alread
 
 Changes to the isolation table, `isolation.rs`, which is built from the host prefix alone:
 
-- `nat64_marks` (prerouting, filter, priority -90) becomes a NAT chain: postrouting, `type nat`, matching `oifname <tun> ip6 daddr 64:ff9b::/96` from a pod bridge. It does `snat to <mount source>` when `ct status dnat` (a mount translation rewrote it) and `snat to <pod source>` otherwise. It stays in the isolation table because the to-host drops depend on it, and that table is in force whenever a pod runs.
+- `nat64_marks` (prerouting, filter, priority -90) becomes a NAT chain: postrouting, `type nat`, matching `oifname <tun> ip6 daddr 64:ff9b::/96` from a pod bridge. It does `snat to <mount source>` for a connection the existing `match_ct_translated` (the translated ct mark) matches and `snat to <pod source>` otherwise. It stays in the isolation table because the to-host drops depend on it, and that table is in force whenever a pod runs.
 - The IPv4 to-host drop (`input`) becomes `iifname <tun> ip saddr <pod v4> fib daddr type local drop`, with established/related accepted first. Translated traffic now arrives on the TUN device with conntrack, not on loopback untracked, so the comment and the rule both change.
 - The `nat64_drops` (postrouting) IPv4 rule becomes `iifname <tun> ip saddr <pod v4> oifname { proxy, resolver bridges } drop`.
 - The hairpin drop becomes an IPv4 forward-chain rule, `iifname <tun> oifname <tun> drop`. A pod addressing `64:ff9b::192.0.0.x` would otherwise loop back through Tayga to another pod.
@@ -55,12 +55,7 @@ The forwarding spec's "MUST NOT filter forwarded traffic addressed outside the h
 
 ## Spec impact
 
-- **NAT64 spec:** "a stateful NAT64 translator using the well-known prefix" still holds. Nothing in the spec names Jool, so the change is mostly in the platform spec. Check whether the translation of RFC 1918 destinations under the well-known prefix should become an explicit criterion, since that's what `wkpf-strict no` exists to guarantee.
-- **Linux platform spec:** add the translator to the host facilities table, as a user-space translator in an infrastructure container on a TUN device. Note that the platform needs no out-of-tree kernel module, which is the requirement this card exists for. Include the `192.0.0.0/29` and translator-/64 interface contracts if other components depend on them. They're operator-visible in `ip route`, so they probably belong there.
-- **Infrastructure spec, pod traffic to the host:** the criteria are behavioural and survive as written. The rules implementing them change.
-- **Debian package spec:** drop NAT64 from the list of optional facilities whose dependencies are recommended.
-- **Actuation spec:** `SEEDLING_INFRA` gains a value for the translator container.
-- **Faults spec:** the NAT64 fault kinds keep their names and shapes. Check whether a translator container that exits needs its own condition or folds into `nat64_setup_failed`. The current lean is to fold it in.
+Drafted and reviewed: NAT64, Linux platform, Debian package, actuation, infrastructure, host, faults, logs, backups and status specs. The NAT64 spec now carries the translator addresses, the set-up translator term, translator replacement, and the exclusion of loopback and link-local destinations.
 
 ## Rootless Podman later
 
@@ -72,11 +67,76 @@ Running rootless (with pasta for networking) is a possible future direction. It 
 
 ## Risks
 
-- **Collision with a host CLAT.** A host running 464XLAT (clatd) also uses `192.0.0.0/29`. A host like that normally has network NAT64, so auto mode wouldn't activate ours, but `--nat64 enabled` on such a host would collide. Consider detecting an existing `192.0.0.0/29` route at set-up and failing with a clear fault rather than overriding it.
+- **Collision with a host CLAT.** A host running 464XLAT (clatd) also uses `192.0.0.0/29`. Set-up refuses over an overlapping address or route it doesn't own, and files `nat64_setup_failed` naming it.
 - **Throughput.** User-space translation is slower than Jool. For single-server egress this is acceptable. If it ever matters, Tayga's multiqueue `workers` option exists in newer releases.
 - **Offline hosts.** The translator image has to be present before workloads start. This is the same dependency the resolver image already has, so it adds nothing new.
 
-## Docs to update with the code
+## Checklist
 
-- `README.md` and `DEVELOP.md`: drop Jool and the kernel-module claim.
-- `docs/deploying.md`: the daemon no longer loads a kernel module for NAT64, and `jool-dkms`/`jool-tools` leave the package's recommends.
+### Image and configuration
+
+- [ ] Evaluate the upstream Tayga image (0.9.6 or later): can it take a mounted config, run in the foreground logging to stdout, and run `--mktun` as a one-shot? If so, pin it by exact tag as `TRANSLATOR_IMAGE`, like `RESOLVER_IMAGE`. If not, add `docker/tayga/Containerfile` and an image workflow modelled on `caddy-image.yml`, building a pinned Tayga release.
+- [ ] Add `crates/core/src/system/translator.rs` with the translator's fixed addresses: the translator network and address (per NAT64#translator-addresses), and the pod and mount sources from the layout table. Follow the `resolver_network_prefix`/`resolver_addr` pattern and unit-test the derivation from a host prefix.
+- [ ] Render the Tayga config from those addresses: `tun-device`, `ipv4-addr`, `ipv6-addr`, `prefix 64:ff9b::/96`, `wkpf-strict no`, and two static `map` lines. Hash the rendered config plus image reference for the spec-hash label. Unit-test the rendering.
+
+### Translator lifecycle (core)
+
+- [ ] Widen `AddressTranslator` in `crates/core/src/system.rs`. `set_up` and `tear_down` take the container runtime and process manager the reconciler currently holds, since the backends can be swapped out of degraded mode. Add `inspect`, returning three states: set up with a given config hash, partly present, or absent. An unreadable listing is an error, never absent.
+- [ ] Add a `nat64_translator` record through a new `version < N` migration in `crates/core/src/runtime/db.rs`: the TUN device name, addresses, routes, image and config hash. Write it before creating anything, and clear it only after a confirmed teardown. Answer the four crash-recovery questions in the code comment: nothing else writes it; startup inspection reads it; abort branches leave it naming what may exist; a test severs memory between write and read.
+- [ ] Rework `nat64_step` and `Nat64Translator` in `reconcile.rs`:
+  - inspect each non-idle iteration while NAT64 is active, and treat not set up as a failed set-up (file `nat64_setup_failed`, set up again);
+  - replace on a config-hash or image mismatch;
+  - adopt a matching translator at start;
+  - while NAT64 isn't active, tear down anything the record or inspection finds, at start and again after each failed teardown.
+  Extend the tests at the existing `nat64_step` test module.
+- [ ] Update `nat64_setup_failed` clearing in the reconciler to match FLT#host-faults: clear when an iteration finds the translator set up, or when it is torn down because no app is installed or NAT64 isn't active.
+- [ ] Update `StubTranslator` in `crates/core/src/system/stub.rs` for the new trait shape.
+
+### Translator on Linux
+
+- [ ] Replace `crates/linux/src/jool.rs` with `crates/linux/src/tayga.rs` implementing `AddressTranslator`. Set-up runs these steps in order:
+  1. Ensure forwarding (keep `ensure_forwarding_enabled`).
+  2. Refuse if an address within, or a non-default route overlapping, `192.0.0.0/29` or `64:ff9b::/96` exists that the record doesn't own.
+  3. Write the record.
+  4. Create the persistent TUN device (one-shot `--mktun` container, or the daemon if the image can't).
+  5. Add the routes via rtnetlink: `64:ff9b::/96`, the translator /64, and `192.0.0.0/29`, all to the TUN device.
+  6. Write the config to the data directory.
+  7. Start the transient unit `podman run --rm --network host --device /dev/net/tun --cap-drop ALL --cap-add NET_ADMIN --read-only --name <exact name> --label <spec hash> -v <config>:ro <image>` with `UnitStanding::Infrastructure` and `SEEDLING_INFRA=nat64`, modelled on `resolver/startup.rs`.
+  8. Wait until the container is running and the TUN device has carrier.
+- [ ] Teardown: stop the unit, remove the container, delete the TUN device, then confirm that neither the container nor the device remains, and that no route to it remains. Clear the record last. Port the "unrecognised listing is an error" tests from `jool.rs`.
+- [ ] Check that `delete_managed_routes` in `data_plane/routes.rs` can never match the translator's routes, and that the translator's teardown never touches service routes. Add a test for the filter.
+- [ ] Wire `seedling_linux::tayga::Tayga` in `crates/daemon/src/main.rs` in place of `jool::Jool`, and drop `pub mod jool` from `crates/linux/src/lib.rs`.
+
+### Packet rules (`crates/linux/src/data_plane/isolation.rs`)
+
+- [ ] Replace `nat64_marks` and the `MARK_POD_NAT64`/`MARK_MOUNT`/`MARK_MASK` marks with a `type nat` postrouting chain that SNATs pod traffic leaving on the TUN device for `64:ff9b::/96`: to the mount source when `match_ct_translated` matches, otherwise to the pod source.
+- [ ] Drop pod traffic to `64:ff9b::7f00:0/104` and `64:ff9b::a9fe:0/112` (embedded loopback and link-local) ahead of translation, per NAT64#translator.
+- [ ] Rewrite the IPv4 to-host drop in `to_host_rules`: `iifname <tun> ip saddr <pod v4>` addressed to a local address, after established/related accept.
+- [ ] Rewrite the IPv4 rule in `nat64_drop_rules`: drop `iifname <tun> ip saddr <pod v4>` towards the proxy or resolver bridge. Replace the IPv6 hairpin rule with a forward drop of `iifname <tun> oifname <tun>`.
+- [ ] Add the NAT44 masquerade for `ip saddr 192.0.0.0/29` leaving any interface other than the TUN device.
+- [ ] Add the translator's `192.0.0.0/29`, in NAT64 form, to the `host_v4_nat64` set elements in `data_plane/host_addresses.rs`, per INFRA#pod-traffic-to-the-host.
+- [ ] Update `data_plane/tests.rs` for every rule above, and remove the mark tests.
+
+### Interfaces
+
+- [ ] Add `InfraComponent::Nat64` (`"nat64"`) in `crates/core/src/system/journal.rs`. This covers log queries in `oi/logs.rs` (update its component loop test) and journal backups via `Owner::Infra`.
+- [ ] Add the `nat64` member to `get_infra_status` in `crates/core/src/oi/handler/status.rs`: `"inactive"` when NAT64 isn't active, otherwise `"running"` or `"stopped"` from the translator's inspection, or `null` when undetermined. Add a test.
+- [ ] Update `seedling-ctl` infra status and logs (`crates/ctl/src/op.rs`) and the web console's infrastructure view to show and accept `nat64`.
+- [ ] Confirm `host_report/addresses.rs` already excludes the TUN device (its `Kind::Virtual` covers tun). Add a test and a `// spec: HOST#local-addresses` citation for it.
+
+### Packaging and docs
+
+- [ ] Drop `jool-dkms, jool-tools` from `Recommends` in `.github/workflows/release.yml`, and fix the comment that mentions jool.
+- [ ] `README.md` and `DEVELOP.md`: drop Jool and the kernel-module claim.
+- [ ] `docs/deploying.md`: no kernel module for NAT64, and no NAT64 recommends.
+- [ ] `docs/networking.md`: rewrite the NAT64 section for the Tayga layout (TUN device, NAT66, then SIIT, then NAT44, and the address table), and the line saying the rewrite happens before Jool.
+- [ ] `docs/plans/real-system-test-harness.md`: replace the Jool mentions.
+
+### Verification
+
+- [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`, and the `etc/ci/` greps.
+- [ ] On a real host with kernel lockdown, with NAT64 enabled:
+  - a pod reaches an IPv4-only internet host and a LAN (RFC 1918) host;
+  - it cannot reach 169.254.169.254 or the host's own IPv4 addresses without a mount;
+  - two pods cannot reach each other through the translator.
+- [ ] Restart the daemon and check the translator is kept, not replaced. Bump the config and check it is replaced. Uninstall the last app and check nothing of the translator remains (`ip link`, `ip route`, `ip -6 route`, `podman ps -a`). Restart with `--nat64 disabled` and check it is torn down.
