@@ -40,6 +40,7 @@ pub mod resolver;
 pub mod session_mounts;
 pub mod startup_cleanup;
 pub mod stub;
+pub mod translator;
 pub(crate) mod unavailable;
 pub mod volume_store;
 
@@ -371,17 +372,60 @@ pub trait MetadataSockets: Send + Sync + 'static {
     fn keep(&self, listener: &std::net::TcpListener) -> Result<(), BoxError>;
 }
 
-/// The host's NAT64 translator, which the runtime installs while workloads
-/// need it and removes when the host goes idle.
-// spec: NAT64#translator-lifecycle
-pub trait AddressTranslator: Send + Sync + 'static {
-    /// Install the translator. Setting up one already installed is not an
-    /// error.
-    fn set_up(&self) -> BoxFuture<'_, Result<(), BoxError>>;
+/// The translator's network device as the host holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranslatorLink {
+    /// Whether the device is administratively up.
+    pub up: bool,
+    /// Whether a translator process is attached to the device.
+    pub carrier: bool,
+    /// The destinations the main routing table routes through the device.
+    pub routes: Vec<ipnet::IpNet>,
+}
 
-    /// Remove the translator. Removing one that is not installed is not an
-    /// error.
-    fn tear_down(&self) -> BoxFuture<'_, Result<(), BoxError>>;
+/// The host side of the NAT64 translator: its network device, the routes
+/// through it, and the forwarding it relies on. The translator itself runs as
+/// an infrastructure container, which [`translator`] manages.
+// spec: NAT64#translator-lifecycle
+pub trait TranslatorHost: Send + Sync + 'static {
+    /// Enable the host's IPv4 and IPv6 forwarding.
+    // spec: NAT64#translator
+    fn ensure_forwarding(&self) -> BoxFuture<'_, Result<(), BoxError>>;
+
+    /// Each address the host holds within, and each route other than a
+    /// default route that overlaps, any of `prefixes`, described for an
+    /// operator. Those on the device named `own` are left out.
+    // spec: NAT64#translator-addresses
+    fn conflicts<'a>(
+        &'a self,
+        own: Option<&'a str>,
+        prefixes: &'a [ipnet::IpNet],
+    ) -> BoxFuture<'a, Result<Vec<String>, BoxError>>;
+
+    /// The device named `name`, or `None` when the host has none. A listing
+    /// that cannot be read is an error, never `None`.
+    fn link<'a>(&'a self, name: &'a str)
+    -> BoxFuture<'a, Result<Option<TranslatorLink>, BoxError>>;
+
+    /// Create the device named `name` as the persistent tunnel the translator
+    /// configured at `config`, run from `image`, attaches to.
+    fn create_link<'a>(
+        &'a self,
+        name: &'a str,
+        image: &'a str,
+        config: &'a Path,
+    ) -> BoxFuture<'a, Result<(), BoxError>>;
+
+    /// Bring the device named `name` up and route each of `routes` through it.
+    fn route_link<'a>(
+        &'a self,
+        name: &'a str,
+        routes: &'a [ipnet::IpNet],
+    ) -> BoxFuture<'a, Result<(), BoxError>>;
+
+    /// Delete the device named `name`, and with it the routes through it.
+    /// Deleting a device that does not exist is not an error.
+    fn remove_link<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -396,8 +440,8 @@ pub struct System {
     pub volume_store: volume_store::VolumeStore,
     /// Where log streams are read from.
     pub journal: Arc<dyn journal::JournalSource>,
-    /// The host's NAT64 translator.
-    pub translator: Arc<dyn AddressTranslator>,
+    /// The host side of the NAT64 translator.
+    pub translator: Arc<dyn TranslatorHost>,
     /// Whether the container runtime and process manager are reachable.
     /// While either is not, the daemon runs degraded: the
     /// backend is an erroring stub (see [`unavailable`]), the OI, database and
@@ -519,7 +563,7 @@ pub struct Platform {
     pub data_plane: Arc<dyn DataPlane>,
     pub journal: Arc<dyn journal::JournalSource>,
     pub storage: Arc<dyn volume_store::VolumeStorage>,
-    pub translator: Arc<dyn AddressTranslator>,
+    pub translator: Arc<dyn TranslatorHost>,
     pub metadata_sockets: Arc<dyn MetadataSockets>,
     /// The sockets the service manager handed back at start, which an
     /// earlier run kept.
@@ -692,7 +736,7 @@ impl System {
             data_plane: data_plane_arc,
             volume_store,
             journal,
-            translator: Arc::new(stub::StubTranslator),
+            translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,
             isolation: isolation::Isolation::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
@@ -726,7 +770,7 @@ impl System {
             data_plane: Arc::new(stub::StubDataPlane::default()),
             volume_store,
             journal: Arc::new(stub::StubJournal),
-            translator: Arc::new(stub::StubTranslator),
+            translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,
             isolation: isolation::Isolation::default(),
             metadata: stub::StubMetadataSockets::endpoint(),
@@ -756,7 +800,7 @@ impl System {
             )
             .expect("the volume store opens"),
             journal: Arc::new(stub::StubJournal),
-            translator: Arc::new(stub::StubTranslator),
+            translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,
             isolation: isolation::Isolation::default(),
             metadata: stub::StubMetadataSockets::endpoint(),

@@ -43,7 +43,7 @@ use crate::{
         caddy,
         observer::Observer,
         priority::AppStandings,
-        resolver,
+        resolver, translator,
         types::{DataPlaneRules, UnitSummary},
     },
 };
@@ -62,6 +62,10 @@ mod state;
 /// check — must fit within this; overrunning it is reported as a bring-up
 /// timeout for that component and the tick moves on.
 const INFRA_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Per-tick budget for setting the NAT64 translator up, which may pull its
+/// image and waits for the translator to attach to its device.
+const TRANSLATOR_ENSURE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Back-off for reapplying the resource-control slices after the supervisor
 /// refuses them. Capped rather than terminal: a host that recovers picks the
@@ -503,9 +507,9 @@ pub struct Reconciler {
     slice_retry: crate::runtime::retry::RetryGate,
     /// Whether seedling is providing its own NAT64 translator.
     nat64_active: bool,
-    /// What the reconciler knows of the jool translator instance on this host.
-    /// The reconciler sets it up when an app is installed, and
-    /// tears it down when none is.
+    /// What the reconciler knows of the NAT64 translator on this host. The
+    /// reconciler sets it up when an app is installed, and tears it down when
+    /// none is or NAT64 is not active.
     // spec: NAT64#translator-lifecycle
     nat64_translator: Nat64Translator,
     /// Whether the DNS64 plugin should translate names that already
@@ -1242,21 +1246,52 @@ enum Nat64Translator {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Nat64Step {
-    SetUp,
+    /// Inspect the translator, and set it up if it is not set up as wanted.
+    Ensure,
     TearDown,
 }
 
-/// What an iteration does about the translator. While NAT64 is active it is
-/// kept set up whenever an app is installed, and torn down when
-/// none is; a translator known to be removed is not torn down again.
+/// What an iteration does about the translator. While NAT64 is active and an
+/// app is installed it is checked and kept set up; otherwise whatever is left
+/// of it is torn down, and a translator known to be removed is left alone.
 // spec: NAT64#translator-lifecycle
 fn nat64_step(active: bool, translator: Nat64Translator, idle: bool) -> Option<Nat64Step> {
     match (active, idle, translator) {
-        (false, _, _) => None,
-        (true, false, Nat64Translator::Installed) => None,
-        (true, false, _) => Some(Nat64Step::SetUp),
-        (true, true, Nat64Translator::Removed) => None,
-        (true, true, _) => Some(Nat64Step::TearDown),
+        (true, false, _) => Some(Nat64Step::Ensure),
+        (_, _, Nat64Translator::Removed) => None,
+        _ => Some(Nat64Step::TearDown),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EnsureAction {
+    Keep,
+    /// Set the translator up, or replace it. `lost` says why, when a
+    /// translator known to be set up was found not to be.
+    SetUp {
+        lost: Option<String>,
+    },
+    Undetermined(String),
+}
+
+/// What to do with the translator, given what an inspection found and what
+/// was known of it before.
+// spec: NAT64#translator-lifecycle
+// spec: NAT64#translator-replacement
+fn ensure_action(
+    inspection: Result<translator::Inspection, translator::TranslatorError>,
+    known: Nat64Translator,
+) -> EnsureAction {
+    use translator::Inspection;
+    let lost = |why: String| EnsureAction::SetUp {
+        lost: (known == Nat64Translator::Installed).then_some(why),
+    };
+    match inspection {
+        Ok(Inspection::SetUp { current: true }) => EnsureAction::Keep,
+        Ok(Inspection::SetUp { current: false }) => EnsureAction::SetUp { lost: None },
+        Ok(Inspection::Absent) => lost("it is gone".to_owned()),
+        Ok(Inspection::Partial(why)) => lost(why),
+        Err(e) => EnsureAction::Undetermined(e.to_string()),
     }
 }
 
@@ -1647,29 +1682,10 @@ impl Reconciler {
         self.reconcile_groups(&apps, dropped_apps).await;
 
         // spec: NAT64#translator-lifecycle
-        // Wake-from-idle: ensure NAT64 translator is installed before any
-        // pod starts. Setup is idempotent (forwarding sysctls already at 1,
-        // module already loaded, instance-add handles EEXIST) so it is safe
-        // to run on every non-idle tick where `nat64_installed` is false.
-        if nat64_step(self.nat64_active, self.nat64_translator, false) == Some(Nat64Step::SetUp) {
-            match self.driver.translator.set_up().await {
-                Ok(()) => {
-                    self.nat64_translator = Nat64Translator::Installed;
-                    self.clear_system_fault("nat64_setup_failed");
-                    // spec: FLT#host-faults
-                    // A translator that is set up again is no longer one a
-                    // teardown failed to remove.
-                    self.clear_system_fault("nat64_teardown_failed");
-                }
-                Err(e) => {
-                    error!(error = %e, "NAT64 re-setup failed; skipping tick to keep pods offline");
-                    self.file_system_fault(
-                        "nat64_setup_failed",
-                        &format!("NAT64 re-setup failed: {e}"),
-                    );
-                    return true;
-                }
-            }
+        // The translator is set up before any pod starts, and checked on every
+        // iteration while it is wanted.
+        if self.reconcile_translator(false).await {
+            return true;
         }
 
         // spec: FLT#workload-faults
@@ -2346,24 +2362,106 @@ impl Reconciler {
         self.clear_system_fault("resolver_failed");
 
         // spec: NAT64#translator-lifecycle
-        if nat64_step(self.nat64_active, self.nat64_translator, true) == Some(Nat64Step::TearDown) {
-            match self.driver.translator.tear_down().await {
-                Ok(()) => {
-                    self.nat64_translator = Nat64Translator::Removed;
-                    // spec: FLT#host-faults
-                    self.clear_system_fault("nat64_teardown_failed");
+        self.reconcile_translator(true).await;
+    }
+
+    /// Bring the translator to what this iteration wants: set up and checked
+    /// while NAT64 is active and an app is installed, torn down otherwise.
+    /// Returns whether the iteration must stop short of starting workloads.
+    // spec: NAT64#translator-lifecycle
+    async fn reconcile_translator(&mut self, idle: bool) -> bool {
+        let Some(step) = nat64_step(self.nat64_active, self.nat64_translator, idle) else {
+            return false;
+        };
+        let env = translator::TranslatorEnv {
+            container: &*self.driver.container,
+            process: &*self.driver.process,
+            host: &*self.driver.translator,
+            db: &self.db,
+            data_dir: &self.data_dir,
+            host_prefix: &self.node_prefix,
+        };
+        match step {
+            Nat64Step::TearDown => {
+                match translator::tear_down(&env).await {
+                    Ok(()) => {
+                        self.nat64_translator = Nat64Translator::Removed;
+                        // spec: FLT#host-faults
+                        self.clear_system_fault("nat64_teardown_failed");
+                        self.clear_system_fault("nat64_setup_failed");
+                    }
+                    Err(e) => {
+                        // Left as it was, so the next iteration tries the
+                        // teardown again rather than concluding it is gone.
+                        error!(error = %e, "NAT64 translator teardown failed");
+                        self.file_system_fault(
+                            "nat64_teardown_failed",
+                            &format!("tearing down the NAT64 translator failed: {e}"),
+                        );
+                    }
                 }
-                Err(e) => {
-                    // spec: NAT64#translator-lifecycle
-                    self.file_system_fault(
-                        "nat64_teardown_failed",
-                        &format!("tearing down the NAT64 translator failed: {e}"),
-                    );
-                    // Left installed as far as the runtime knows, so the
-                    // next idle tick tries the teardown again rather than
-                    // concluding the translator is gone, and a non-idle tick
-                    // does not redundantly re-setup.
-                    error!(error = %e, "idle: NAT64 teardown failed");
+                false
+            }
+            Nat64Step::Ensure => {
+                let inspection = translator::inspect(&env).await;
+                match ensure_action(inspection, self.nat64_translator) {
+                    EnsureAction::Keep => {
+                        self.nat64_translator = Nat64Translator::Installed;
+                        // spec: FLT#host-faults
+                        self.clear_system_fault("nat64_setup_failed");
+                        self.clear_system_fault("nat64_teardown_failed");
+                        false
+                    }
+                    EnsureAction::Undetermined(why) => {
+                        error!(error = %why, "cannot establish whether the NAT64 translator is set up");
+                        self.file_system_fault(
+                            "nat64_setup_failed",
+                            &format!(
+                                "cannot establish whether the NAT64 translator is set up: {why}"
+                            ),
+                        );
+                        // A translator not known to be set up must be before
+                        // any workload starts.
+                        self.nat64_translator != Nat64Translator::Installed
+                    }
+                    EnsureAction::SetUp { lost } => {
+                        if let Some(why) = &lost {
+                            // spec: NAT64#translator-lifecycle
+                            error!(reason = %why, "the NAT64 translator was found not set up");
+                            self.file_system_fault(
+                                "nat64_setup_failed",
+                                &format!("the NAT64 translator was found not set up: {why}"),
+                            );
+                        }
+                        let result = tokio::time::timeout(
+                            TRANSLATOR_ENSURE_TIMEOUT,
+                            translator::set_up(&env),
+                        )
+                        .await
+                        .unwrap_or_else(|_| Err(translator::TranslatorError::NotReady));
+                        match result {
+                            Ok(()) => {
+                                self.nat64_translator = Nat64Translator::Installed;
+                                // spec: FLT#host-faults
+                                // A translator found not set up keeps its
+                                // fault until an iteration finds it set up.
+                                if lost.is_none() {
+                                    self.clear_system_fault("nat64_setup_failed");
+                                }
+                                self.clear_system_fault("nat64_teardown_failed");
+                                false
+                            }
+                            Err(e) => {
+                                self.nat64_translator = Nat64Translator::Unknown;
+                                error!(error = %e, "NAT64 translator set-up failed; holding workloads");
+                                self.file_system_fault(
+                                    "nat64_setup_failed",
+                                    &format!("setting up the NAT64 translator failed: {e}"),
+                                );
+                                true
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -8107,15 +8205,12 @@ mod tests {
 
     // spec: NAT64#translator-lifecycle
     #[test]
-    fn the_translator_is_set_up_for_apps_and_torn_down_without_them() {
+    fn the_translator_is_kept_for_apps_and_torn_down_without_them() {
         use Nat64Translator::{Installed, Removed, Unknown};
 
-        assert_eq!(nat64_step(false, Unknown, false), None);
-        assert_eq!(nat64_step(false, Installed, true), None);
-
-        assert_eq!(nat64_step(true, Unknown, false), Some(Nat64Step::SetUp));
-        assert_eq!(nat64_step(true, Removed, false), Some(Nat64Step::SetUp));
-        assert_eq!(nat64_step(true, Installed, false), None);
+        for known in [Unknown, Installed, Removed] {
+            assert_eq!(nat64_step(true, known, false), Some(Nat64Step::Ensure));
+        }
 
         assert_eq!(nat64_step(true, Installed, true), Some(Nat64Step::TearDown));
         assert_eq!(
@@ -8124,6 +8219,57 @@ mod tests {
             "a translator left by an earlier run is not known to be gone"
         );
         assert_eq!(nat64_step(true, Removed, true), None);
+    }
+
+    // spec: NAT64#translator-lifecycle
+    // A translator left set up by a run with NAT64 active is torn down by a
+    // run without it, apps installed or not.
+    #[test]
+    fn a_translator_is_torn_down_while_nat64_is_not_active() {
+        use Nat64Translator::{Removed, Unknown};
+
+        assert_eq!(nat64_step(false, Unknown, false), Some(Nat64Step::TearDown));
+        assert_eq!(nat64_step(false, Unknown, true), Some(Nat64Step::TearDown));
+        assert_eq!(nat64_step(false, Removed, false), None);
+    }
+
+    // spec: NAT64#translator-lifecycle
+    // spec: NAT64#translator-replacement
+    #[test]
+    fn a_translator_found_not_set_up_has_failed_set_up() {
+        use Nat64Translator::{Installed, Unknown};
+        use translator::{Inspection, TranslatorError};
+
+        assert_eq!(
+            ensure_action(Ok(Inspection::SetUp { current: true }), Unknown),
+            EnsureAction::Keep,
+            "a current translator from an earlier run is kept"
+        );
+        assert_eq!(
+            ensure_action(Ok(Inspection::SetUp { current: false }), Installed),
+            EnsureAction::SetUp { lost: None },
+            "a stale translator is replaced without a fault"
+        );
+        assert_eq!(
+            ensure_action(Ok(Inspection::Absent), Unknown),
+            EnsureAction::SetUp { lost: None }
+        );
+        assert_eq!(
+            ensure_action(Ok(Inspection::Partial("down".into())), Installed),
+            EnsureAction::SetUp {
+                lost: Some("down".into())
+            }
+        );
+        assert_eq!(
+            ensure_action(Ok(Inspection::Absent), Installed),
+            EnsureAction::SetUp {
+                lost: Some("it is gone".into())
+            }
+        );
+        assert!(matches!(
+            ensure_action(Err(TranslatorError::NotReady), Installed),
+            EnsureAction::Undetermined(_)
+        ));
     }
 
     // spec: FLT#host-faults

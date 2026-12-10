@@ -1,0 +1,291 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::system::{
+    TranslatorLink,
+    stub::{StubContainerRuntime, StubProcessManager, StubTranslatorHost},
+};
+
+fn host_prefix() -> Ipv6Net {
+    "fd5e:1234:5678::/48".parse().unwrap()
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    container: Arc<StubContainerRuntime>,
+    process: StubProcessManager,
+    host: StubTranslatorHost,
+    prefix: Ipv6Net,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = StubProcessManager::new(Arc::clone(&container));
+        Self {
+            dir,
+            container,
+            process,
+            host: StubTranslatorHost::default(),
+            prefix: host_prefix(),
+        }
+    }
+
+    fn db(&self) -> DbHandle {
+        DbHandle::open(&self.dir.path().join("seedling.db")).unwrap()
+    }
+
+    fn env<'a>(&'a self, db: &'a DbHandle) -> TranslatorEnv<'a> {
+        TranslatorEnv {
+            container: &*self.container,
+            process: &self.process,
+            host: &self.host,
+            db,
+            data_dir: self.dir.path(),
+            host_prefix: &self.prefix,
+        }
+    }
+}
+
+// spec: NAT64#translator-addresses
+#[test]
+fn the_translator_addresses_derive_from_the_host_prefix() {
+    let prefix = host_prefix();
+    assert_eq!(
+        translator_network_v6(&prefix),
+        "fd5e:1234:5678:fc00::/64".parse::<Ipv6Net>().unwrap()
+    );
+    assert_eq!(
+        translator_addr_v6(&prefix),
+        "fd5e:1234:5678:fc00::64".parse::<Ipv6Addr>().unwrap()
+    );
+    assert_eq!(
+        translator_network_v4(),
+        "192.0.0.0/29".parse::<Ipv4Net>().unwrap()
+    );
+    for addr in [pod_source_v6(&prefix), mount_source_v6(&prefix)] {
+        assert!(translator_network_v6(&prefix).contains(&addr));
+    }
+    for addr in [TRANSLATOR_ADDR_V4, POD_SOURCE_V4, MOUNT_SOURCE_V4] {
+        assert!(translator_network_v4().contains(&addr));
+    }
+}
+
+// spec: NAT64#translator
+// spec: NAT64#translator-addresses
+#[test]
+fn the_configuration_maps_both_sources_and_translates_private_destinations() {
+    let config = render_config(&host_prefix());
+    for line in [
+        "tun-device sdl-nat64",
+        "ipv4-addr 192.0.0.1",
+        "ipv6-addr fd5e:1234:5678:fc00::64",
+        "prefix 64:ff9b::/96",
+        "wkpf-strict no",
+        "map 192.0.0.2 fd5e:1234:5678:fc00::2",
+        "map 192.0.0.3 fd5e:1234:5678:fc00::3",
+    ] {
+        assert!(config.lines().any(|l| l == line), "missing {line:?}");
+    }
+}
+
+fn link(routes: Vec<IpNet>) -> TranslatorLink {
+    TranslatorLink {
+        up: true,
+        carrier: true,
+        routes,
+    }
+}
+
+fn running(image: &str, hash: &str) -> ContainerState {
+    ContainerState {
+        status: ContainerStatus::Running,
+        health: crate::system::types::ContainerHealth::Healthy,
+        pid: Some(1),
+        exit_code: None,
+        started_at: None,
+        finished_at: None,
+        pod_addr: None,
+        pod_addr_v4: None,
+        image_id: Some(image.to_owned()),
+        spec_hash: Some(hash.to_owned()),
+    }
+}
+
+// spec: NAT64#set-up-translator
+#[test]
+fn a_translator_is_set_up_only_with_its_device_routes_and_container() {
+    let prefix = host_prefix();
+    let routes = translator_routes(&prefix);
+    let record = Record {
+        link: TRANSLATOR_LINK.to_owned(),
+        routes: routes.clone(),
+    };
+    let full = link(routes.clone());
+    let up = running("img", "cfg");
+
+    assert_eq!(
+        assess(
+            Some(&record),
+            Some(&full),
+            Some(&up),
+            &routes,
+            Some("img"),
+            "cfg"
+        ),
+        Inspection::SetUp { current: true }
+    );
+    assert_eq!(
+        assess(
+            Some(&record),
+            Some(&full),
+            Some(&up),
+            &routes,
+            Some("new"),
+            "cfg"
+        ),
+        Inspection::SetUp { current: false }
+    );
+    assert_eq!(
+        assess(
+            Some(&record),
+            Some(&full),
+            Some(&up),
+            &routes,
+            Some("img"),
+            "new"
+        ),
+        Inspection::SetUp { current: false }
+    );
+
+    assert_eq!(
+        assess(None, None, None, &routes, None, "cfg"),
+        Inspection::Absent
+    );
+    assert!(matches!(
+        assess(Some(&record), None, Some(&up), &routes, Some("img"), "cfg"),
+        Inspection::Partial(_)
+    ));
+    assert!(matches!(
+        assess(
+            Some(&record),
+            Some(&full),
+            None,
+            &routes,
+            Some("img"),
+            "cfg"
+        ),
+        Inspection::Partial(_)
+    ));
+    let detached = TranslatorLink {
+        carrier: false,
+        ..full.clone()
+    };
+    assert!(matches!(
+        assess(
+            Some(&record),
+            Some(&detached),
+            Some(&up),
+            &routes,
+            Some("img"),
+            "cfg"
+        ),
+        Inspection::Partial(_)
+    ));
+    let unrouted = link(routes[1..].to_vec());
+    assert!(matches!(
+        assess(
+            Some(&record),
+            Some(&unrouted),
+            Some(&up),
+            &routes,
+            Some("img"),
+            "cfg"
+        ),
+        Inspection::Partial(_)
+    ));
+    assert!(matches!(
+        assess(None, None, Some(&up), &routes, Some("img"), "cfg"),
+        Inspection::Partial(_)
+    ));
+}
+
+// spec: NAT64#translator-lifecycle
+#[tokio::test]
+async fn set_up_routes_the_device_and_starts_the_container() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    set_up(&fx.env(&db)).await.unwrap();
+
+    let held = fx.host.link(TRANSLATOR_LINK).await.unwrap().unwrap();
+    assert!(held.up);
+    assert_eq!(held.routes, translator_routes(&fx.prefix));
+    assert!(
+        fx.container
+            .inspect(TRANSLATOR_CONTAINER)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(fx.dir.path().join("tayga.conf").exists());
+    assert!(matches!(
+        inspect(&fx.env(&db)).await.unwrap(),
+        Inspection::SetUp { .. }
+    ));
+}
+
+// spec: NAT64#translator-replacement
+// The record outlives the runtime: a teardown after a restart, holding
+// nothing in memory, still removes the device an earlier run created.
+#[tokio::test]
+async fn a_teardown_after_a_restart_removes_what_the_record_names() {
+    let fx = Fixture::new();
+    {
+        let db = fx.db();
+        set_up(&fx.env(&db)).await.unwrap();
+    }
+
+    let db = fx.db();
+    tear_down(&fx.env(&db)).await.unwrap();
+    assert!(fx.host.link(TRANSLATOR_LINK).await.unwrap().is_none());
+    assert!(
+        fx.container
+            .inspect(TRANSLATOR_CONTAINER)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(read_record(&db).unwrap(), None);
+    assert_eq!(inspect(&fx.env(&db)).await.unwrap(), Inspection::Absent);
+}
+
+// spec: NAT64#translator-replacement
+#[tokio::test]
+async fn a_device_the_record_does_not_name_is_not_taken_over() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    fx.host
+        .create_link(TRANSLATOR_LINK, "other", Path::new("/dev/null"))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        set_up(&fx.env(&db)).await,
+        Err(TranslatorError::ForeignLink)
+    ));
+    tear_down(&fx.env(&db)).await.unwrap();
+    assert!(
+        fx.host.link(TRANSLATOR_LINK).await.unwrap().is_some(),
+        "a teardown removes only what the record names"
+    );
+}
+
+// spec: NAT64#translator-lifecycle
+#[tokio::test]
+async fn tearing_down_nothing_succeeds() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    tear_down(&fx.env(&db)).await.unwrap();
+    assert_eq!(inspect(&fx.env(&db)).await.unwrap(), Inspection::Absent);
+}

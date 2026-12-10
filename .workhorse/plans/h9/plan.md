@@ -75,26 +75,28 @@ Running rootless (with pasta for networking) is a possible future direction. It 
 
 ### Image and configuration
 
-- [ ] Evaluate the upstream Tayga image (0.9.6 or later): can it take a mounted config, run in the foreground logging to stdout, and run `--mktun` as a one-shot? If so, pin it by exact tag as `TRANSLATOR_IMAGE`, like `RESOLVER_IMAGE`. If not, add `docker/tayga/Containerfile` and an image workflow modelled on `caddy-image.yml`, building a pinned Tayga release.
-- [ ] Add `crates/core/src/system/translator.rs` with the translator's fixed addresses: the translator network and address (per NAT64#translator-addresses), and the pod and mount sources from the layout table. Follow the `resolver_network_prefix`/`resolver_addr` pattern and unit-test the derivation from a host prefix.
-- [ ] Render the Tayga config from those addresses: `tun-device`, `ipv4-addr`, `ipv6-addr`, `prefix 64:ff9b::/96`, `wkpf-strict no`, and two static `map` lines. Hash the rendered config plus image reference for the spec-hash label. Unit-test the rendering.
+- [x] Evaluate the upstream Tayga image (0.9.6 or later): can it take a mounted config, run in the foreground logging to stdout, and run `--mktun` as a one-shot? If so, pin it by exact tag as `TRANSLATOR_IMAGE`, like `RESOLVER_IMAGE`. If not, add `docker/tayga/Containerfile` and an image workflow modelled on `caddy-image.yml`, building a pinned Tayga release.
+- [x] Add `crates/core/src/system/translator.rs` with the translator's fixed addresses: the translator network and address (per NAT64#translator-addresses), and the pod and mount sources from the layout table. Follow the `resolver_network_prefix`/`resolver_addr` pattern and unit-test the derivation from a host prefix.
+- [x] Render the Tayga config from those addresses: `tun-device`, `ipv4-addr`, `ipv6-addr`, `prefix 64:ff9b::/96`, `wkpf-strict no`, and two static `map` lines. Hash the rendered config plus image reference for the spec-hash label. Unit-test the rendering.
 
 ### Translator lifecycle (core)
 
-- [ ] Widen `AddressTranslator` in `crates/core/src/system.rs`. `set_up` and `tear_down` take the container runtime and process manager the reconciler currently holds, since the backends can be swapped out of degraded mode. Add `inspect`, returning three states: set up with a given config hash, partly present, or absent. An unreadable listing is an error, never absent.
-- [ ] Add a `nat64_translator` record through a new `version < N` migration in `crates/core/src/runtime/db.rs`: the TUN device name, addresses, routes, image and config hash. Write it before creating anything, and clear it only after a confirmed teardown. Answer the four crash-recovery questions in the code comment: nothing else writes it; startup inspection reads it; abort branches leave it naming what may exist; a test severs memory between write and read.
-- [ ] Rework `nat64_step` and `Nat64Translator` in `reconcile.rs`:
+As built, the platform trait became `TranslatorHost`: forwarding, the collision check, and the TUN device and its routes. `system/translator.rs` in core owns the record, the config and the container, following the resolver's pattern. The image is the upstream `ghcr.io/apalrd/tayga:0.9.6`, run with its entrypoint overridden to `/app/tayga --config /etc/tayga.conf --nodetach --stdout`. The TUN device is made by a one-shot `--mktun` run of the same image, so the device's flags match what Tayga attaches with: the kernel refuses TUN creation over rtnetlink.
+
+- [x] Widen `AddressTranslator` in `crates/core/src/system.rs`. `set_up` and `tear_down` take the container runtime and process manager the reconciler currently holds, since the backends can be swapped out of degraded mode. Add `inspect`, returning three states: set up with a given config hash, partly present, or absent. An unreadable listing is an error, never absent.
+- [x] Add a `nat64_translator` record through a new `version < N` migration in `crates/core/src/runtime/db.rs`: the TUN device name, addresses, routes, image and config hash. Write it before creating anything, and clear it only after a confirmed teardown. Answer the four crash-recovery questions in the code comment: nothing else writes it; startup inspection reads it; abort branches leave it naming what may exist; a test severs memory between write and read.
+- [x] Rework `nat64_step` and `Nat64Translator` in `reconcile.rs`:
   - inspect each non-idle iteration while NAT64 is active, and treat not set up as a failed set-up (file `nat64_setup_failed`, set up again);
   - replace on a config-hash or image mismatch;
   - adopt a matching translator at start;
   - while NAT64 isn't active, tear down anything the record or inspection finds, at start and again after each failed teardown.
   Extend the tests at the existing `nat64_step` test module.
-- [ ] Update `nat64_setup_failed` clearing in the reconciler to match FLT#host-faults: clear when an iteration finds the translator set up, or when it is torn down because no app is installed or NAT64 isn't active.
-- [ ] Update `StubTranslator` in `crates/core/src/system/stub.rs` for the new trait shape.
+- [x] Update `nat64_setup_failed` clearing in the reconciler to match FLT#host-faults: clear when an iteration finds the translator set up, or when it is torn down because no app is installed or NAT64 isn't active.
+- [x] Update `StubTranslator` in `crates/core/src/system/stub.rs` for the new trait shape.
 
 ### Translator on Linux
 
-- [ ] Replace `crates/linux/src/jool.rs` with `crates/linux/src/tayga.rs` implementing `AddressTranslator`. Set-up runs these steps in order:
+- [x] Replace `crates/linux/src/jool.rs` with `crates/linux/src/tayga.rs` implementing `AddressTranslator`. Set-up runs these steps in order:
   1. Ensure forwarding (keep `ensure_forwarding_enabled`).
   2. Refuse if an address within, or a non-default route overlapping, `192.0.0.0/29` or `64:ff9b::/96` exists that the record doesn't own.
   3. Write the record.
@@ -103,9 +105,9 @@ Running rootless (with pasta for networking) is a possible future direction. It 
   6. Write the config to the data directory.
   7. Start the transient unit `podman run --rm --network host --device /dev/net/tun --cap-drop ALL --cap-add NET_ADMIN --read-only --name <exact name> --label <spec hash> -v <config>:ro <image>` with `UnitStanding::Infrastructure` and `SEEDLING_INFRA=nat64`, modelled on `resolver/startup.rs`.
   8. Wait until the container is running and the TUN device has carrier.
-- [ ] Teardown: stop the unit, remove the container, delete the TUN device, then confirm that neither the container nor the device remains, and that no route to it remains. Clear the record last. Port the "unrecognised listing is an error" tests from `jool.rs`.
+- [x] Teardown: stop the unit, remove the container, delete the TUN device, then confirm that neither the container nor the device remains, and that no route to it remains. Clear the record last. Port the "unrecognised listing is an error" tests from `jool.rs`.
 - [ ] Check that `delete_managed_routes` in `data_plane/routes.rs` can never match the translator's routes, and that the translator's teardown never touches service routes. Add a test for the filter.
-- [ ] Wire `seedling_linux::tayga::Tayga` in `crates/daemon/src/main.rs` in place of `jool::Jool`, and drop `pub mod jool` from `crates/linux/src/lib.rs`.
+- [x] Wire `seedling_linux::tayga::Tayga` in `crates/daemon/src/main.rs` in place of `jool::Jool`, and drop `pub mod jool` from `crates/linux/src/lib.rs`.
 
 ### Packet rules (`crates/linux/src/data_plane/isolation.rs`)
 

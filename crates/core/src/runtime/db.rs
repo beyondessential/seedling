@@ -190,6 +190,7 @@ const SQL_V90: &str = include_str!("db/migrations/v90.sql");
 const SQL_V91: &str = include_str!("db/migrations/v91.sql");
 // spec: CNR#report-outcome
 const SQL_V92: &str = include_str!("db/migrations/v92.sql");
+const SQL_V93: &str = include_str!("db/migrations/v93.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -645,6 +646,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 92,
         sql: SQL_V92,
+        custom_run: None,
+    },
+    Migration {
+        version: 93,
+        sql: SQL_V93,
         custom_run: None,
     },
 ];

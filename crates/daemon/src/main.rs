@@ -441,7 +441,7 @@ async fn main() {
             data_plane: Arc::new(data_plane),
             journal,
             storage,
-            translator: Arc::new(seedling_linux::jool::Jool),
+            translator: Arc::new(seedling_linux::tayga::TaygaHost),
             metadata_sockets: Arc::new(seedling_linux::fd_store::SystemdMetadataSockets),
             inherited_sockets,
         };
