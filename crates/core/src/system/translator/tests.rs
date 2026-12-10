@@ -18,11 +18,17 @@ struct Fixture {
     prefix: Ipv6Net,
 }
 
+/// The budget the tests give set-up: enough that nothing in them is paced by
+/// it, since the stub answers at once.
+const BUDGET: Budget = Budget {
+    pull: Duration::from_secs(60),
+    set_up: Duration::from_secs(60),
+};
+
 /// Put the image on the host and set the translator up, as the reconciler
-/// does in its two steps.
+/// does in one call.
 async fn set_up_all(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
-    let image = ensure_image(env).await?;
-    set_up(env, &image).await
+    ensure(env, BUDGET).await
 }
 
 impl Fixture {
@@ -303,7 +309,10 @@ async fn an_unreadable_device_during_the_wait_is_reported_not_waited_out() {
     let db = fx.db();
     fx.host.make_unreadable("netlink is down");
 
-    let err = wait_until_attached(&fx.env(&db)).await.unwrap_err();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let err = wait_until_attached(&fx.env(&db), deadline)
+        .await
+        .unwrap_err();
     assert!(
         matches!(err, TranslatorError::Host { .. }),
         "expected the host read's failure, got {err}"
@@ -420,5 +429,36 @@ fn the_fingerprint_covers_the_privileges_the_translator_was_started_with() {
         hash,
         spec_hash(&config, path),
         "the same inputs, the same hash"
+    );
+}
+
+// spec: NAT64#translator-lifecycle
+// Set-up keeps its own deadline rather than being cancelled at one from
+// outside, so that it still stops a translator that did not attach: a
+// cancelled set-up would leave it running.
+#[tokio::test(start_paused = true)]
+async fn a_set_up_that_runs_out_of_time_still_stops_what_it_started() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    // A host whose device never carries: the translator never attaches.
+    set_up_all(&fx.env(&db)).await.unwrap();
+    fx.host.set_carrier(false);
+
+    let budget = Budget {
+        pull: Duration::from_secs(60),
+        set_up: Duration::from_secs(10),
+    };
+    let err = ensure(&fx.env(&db), budget).await.unwrap_err();
+    assert!(
+        matches!(err, TranslatorError::NotReady),
+        "expected the wait to run out, got {err}"
+    );
+    assert!(
+        fx.container
+            .inspect(TRANSLATOR_CONTAINER)
+            .await
+            .unwrap()
+            .is_none(),
+        "the translator that did not attach was left running"
     );
 }

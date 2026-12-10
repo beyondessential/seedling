@@ -381,6 +381,54 @@ fn assess(
     }
 }
 
+/// What one attempt at having the translator set up may spend.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    /// Having the image on the host, which waits on the network.
+    pub pull: Duration,
+    /// The host work: the device, its routes, the container, and the wait for
+    /// a translator to attach.
+    pub set_up: Duration,
+}
+
+/// How long past its budget set-up is left before it is taken for wedged
+/// rather than slow. Set-up keeps its own deadline, so the budget running out
+/// is an ordinary error it returns, having tidied up after itself; this is
+/// only for host work that never comes back at all, which no deadline inside
+/// set-up can answer for.
+const WEDGED: Duration = Duration::from_secs(15);
+
+/// Have the translator set up within `budget`: its image on the host, then
+/// its device, routes and container.
+///
+/// The budgets are spent here rather than by the caller, so that set-up can
+/// be given its deadline instead of being cancelled at one: a cancelled
+/// set-up never runs the cleanup it does on its way out, and would leave a
+/// translator that failed to attach running behind it.
+// spec: NAT64#translator-lifecycle
+pub async fn ensure(env: &TranslatorEnv<'_>, budget: Budget) -> Result<(), TranslatorError> {
+    let image = match tokio::time::timeout(budget.pull, ensure_image(env)).await {
+        Ok(image) => image?,
+        Err(_) => {
+            return TimedOutSnafu {
+                action: "pulling the translator image",
+                seconds: budget.pull.as_secs(),
+            }
+            .fail();
+        }
+    };
+
+    let deadline = tokio::time::Instant::now() + budget.set_up;
+    match tokio::time::timeout(budget.set_up + WEDGED, set_up(env, &image, deadline)).await {
+        Ok(result) => result,
+        Err(_) => TimedOutSnafu {
+            action: "setting the NAT64 translator up",
+            seconds: (budget.set_up + WEDGED).as_secs(),
+        }
+        .fail(),
+    }
+}
+
 /// Have the translator's image on the host, pulling it if it is not, and
 /// answer with its id.
 ///
@@ -419,7 +467,11 @@ pub async fn ensure_image(env: &TranslatorEnv<'_>) -> Result<String, TranslatorE
 // spec: NAT64#translator
 // spec: NAT64#translator-lifecycle
 // spec: NAT64#translator-replacement
-pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), TranslatorError> {
+pub async fn set_up(
+    env: &TranslatorEnv<'_>,
+    desired_image: &str,
+    deadline: tokio::time::Instant,
+) -> Result<(), TranslatorError> {
     env.host.ensure_forwarding().await.context(HostSnafu {
         action: "enabling forwarding",
     })?;
@@ -476,7 +528,7 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
         })?
         .is_none();
     if created {
-        create_device(env, &config_path).await?;
+        create_device(env, &config_path, deadline).await?;
     }
     env.host
         .route_link(TRANSLATOR_LINK, &routes)
@@ -514,7 +566,7 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
         start_container(env, &config_path, &desired_config).await?;
     }
 
-    match wait_until_attached(env).await {
+    match wait_until_attached(env, deadline).await {
         Ok(()) => Ok(()),
         // A translator that has not attached by now will not: it is stopped,
         // so the next iteration starts one that can, rather than waiting on
@@ -538,7 +590,11 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
 /// and a one-shot that exits having made nothing has failed whatever its
 /// status says.
 // spec: NAT64#translator-lifecycle
-async fn create_device(env: &TranslatorEnv<'_>, config_path: &Path) -> Result<(), TranslatorError> {
+async fn create_device(
+    env: &TranslatorEnv<'_>,
+    config_path: &Path,
+    deadline: tokio::time::Instant,
+) -> Result<(), TranslatorError> {
     // An earlier attempt may have left the unit behind, failed or lingering.
     let _ = env.process.stop_unit(MKTUN_UNIT).await;
     let _ = env.process.reset_failed_unit(MKTUN_UNIT).await;
@@ -564,7 +620,7 @@ async fn create_device(env: &TranslatorEnv<'_>, config_path: &Path) -> Result<()
             action: "running the translator's device creation",
         })?;
 
-    let deadline = tokio::time::Instant::now() + DEVICE_TIMEOUT;
+    let deadline = deadline.min(tokio::time::Instant::now() + DEVICE_TIMEOUT);
     let mut pause = FIRST_PAUSE;
     loop {
         if env
@@ -722,8 +778,11 @@ pub fn mktun_command(config_path: &Path) -> Vec<String> {
 /// container runtime or an unreadable device says nothing about whether the
 /// translator is starting, and an operator told only that it "did not attach
 /// in time" would go looking in the wrong place.
-async fn wait_until_attached(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
-    let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+async fn wait_until_attached(
+    env: &TranslatorEnv<'_>,
+    deadline: tokio::time::Instant,
+) -> Result<(), TranslatorError> {
+    let deadline = deadline.min(tokio::time::Instant::now() + READY_TIMEOUT);
     let mut pause = FIRST_PAUSE;
     loop {
         let running = env

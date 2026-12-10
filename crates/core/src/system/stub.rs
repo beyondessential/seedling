@@ -1163,6 +1163,13 @@ impl StubTranslatorHost {
         }
     }
 
+    /// Set whether a translator is attached to the device the stub holds.
+    pub fn set_carrier(&self, carrier: bool) {
+        if let Some((_, link)) = self.link.lock().as_mut() {
+            link.carrier = carrier;
+        }
+    }
+
     /// Make every later read of the device fail with `why`.
     pub fn make_unreadable(&self, why: &str) {
         *self.unreadable.lock() = Some(why.to_owned());

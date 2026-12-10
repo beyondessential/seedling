@@ -63,21 +63,19 @@ mod state;
 /// timeout for that component and the tick moves on.
 const INFRA_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Per-tick budget for setting the NAT64 translator up once its image is on
-/// the host: its device, routes, container and the wait to attach. All of it
-/// is host work, which either moves or is wrong.
-const TRANSLATOR_ENSURE_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// How long one tick may spend pulling the NAT64 translator's image.
+/// What one tick may spend on having the NAT64 translator set up.
 ///
-/// Apart from the set-up budget, because it waits on the network rather than
-/// on the host, and a pull that overruns is not a host that is wrong. Bounded
-/// all the same, and not far above the other infrastructure budgets, because
-/// the tick does everything else too: app actuation, teardowns and faults all
-/// wait behind it. A layer already pulled stays pulled, so a cold host on a
-/// slow link finishes over a few ticks rather than starting again from
-/// nothing, and only a host without the image pays this at all.
-const TRANSLATOR_PULL_TIMEOUT: Duration = Duration::from_secs(60);
+/// The pull is counted apart from the host work because it waits on the
+/// network, and a pull that overruns is not a host that is wrong. Both are
+/// bounded all the same, and not far above the other infrastructure budgets,
+/// because the tick does everything else too: app actuation, teardowns and
+/// faults all wait behind them. A layer already pulled stays pulled, so a
+/// cold host on a slow link finishes over a few ticks rather than starting
+/// again from nothing, and only a host without the image pays that at all.
+const TRANSLATOR_BUDGET: translator::Budget = translator::Budget {
+    pull: Duration::from_secs(60),
+    set_up: Duration::from_secs(60),
+};
 
 /// Back-off for reapplying the resource-control slices after the supervisor
 /// refuses them. Capped rather than terminal: a host that recovers picks the
@@ -2452,34 +2450,10 @@ impl Reconciler {
                                 &format!("the NAT64 translator was found not set up: {why}"),
                             );
                         }
-                        // The pull is bounded on its own, apart from the
-                        // host work below: see TRANSLATOR_PULL_TIMEOUT.
-                        let image = tokio::time::timeout(
-                            TRANSLATOR_PULL_TIMEOUT,
-                            translator::ensure_image(&env),
-                        )
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(translator::TranslatorError::TimedOut {
-                                action: "pulling the translator image",
-                                seconds: TRANSLATOR_PULL_TIMEOUT.as_secs(),
-                            })
-                        });
-                        let result = match image {
-                            Ok(image) => tokio::time::timeout(
-                                TRANSLATOR_ENSURE_TIMEOUT,
-                                translator::set_up(&env, &image),
-                            )
-                            .await
-                            .unwrap_or_else(|_| {
-                                Err(translator::TranslatorError::TimedOut {
-                                    action: "setting the NAT64 translator up",
-                                    seconds: TRANSLATOR_ENSURE_TIMEOUT.as_secs(),
-                                })
-                            }),
-                            Err(e) => Err(e),
-                        };
-                        match result {
+                        // The translator spends the budget itself: a set-up
+                        // cancelled at a deadline from out here would leave
+                        // behind what it tidies up on its way out.
+                        match translator::ensure(&env, TRANSLATOR_BUDGET).await {
                             Ok(()) => {
                                 self.nat64_translator = Nat64Translator::Installed;
                                 // spec: FLT#host-faults
