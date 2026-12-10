@@ -786,8 +786,14 @@ installed: container running, device up with carrier, routes in place,
 image and config current. A stale image or config is replaced. A
 translator found not set up after being set up files
 `nat64_setup_failed`, which clears only once a later iteration finds it
-set up, so a crash loop stays visible. Workloads are held back while it
-is not set up.
+set up, so a crash loop stays visible. A check that cannot be made is
+neither set up nor not: it files `nat64_state_undetermined` and says
+nothing about the translator, which may be carrying traffic throughout.
+Workloads are held back while it is not known to be set up.
+
+A translator holds the device it started with, so a device deleted and
+made again under a live translator gets a new one: the running Tayga
+cannot attach to a device made after it started.
 
 It is torn down when no app is installed (an uninstalling app counts as
 installed for this), and whenever NAT64 is not active, so restarting with

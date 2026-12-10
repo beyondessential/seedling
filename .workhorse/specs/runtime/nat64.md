@@ -107,6 +107,12 @@ If the translator cannot be set up while NAT64 is active, the runtime MUST repor
 It MUST NOT start workload containers until set-up succeeds, and MUST retry set-up on each later reconciliation iteration.
 While NAT64 is active and any app is installed, the runtime MUST check on each reconciliation iteration that the translator is set up, and MUST set it up again if it is not.
 A translator found not set up on such an iteration has failed set-up, even where setting it up again then succeeds.
+A check that cannot establish whether the translator is set up MUST NOT be reported as its being set up or not.
+While that is undetermined, the runtime MUST file a [`nat64_state_undetermined`](faults.md#host-faults) fault, and MUST check again on each later iteration until it is established.
+The runtime MUST NOT file a set-up failure for a check it could not make.
+
+> [!NOTE]
+> A check that cannot be made says nothing about the translator, which may be carrying traffic throughout.
 
 A torn-down translator MUST leave none of the addresses or routes the runtime set up for it on the host, the route for the well-known prefix included.
 A teardown that cannot establish whether any part of the translator remains on the host has failed.

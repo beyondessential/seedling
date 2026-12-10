@@ -2397,6 +2397,7 @@ impl Reconciler {
                         // spec: FLT#host-faults
                         self.clear_system_fault("nat64_teardown_failed");
                         self.clear_system_fault("nat64_setup_failed");
+                        self.clear_system_fault("nat64_state_undetermined");
                     }
                     Err(e) => {
                         // Left as it was, so the next iteration tries the
@@ -2418,12 +2419,18 @@ impl Reconciler {
                         // spec: FLT#host-faults
                         self.clear_system_fault("nat64_setup_failed");
                         self.clear_system_fault("nat64_teardown_failed");
+                        self.clear_system_fault("nat64_state_undetermined");
                         false
                     }
                     EnsureAction::Undetermined(why) => {
+                        // spec: NAT64#translator-lifecycle
+                        // A check that could not be made is not a translator
+                        // found wanting: it says nothing about the translator,
+                        // which may be carrying traffic throughout, so it is
+                        // reported as what it is.
                         error!(error = %why, "cannot establish whether the NAT64 translator is set up");
                         self.file_system_fault(
-                            "nat64_setup_failed",
+                            "nat64_state_undetermined",
                             &format!(
                                 "cannot establish whether the NAT64 translator is set up: {why}"
                             ),
@@ -2479,6 +2486,7 @@ impl Reconciler {
                                     self.clear_system_fault("nat64_setup_failed");
                                 }
                                 self.clear_system_fault("nat64_teardown_failed");
+                                self.clear_system_fault("nat64_state_undetermined");
                                 false
                             }
                             Err(e) => {
@@ -8261,6 +8269,26 @@ mod tests {
         assert_eq!(nat64_step(false, Unknown, false), Some(Nat64Step::TearDown));
         assert_eq!(nat64_step(false, Unknown, true), Some(Nat64Step::TearDown));
         assert_eq!(nat64_step(false, Removed, false), None);
+    }
+
+    // spec: NAT64#translator-lifecycle
+    // spec: FLT#host-faults
+    // A check that could not be made is reported as what it is, so an
+    // operator is not sent after a set-up failure that did not happen.
+    #[test]
+    fn a_check_that_could_not_be_made_is_not_a_failed_set_up() {
+        use translator::TranslatorError;
+
+        let undetermined =
+            ensure_action(Err(TranslatorError::NotReady), Nat64Translator::Installed);
+        assert!(
+            matches!(undetermined, EnsureAction::Undetermined(_)),
+            "{undetermined:?}"
+        );
+        assert!(
+            !matches!(undetermined, EnsureAction::SetUp { .. }),
+            "an unreadable host is not a translator found wanting"
+        );
     }
 
     // spec: NAT64#translator-lifecycle

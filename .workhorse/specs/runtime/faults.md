@@ -202,6 +202,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `slice_sync_failed` | applying the [resource-control groups](priority.md#resource-control-groups) has failed 5 consecutive times | the groups are next applied | condition |
 | `nat64_setup_failed` | setting up the NAT64 translator fails, or an iteration finds it not [set up](nat64.md#set-up-translator) while NAT64 is active and an app is installed | an iteration finds the translator set up, or the translator is torn down because no app is installed or NAT64 is not active | condition |
 | `nat64_detection_failed` | [detecting](nat64.md#detection) existing NAT64 is undetermined | detection succeeds | condition |
+| `nat64_state_undetermined` | whether the NAT64 translator is [set up](nat64.md#set-up-translator) cannot be established | an iteration establishes it | condition |
 | `nat64_teardown_failed` | tearing down the NAT64 translator fails | a teardown succeeds, or the translator is next set up | condition |
 | `metrics_unrecorded` | the runtime cannot store a sampling run's samples, roll them up or remove expired points | a later sampling run's samples are stored and its roll-ups and removals succeed | condition |
 | `ipv6_egress_undetermined` | whether the host has [IPv6 egress](nat64.md#ipv6-egress) cannot be determined | the determination succeeds | condition |
