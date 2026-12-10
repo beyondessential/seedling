@@ -79,7 +79,7 @@ pub enum ResolverStartupError {
 // ---------------------------------------------------------------------------
 
 fn resolver_db_open(data_dir: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
-    let conn = rusqlite::Connection::open(data_dir.join("seedling.db"))?;
+    let conn = rusqlite::Connection::open(crate::runtime::db::db_path(data_dir))?;
     // spec: INFRA#database
     // Another connection holds the write lock for moments at a time; waiting
     // for it is not a failure.

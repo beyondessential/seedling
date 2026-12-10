@@ -279,7 +279,7 @@ async fn main() {
         }
     };
 
-    let db_path = data_dir.join("seedling.db");
+    let db_path = seedling_core::runtime::db::db_path(&data_dir);
     let db = Db::open(&db_path)
         .unwrap_or_else(|e| fatal!("cannot open database {}: {e}", db_path.display()));
 

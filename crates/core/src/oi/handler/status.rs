@@ -60,7 +60,7 @@ async fn translator_status(state: &Arc<OiState>) -> Option<&'static str> {
     if !crate::sysconst::get().nat64_active {
         return Some("inactive");
     }
-    let data_dir = state.db_path.parent().unwrap_or(&state.db_path);
+    let data_dir = crate::runtime::db::data_dir_of(&state.db_path);
     let env = TranslatorEnv {
         container: &*state.container_runtime,
         process: &*state.driver.process,

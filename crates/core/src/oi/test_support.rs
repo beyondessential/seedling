@@ -240,7 +240,7 @@ impl TestOi {
         let engine = Arc::new(Engine {
             registry: Arc::new(RwLock::new(AppRegistry::new())),
             db: db.clone(),
-            db_path: data_dir.path().join("seedling.db"),
+            db_path: crate::runtime::db::db_path(data_dir.path()),
             scheduler: Arc::new(Mutex::new(Scheduler::new())),
             tick_notify: Arc::new(tokio::sync::Notify::new()),
             container_runtime: container_runtime.unwrap_or_else(|| Arc::clone(&driver.container)),
