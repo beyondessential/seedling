@@ -476,15 +476,15 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
     let config_path = env.config_path();
     std::fs::write(&config_path, &config).context(ConfigSnafu)?;
 
-    if env
+    let created = env
         .host
         .link(TRANSLATOR_LINK)
         .await
         .context(HostSnafu {
             action: "reading the translator device",
         })?
-        .is_none()
-    {
+        .is_none();
+    if created {
         create_device(env, &config_path).await?;
     }
     env.host
@@ -505,15 +505,36 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
     let current = running
         .as_ref()
         .is_some_and(|c| is_current(c, desired_image, &desired_config));
-    if !current {
+    // A translator attaches to the device that was there when it started, and
+    // holds it for as long as it runs. One that outlived its device, which an
+    // operator or a host's own networking can delete, cannot attach to the
+    // device just made in its place, so a new device needs a new translator
+    // however current the one running is.
+    if !current || created {
         if running.is_some() {
-            tracing::info!("replacing the NAT64 translator, whose image or configuration changed");
+            let why = if current {
+                "whose device was made again under it"
+            } else {
+                "whose image or configuration changed"
+            };
+            tracing::info!("replacing the NAT64 translator, {why}");
         }
         stop_container(env).await;
         start_container(env, &config_path, &desired_config).await?;
     }
 
-    wait_until_attached(env).await
+    match wait_until_attached(env).await {
+        Ok(()) => Ok(()),
+        // A translator that has not attached by now will not: it is stopped,
+        // so the next iteration starts one that can, rather than waiting on
+        // this one for as long as it runs. A read that failed says nothing
+        // about the translator, and leaves it alone.
+        Err(e @ (TranslatorError::NotReady | TranslatorError::TimedOut { .. })) => {
+            stop_container(env).await;
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Create the translator's device by running the translator's own one-shot,

@@ -361,3 +361,39 @@ fn the_device_is_made_by_the_translators_own_image_and_privileges() {
     );
     assert!(run.contains(&TRANSLATOR_CONTAINER.to_owned()));
 }
+
+// spec: NAT64#translator-lifecycle
+// A translator holds the device it started with, so one whose device was
+// deleted and made again cannot attach to the new one: it is replaced, or
+// NAT64 stays down with every iteration setting up the same failure.
+#[tokio::test]
+async fn a_device_made_again_under_a_live_translator_replaces_it() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    set_up_all(&fx.env(&db)).await.unwrap();
+    let first = fx
+        .container
+        .inspect(TRANSLATOR_CONTAINER)
+        .await
+        .unwrap()
+        .expect("the translator")
+        .pid;
+
+    // The device goes, as an operator or a host's own networking can take it.
+    fx.host.remove_link(TRANSLATOR_LINK).await.unwrap();
+    assert!(matches!(
+        inspect(&fx.env(&db)).await.unwrap(),
+        Inspection::Partial(_)
+    ));
+
+    set_up_all(&fx.env(&db)).await.unwrap();
+    let second = fx
+        .container
+        .inspect(TRANSLATOR_CONTAINER)
+        .await
+        .unwrap()
+        .expect("the translator")
+        .pid;
+    assert!(fx.host.link(TRANSLATOR_LINK).await.unwrap().is_some());
+    assert_ne!(first, second, "the translator was not started again");
+}
