@@ -61,7 +61,8 @@ A detection that succeeds after the runtime has started MUST NOT change whether 
 While NAT64 is active, the runtime MUST run a stateful NAT64 translator using the well-known prefix.
 Traffic from workload containers to an address within the well-known prefix MUST reach the translator.
 The translator MUST translate traffic to any unicast IPv4 address, private addresses included.
-IPv4 traffic the translator sends off the host MUST carry one of the host's own IPv4 addresses as its source.
+IPv4 traffic the translator sends off the host MUST carry as its source the address the host would itself use toward that destination.
+Translated traffic delivered to the host itself MUST carry a source within the [translator network](#translator-addresses).
 The runtime MUST ensure that IPv6 and IPv4 forwarding are enabled on the host.
 
 > [!NOTE]
