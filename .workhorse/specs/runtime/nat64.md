@@ -109,6 +109,18 @@ A teardown that cannot establish whether any part of the translator remains on t
 The runtime MUST NOT report the translator removed while any part of it remains on the host.
 After a failed teardown, the runtime MUST file a [`nat64_teardown_failed`](faults.md#host-faults) fault, and MUST attempt the teardown again on each iteration while no app is installed or NAT64 is not active.
 
+## Translator replacement
+
+The runtime MUST record on the translator the image and configuration it was set up with, and the addresses and routes it set up for it.
+The runtime MUST judge whether an address or route is the translator's own only by that record.
+
+If the set-up translator's image differs from the image the runtime runs, or its recorded configuration differs from the current one or is absent, the runtime MUST replace it.
+When it starts and finds the translator set up from the current image and configuration, the runtime MUST keep it rather than set it up again.
+A replacement interrupted at any point MUST be completed on a later iteration without operator action.
+
+> [!NOTE]
+> Workloads lose IPv4 reach only between the old translator stopping and the replacement being set up.
+
 ## IPv6 egress
 
 When it starts, the runtime MUST determine whether the host has IPv6 egress to the internet.
