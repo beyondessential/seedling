@@ -77,14 +77,9 @@ impl NftablesDataPlane {
                 continue;
             }
 
-            if let Some((addr, prefix_len)) = route_destination(&route) {
-                if prefix_len != 128 {
-                    continue;
-                }
-                let octets = addr.octets();
-                if octets[0] != 0xfd || octets[1] != 0x5e {
-                    continue;
-                }
+            if route_destination(&route)
+                .is_some_and(|(addr, prefix_len)| is_service_route(addr, prefix_len))
+            {
                 to_delete.push(route);
             }
         }
@@ -212,6 +207,14 @@ impl NftablesDataPlane {
     }
 }
 
+/// Whether a static route of the main table to `addr/prefix_len` is one of
+/// the service routes the runtime manages: a /128 within `fd5e::/16`. The NAT64
+/// translator's routes are wider, so clearing service routes never takes them.
+fn is_service_route(addr: Ipv6Addr, prefix_len: u8) -> bool {
+    let octets = addr.octets();
+    prefix_len == 128 && octets[0] == 0xfd && octets[1] == 0x5e
+}
+
 /// Get the effective routing table ID from a route message.
 ///
 /// The kernel stores table IDs in two places: a u8 field in the header (max
@@ -235,7 +238,7 @@ pub fn effective_table(msg: &rtnetlink::packet_route::route::RouteMessage) -> u3
 mod tests {
     use rtnetlink::packet_route::route::{RouteAttribute, RouteHeader, RouteMessage};
 
-    use super::{MAIN_ROUTE_TABLE, effective_table};
+    use super::{MAIN_ROUTE_TABLE, effective_table, is_service_route};
 
     fn msg(header_table: u8, attr_table: Option<u32>) -> RouteMessage {
         let mut m = RouteMessage::default();
@@ -265,5 +268,22 @@ mod tests {
     #[test]
     fn a_policy_table_is_not_the_main_table() {
         assert_ne!(effective_table(&msg(0, Some(100))), MAIN_ROUTE_TABLE);
+    }
+
+    // spec: NAT64#translator-lifecycle
+    // Clearing the service routes on idle must leave the translator's routes,
+    // which only its own teardown removes.
+    #[test]
+    fn the_translators_routes_are_not_service_routes() {
+        let prefix: ipnet::Ipv6Net = "fd5e:1234:5678::/48".parse().unwrap();
+        for route in seedling_core::system::translator::translator_routes(&prefix) {
+            if let ipnet::IpNet::V6(net) = route {
+                assert!(!is_service_route(net.network(), net.prefix_len()), "{net}");
+            }
+        }
+        assert!(is_service_route(
+            "fd5e:1234:5678:1::7".parse().unwrap(),
+            128
+        ));
     }
 }
