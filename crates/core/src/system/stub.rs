@@ -1196,6 +1196,15 @@ impl super::TranslatorHost for StubTranslatorHost {
         async { Ok(Vec::new()) }.boxed()
     }
 
+    fn attached<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<bool>, BoxError>> {
+        async move {
+            Ok(super::TranslatorHost::link(self, name)
+                .await?
+                .map(|link| link.carrier))
+        }
+        .boxed()
+    }
+
     fn link<'a>(
         &'a self,
         name: &'a str,

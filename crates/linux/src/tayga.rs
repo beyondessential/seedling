@@ -243,6 +243,15 @@ async fn conflicts(own: Option<&str>, prefixes: &[IpNet]) -> Result<Vec<String>,
     ))
 }
 
+/// Whether a translator is attached to the device, from the device's flags
+/// alone: no routes are read, which is what makes this cheap enough to poll.
+async fn attached(name: &str) -> Result<Option<bool>, TaygaError> {
+    let handle = handle()?;
+    Ok(find_link(&handle, name)
+        .await?
+        .map(|link| link.header.flags.contains(LinkFlags::LowerUp)))
+}
+
 async fn link_state(name: &str) -> Result<Option<TranslatorLink>, TaygaError> {
     let handle = handle()?;
     let Some(link) = find_link(&handle, name).await? else {
@@ -364,6 +373,10 @@ impl TranslatorHost for TaygaHost {
         async move { conflicts(own, prefixes).await.map_err(Into::into) }.boxed()
     }
 
+    fn attached<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<bool>, BoxError>> {
+        async move { attached(name).await.map_err(Into::into) }.boxed()
+    }
+
     fn link<'a>(
         &'a self,
         name: &'a str,
@@ -440,6 +453,12 @@ mod tests {
         let link = link_state("h9dummy").await.unwrap().expect("the device");
         assert!(link.up);
         assert!(link.routes.contains(&own[0]));
+
+        // The flag is the device's carrier, which a dummy device holds once
+        // it is up, and which a tun device holds only while a process is
+        // attached to it. A device that is not there is not the same answer.
+        assert_eq!(attached("h9dummy").await.unwrap(), Some(true));
+        assert_eq!(attached("h9absent").await.unwrap(), None);
     }
 
     fn net(s: &str) -> IpNet {

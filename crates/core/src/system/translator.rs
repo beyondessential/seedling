@@ -574,10 +574,11 @@ async fn create_device(env: &TranslatorEnv<'_>, config_path: &Path) -> Result<()
         })?;
 
     let deadline = tokio::time::Instant::now() + DEVICE_TIMEOUT;
+    let mut pause = FIRST_PAUSE;
     loop {
         if env
             .host
-            .link(TRANSLATOR_LINK)
+            .attached(TRANSLATOR_LINK)
             .await
             .context(HostSnafu {
                 action: "reading the translator device",
@@ -598,8 +599,20 @@ async fn create_device(env: &TranslatorEnv<'_>, config_path: &Path) -> Result<()
             }
             .fail();
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        pause = back_off(pause).await;
     }
+}
+
+/// The first pause between two looks at the host while set-up waits, and the
+/// longest. Each pause is twice the one before, up to the longest: a
+/// translator is usually there within the first few, and one that is not is
+/// not worth asking after twice a second for half a minute.
+const FIRST_PAUSE: Duration = Duration::from_millis(100);
+const LONGEST_PAUSE: Duration = Duration::from_secs(2);
+
+async fn back_off(pause: Duration) -> Duration {
+    tokio::time::sleep(pause).await;
+    (pause * 2).min(LONGEST_PAUSE)
 }
 
 async fn stop_container(env: &TranslatorEnv<'_>) {
@@ -720,6 +733,7 @@ pub fn mktun_command(config_path: &Path) -> Vec<String> {
 /// in time" would go looking in the wrong place.
 async fn wait_until_attached(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
     let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+    let mut pause = FIRST_PAUSE;
     loop {
         let running = env
             .container
@@ -731,19 +745,19 @@ async fn wait_until_attached(env: &TranslatorEnv<'_>) -> Result<(), TranslatorEr
             .is_some_and(|c| matches!(c.status, ContainerStatus::Running));
         let attached = env
             .host
-            .link(TRANSLATOR_LINK)
+            .attached(TRANSLATOR_LINK)
             .await
             .context(HostSnafu {
                 action: "waiting for the translator to attach to its device",
             })?
-            .is_some_and(|l| l.carrier);
+            .unwrap_or(false);
         if running && attached {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
             return NotReadySnafu.fail();
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        pause = back_off(pause).await;
     }
 }
 

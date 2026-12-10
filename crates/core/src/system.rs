@@ -402,8 +402,16 @@ pub trait TranslatorHost: Send + Sync + 'static {
         prefixes: &'a [ipnet::IpNet],
     ) -> BoxFuture<'a, Result<Vec<String>, BoxError>>;
 
-    /// The device named `name`, or `None` when the host has none. A listing
-    /// that cannot be read is an error, never `None`.
+    /// Whether a translator is attached to the device named `name`, or `None`
+    /// when the host has no such device. Read from the device alone, as the
+    /// wait for a translator to attach asks this many times over and needs
+    /// nothing else of it. A listing that cannot be read is an error, never
+    /// `None`.
+    fn attached<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<bool>, BoxError>>;
+
+    /// The device named `name`, with the routes through it, or `None` when
+    /// the host has none. A listing that cannot be read is an error, never
+    /// `None`.
     fn link<'a>(&'a self, name: &'a str)
     -> BoxFuture<'a, Result<Option<TranslatorLink>, BoxError>>;
 
