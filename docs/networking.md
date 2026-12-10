@@ -722,8 +722,10 @@ Detection is performed once, before the reconciliation loop starts.
 When NAT64 is active, seedling runs [Tayga](https://github.com/apalrd/tayga),
 a user-space translator, so NAT64 needs no kernel module and works on
 hosts with kernel lockdown. Tayga runs as an infrastructure container,
-`seedling-nat64`, from the pinned upstream image, on the host network,
-attached to a persistent TUN device, `sdl-nat64`.
+`seedling-nat64`, from the upstream image, on the host network, attached
+to a persistent TUN device, `sdl-nat64`. The image is pinned by the
+digest of its multi-architecture index rather than by tag: it runs with
+`NET_ADMIN` on the host's network, out of a repository that is not ours.
 
 Tayga is a stateless translator (SIIT): it maps one IPv6 address to one
 IPv4 address. Seedling makes it stateful around it:
