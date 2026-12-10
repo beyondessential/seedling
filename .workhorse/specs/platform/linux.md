@@ -200,11 +200,19 @@ The runtime MUST seal the secret key under the TPM's storage hierarchy, with no 
 
 ## Packet filter
 
-The runtime MUST hold all its packet-filtering rules in one nftables table, `seedling_net`, of the `inet` family.
-The runtime MUST replace the whole contents of that table on each apply, and MUST NOT alter any other table.
+The runtime MUST hold all its packet-filtering rules in the nftables tables below, each of the `inet` family, and MUST NOT alter any other table.
+
+| table | holds | built from |
+| --- | --- | --- |
+| `seedling_net` | [ingress redirection](../runtime/infrastructure.md#ingress-redirection), [mount translation](../runtime/infrastructure.md#mount-endpoint-addressing) for running pods, and [service translation](../runtime/infrastructure.md#service-translation) | the rules the runtime holds as absolute state |
+| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy) and [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host) | the host prefix alone |
+| `seedling_sessions` | mount translation for live shell sessions | the translations of the live sessions |
+
+The runtime MUST replace the whole contents of a table in one atomic change whenever it writes that table.
 
 > [!NOTE]
-> A fixed table of its own lets the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and makes Seedling's rules easy to tell apart when inspecting the host.
+> Fixed tables of its own let the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and make Seedling's rules easy to tell apart when inspecting the host.
+> The isolation rules depend on nothing an app contributes, so they live apart from the translation rules and stay in force while an apply of those is withheld.
 
 ## NAT64 translator
 
