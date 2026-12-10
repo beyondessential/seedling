@@ -61,6 +61,14 @@ The forwarding spec's "MUST NOT filter forwarded traffic addressed outside the h
 - **Actuation spec:** `SEEDLING_INFRA` gains a value for the translator container.
 - **Faults spec:** the NAT64 fault kinds keep their names and shapes. Check whether a translator container that exits needs its own condition or folds into `nat64_setup_failed`. The current lean is to fold it in.
 
+## Rootless Podman later
+
+Running rootless (with pasta for networking) is a possible future direction. It doesn't change any decision here, but it shapes one implementation habit:
+
+- Tayga fits rootless better than Jool did. It needs only a TUN device and `CAP_NET_ADMIN` in the network namespace it runs in, and a user namespace grants that. Jool needs the host kernel and root.
+- Under rootless, the pod bridges, the isolation table and the translator would all move into the rootless network namespace, with pasta carrying egress to the host. The translator's TUN device, routes and NAT rules go wherever the pod bridges are. So the code that sets them up should do its rtnetlink and nftables work, and set the container's network mode, against the namespace the pod networks are routed in, rather than assuming the host's. Don't build a namespace abstraction now; just don't hard-code the assumption in more places than the rest of the data plane already does.
+- The larger rootless impact is outside this card: the pod-to-host isolation rules, the metadata endpoint and the ingress redirects all assume a rootful bridge on the host. Pasta's own handling of traffic to the host would need its own design.
+
 ## Risks
 
 - **Collision with a host CLAT.** A host running 464XLAT (clatd) also uses `192.0.0.0/29`. A host like that normally has network NAT64, so auto mode wouldn't activate ours, but `--nat64 enabled` on such a host would collide. Consider detecting an existing `192.0.0.0/29` route at set-up and failing with a clear fault rather than overriding it.
