@@ -26,7 +26,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | subvolume | A part of a BTRFS filesystem that can be snapshotted on its own, [subvolumes](https://btrfs.readthedocs.io/en/latest/Subvolumes.html). |
 | nftables | The Linux kernel's packet-filtering framework, [nftables](https://wiki.nftables.org/). |
 | TUN interface | A virtual network interface through which a user-space program sends and receives IP packets, [TUN/TAP](https://docs.kernel.org/networking/tuntap.html). |
-| kernel lockdown | A kernel mode that, among other restrictions, refuses to load a kernel module not signed for the running kernel, [kernel_lockdown(7)](https://man7.org/linux/man-pages/man7/kernel_lockdown.7.html). |
+| kernel lockdown | A kernel mode that, among other restrictions, refuses to load a kernel module not signed by a key the kernel trusts, [kernel_lockdown(7)](https://man7.org/linux/man-pages/man7/kernel_lockdown.7.html). |
 | TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | storage hierarchy | The TPM hierarchy under which keys for protecting data are created, controlled by the TPM's owner, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
@@ -208,7 +208,7 @@ The runtime MUST replace the whole contents of that table on each apply, and MUS
 
 ## NAT64 translator
 
-The [NAT64 translator](../runtime/nat64.md#translator) MUST NOT need any kernel module that is not built with the host's kernel.
+The [NAT64 translator](../runtime/nat64.md#translator) MUST need only kernel modules the host's distribution provides for its kernel.
 The runtime MUST provide NAT64 on a host that enforces kernel lockdown.
 
 > [!NOTE]
