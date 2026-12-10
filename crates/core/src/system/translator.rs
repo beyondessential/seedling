@@ -294,6 +294,28 @@ impl TranslatorEnv<'_> {
     fn config_path(&self) -> PathBuf {
         self.data_dir.join("tayga.conf")
     }
+
+    /// The translator the runtime now runs: its configuration, where that
+    /// is written, and the fingerprint a running one is kept or replaced by.
+    ///
+    /// Inspection and set-up both judge a running translator against this, so
+    /// it is worked out in one place: two derivations that drifted apart would
+    /// have one keep a translator the other replaces.
+    // spec: NAT64#translator-replacement
+    fn desired(&self) -> Desired {
+        let config = render_config(self.host_prefix);
+        let path = self.config_path();
+        let hash = spec_hash(&config, &path);
+        Desired { config, path, hash }
+    }
+}
+
+/// The translator the runtime now runs, as [`TranslatorEnv::desired`] works
+/// it out.
+struct Desired {
+    config: String,
+    path: PathBuf,
+    hash: String,
 }
 
 /// What an inspection finds of the translator on the host.
@@ -343,7 +365,7 @@ pub async fn inspect(env: &TranslatorEnv<'_>) -> Result<Inspection, TranslatorEr
                 .context(ContainerSnafu {
                     action: "reading the translator image",
                 })?,
-            spec_hash(&render_config(env.host_prefix), &env.config_path()),
+            env.desired().hash,
         )
     } else {
         (None, String::new())
@@ -540,9 +562,11 @@ pub async fn set_up(
         },
     )?;
 
-    let config = render_config(env.host_prefix);
-    let config_path = env.config_path();
-    let desired_config = spec_hash(&config, &config_path);
+    let Desired {
+        config,
+        path: config_path,
+        hash: desired_config,
+    } = env.desired();
     std::fs::write(&config_path, &config).context(ConfigSnafu)?;
 
     let created = env
