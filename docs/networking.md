@@ -1086,7 +1086,7 @@ device:
 
     iifname "sdp-*" oifname "sdl-nat64" ip6 daddr 64:ff9b::/96 ct mark & 0x04000000 == 0x04000000 snat ip6 to <node>:fc00::3
     iifname "sdp-*" oifname "sdl-nat64" ip6 daddr 64:ff9b::/96 snat ip6 to <node>:fc00::2
-    ip saddr 192.0.0.0/29 oifname != "sdl-nat64" masquerade
+    iifname "sdl-nat64" ip saddr 192.0.0.0/29 oifname != "sdl-nat64" masquerade
 
 A connection keeps the first source translation it meets, so the mount
 rule comes first. Tayga has no mapping for any other source, so a pod
