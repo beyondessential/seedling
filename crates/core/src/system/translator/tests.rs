@@ -1,8 +1,13 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use futures_util::FutureExt;
 
 use super::*;
 use crate::system::{
-    ProcessManager, TranslatorLink,
+    BoxError, BoxFuture, ProcessManager, TranslatorLink,
     stub::{StubContainerRuntime, StubProcessManager, StubTranslatorHost},
 };
 
@@ -10,16 +15,8 @@ fn host_prefix() -> Ipv6Net {
     "fd5e:1234:5678::/48".parse().unwrap()
 }
 
-struct Fixture {
-    dir: tempfile::TempDir,
-    container: Arc<StubContainerRuntime>,
-    process: Arc<StubProcessManager>,
-    host: StubTranslatorHost,
-    prefix: Ipv6Net,
-}
-
 /// The budget the tests give set-up: enough that nothing in them is paced by
-/// it, since the stub answers at once.
+/// it, since the host answers at once.
 const BUDGET: Budget = Budget {
     pull: Duration::from_secs(60),
     set_up: Duration::from_secs(60),
@@ -31,18 +28,135 @@ async fn set_up_all(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
     ensure(env, BUDGET).await
 }
 
+/// A host that makes the translator's device the way a real one does: by
+/// running the runtime's one-shot, which leaves the device behind and ends.
+///
+/// This lives here rather than in the shared stub because it models the
+/// translator's own way of making a device, which no other component knows.
+#[derive(Default)]
+struct OneShot {
+    host: StubTranslatorHost,
+    /// Whether the one-shot leaves a device behind, as a host without
+    /// `/dev/net/tun` does not.
+    makes_device: AtomicBool,
+    ran: AtomicBool,
+}
+
+impl OneShot {
+    fn new() -> Self {
+        Self {
+            makes_device: AtomicBool::new(true),
+            ..Default::default()
+        }
+    }
+
+    /// Run it, as the process manager does when the runtime starts its unit.
+    fn run(&self) {
+        self.ran.store(true, Ordering::SeqCst);
+        if self.makes_device.load(Ordering::SeqCst) {
+            self.host.plant_device(TRANSLATOR_LINK);
+        }
+    }
+}
+
+/// The process manager a host offers, which runs the one-shot and lets it
+/// end, as systemd does with a unit that does not restart.
+struct OneShotProcess {
+    inner: StubProcessManager,
+    one_shot: Arc<OneShot>,
+}
+
+impl ProcessManager for OneShotProcess {
+    fn start_transient(&self, spec: TransientUnitSpec) -> BoxFuture<'_, Result<(), BoxError>> {
+        if spec.name == MKTUN_UNIT {
+            self.one_shot.run();
+            return async { Ok(()) }.boxed();
+        }
+        self.inner.start_transient(spec)
+    }
+
+    fn unit_state<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<crate::system::types::UnitState>, BoxError>> {
+        if name == MKTUN_UNIT {
+            // It ran and ended, so the supervisor has forgotten it.
+            return async { Ok(None) }.boxed();
+        }
+        self.inner.unit_state(name)
+    }
+
+    fn stop_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.inner.stop_unit(name)
+    }
+
+    fn reset_failed_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.inner.reset_failed_unit(name)
+    }
+
+    fn list_units<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<crate::system::types::UnitSummary>, BoxError>> {
+        self.inner.list_units(prefix)
+    }
+
+    fn sync_groups<'a>(
+        &'a self,
+        apps: Vec<crate::system::priority::AppStandings>,
+        prune: bool,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.inner.sync_groups(apps, prune)
+    }
+
+    fn write_unit<'a>(
+        &'a self,
+        name: &'a str,
+        content: &'a str,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.inner.write_unit(name, content)
+    }
+
+    fn remove_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.inner.remove_unit(name)
+    }
+
+    fn daemon_reload(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.inner.daemon_reload()
+    }
+
+    fn start_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.inner.start_unit(name)
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    container: Arc<StubContainerRuntime>,
+    process: OneShotProcess,
+    one_shot: Arc<OneShot>,
+    prefix: Ipv6Net,
+}
+
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
-        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let one_shot = Arc::new(OneShot::new());
         Self {
             dir,
+            process: OneShotProcess {
+                inner: StubProcessManager::new(Arc::clone(&container)),
+                one_shot: Arc::clone(&one_shot),
+            },
             container,
-            host: StubTranslatorHost::served_by(Arc::clone(&process) as Arc<dyn ProcessManager>),
-            process,
+            one_shot,
             prefix: host_prefix(),
         }
+    }
+
+    fn host(&self) -> &StubTranslatorHost {
+        &self.one_shot.host
     }
 
     fn db(&self) -> DbHandle {
@@ -52,8 +166,8 @@ impl Fixture {
     fn env<'a>(&'a self, db: &'a DbHandle) -> TranslatorEnv<'a> {
         TranslatorEnv {
             container: &*self.container,
-            process: &*self.process,
-            host: &self.host,
+            process: &self.process,
+            host: self.host(),
             db,
             data_dir: self.dir.path(),
             host_prefix: &self.prefix,
@@ -230,7 +344,7 @@ async fn set_up_routes_the_device_and_starts_the_container() {
     let db = fx.db();
     set_up_all(&fx.env(&db)).await.unwrap();
 
-    let held = fx.host.link(TRANSLATOR_LINK).await.unwrap().unwrap();
+    let held = fx.host().link(TRANSLATOR_LINK).await.unwrap().unwrap();
     assert!(held.up);
     assert_eq!(held.routes, translator_routes(&fx.prefix));
     assert!(
@@ -260,7 +374,7 @@ async fn a_teardown_after_a_restart_removes_what_the_record_names() {
 
     let db = fx.db();
     tear_down(&fx.env(&db)).await.unwrap();
-    assert!(fx.host.link(TRANSLATOR_LINK).await.unwrap().is_none());
+    assert!(fx.host().link(TRANSLATOR_LINK).await.unwrap().is_none());
     assert!(
         fx.container
             .inspect(TRANSLATOR_CONTAINER)
@@ -277,7 +391,7 @@ async fn a_teardown_after_a_restart_removes_what_the_record_names() {
 async fn a_device_the_record_does_not_name_is_not_taken_over() {
     let fx = Fixture::new();
     let db = fx.db();
-    fx.host.plant_device(TRANSLATOR_LINK);
+    fx.host().plant_device(TRANSLATOR_LINK);
 
     assert!(matches!(
         set_up_all(&fx.env(&db)).await,
@@ -285,7 +399,7 @@ async fn a_device_the_record_does_not_name_is_not_taken_over() {
     ));
     tear_down(&fx.env(&db)).await.unwrap();
     assert!(
-        fx.host.link(TRANSLATOR_LINK).await.unwrap().is_some(),
+        fx.host().link(TRANSLATOR_LINK).await.unwrap().is_some(),
         "a teardown removes only what the record names"
     );
 }
@@ -307,7 +421,7 @@ async fn tearing_down_nothing_succeeds() {
 async fn an_unreadable_device_during_the_wait_is_reported_not_waited_out() {
     let fx = Fixture::new();
     let db = fx.db();
-    fx.host.make_unreadable("netlink is down");
+    fx.host().make_unreadable("netlink is down");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let err = wait_until_attached(&fx.env(&db), deadline)
@@ -329,17 +443,11 @@ async fn the_device_is_made_by_running_the_one_shot() {
     let db = fx.db();
     set_up_all(&fx.env(&db)).await.unwrap();
 
-    let unit = fx
-        .process
-        .unit_state(MKTUN_UNIT)
-        .await
-        .unwrap()
-        .expect("the one-shot's unit");
-    assert!(matches!(
-        unit.active,
-        crate::system::types::ActiveState::Active
-    ));
-    assert!(fx.host.link(TRANSLATOR_LINK).await.unwrap().is_some());
+    assert!(
+        fx.one_shot.ran.load(Ordering::SeqCst),
+        "the device was not made by running the one-shot"
+    );
+    assert!(fx.host().link(TRANSLATOR_LINK).await.unwrap().is_some());
 }
 
 // spec: NAT64#translator
@@ -388,7 +496,7 @@ async fn a_device_made_again_under_a_live_translator_replaces_it() {
         .pid;
 
     // The device goes, as an operator or a host's own networking can take it.
-    fx.host.remove_link(TRANSLATOR_LINK).await.unwrap();
+    fx.host().remove_link(TRANSLATOR_LINK).await.unwrap();
     assert!(matches!(
         inspect(&fx.env(&db)).await.unwrap(),
         Inspection::Partial(_)
@@ -402,7 +510,7 @@ async fn a_device_made_again_under_a_live_translator_replaces_it() {
         .unwrap()
         .expect("the translator")
         .pid;
-    assert!(fx.host.link(TRANSLATOR_LINK).await.unwrap().is_some());
+    assert!(fx.host().link(TRANSLATOR_LINK).await.unwrap().is_some());
     assert_ne!(first, second, "the translator was not started again");
 }
 
@@ -442,7 +550,7 @@ async fn a_set_up_that_runs_out_of_time_still_stops_what_it_started() {
     let db = fx.db();
     // A host whose device never carries: the translator never attaches.
     set_up_all(&fx.env(&db)).await.unwrap();
-    fx.host.set_carrier(false);
+    fx.host().set_carrier(false);
 
     let budget = Budget {
         pull: Duration::from_secs(60),
@@ -460,5 +568,27 @@ async fn a_set_up_that_runs_out_of_time_still_stops_what_it_started() {
             .unwrap()
             .is_none(),
         "the translator that did not attach was left running"
+    );
+}
+
+// spec: NAT64#translator-lifecycle
+// A one-shot that has ended cannot make the device later, so set-up says so
+// at once rather than waiting out a budget for an answer it already has.
+#[tokio::test(start_paused = true)]
+async fn a_one_shot_that_ended_without_the_device_is_not_waited_out() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    // A host where the one-shot leaves nothing behind.
+    fx.one_shot.makes_device.store(false, Ordering::SeqCst);
+
+    let started = tokio::time::Instant::now();
+    let err = set_up_all(&fx.env(&db)).await.unwrap_err();
+    assert!(
+        matches!(err, TranslatorError::DeviceUnmade),
+        "expected the one-shot's failure, got {err}"
+    );
+    assert!(
+        tokio::time::Instant::now().duration_since(started) < Duration::from_secs(5),
+        "set-up waited out the budget for a device that was never coming"
     );
 }

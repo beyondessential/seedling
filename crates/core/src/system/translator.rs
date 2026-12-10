@@ -27,7 +27,8 @@ use crate::{
         journal::{INFRA_FIELD, InfraComponent},
         priority::UnitStanding,
         types::{
-            ContainerState, ContainerStatus, SPEC_HASH_LABEL, TransientRestart, TransientUnitSpec,
+            ActiveState, ContainerState, ContainerStatus, SPEC_HASH_LABEL, TransientRestart,
+            TransientUnitSpec,
         },
     },
 };
@@ -218,6 +219,12 @@ pub enum TranslatorError {
     NotReady,
     #[snafu(display("{what} remains after the teardown"))]
     Remains { what: &'static str },
+    #[snafu(display(
+        "the run that creates the translator's device ended without making it; \
+         its logs are in the journal under the {} component",
+        InfraComponent::Nat64.as_str()
+    ))]
+    DeviceUnmade,
 }
 
 /// What the runtime records it set up for the translator, before setting it
@@ -638,6 +645,32 @@ async fn create_device(
                 "created the NAT64 translator device"
             );
             return Ok(());
+        }
+        // A one-shot that has ended cannot leave the device behind later,
+        // so there is nothing to wait for: it is read once more, in case it
+        // made the device as it ended, and then given up on. Why it failed
+        // is in the journal under the translator's own logs.
+        let running = env
+            .process
+            .unit_state(MKTUN_UNIT)
+            .await
+            .context(ContainerSnafu {
+                action: "reading the translator's device creation",
+            })?
+            .is_some_and(|unit| {
+                matches!(unit.active, ActiveState::Active | ActiveState::Activating)
+            });
+        if !running {
+            return match env
+                .host
+                .attached(TRANSLATOR_LINK)
+                .await
+                .context(HostSnafu {
+                    action: "reading the translator device",
+                })? {
+                Some(_) => Ok(()),
+                None => DeviceUnmadeSnafu.fail(),
+            };
         }
         if tokio::time::Instant::now() >= deadline {
             return TimedOutSnafu {
