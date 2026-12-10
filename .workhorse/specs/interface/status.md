@@ -41,6 +41,7 @@ A member the server cannot determine MUST be `null`, and MUST NOT be reported as
 | --- | --- | --- |
 | `proxy` | string or null | `"running"` if at least one instance of the host's [reverse proxy](../runtime/proxy.md) is running, otherwise `"stopped"` |
 | `resolver` | string or null | `"running"` if at least one instance of the host's [resolver](../runtime/resolver.md) is running, otherwise `"stopped"` |
+| `nat64` | string or null | `"inactive"` if [NAT64](../runtime/nat64.md#active-nat64) is not active, otherwise `"running"` if the translator is [set up](../runtime/nat64.md#set-up-translator), otherwise `"stopped"` |
 
 A member whose state the server cannot determine MUST be `null`, and MUST NOT be reported as `"stopped"`.
 
