@@ -83,29 +83,66 @@ async fn find_link(handle: &Handle, name: &str) -> Result<Option<LinkMessage>, T
         .find(|l| link_name(l) == Some(name)))
 }
 
-/// Every route of every table, IPv4 and IPv6.
+/// Every route of every table, IPv4 and IPv6. Only the conflict check wants
+/// this much: it asks about every table the host holds.
 async fn routes(handle: &Handle) -> Result<Vec<RouteMessage>, TaygaError> {
-    let mut all: Vec<RouteMessage> = handle
+    let mut all = dump(
+        handle,
+        RouteMessageBuilder::<Ipv4Addr>::new().build(),
+        "IPv4",
+    )
+    .await?;
+    all.extend(
+        dump(
+            handle,
+            RouteMessageBuilder::<Ipv6Addr>::new().build(),
+            "IPv6",
+        )
+        .await?,
+    );
+    Ok(all)
+}
+
+/// The main table's routes through the device with index `index`.
+///
+/// The request asks the kernel for that device and that table. A kernel that
+/// does not narrow a dump answers with more, so the same conditions are
+/// checked again on what comes back: the filter is an optimisation, never the
+/// judgement. Without it the cost of reading one device's routes is the cost
+/// of the host's whole routing table, which this reads on every reconciliation
+/// iteration, on every poll while set-up waits, and on every status request.
+async fn routes_through(handle: &Handle, index: u32) -> Result<Vec<IpNet>, TaygaError> {
+    let v4 = RouteMessageBuilder::<Ipv4Addr>::new()
+        .output_interface(index)
+        .table_id(MAIN_ROUTE_TABLE)
+        .build();
+    let v6 = RouteMessageBuilder::<Ipv6Addr>::new()
+        .output_interface(index)
+        .table_id(MAIN_ROUTE_TABLE)
+        .build();
+    let mut found = dump(handle, v4, "IPv4").await?;
+    found.extend(dump(handle, v6, "IPv6").await?);
+    Ok(found
+        .iter()
+        .filter(|r| effective_table(r) == MAIN_ROUTE_TABLE && output_interface(r) == Some(index))
+        .filter_map(destination)
+        .collect())
+}
+
+async fn dump(
+    handle: &Handle,
+    request: RouteMessage,
+    family: &str,
+) -> Result<Vec<RouteMessage>, TaygaError> {
+    handle
         .route()
-        .get(RouteMessageBuilder::<Ipv4Addr>::new().build())
+        .get(request)
         .execute()
         .try_collect()
         .await
         .context(NetlinkSnafu {
-            action: "listing the host's IPv4 routes",
-        })?;
-    all.extend(
-        handle
-            .route()
-            .get(RouteMessageBuilder::<Ipv6Addr>::new().build())
-            .execute()
-            .try_collect::<Vec<_>>()
-            .await
-            .context(NetlinkSnafu {
-                action: "listing the host's IPv6 routes",
-            })?,
-    );
-    Ok(all)
+            action: format!("listing the host's {family} routes"),
+        })
 }
 
 /// A route's destination, or `None` for a route this cannot read one from.
@@ -217,13 +254,7 @@ async fn link_state(name: &str) -> Result<Option<TranslatorLink>, TaygaError> {
     let Some(link) = find_link(&handle, name).await? else {
         return Ok(None);
     };
-    let index = link.header.index;
-    let routes = routes(&handle)
-        .await?
-        .iter()
-        .filter(|r| effective_table(r) == MAIN_ROUTE_TABLE && output_interface(r) == Some(index))
-        .filter_map(destination)
-        .collect();
+    let routes = routes_through(&handle, link.header.index).await?;
     Ok(Some(TranslatorLink {
         up: link.header.flags.contains(LinkFlags::Up),
         carrier: link.header.flags.contains(LinkFlags::LowerUp),
@@ -410,6 +441,60 @@ impl TranslatorHost for TaygaHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads a device's routes against a real kernel, which is the only place
+    /// the dump's narrowing can be shown to narrow to the right thing: a
+    /// kernel that ignores the filter answers with every route instead.
+    ///
+    /// Needs its own network namespace and `CAP_NET_ADMIN`:
+    /// `unshare -rn cargo test -p seedling-linux -- --ignored routes_through`
+    #[tokio::test]
+    #[ignore = "needs CAP_NET_ADMIN in a network namespace; see the doc comment"]
+    async fn routes_through_the_device_are_its_main_table_routes() {
+        let handle = handle().unwrap();
+        handle
+            .link()
+            .add(rtnetlink::LinkDummy::new("h9dummy").up().build())
+            .execute()
+            .await
+            .expect("a dummy device");
+        let index = find_link(&handle, "h9dummy")
+            .await
+            .unwrap()
+            .expect("the device just added")
+            .header
+            .index;
+
+        let own = [net("192.0.0.0/29"), net("64:ff9b::/96")];
+        route_link("h9dummy", &own).await.unwrap();
+        // A route of another table through the same device, which is not the
+        // main table's and so is not the translator's.
+        handle
+            .route()
+            .add(
+                RouteMessageBuilder::<Ipv4Addr>::new()
+                    .destination_prefix(Ipv4Addr::new(203, 0, 113, 0), 24)
+                    .output_interface(index)
+                    .table_id(100)
+                    .build(),
+            )
+            .execute()
+            .await
+            .unwrap();
+
+        let found = routes_through(&handle, index).await.unwrap();
+        for route in own {
+            assert!(found.contains(&route), "{route} missing from {found:?}");
+        }
+        assert!(
+            !found.contains(&net("203.0.113.0/24")),
+            "another table's route is not the device's: {found:?}"
+        );
+
+        let link = link_state("h9dummy").await.unwrap().expect("the device");
+        assert!(link.up);
+        assert!(link.routes.contains(&own[0]));
+    }
 
     fn net(s: &str) -> IpNet {
         s.parse().unwrap()
