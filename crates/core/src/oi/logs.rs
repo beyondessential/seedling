@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn every_infrastructure_component_is_a_target_and_no_other_is() {
         let oi = crate::oi::test_support::TestOi::new();
-        for component in ["proxy", "resolver", "daemon", "web"] {
+        for component in ["proxy", "resolver", "nat64", "daemon", "web"] {
             let opts = validate_params(&oi.state, infra_params(component)).unwrap();
             assert!(
                 matches!(opts.target, LogTarget::Infra(c) if c.as_str() == component),

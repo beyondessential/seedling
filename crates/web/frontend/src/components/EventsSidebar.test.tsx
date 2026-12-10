@@ -34,7 +34,8 @@ describe("EventsSidebar", () => {
     expect(screen.getByText("Infrastructure")).toBeTruthy();
     expect(screen.getByText("Proxy")).toBeTruthy();
     expect(screen.getByText("Resolver")).toBeTruthy();
-    expect(screen.getAllByText("stopped")).toHaveLength(2);
+    expect(screen.getByText("NAT64")).toBeTruthy();
+    expect(screen.getAllByText("stopped")).toHaveLength(3);
   });
 
   it("renders event rows with type chip, summary, and app link", async () => {
@@ -98,10 +99,20 @@ describe("EventsSidebar", () => {
 
   it("shows infra component status from /infra/status", async () => {
     renderWithSession(<EventsSidebar />, {
-      fixtures: { "/infra/status": { proxy: "running", resolver: "stopped" } },
+      fixtures: { "/infra/status": { proxy: "running", resolver: "stopped", nat64: "inactive" } },
     });
     expect(await screen.findByText("running")).toBeTruthy();
     expect(screen.getByText("stopped")).toBeTruthy();
+    const nat64Row = screen.getByText("NAT64").parentElement!;
+    expect(within(nat64Row).getByText("inactive")).toBeTruthy();
+  });
+
+  it("shows a component whose state could not be established as unknown", async () => {
+    renderWithSession(<EventsSidebar />, {
+      fixtures: { "/infra/status": { proxy: "running", resolver: "running", nat64: null } },
+    });
+    const nat64Row = (await screen.findByText("NAT64")).parentElement!;
+    expect(await within(nat64Row).findByText("unknown")).toBeTruthy();
   });
 
   it("navigates to the infra log view when the logs button is clicked", async () => {

@@ -24,7 +24,7 @@ use crate::{
     runtime::{db::DbHandle, nat64_prefix::NAT64_PREFIX_NET},
     system::{
         BoxError, ContainerRuntime, ProcessManager, TranslatorHost,
-        journal::INFRA_FIELD,
+        journal::{INFRA_FIELD, InfraComponent},
         priority::UnitStanding,
         types::{
             ContainerState, ContainerStatus, SPEC_HASH_LABEL, TransientRestart, TransientUnitSpec,
@@ -512,7 +512,10 @@ async fn start_container(
             exec_start: translator_command(config_path, config_hash),
             restart: TransientRestart::Always,
             // spec: ACTU#container-logs
-            log_extra_fields: vec![(INFRA_FIELD.to_owned(), "nat64".to_owned())],
+            log_extra_fields: vec![(
+                INFRA_FIELD.to_owned(),
+                InfraComponent::Nat64.as_str().to_owned(),
+            )],
             kill_signal: None,
             timeout_stop_secs: None,
             // spec: PRIO#kill-order

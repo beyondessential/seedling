@@ -227,18 +227,26 @@ pub enum LogTarget {
 pub enum InfraComponent {
     Proxy,
     Resolver,
+    Nat64,
     Daemon,
     Web,
 }
 
 impl InfraComponent {
-    pub const ALL: [Self; 4] = [Self::Proxy, Self::Resolver, Self::Daemon, Self::Web];
+    pub const ALL: [Self; 5] = [
+        Self::Proxy,
+        Self::Resolver,
+        Self::Nat64,
+        Self::Daemon,
+        Self::Web,
+    ];
 
     /// The component's `SEEDLING_INFRA` value.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Proxy => "proxy",
             Self::Resolver => "resolver",
+            Self::Nat64 => "nat64",
             Self::Daemon => "daemon",
             Self::Web => "web",
         }

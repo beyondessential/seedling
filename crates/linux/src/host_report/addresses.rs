@@ -91,6 +91,9 @@ impl Link {
                         if let LinkInfo::Kind(info_kind) = info {
                             kind = match info_kind {
                                 InfoKind::Bridge => Kind::Bridge,
+                                // spec: HOST#local-addresses
+                                // A tun device is a container's or the NAT64
+                                // translator's, never the host's own network.
                                 InfoKind::Veth | InfoKind::Tun => Kind::Virtual,
                                 _ => Kind::Other,
                             };
@@ -400,6 +403,23 @@ mod tests {
             (9, addr("10.200.0.1")),
         ];
 
+        assert_eq!(select(&links, &addresses, &own()), [addr("192.168.1.20")]);
+    }
+
+    // spec: HOST#local-addresses
+    #[test]
+    fn the_translators_tun_device_is_not_local() {
+        let mut message = LinkMessage::default();
+        message.header.index = 7;
+        message.attributes = vec![
+            LinkAttribute::IfName("sdl-nat64".to_owned()),
+            LinkAttribute::LinkInfo(vec![LinkInfo::Kind(InfoKind::Tun)]),
+        ];
+        let tun = Link::from_message(&message);
+        assert_eq!(tun.kind, Kind::Virtual);
+
+        let links = [link(1, Kind::Other, None), tun];
+        let addresses = [(1, addr("192.168.1.20")), (7, addr("192.0.0.5"))];
         assert_eq!(select(&links, &addresses, &own()), [addr("192.168.1.20")]);
     }
 

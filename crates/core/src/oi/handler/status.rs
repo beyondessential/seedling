@@ -7,7 +7,10 @@ use serde_json::json;
 use crate::{
     oi::state::OiState,
     runtime::{apps::status as app_status, faults},
-    system::types::ContainerStatus,
+    system::{
+        translator::{self, Inspection, TranslatorEnv},
+        types::ContainerStatus,
+    },
 };
 
 use super::{HandlerResult, RequestCtx};
@@ -46,7 +49,40 @@ pub(crate) async fn get_infra_status(state: &Arc<OiState>) -> HandlerResult {
         &["seedling-resolver-blue", "seedling-resolver-green"],
     )
     .await;
-    Ok(json!({ "proxy": proxy, "resolver": resolver }))
+    let nat64 = translator_status(state).await;
+    Ok(json!({ "proxy": proxy, "resolver": resolver, "nat64": nat64 }))
+}
+
+/// The NAT64 translator's state: `inactive` while NAT64 is not, otherwise
+/// whether it is set up, or `None` when that cannot be established.
+// spec: STS#infrastructure-status
+async fn translator_status(state: &Arc<OiState>) -> Option<&'static str> {
+    if !crate::sysconst::get().nat64_active {
+        return Some("inactive");
+    }
+    let data_dir = state.db_path.parent().unwrap_or(&state.db_path);
+    let env = TranslatorEnv {
+        container: &*state.container_runtime,
+        process: &*state.driver.process,
+        host: &*state.driver.translator,
+        db: &state.db,
+        data_dir,
+        host_prefix: &state.node_prefix,
+    };
+    let inspection = translator::inspect(&env).await;
+    if let Err(e) = &inspection {
+        tracing::warn!(error = %e, "could not inspect the NAT64 translator");
+    }
+    translator_state(inspection.ok())
+}
+
+/// The translator's reported state, from an inspection that could be made.
+// spec: STS#infrastructure-status
+fn translator_state(inspection: Option<Inspection>) -> Option<&'static str> {
+    match inspection? {
+        Inspection::SetUp { .. } => Some("running"),
+        Inspection::Absent | Inspection::Partial(_) => Some("stopped"),
+    }
 }
 
 // spec: STS#server-status
@@ -396,11 +432,31 @@ mod tests {
 
     // spec: STS#infrastructure-status
     #[test]
+    fn the_translator_runs_only_while_set_up_and_is_null_when_unknown() {
+        use crate::system::translator::Inspection;
+        assert_eq!(
+            super::translator_state(Some(Inspection::SetUp { current: false })),
+            Some("running")
+        );
+        assert_eq!(
+            super::translator_state(Some(Inspection::Partial("down".into()))),
+            Some("stopped")
+        );
+        assert_eq!(
+            super::translator_state(Some(Inspection::Absent)),
+            Some("stopped")
+        );
+        assert_eq!(super::translator_state(None), None);
+    }
+
+    // spec: STS#infrastructure-status
+    #[test]
     fn a_component_that_cannot_be_inspected_is_null_not_stopped() {
         let oi = TestOi::with_unreadable_containers();
         let status = oi.block_on(super::get_infra_status(&oi.state)).unwrap();
         assert_eq!(status["proxy"], json!(null));
         assert_eq!(status["resolver"], json!(null));
+        assert_eq!(status["nat64"], json!("inactive"));
 
         let healthy = TestOi::new();
         let status = healthy

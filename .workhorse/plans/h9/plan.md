@@ -121,10 +121,10 @@ As built, the platform trait became `TranslatorHost`: forwarding, the collision 
 
 ### Interfaces
 
-- [ ] Add `InfraComponent::Nat64` (`"nat64"`) in `crates/core/src/system/journal.rs`. This covers log queries in `oi/logs.rs` (update its component loop test) and journal backups via `Owner::Infra`.
-- [ ] Add the `nat64` member to `get_infra_status` in `crates/core/src/oi/handler/status.rs`: `"inactive"` when NAT64 isn't active, otherwise `"running"` or `"stopped"` from the translator's inspection, or `null` when undetermined. Add a test.
-- [ ] Update `seedling-ctl` infra status and logs (`crates/ctl/src/op.rs`) and the web console's infrastructure view to show and accept `nat64`.
-- [ ] Confirm `host_report/addresses.rs` already excludes the TUN device (its `Kind::Virtual` covers tun). Add a test and a `// spec: HOST#local-addresses` citation for it.
+- [x] Add `InfraComponent::Nat64` (`"nat64"`) in `crates/core/src/system/journal.rs`. This covers log queries in `oi/logs.rs` (update its component loop test) and journal backups via `Owner::Infra`.
+- [x] Add the `nat64` member to `get_infra_status` in `crates/core/src/oi/handler/status.rs`: `"inactive"` when NAT64 isn't active, otherwise `"running"` or `"stopped"` from the translator's inspection, or `null` when undetermined. Add a test.
+- [x] Update `seedling-ctl` infra status and logs (`crates/ctl/src/op.rs`) and the web console's infrastructure view to show and accept `nat64`.
+- [x] Confirm `host_report/addresses.rs` already excludes the TUN device (its `Kind::Virtual` covers tun). Add a test and a `// spec: HOST#local-addresses` citation for it.
 
 ### Packaging and docs
 
