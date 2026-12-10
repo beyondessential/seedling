@@ -68,12 +68,16 @@ const INFRA_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
 /// is host work, which either moves or is wrong.
 const TRANSLATOR_ENSURE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long one tick may spend pulling the NAT64 translator's image. Far
-/// wider than the set-up budget, since a cold host on a slow link takes
-/// minutes and a pull cut short part-way starts again from nothing on the
-/// next tick, but still bounded, so a registry that stalls cannot hold the
-/// loop for good.
-const TRANSLATOR_PULL_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long one tick may spend pulling the NAT64 translator's image.
+///
+/// Apart from the set-up budget, because it waits on the network rather than
+/// on the host, and a pull that overruns is not a host that is wrong. Bounded
+/// all the same, and not far above the other infrastructure budgets, because
+/// the tick does everything else too: app actuation, teardowns and faults all
+/// wait behind it. A layer already pulled stays pulled, so a cold host on a
+/// slow link finishes over a few ticks rather than starting again from
+/// nothing, and only a host without the image pays this at all.
+const TRANSLATOR_PULL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Back-off for reapplying the resource-control slices after the supervisor
 /// refuses them. Capped rather than terminal: a host that recovers picks the
@@ -2448,9 +2452,8 @@ impl Reconciler {
                                 &format!("the NAT64 translator was found not set up: {why}"),
                             );
                         }
-                        // The pull is bounded on its own: it waits on the
-                        // network, not on the host, and cancelling it each
-                        // tick would leave a slow link never finishing one.
+                        // The pull is bounded on its own, apart from the
+                        // host work below: see TRANSLATOR_PULL_TIMEOUT.
                         let image = tokio::time::timeout(
                             TRANSLATOR_PULL_TIMEOUT,
                             translator::ensure_image(&env),
