@@ -212,10 +212,13 @@ pub enum TranslatorError {
 
 /// What the runtime records it set up for the translator, before setting it
 /// up, so that a teardown after a restart knows what is the translator's own.
+///
+/// The device is the whole of it: the addresses and routes the runtime sets
+/// up are on that device and go when it does, so naming the device names them
+/// too. Nothing is recorded that no decision reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Record {
     link: String,
-    routes: Vec<IpNet>,
 }
 
 // Persisted for crash recovery:
@@ -227,48 +230,27 @@ struct Record {
 //   leaves it naming whatever may exist.
 // - The tests below read it through a fresh handle on the same database.
 fn read_record(db: &DbHandle) -> Result<Option<Record>, TranslatorError> {
-    db.call(|db| {
-        db.conn
-            .query_row(
-                "SELECT link, routes FROM nat64_translator WHERE singleton = 1",
-                [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-    })
-    .context(RecordSnafu)?
-    .map(|(link, routes)| {
-        let routes = routes
-            .split(',')
-            .filter(|r| !r.is_empty())
-            .map(|r| {
-                r.parse().map_err(|_| TranslatorError::Record {
-                    source: rusqlite::Error::InvalidColumnType(
-                        1,
-                        format!("unparseable route {r:?}"),
-                        rusqlite::types::Type::Text,
-                    ),
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Record { link, routes })
-    })
-    .transpose()
+    Ok(db
+        .call(|db| {
+            db.conn
+                .query_row(
+                    "SELECT link FROM nat64_translator WHERE singleton = 1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+        })
+        .context(RecordSnafu)?
+        .map(|link| Record { link }))
 }
 
 fn write_record(db: &DbHandle, record: &Record) -> Result<(), TranslatorError> {
     let link = record.link.clone();
-    let routes = record
-        .routes
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
     db.call(move |db| {
         db.conn.execute(
-            "INSERT INTO nat64_translator (singleton, link, routes) VALUES (1, ?1, ?2)
-             ON CONFLICT(singleton) DO UPDATE SET link = excluded.link, routes = excluded.routes",
-            rusqlite::params![link, routes],
+            "INSERT INTO nat64_translator (singleton, link) VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET link = excluded.link",
+            rusqlite::params![link],
         )
     })
     .context(RecordSnafu)?;
@@ -467,7 +449,6 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
         env.db,
         &Record {
             link: TRANSLATOR_LINK.to_owned(),
-            routes: routes.clone(),
         },
     )?;
 

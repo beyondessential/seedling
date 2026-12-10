@@ -127,7 +127,6 @@ fn a_translator_is_set_up_only_with_its_device_routes_and_container() {
     let routes = translator_routes(&prefix);
     let record = Record {
         link: TRANSLATOR_LINK.to_owned(),
-        routes: routes.clone(),
     };
     let full = link(routes.clone());
     let up = running("img", "cfg");
