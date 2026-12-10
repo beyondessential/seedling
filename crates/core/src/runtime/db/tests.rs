@@ -12,7 +12,7 @@ fn open_in_memory_succeeds() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 92);
+    assert_eq!(version, 93);
 }
 
 // spec: HIST#durability
@@ -44,7 +44,7 @@ fn params_table_exists() {
             |r| r.get(0),
         )
         .expect("schema_version should exist");
-    assert_eq!(version, 92);
+    assert_eq!(version, 93);
 }
 
 // spec: APPS#persistence
@@ -1132,4 +1132,16 @@ fn a_write_to_runtime_state_leaves_configuration_unchanged() {
     )
     .expect("file a fault");
     assert_eq!(change_seq(&db), before);
+}
+
+// spec: INFRA#database
+// The data directory and the database path are each other's inverse, so a
+// component reading the daemon's files from one finds what another wrote
+// through the other.
+#[test]
+fn the_data_directory_and_the_database_path_are_inverses() {
+    let data_dir = std::path::Path::new("/var/lib/seedling");
+    let path = super::db_path(data_dir);
+    assert_eq!(path, data_dir.join("seedling.db"));
+    assert_eq!(super::data_dir_of(&path), data_dir);
 }

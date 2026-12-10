@@ -2,15 +2,14 @@
 
 Development on anything else than Linux is impractical.
 
-You'll need the `jool` and `jool-tools` packages (Arch calls the first one `jool-dkms`) so that NAT64 is available.
-There's no need to configure NAT64 yourself: Seedling does that.
+There's no need to set up NAT64 yourself: Seedling runs Tayga from a container image when it needs it.
 
 You'll need podman >=5.0 installed, and for your OS to be on systemd.
 
 Watchexec is recommended. `just` is used to run common tasks — see the `justfile` at the repo root.
 
 `seedling-core` builds on Linux, macOS and Windows, since `seedling-ctl` ships on all three; CI lints it on each.
-Code that reaches the host (Podman, systemd, the journal, nftables, routes, BTRFS, Jool) goes in `seedling-linux`, behind the traits in `seedling_core::system`, and the daemon wires it up.
+Code that reaches the host (Podman, systemd, the journal, nftables, routes, BTRFS, the NAT64 device) goes in `seedling-linux`, behind the traits in `seedling_core::system`, and the daemon wires it up.
 `seedling-linux` and the daemon are Linux-only, so off Linux, build packages by name with `-p` rather than the whole workspace.
 
 ## Building and running

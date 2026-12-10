@@ -42,7 +42,9 @@ use seedling_core::{
         nat64_prefix::{NAT64_PREFIX_NET, synth_v4},
         retry::Backoff,
     },
-    system::{proxy_ipv4_subnet, resolver::resolver_ipv4_subnet},
+    system::{
+        proxy_ipv4_subnet, resolver::resolver_ipv4_subnet, translator::translator_network_v4,
+    },
 };
 
 use super::{DataPlaneError, apply_batch, nft};
@@ -146,11 +148,15 @@ impl HostAddrs {
     }
 }
 
-/// The IPv4 subnets of the proxy and resolver networks, which are in the set
-/// whatever addresses the host holds.
+/// The IPv4 subnets of the proxy, resolver and translator networks, which are
+/// in the set whatever addresses the host holds.
 // spec: INFRA#pod-traffic-to-the-host
-fn infrastructure_subnets() -> [Ipv4Net; 2] {
-    [proxy_ipv4_subnet(), resolver_ipv4_subnet()]
+fn infrastructure_subnets() -> [Ipv4Net; 3] {
+    [
+        proxy_ipv4_subnet(),
+        resolver_ipv4_subnet(),
+        translator_network_v4(),
+    ]
 }
 
 /// `net` in the NAT64 prefix.
@@ -175,7 +181,8 @@ fn address_element(addr: Ipv4Addr) -> Option<Ipv6Net> {
     Some(nat64_net(Ipv4Net::from(addr)))
 }
 
-/// The `host_v4_nat64` set's elements: the proxy and resolver subnets, and
+/// The `host_v4_nat64` set's elements: the proxy, resolver and translator
+/// subnets, and
 /// each of `addrs` outside them, once, in NAT64 form.
 // spec: INFRA#pod-traffic-to-the-host
 pub(super) fn set_elements(addrs: impl IntoIterator<Item = Ipv4Addr>) -> Vec<Ipv6Net> {

@@ -55,4 +55,17 @@ describe("InfraLogs", () => {
       tail: 100,
     });
   });
+
+  it("labels the NAT64 translator component", async () => {
+    const { streamLogs } = renderWithSession(<InfraLogs />, {
+      route: "/infra/nat64/logs",
+      path: "/infra/:component/logs",
+    });
+    expect(await screen.findByText("NAT64 translator (Tayga)")).toBeTruthy();
+    expect(streamLogs.mock.calls[0][0]).toEqual({
+      infra: "nat64",
+      follow: true,
+      tail: 100,
+    });
+  });
 });

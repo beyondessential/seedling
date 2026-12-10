@@ -237,11 +237,7 @@ pub(crate) async fn open_volume_shell_session(
             // pulling a generic distro image so operators can rely on a
             // known toolset (editors, rsync, etc.) being available.
             tracing::info!(%image, "building volume shell image");
-            let data_dir = state
-                .db_path
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let data_dir = crate::runtime::db::data_dir_of(&state.db_path).to_path_buf();
             if let Err(e) = build_volume_shell_image(&data_dir).await {
                 tracing::warn!(%image, "image build failed: {e}");
                 err!("internal", format!("image build failed: {e}"));

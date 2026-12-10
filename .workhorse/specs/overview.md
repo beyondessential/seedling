@@ -109,6 +109,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 6052](https://www.rfc-editor.org/rfc/rfc6052) | IPv4-embedded IPv6 addresses, under [NAT64](runtime/nat64.md), [SITE](runtime/site-resources.md) |
 | [RFC 6761](https://www.rfc-editor.org/rfc/rfc6761) | special-use domain names, under [SVCM](interface/services.md) |
 | [RFC 7050](https://www.rfc-editor.org/rfc/rfc7050) | NAT64 prefix discovery, under [NAT64](runtime/nat64.md) |
+| [RFC 1918](https://www.rfc-editor.org/rfc/rfc1918) | private IPv4 addresses, under [NAT64](runtime/nat64.md) |
+| [RFC 7335](https://www.rfc-editor.org/rfc/rfc7335) | the IPv4 service continuity prefix, under [NAT64](runtime/nat64.md) |
 | [RFC 6891](https://www.rfc-editor.org/rfc/rfc6891) | EDNS(0) payload sizes, under [FWD](interface/port-forwards.md) |
 | [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424) | syslog severity levels, under [LOG](interface/logs.md) |
 | [systemd](https://systemd.io/), [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html), [systemd.slice(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.slice.html), [systemd-journald.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-journald.service.html) and [systemd-resolved.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html) | supervision, slices, the journal and the host resolver on Linux, under [LINUX](platform/linux.md) |
@@ -118,6 +120,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir-spec/latest/) | per-user state on Linux, under [LINUX](platform/linux.md) |
 | [BTRFS](https://btrfs.readthedocs.io/) | the snapshotting volume store on Linux, under [LINUX](platform/linux.md) |
 | [nftables](https://wiki.nftables.org/) | the packet filter on Linux, under [LINUX](platform/linux.md) |
+| [TUN/TAP](https://docs.kernel.org/networking/tuntap.html) and [kernel_lockdown(7)](https://man7.org/linux/man-pages/man7/kernel_lockdown.7.html) | the NAT64 translator on Linux, under [LINUX](platform/linux.md) |
 
 ## Terminology
 

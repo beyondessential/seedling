@@ -126,7 +126,7 @@ A `seedling-logs` snapshot MUST hold under `journal/` every entry staged by the 
 
 | path under `journal/` | holds |
 | --- | --- |
-| `infra/<component>/<date>.export` | the snapshot's entries of that day from the infrastructure component `proxy`, `resolver`, `daemon` or `web` |
+| `infra/<component>/<date>.export` | the snapshot's entries of that day from the infrastructure component `proxy`, `resolver`, `nat64`, `daemon` or `web` |
 | `apps/<app>/<date>.export` | the snapshot's entries of that day from the app's workload containers, and its breadcrumbs |
 
 `<date>` is the UTC day on which the journal recorded an entry, as `YYYY-MM-DD`.

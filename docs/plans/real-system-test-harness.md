@@ -1,7 +1,7 @@
 # Real-system integration test harness
 
 This is a requirements sketch for the tier of tests that exercise real
-podman / systemd / btrfs / nftables / Jool / Caddy / resolver, as opposed
+podman / systemd / btrfs / nftables / Tayga / Caddy / resolver, as opposed
 to the mock-based reconciler and OI-harness tiers already planned
 (families 1–3). Implementation is deferred; this document fixes what the
 harness must do so the shape is clear when we do pick it up.
@@ -52,7 +52,7 @@ the mock tiers cannot verify on their own.
   - `infra.dataplane.mount-dnat`
   - `infra.dataplane.service-dnat`
   - `autonomous.network` (repair of dropped rules)
-- **NAT64 / Jool**
+- **NAT64 / Tayga**
   - `infra.nat64.detection`
   - `infra.nat64.dns64`
   - `infra.nat64.forwarding`
@@ -87,7 +87,7 @@ repeatably and in isolation:
    if the previous test crashed partway through.
 2. **Install a seedling daemon build** at a known version into that
    world, configured to point at real subsystems (podman socket,
-   systemd, btrfs mount, Jool module if applicable).
+   systemd, btrfs mount, `/dev/net/tun` for the NAT64 translator).
 3. **Provide controllable dependencies.**
    - A container registry the test can push synthetic images to (local
      registry + tiny test images, not pulls from the internet).
@@ -125,7 +125,7 @@ repeatably and in isolation:
 ### Reproducibility
 
 - The kernel, distro, systemd version, podman version, btrfs-progs,
-  nftables, Jool, Caddy must be pinned. A test's pass/fail must not
+  nftables, Tayga, Caddy must be pinned. A test's pass/fail must not
   silently depend on the host's package mix.
 - Test image payloads (the container images the test pushes / the
   daemon pulls) must be built from source as part of the harness or
@@ -208,7 +208,8 @@ need to do:
 These are flagged so they do not come as surprises when implementation
 starts:
 
-- **Rootless vs root.** Some subsystems (btrfs, nftables, Jool) need
+- **Rootless vs root.** Some subsystems (btrfs, nftables, the NAT64
+  device) need
   root or specific caps. Rootless podman is a partial option. The
   harness likely ends up needing a root-owned sandbox, which pushes
   toward VM-based isolation rather than namespace-based.
@@ -216,7 +217,7 @@ starts:
     what we're targetting in production.
 - **Kernel features on GHA.** `ubuntu-latest` has KVM-with-nested-virt
   available but not always enabled; some runners have btrfs-progs, some
-  don't; Jool is not in-tree. We will need to either install missing
+  don't. We will need to either install missing
   pieces per-run (cache aggressively) or commit to a pre-built VM image.
 - **Test-image provenance.** The container images the daemon pulls
   during tests need to come from somewhere deterministic. Either ship a

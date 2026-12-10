@@ -25,6 +25,8 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | BTRFS | A copy-on-write Linux filesystem, [BTRFS](https://btrfs.readthedocs.io/). |
 | subvolume | A part of a BTRFS filesystem that can be snapshotted on its own, [subvolumes](https://btrfs.readthedocs.io/en/latest/Subvolumes.html). |
 | nftables | The Linux kernel's packet-filtering framework, [nftables](https://wiki.nftables.org/). |
+| TUN interface | A virtual network interface through which a user-space program sends and receives IP packets, [TUN/TAP](https://docs.kernel.org/networking/tuntap.html). |
+| kernel lockdown | A kernel mode that, among other restrictions, refuses to load a kernel module not signed by a key the kernel trusts, [kernel_lockdown(7)](https://man7.org/linux/man-pages/man7/kernel_lockdown.7.html). |
 | TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | storage hierarchy | The TPM hierarchy under which keys for protecting data are created, controlled by the TPM's owner, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
@@ -42,6 +44,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | system resolver | systemd-resolved, at its extra stub listener `127.0.0.54:53` |
 | snapshotting volume store | a BTRFS filesystem, as [volume storage](#volume-storage) settles |
 | packet-filtering rules | rules in nftables, as the [packet filter](#packet-filter) settles |
+| NAT64 translator | a user-space translator exchanging packets with the host through a TUN interface, as the [NAT64 translator](#nat64-translator) section settles |
 | machine identifier | the contents of `/etc/machine-id`, with surrounding whitespace removed |
 | hardware key store | a TPM, as [secret key sealing](#secret-key-sealing) settles |
 
@@ -197,11 +200,27 @@ The runtime MUST seal the secret key under the TPM's storage hierarchy, with no 
 
 ## Packet filter
 
-The runtime MUST hold all its packet-filtering rules in one nftables table, `seedling_net`, of the `inet` family.
-The runtime MUST replace the whole contents of that table on each apply, and MUST NOT alter any other table.
+The runtime MUST hold all its packet-filtering rules in the nftables tables below, each of the `inet` family, and MUST NOT alter any other table.
+
+| table | holds | built from |
+| --- | --- | --- |
+| `seedling_net` | [ingress redirection](../runtime/infrastructure.md#ingress-redirection), [mount translation](../runtime/infrastructure.md#mount-endpoint-addressing) for running pods, and [service translation](../runtime/infrastructure.md#service-translation) | the rules the runtime holds as absolute state |
+| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy) and [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host), and the source translation that gives [NAT64](../runtime/nat64.md#translator) traffic the source it is told apart by | the host prefix alone |
+| `seedling_sessions` | mount translation for live shell sessions | the translations of the live sessions |
+
+The runtime MUST replace the whole contents of a table in one atomic change whenever it writes that table.
 
 > [!NOTE]
-> A fixed table of its own lets the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and makes Seedling's rules easy to tell apart when inspecting the host.
+> Fixed tables of its own let the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and make Seedling's rules easy to tell apart when inspecting the host.
+> The isolation rules depend on nothing an app contributes, so they live apart from the translation rules and stay in force while an apply of those is withheld.
+
+## NAT64 translator
+
+The [NAT64 translator](../runtime/nat64.md#translator) MUST need only kernel modules the host's distribution provides for its kernel.
+The runtime MUST provide NAT64 on a host that enforces kernel lockdown.
+
+> [!NOTE]
+> Under kernel lockdown, a hardened host commonly trusts only its distribution's signing key, so a translator shipped as a separately built kernel module cannot be loaded there.
 
 ## Forwarding
 

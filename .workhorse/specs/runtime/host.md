@@ -155,7 +155,7 @@ A fact whose determination runs past its bound is one the runtime cannot determi
 
 ### Local addresses
 
-The host's local addresses are the addresses its network interfaces hold, other than loopback and link-local addresses, addresses on the host's tailnet, and addresses on the bridges and virtual links of containers, Seedling's pod networks included.
+The host's local addresses are the addresses its network interfaces hold, other than loopback and link-local addresses, addresses on the host's tailnet, addresses on the bridges and virtual links of containers, Seedling's pod networks included, and addresses on the [NAT64 translator's](nat64.md#translator) interface.
 
 ### Public addresses
 

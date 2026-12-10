@@ -16,9 +16,12 @@ import { useOiQuery } from "../hooks/useOi";
 import type { SeedlingEvent } from "../lib/types";
 
 interface InfraStatus {
-  proxy: "running" | "stopped";
-  resolver: "running" | "stopped";
+  proxy: "running" | "stopped" | null;
+  resolver: "running" | "stopped" | null;
+  nat64: "running" | "stopped" | "inactive" | null;
 }
+
+const INFRA_LABELS = { proxy: "Proxy", resolver: "Resolver", nat64: "NAT64" } as const;
 
 const MIN_WIDTH = 220;
 const MAX_WIDTH = 700;
@@ -220,9 +223,9 @@ export function EventsSidebar() {
           Infrastructure
         </Typography>
         {infraError && <OiErrorAlert error={infraError} />}
-        {(["proxy", "resolver"] as const).map((key) => {
-          const status = infra?.[key] ?? (infraError ? "unknown" : "stopped");
-          const label = key === "proxy" ? "Proxy" : "Resolver";
+        {(["proxy", "resolver", "nat64"] as const).map((key) => {
+          const status = infra?.[key] ?? (infraError || infra ? "unknown" : "stopped");
+          const label = INFRA_LABELS[key];
           return (
             <Box key={key} sx={{ display: "flex", alignItems: "center", gap: 0.75, mb: 0.5 }}>
               <Typography variant="caption" sx={{ width: 52, flexShrink: 0, color: "text.secondary" }}>

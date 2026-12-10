@@ -326,11 +326,11 @@ pub(super) async fn dispatch_proxy(client: &OiClient, cmd: ProxyCommand) {
 
 #[derive(Subcommand)]
 pub(super) enum InfraCommand {
-    /// Show infrastructure component status (proxy, resolver)
+    /// Show infrastructure component status (proxy, resolver, nat64)
     Status,
     /// Stream an infrastructure component's logs
     Logs {
-        /// The component: proxy, resolver, daemon or web
+        /// The component: proxy, resolver, nat64, daemon or web
         component: String,
         #[arg(short, long)]
         follow: bool,

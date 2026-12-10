@@ -1,4 +1,7 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use rusqlite::{Connection, Result as SqlResult};
 use seedling_protocol::names::{ActionName, AppName};
@@ -190,6 +193,7 @@ const SQL_V90: &str = include_str!("db/migrations/v90.sql");
 const SQL_V91: &str = include_str!("db/migrations/v91.sql");
 // spec: CNR#report-outcome
 const SQL_V92: &str = include_str!("db/migrations/v92.sql");
+const SQL_V93: &str = include_str!("db/migrations/v93.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -647,6 +651,11 @@ const MIGRATIONS: &[Migration] = &[
         sql: SQL_V92,
         custom_run: None,
     },
+    Migration {
+        version: 93,
+        sql: SQL_V93,
+        custom_run: None,
+    },
 ];
 
 fn migration_hash(sql: &str) -> String {
@@ -660,6 +669,25 @@ fn migration_hash(sql: &str) -> String {
 }
 
 // spec: HIST#durability
+/// The daemon's database file within its data directory.
+const DB_FILE: &str = "seedling.db";
+
+/// Where the daemon's database lives, given its data directory.
+///
+/// The daemon's own files are addressed both ways: from the data directory it
+/// was given, and from the database path recorded beside it. Both go through
+/// here, so the two cannot drift apart and leave a component reading a file
+/// another component writes elsewhere.
+pub fn db_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(DB_FILE)
+}
+
+/// The data directory holding the database at `db_path`, the inverse of
+/// [`db_path`].
+pub fn data_dir_of(db_path: &Path) -> &Path {
+    db_path.parent().unwrap_or_else(|| Path::new("."))
+}
+
 pub struct Db {
     pub conn: Connection,
 }

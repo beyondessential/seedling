@@ -1140,15 +1140,105 @@ impl DataPlane for StubDataPlane {
     }
 }
 
-/// Stub NAT64 translator: installs and removes nothing.
-pub struct StubTranslator;
+/// Stub host side of the NAT64 translator: a device held in memory, with
+/// nothing on the host overlapping its prefixes.
+///
+/// Nothing here makes the device: a host makes it by running the runtime's
+/// one-shot, which is the translator's own business rather than this stand-in's
+/// (`translator::tests` models a host that does).
+#[derive(Default)]
+pub struct StubTranslatorHost {
+    link: Mutex<Option<(String, super::TranslatorLink)>>,
+    /// Why reading the device fails, where it does: a host whose netlink
+    /// cannot be read, which must not pass for a device that is not there.
+    unreadable: Mutex<Option<String>>,
+}
 
-impl super::AddressTranslator for StubTranslator {
-    fn set_up(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+impl StubTranslatorHost {
+    /// Make every later read of the device fail with `why`.
+    pub fn make_unreadable(&self, why: &str) {
+        *self.unreadable.lock() = Some(why.to_owned());
+    }
+
+    /// Put a device named `name` on the host.
+    pub fn plant_device(&self, name: &str) {
+        *self.link.lock() = Some((
+            name.to_owned(),
+            super::TranslatorLink {
+                up: false,
+                carrier: true,
+                routes: Vec::new(),
+            },
+        ));
+    }
+
+    /// Set whether a translator is attached to the device the stub holds.
+    pub fn set_carrier(&self, carrier: bool) {
+        if let Some((_, link)) = self.link.lock().as_mut() {
+            link.carrier = carrier;
+        }
+    }
+}
+
+impl super::TranslatorHost for StubTranslatorHost {
+    fn ensure_forwarding(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         async { Ok(()) }.boxed()
     }
 
-    fn tear_down(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+    fn conflicts<'a>(
+        &'a self,
+        _own: Option<&'a str>,
+        _prefixes: &'a [ipnet::IpNet],
+    ) -> BoxFuture<'a, Result<Vec<String>, BoxError>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
+    fn attached<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<bool>, BoxError>> {
+        async move {
+            Ok(super::TranslatorHost::link(self, name)
+                .await?
+                .map(|link| link.carrier))
+        }
+        .boxed()
+    }
+
+    fn link<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<super::TranslatorLink>, BoxError>> {
+        if let Some(why) = self.unreadable.lock().clone() {
+            return async move { Err(why.into()) }.boxed();
+        }
+        let link = self
+            .link
+            .lock()
+            .as_ref()
+            .filter(|(held, _)| held == name)
+            .map(|(_, link)| link.clone());
+        async move { Ok(link) }.boxed()
+    }
+
+    fn route_link<'a>(
+        &'a self,
+        name: &'a str,
+        routes: &'a [ipnet::IpNet],
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        let result = match self.link.lock().as_mut() {
+            Some((held, link)) if held == name => {
+                link.up = true;
+                link.routes = routes.to_vec();
+                Ok(())
+            }
+            _ => Err(format!("no device named {name}").into()),
+        };
+        async move { result }.boxed()
+    }
+
+    fn remove_link<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        let mut link = self.link.lock();
+        if link.as_ref().is_some_and(|(held, _)| held == name) {
+            *link = None;
+        }
         async { Ok(()) }.boxed()
     }
 }

@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::{
     oi::state::OiState,
     runtime::{apps::status as app_status, faults},
-    system::types::ContainerStatus,
+    system::{translator::Seen, types::ContainerStatus},
 };
 
 use super::{HandlerResult, RequestCtx};
@@ -46,7 +46,33 @@ pub(crate) async fn get_infra_status(state: &Arc<OiState>) -> HandlerResult {
         &["seedling-resolver-blue", "seedling-resolver-green"],
     )
     .await;
-    Ok(json!({ "proxy": proxy, "resolver": resolver }))
+    let nat64 = translator_status(state);
+    Ok(json!({ "proxy": proxy, "resolver": resolver, "nat64": nat64 }))
+}
+
+/// The NAT64 translator's state: `inactive` while NAT64 is not, otherwise
+/// whether the reconciler last found it set up, or `None` when it has not
+/// yet been able to establish that.
+///
+/// Read from what the reconciler last found rather than inspected here: an
+/// inspection reads the database, the container runtime and the host's
+/// networking, and the console asks for this on every event.
+// spec: STS#infrastructure-status
+fn translator_status(state: &Arc<OiState>) -> Option<&'static str> {
+    if !crate::sysconst::get().nat64_active {
+        return Some("inactive");
+    }
+    translator_state(state.driver.nat64_seen.get())
+}
+
+/// The translator's reported state, from what the reconciler last found.
+// spec: STS#infrastructure-status
+fn translator_state(seen: Seen) -> Option<&'static str> {
+    match seen {
+        Seen::SetUp => Some("running"),
+        Seen::NotSetUp => Some("stopped"),
+        Seen::Unknown => None,
+    }
 }
 
 // spec: STS#server-status
@@ -396,11 +422,21 @@ mod tests {
 
     // spec: STS#infrastructure-status
     #[test]
+    fn the_translator_runs_only_while_set_up_and_is_null_when_unknown() {
+        use crate::system::translator::Seen;
+        assert_eq!(super::translator_state(Seen::SetUp), Some("running"));
+        assert_eq!(super::translator_state(Seen::NotSetUp), Some("stopped"));
+        assert_eq!(super::translator_state(Seen::Unknown), None);
+    }
+
+    // spec: STS#infrastructure-status
+    #[test]
     fn a_component_that_cannot_be_inspected_is_null_not_stopped() {
         let oi = TestOi::with_unreadable_containers();
         let status = oi.block_on(super::get_infra_status(&oi.state)).unwrap();
         assert_eq!(status["proxy"], json!(null));
         assert_eq!(status["resolver"], json!(null));
+        assert_eq!(status["nat64"], json!("inactive"));
 
         let healthy = TestOi::new();
         let status = healthy
