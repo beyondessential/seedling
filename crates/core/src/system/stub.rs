@@ -1145,6 +1145,16 @@ impl DataPlane for StubDataPlane {
 #[derive(Default)]
 pub struct StubTranslatorHost {
     link: Mutex<Option<(String, super::TranslatorLink)>>,
+    /// Why reading the device fails, where it does: a host whose netlink
+    /// cannot be read, which must not pass for a device that is not there.
+    unreadable: Mutex<Option<String>>,
+}
+
+impl StubTranslatorHost {
+    /// Make every later read of the device fail with `why`.
+    pub fn make_unreadable(&self, why: &str) {
+        *self.unreadable.lock() = Some(why.to_owned());
+    }
 }
 
 impl super::TranslatorHost for StubTranslatorHost {
@@ -1164,6 +1174,9 @@ impl super::TranslatorHost for StubTranslatorHost {
         &'a self,
         name: &'a str,
     ) -> BoxFuture<'a, Result<Option<super::TranslatorLink>, BoxError>> {
+        if let Some(why) = self.unreadable.lock().clone() {
+            return async move { Err(why.into()) }.boxed();
+        }
         let link = self
             .link
             .lock()

@@ -573,6 +573,12 @@ fn translator_command(config_path: &Path, config_hash: &str) -> Vec<String> {
     .collect()
 }
 
+/// Wait until the translator is running and attached to its device.
+///
+/// A read that fails is reported as it is, rather than waited out: a dead
+/// container runtime or an unreadable device says nothing about whether the
+/// translator is starting, and an operator told only that it "did not attach
+/// in time" would go looking in the wrong place.
 async fn wait_until_attached(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
     let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
     loop {
@@ -580,15 +586,17 @@ async fn wait_until_attached(env: &TranslatorEnv<'_>) -> Result<(), TranslatorEr
             .container
             .inspect(TRANSLATOR_CONTAINER)
             .await
-            .ok()
-            .flatten()
+            .context(ContainerSnafu {
+                action: "waiting for the translator container to run",
+            })?
             .is_some_and(|c| matches!(c.status, ContainerStatus::Running));
         let attached = env
             .host
             .link(TRANSLATOR_LINK)
             .await
-            .ok()
-            .flatten()
+            .context(HostSnafu {
+                action: "waiting for the translator to attach to its device",
+            })?
             .is_some_and(|l| l.carrier);
         if running && attached {
             return Ok(());

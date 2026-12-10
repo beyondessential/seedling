@@ -289,3 +289,21 @@ async fn tearing_down_nothing_succeeds() {
     tear_down(&fx.env(&db)).await.unwrap();
     assert_eq!(inspect(&fx.env(&db)).await.unwrap(), Inspection::Absent);
 }
+
+// spec: NAT64#translator-lifecycle
+// A read that fails says nothing about whether the translator is starting,
+// so it is reported as it is rather than waited out and reported as a
+// translator that did not attach in time.
+#[tokio::test]
+async fn an_unreadable_device_during_the_wait_is_reported_not_waited_out() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    fx.host.make_unreadable("netlink is down");
+
+    let err = wait_until_attached(&fx.env(&db)).await.unwrap_err();
+    assert!(
+        matches!(err, TranslatorError::Host { .. }),
+        "expected the host read's failure, got {err}"
+    );
+    assert!(err.to_string().contains("netlink is down"), "{err}");
+}
