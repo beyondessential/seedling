@@ -78,10 +78,10 @@ The runtime MUST give the translator the addresses below, the IPv6 ones derived 
 | translator address | `<host prefix>:fc00::64` and `192.0.0.1` |
 
 The translator MUST use the translator address as the source of the ICMP errors it originates.
-The runtime MUST NOT set the translator up while the host holds an address or route within the IPv4 service continuity prefix that is not the translator's own, and MUST treat that as a failed set-up.
+The runtime MUST NOT set the translator up while the host holds an address within, or a route other than a default route that overlaps, the IPv4 service continuity prefix or the well-known prefix, that is not the translator's own, and MUST treat that as a failed set-up.
 
 > [!NOTE]
-> No network routes the IPv4 service continuity prefix, so the translator's IPv4 side cannot collide with the host's networks.
+> No network routes the IPv4 service continuity prefix, so the translator's IPv4 side does not collide with the networks the host is attached to.
 > A host running its own 464XLAT client uses the same prefix, but such a host normally sits on a network that already provides NAT64, where the translator is not active.
 
 ## Translator lifecycle
