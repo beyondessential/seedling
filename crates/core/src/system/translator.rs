@@ -326,14 +326,29 @@ pub async fn inspect(env: &TranslatorEnv<'_>) -> Result<Inspection, TranslatorEr
         })?,
         None => None,
     };
-    let desired_image = env
-        .container
-        .local_image_id(TRANSLATOR_IMAGE)
-        .await
-        .context(ContainerSnafu {
-            action: "reading the translator image",
-        })?;
-    let desired_config = spec_hash(&render_config(env.host_prefix), &env.config_path());
+
+    // Whether the translator is the one the runtime now runs is asked only of
+    // a translator that is there and running, so a host whose translator is
+    // down, which is inspected on every iteration and on every status
+    // request, does not pay to read what it is running instead.
+    let running = container
+        .as_ref()
+        .filter(|c| matches!(c.status, ContainerStatus::Running));
+    let (desired_image, desired_config) = if record.is_some() && link.is_some() && running.is_some()
+    {
+        (
+            env.container
+                .local_image_id(TRANSLATOR_IMAGE)
+                .await
+                .context(ContainerSnafu {
+                    action: "reading the translator image",
+                })?,
+            spec_hash(&render_config(env.host_prefix), &env.config_path()),
+        )
+    } else {
+        (None, String::new())
+    };
+
     Ok(assess(
         record.as_ref(),
         link.as_ref(),

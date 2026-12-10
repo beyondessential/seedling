@@ -592,3 +592,36 @@ async fn a_one_shot_that_ended_without_the_device_is_not_waited_out() {
         "set-up waited out the budget for a device that was never coming"
     );
 }
+
+// spec: NAT64#set-up-translator
+// What the translator is running is asked only where it decides the verdict,
+// so an inspection that does not need it may leave it unread.
+#[test]
+fn the_verdict_needs_the_image_only_for_a_running_translator() {
+    let prefix = host_prefix();
+    let routes = translator_routes(&prefix);
+    let record = Record {
+        link: TRANSLATOR_LINK.to_owned(),
+    };
+    let full = link(routes.clone());
+    let stopped = ContainerState {
+        status: ContainerStatus::Exited,
+        ..running("img", "cfg")
+    };
+
+    // Each of these is settled before the image comes into it, so leaving it
+    // unread gives the same answer as reading it would.
+    for (record, link, container) in [
+        (None, None, None),
+        (None, None, Some(&stopped)),
+        (Some(&record), None, Some(&running("img", "cfg"))),
+        (Some(&record), Some(&full), Some(&stopped)),
+        (Some(&record), Some(&full), None),
+    ] {
+        assert_eq!(
+            assess(record, link, container, &routes, None, ""),
+            assess(record, link, container, &routes, Some("img"), "cfg"),
+            "the image changed a verdict that was already settled"
+        );
+    }
+}
