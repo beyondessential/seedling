@@ -381,7 +381,11 @@ fn assess(
     let running = container.filter(|c| matches!(c.status, ContainerStatus::Running));
     match (record, link, container) {
         (None, _, None) => Inspection::Absent,
-        (None, _, Some(_)) => Inspection::Partial("its container runs without its device".into()),
+        (None, _, Some(_)) => Inspection::Partial(if running.is_some() {
+            "its container runs without its device".into()
+        } else {
+            "its container is there without its device, and not running".into()
+        }),
         (Some(_), None, _) => Inspection::Partial("its device is missing".into()),
         (Some(_), Some(link), _) => {
             let Some(running) = running else {

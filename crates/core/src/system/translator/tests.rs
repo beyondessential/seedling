@@ -335,6 +335,16 @@ fn a_translator_is_set_up_only_with_its_device_routes_and_container() {
         assess(None, None, Some(&up), &routes, Some("img"), "cfg"),
         Inspection::Partial(_)
     ));
+    // What an operator is told of a container is what it is doing: one that
+    // has exited is not said to be running.
+    let stopped = ContainerState {
+        status: ContainerStatus::Exited,
+        ..up.clone()
+    };
+    let Inspection::Partial(why) = assess(None, None, Some(&stopped), &routes, None, "") else {
+        panic!("a container without a device is only part of a translator");
+    };
+    assert!(!why.contains("runs"), "{why}");
 }
 
 // spec: NAT64#translator-lifecycle
