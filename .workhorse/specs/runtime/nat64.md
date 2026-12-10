@@ -88,6 +88,7 @@ While NAT64 is active, the runtime MUST keep the translator set up whenever any 
 While NAT64 is active, the runtime MUST set the translator up when it starts with an app installed, and when an app is installed after a period with none installed.
 When it starts with no app installed, the runtime MAY leave the translator torn down.
 The runtime MUST tear the translator down when no app is installed.
+While NAT64 is not active, the runtime MUST tear down a translator it finds set up, whether or not any app is installed.
 
 The runtime MUST NOT tear the translator down when it shuts down.
 
@@ -101,7 +102,7 @@ While NAT64 is active and any app is installed, the runtime MUST check on each r
 A torn-down translator MUST leave none of the translator network's addresses or routes on the host.
 A teardown that cannot establish whether the translator is installed has failed.
 The runtime MUST NOT report the translator removed while it remains installed.
-After a failed teardown, the runtime MUST file a [`nat64_teardown_failed`](faults.md#host-faults) fault, and MUST attempt the teardown again on each iteration while no app is installed.
+After a failed teardown, the runtime MUST file a [`nat64_teardown_failed`](faults.md#host-faults) fault, and MUST attempt the teardown again on each iteration while no app is installed or NAT64 is not active.
 
 ## IPv6 egress
 
