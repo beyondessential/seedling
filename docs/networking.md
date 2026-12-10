@@ -767,9 +767,12 @@ Setting the translator up:
    `<data dir>/tayga.conf`.
 5. If the device is missing, a one-shot run of the image with `--mktun`
    creates it, with exactly the flags Tayga attaches with. (The kernel
-   does not create TUN devices over rtnetlink.) That run is the same
-   image with the same privileges as the translator itself: the daemon
-   builds both commands from one definition.
+   does not create TUN devices over rtnetlink.) It runs as the unit
+   `seedling-nat64-mktun.service`, the same image with the same
+   privileges as the translator itself, and what it says goes to the
+   journal with the translator's other logs. Set-up waits for the
+   device, not for the process: a one-shot that exits having made
+   nothing has failed whatever its status says.
 6. The device is brought up and `64:ff9b::/96`, `<node>:fc00::/64` and
    `192.0.0.0/29` are routed through it.
 7. The container is started as the transient unit

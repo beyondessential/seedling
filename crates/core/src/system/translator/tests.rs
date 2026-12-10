@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::system::{
-    TranslatorLink,
+    ProcessManager, TranslatorLink,
     stub::{StubContainerRuntime, StubProcessManager, StubTranslatorHost},
 };
 
@@ -13,7 +13,7 @@ fn host_prefix() -> Ipv6Net {
 struct Fixture {
     dir: tempfile::TempDir,
     container: Arc<StubContainerRuntime>,
-    process: StubProcessManager,
+    process: Arc<StubProcessManager>,
     host: StubTranslatorHost,
     prefix: Ipv6Net,
 }
@@ -29,12 +29,12 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
-        let process = StubProcessManager::new(Arc::clone(&container));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
         Self {
             dir,
             container,
+            host: StubTranslatorHost::served_by(Arc::clone(&process) as Arc<dyn ProcessManager>),
             process,
-            host: StubTranslatorHost::default(),
             prefix: host_prefix(),
         }
     }
@@ -46,7 +46,7 @@ impl Fixture {
     fn env<'a>(&'a self, db: &'a DbHandle) -> TranslatorEnv<'a> {
         TranslatorEnv {
             container: &*self.container,
-            process: &self.process,
+            process: &*self.process,
             host: &self.host,
             db,
             data_dir: self.dir.path(),
@@ -272,10 +272,7 @@ async fn a_teardown_after_a_restart_removes_what_the_record_names() {
 async fn a_device_the_record_does_not_name_is_not_taken_over() {
     let fx = Fixture::new();
     let db = fx.db();
-    fx.host
-        .create_link(TRANSLATOR_LINK, &["true".to_owned()])
-        .await
-        .unwrap();
+    fx.host.plant_device(TRANSLATOR_LINK);
 
     assert!(matches!(
         set_up_all(&fx.env(&db)).await,
@@ -313,6 +310,28 @@ async fn an_unreadable_device_during_the_wait_is_reported_not_waited_out() {
         "expected the host read's failure, got {err}"
     );
     assert!(err.to_string().contains("netlink is down"), "{err}");
+}
+
+// spec: NAT64#translator-lifecycle
+// The device is made by running the translator's own one-shot through the
+// process manager, as the translator itself is run, not by the platform.
+#[tokio::test]
+async fn the_device_is_made_by_running_the_one_shot() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    set_up_all(&fx.env(&db)).await.unwrap();
+
+    let unit = fx
+        .process
+        .unit_state(MKTUN_UNIT)
+        .await
+        .unwrap()
+        .expect("the one-shot's unit");
+    assert!(matches!(
+        unit.active,
+        crate::system::types::ActiveState::Active
+    ));
+    assert!(fx.host.link(TRANSLATOR_LINK).await.unwrap().is_some());
 }
 
 // spec: NAT64#translator

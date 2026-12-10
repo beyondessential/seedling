@@ -256,37 +256,6 @@ async fn link_state(name: &str) -> Result<Option<TranslatorLink>, TaygaError> {
     }))
 }
 
-/// Create the persistent TUN device by running the one-shot command the
-/// runtime built for it, then confirm the device is there.
-async fn create_link(name: &str, mktun: &[String]) -> Result<(), TaygaError> {
-    let (program, args) = mktun
-        .split_first()
-        .ok_or_else(|| TaygaError::CommandFailed {
-            message: "the command to create the translator device is empty".to_owned(),
-        })?;
-    let output = tokio::process::Command::new(program)
-        .args(args)
-        .output()
-        .await
-        .context(IoSnafu {
-            program: "the translator device command",
-        })?;
-    if !output.status.success() {
-        return CommandFailedSnafu {
-            message: format!(
-                "creating the translator device failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        }
-        .fail();
-    }
-    if find_link(&handle()?, name).await?.is_none() {
-        return NoLinkSnafu { name }.fail();
-    }
-    tracing::info!(device = name, "created the NAT64 translator device");
-    Ok(())
-}
-
 async fn route_link(name: &str, routes: &[IpNet]) -> Result<(), TaygaError> {
     let handle = handle()?;
     let index = find_link(&handle, name)
@@ -400,14 +369,6 @@ impl TranslatorHost for TaygaHost {
         name: &'a str,
     ) -> BoxFuture<'a, Result<Option<TranslatorLink>, BoxError>> {
         async move { link_state(name).await.map_err(Into::into) }.boxed()
-    }
-
-    fn create_link<'a>(
-        &'a self,
-        name: &'a str,
-        mktun: &'a [String],
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
-        async move { create_link(name, mktun).await.map_err(Into::into) }.boxed()
     }
 
     fn route_link<'a>(

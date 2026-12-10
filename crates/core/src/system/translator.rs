@@ -50,6 +50,9 @@ pub const TRANSLATOR_CONTAINER: &str = "seedling-nat64";
 /// The unit that runs the translator's container.
 const TRANSLATOR_UNIT: &str = "seedling-nat64.service";
 
+/// The unit of the one-shot run that creates the translator's device.
+pub const MKTUN_UNIT: &str = "seedling-nat64-mktun.service";
+
 /// The translator's network device on the host.
 pub const TRANSLATOR_LINK: &str = "sdl-nat64";
 
@@ -61,6 +64,9 @@ pub const TRANSLATOR_PROGRAM: &str = "/app/tayga";
 
 /// How long set-up waits for the translator to attach to its device.
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long set-up waits for the one-shot run to leave the device behind.
+const DEVICE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The subnet discriminant of the translator network within the host prefix,
 /// beside the resolver's `fd` and the proxy's `ff`.
@@ -479,12 +485,7 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
         })?
         .is_none()
     {
-        env.host
-            .create_link(TRANSLATOR_LINK, &mktun_command(&config_path))
-            .await
-            .context(HostSnafu {
-                action: "creating the translator device",
-            })?;
+        create_device(env, &config_path).await?;
     }
     env.host
         .route_link(TRANSLATOR_LINK, &routes)
@@ -513,6 +514,71 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
     }
 
     wait_until_attached(env).await
+}
+
+/// Create the translator's device by running the translator's own one-shot,
+/// which leaves the device behind and exits.
+///
+/// It is run as the translator itself is, through the process manager, so the
+/// device is made by the same image with the same privileges and what it says
+/// goes to the journal with the translator's other logs. What is waited for is
+/// the device, not the process: the device is what the rest of set-up needs,
+/// and a one-shot that exits having made nothing has failed whatever its
+/// status says.
+// spec: NAT64#translator-lifecycle
+async fn create_device(env: &TranslatorEnv<'_>, config_path: &Path) -> Result<(), TranslatorError> {
+    // An earlier attempt may have left the unit behind, failed or lingering.
+    let _ = env.process.stop_unit(MKTUN_UNIT).await;
+    let _ = env.process.reset_failed_unit(MKTUN_UNIT).await;
+
+    env.process
+        .start_transient(TransientUnitSpec {
+            name: MKTUN_UNIT.to_owned(),
+            description: "seedling NAT64 translator device".to_owned(),
+            exec_start: mktun_command(config_path),
+            restart: TransientRestart::No,
+            // spec: ACTU#container-logs
+            log_extra_fields: vec![(
+                INFRA_FIELD.to_owned(),
+                InfraComponent::Nat64.as_str().to_owned(),
+            )],
+            kill_signal: None,
+            timeout_stop_secs: None,
+            // spec: PRIO#kill-order
+            standing: UnitStanding::Infrastructure,
+        })
+        .await
+        .context(ContainerSnafu {
+            action: "running the translator's device creation",
+        })?;
+
+    let deadline = tokio::time::Instant::now() + DEVICE_TIMEOUT;
+    loop {
+        if env
+            .host
+            .link(TRANSLATOR_LINK)
+            .await
+            .context(HostSnafu {
+                action: "reading the translator device",
+            })?
+            .is_some()
+        {
+            let _ = env.process.reset_failed_unit(MKTUN_UNIT).await;
+            tracing::info!(
+                device = TRANSLATOR_LINK,
+                "created the NAT64 translator device"
+            );
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return TimedOutSnafu {
+                action: "creating the translator device",
+                seconds: DEVICE_TIMEOUT.as_secs(),
+            }
+            .fail();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn stop_container(env: &TranslatorEnv<'_>) {

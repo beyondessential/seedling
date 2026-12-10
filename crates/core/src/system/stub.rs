@@ -1148,12 +1148,38 @@ pub struct StubTranslatorHost {
     /// Why reading the device fails, where it does: a host whose netlink
     /// cannot be read, which must not pass for a device that is not there.
     unreadable: Mutex<Option<String>>,
+    /// Where the one-shot that creates the device runs, when the stub stands
+    /// in for a host whose device appears once it has.
+    process: Option<Arc<dyn super::ProcessManager>>,
 }
 
 impl StubTranslatorHost {
+    /// A host whose device appears once the runtime has run the one-shot that
+    /// creates it on `process`, as a real host's does.
+    pub fn served_by(process: Arc<dyn super::ProcessManager>) -> Self {
+        Self {
+            process: Some(process),
+            ..Default::default()
+        }
+    }
+
     /// Make every later read of the device fail with `why`.
     pub fn make_unreadable(&self, why: &str) {
         *self.unreadable.lock() = Some(why.to_owned());
+    }
+
+    /// Put a device named `name` on the host, as something other than the
+    /// runtime would have left it.
+    pub fn plant_device(&self, name: &str) {
+        *self.link.lock() = Some((name.to_owned(), new_link()));
+    }
+}
+
+fn new_link() -> super::TranslatorLink {
+    super::TranslatorLink {
+        up: false,
+        carrier: true,
+        routes: Vec::new(),
     }
 }
 
@@ -1177,29 +1203,29 @@ impl super::TranslatorHost for StubTranslatorHost {
         if let Some(why) = self.unreadable.lock().clone() {
             return async move { Err(why.into()) }.boxed();
         }
-        let link = self
-            .link
-            .lock()
-            .as_ref()
-            .filter(|(held, _)| held == name)
-            .map(|(_, link)| link.clone());
-        async move { Ok(link) }.boxed()
-    }
-
-    fn create_link<'a>(
-        &'a self,
-        name: &'a str,
-        _mktun: &'a [String],
-    ) -> BoxFuture<'a, Result<(), BoxError>> {
-        *self.link.lock() = Some((
-            name.to_owned(),
-            super::TranslatorLink {
-                up: false,
-                carrier: true,
-                routes: Vec::new(),
-            },
-        ));
-        async { Ok(()) }.boxed()
+        async move {
+            // The one-shot leaves the device behind: where it has run, the
+            // device is there, as it would be on a host.
+            if self.link.lock().is_none()
+                && let Some(process) = &self.process
+                && process
+                    .unit_state(super::translator::MKTUN_UNIT)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|unit| matches!(unit.active, ActiveState::Active))
+            {
+                *self.link.lock() =
+                    Some((super::translator::TRANSLATOR_LINK.to_owned(), new_link()));
+            }
+            Ok(self
+                .link
+                .lock()
+                .as_ref()
+                .filter(|(held, _)| held == name)
+                .map(|(_, link)| link.clone()))
+        }
+        .boxed()
     }
 
     fn route_link<'a>(
@@ -1219,11 +1245,21 @@ impl super::TranslatorHost for StubTranslatorHost {
     }
 
     fn remove_link<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
-        let mut link = self.link.lock();
-        if link.as_ref().is_some_and(|(held, _)| held == name) {
-            *link = None;
+        {
+            let mut link = self.link.lock();
+            if link.as_ref().is_some_and(|(held, _)| held == name) {
+                *link = None;
+            }
         }
-        async { Ok(()) }.boxed()
+        async move {
+            // The one-shot that made the device is done with: a device
+            // deleted stays deleted until the runtime runs it again.
+            if let Some(process) = &self.process {
+                let _ = process.stop_unit(super::translator::MKTUN_UNIT).await;
+            }
+            Ok(())
+        }
+        .boxed()
     }
 }
 
