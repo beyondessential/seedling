@@ -339,6 +339,17 @@ pub async fn inspect(env: &TranslatorEnv<'_>) -> Result<Inspection, TranslatorEr
     ))
 }
 
+/// Whether a running container is the one the runtime now runs: the image it
+/// was started from and the configuration it was started with.
+///
+/// Inspection and set-up both ask this, and must ask it the same way, or one
+/// keeps a translator the other would replace.
+// spec: NAT64#translator-replacement
+fn is_current(running: &ContainerState, desired_image: &str, desired_config: &str) -> bool {
+    running.image_id.as_deref() == Some(desired_image)
+        && running.spec_hash.as_deref() == Some(desired_config)
+}
+
 fn assess(
     record: Option<&Record>,
     link: Option<&super::TranslatorLink>,
@@ -365,8 +376,8 @@ fn assess(
             if let Some(missing) = routes.iter().find(|r| !link.routes.contains(r)) {
                 return Inspection::Partial(format!("its route to {missing} is missing"));
             }
-            let current = desired_image.is_some_and(|id| running.image_id.as_deref() == Some(id))
-                && running.spec_hash.as_deref() == Some(desired_config);
+            let current =
+                desired_image.is_some_and(|image| is_current(running, image, desired_config));
             Inspection::SetUp { current }
         }
     }
@@ -490,10 +501,9 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
             action: "inspecting the translator container",
         })?
         .filter(|c| matches!(c.status, ContainerStatus::Running));
-    let current = running.as_ref().is_some_and(|c| {
-        c.image_id.as_deref() == Some(desired_image)
-            && c.spec_hash.as_deref() == Some(desired_config.as_str())
-    });
+    let current = running
+        .as_ref()
+        .is_some_and(|c| is_current(c, desired_image, &desired_config));
     if !current {
         if running.is_some() {
             tracing::info!("replacing the NAT64 translator, whose image or configuration changed");
