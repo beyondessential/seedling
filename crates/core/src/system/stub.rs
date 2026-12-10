@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1189,8 +1189,7 @@ impl super::TranslatorHost for StubTranslatorHost {
     fn create_link<'a>(
         &'a self,
         name: &'a str,
-        _image: &'a str,
-        _config: &'a Path,
+        _mktun: &'a [String],
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         *self.link.lock() = Some((
             name.to_owned(),

@@ -480,7 +480,7 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
         .is_none()
     {
         env.host
-            .create_link(TRANSLATOR_LINK, TRANSLATOR_IMAGE, &config_path)
+            .create_link(TRANSLATOR_LINK, &mktun_command(&config_path))
             .await
             .context(HostSnafu {
                 action: "creating the translator device",
@@ -557,41 +557,72 @@ async fn start_container(
         })
 }
 
+/// How the translator's image is run, up to the image itself: the privileges
+/// it is given, the device it reaches the host's networking through, and its
+/// configuration.
+///
+/// The translator is run twice, as the long-lived translator and as the
+/// one-shot that creates its device, and both runs are its image with these
+/// same privileges. Stating them once keeps the device from being made by a
+/// run the translator itself would not be given.
+fn container_flags(config_path: &Path) -> Vec<String> {
+    ["run", "--rm", "--cap-drop=ALL", "--cap-add=NET_ADMIN"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([
+            "--security-opt".to_owned(),
+            "no-new-privileges".to_owned(),
+            "--read-only".to_owned(),
+            "--pids-limit".to_owned(),
+            "16".to_owned(),
+            // The device the translator makes and attaches to is the host's,
+            // so it runs in the host's network namespace.
+            "--network".to_owned(),
+            "host".to_owned(),
+            "--device".to_owned(),
+            "/dev/net/tun".to_owned(),
+            "--volume".to_owned(),
+            format!("{}:{CONTAINER_CONFIG_PATH}:ro", config_path.display()),
+            "--entrypoint".to_owned(),
+            TRANSLATOR_PROGRAM.to_owned(),
+        ])
+        .collect()
+}
+
+/// The command that runs the translator itself.
 fn translator_command(config_path: &Path, config_hash: &str) -> Vec<String> {
-    [
-        "podman",
-        "run",
-        "--rm",
-        "--cap-drop=ALL",
-        "--cap-add=NET_ADMIN",
-        "--security-opt",
-        "no-new-privileges",
-        "--read-only",
-        "--pids-limit",
-        "16",
-        "--name",
-        TRANSLATOR_CONTAINER,
-        "--network",
-        "host",
-        "--device",
-        "/dev/net/tun",
-        "--label",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .chain([
+    let mut argv = vec!["podman".to_owned()];
+    argv.extend(container_flags(config_path));
+    argv.extend([
+        "--name".to_owned(),
+        TRANSLATOR_CONTAINER.to_owned(),
+        "--label".to_owned(),
         format!("{SPEC_HASH_LABEL}={config_hash}"),
-        "--volume".to_owned(),
-        format!("{}:{CONTAINER_CONFIG_PATH}:ro", config_path.display()),
-        "--entrypoint".to_owned(),
-        TRANSLATOR_PROGRAM.to_owned(),
         TRANSLATOR_IMAGE.to_owned(),
         "--config".to_owned(),
         CONTAINER_CONFIG_PATH.to_owned(),
         "--nodetach".to_owned(),
         "--stdout".to_owned(),
-    ])
-    .collect()
+    ]);
+    argv
+}
+
+/// The one-shot command that creates the translator's device and exits.
+///
+/// The device is made by the translator's own `--mktun` rather than by the
+/// platform, so it carries exactly the flags the translator attaches with.
+/// It is unnamed: the long-lived translator holds the container name, and
+/// this run may happen while it is up.
+pub fn mktun_command(config_path: &Path) -> Vec<String> {
+    let mut argv = vec!["podman".to_owned()];
+    argv.extend(container_flags(config_path));
+    argv.extend([
+        TRANSLATOR_IMAGE.to_owned(),
+        "--config".to_owned(),
+        CONTAINER_CONFIG_PATH.to_owned(),
+        "--mktun".to_owned(),
+    ]);
+    argv
 }
 
 /// Wait until the translator is running and attached to its device.

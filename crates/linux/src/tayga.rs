@@ -2,10 +2,7 @@
 //! Tayga attaches to, the routes through it, and forwarding. Tayga itself runs
 //! as an infrastructure container, which the core translator module manages.
 
-use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::Path,
-};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures_util::{FutureExt, TryStreamExt};
 use ipnet::IpNet;
@@ -17,10 +14,7 @@ use rtnetlink::{
         route::{RouteAddress, RouteAttribute, RouteMessage, RouteProtocol},
     },
 };
-use seedling_core::system::{
-    BoxError, BoxFuture, TranslatorHost, TranslatorLink,
-    translator::{CONTAINER_CONFIG_PATH, TRANSLATOR_PROGRAM},
-};
+use seedling_core::system::{BoxError, BoxFuture, TranslatorHost, TranslatorLink};
 use snafu::prelude::*;
 
 use crate::data_plane::routes::{MAIN_ROUTE_TABLE, effective_table};
@@ -262,29 +256,21 @@ async fn link_state(name: &str) -> Result<Option<TranslatorLink>, TaygaError> {
     }))
 }
 
-/// Create the persistent TUN device with Tayga's own `--mktun`, so the device
-/// has exactly the flags Tayga attaches with.
-async fn create_link(name: &str, image: &str, config: &Path) -> Result<(), TaygaError> {
-    let output = tokio::process::Command::new("podman")
-        .args([
-            "run",
-            "--rm",
-            "--cap-drop=ALL",
-            "--cap-add=NET_ADMIN",
-            "--security-opt",
-            "no-new-privileges",
-            "--network",
-            "host",
-            "--device",
-            "/dev/net/tun",
-            "--volume",
-        ])
-        .arg(format!("{}:{CONTAINER_CONFIG_PATH}:ro", config.display()))
-        .args(["--entrypoint", TRANSLATOR_PROGRAM, image])
-        .args(["--config", CONTAINER_CONFIG_PATH, "--mktun"])
+/// Create the persistent TUN device by running the one-shot command the
+/// runtime built for it, then confirm the device is there.
+async fn create_link(name: &str, mktun: &[String]) -> Result<(), TaygaError> {
+    let (program, args) = mktun
+        .split_first()
+        .ok_or_else(|| TaygaError::CommandFailed {
+            message: "the command to create the translator device is empty".to_owned(),
+        })?;
+    let output = tokio::process::Command::new(program)
+        .args(args)
         .output()
         .await
-        .context(IoSnafu { program: "podman" })?;
+        .context(IoSnafu {
+            program: "the translator device command",
+        })?;
     if !output.status.success() {
         return CommandFailedSnafu {
             message: format!(
@@ -419,10 +405,9 @@ impl TranslatorHost for TaygaHost {
     fn create_link<'a>(
         &'a self,
         name: &'a str,
-        image: &'a str,
-        config: &'a Path,
+        mktun: &'a [String],
     ) -> BoxFuture<'a, Result<(), BoxError>> {
-        async move { create_link(name, image, config).await.map_err(Into::into) }.boxed()
+        async move { create_link(name, mktun).await.map_err(Into::into) }.boxed()
     }
 
     fn route_link<'a>(

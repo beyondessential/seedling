@@ -407,13 +407,15 @@ pub trait TranslatorHost: Send + Sync + 'static {
     fn link<'a>(&'a self, name: &'a str)
     -> BoxFuture<'a, Result<Option<TranslatorLink>, BoxError>>;
 
-    /// Create the device named `name` as the persistent tunnel the translator
-    /// configured at `config`, run from `image`, attaches to.
+    /// Create the device named `name` by running `mktun`, the command the
+    /// runtime builds for the translator's own one-shot device creation, and
+    /// confirm the device is there once it has finished. The device is made
+    /// this way rather than by the platform so that it carries exactly the
+    /// flags the translator attaches with.
     fn create_link<'a>(
         &'a self,
         name: &'a str,
-        image: &'a str,
-        config: &'a Path,
+        mktun: &'a [String],
     ) -> BoxFuture<'a, Result<(), BoxError>>;
 
     /// Bring the device named `name` up and route each of `routes` through it.

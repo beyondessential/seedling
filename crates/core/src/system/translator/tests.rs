@@ -273,7 +273,7 @@ async fn a_device_the_record_does_not_name_is_not_taken_over() {
     let fx = Fixture::new();
     let db = fx.db();
     fx.host
-        .create_link(TRANSLATOR_LINK, "other", Path::new("/dev/null"))
+        .create_link(TRANSLATOR_LINK, &["true".to_owned()])
         .await
         .unwrap();
 
@@ -313,4 +313,32 @@ async fn an_unreadable_device_during_the_wait_is_reported_not_waited_out() {
         "expected the host read's failure, got {err}"
     );
     assert!(err.to_string().contains("netlink is down"), "{err}");
+}
+
+// spec: NAT64#translator
+// The device is made by the same image, with the same privileges, as the
+// translator that attaches to it.
+#[test]
+fn the_device_is_made_by_the_translators_own_image_and_privileges() {
+    let config = Path::new("/var/lib/seedling/tayga.conf");
+    let mktun = mktun_command(config);
+    let run = translator_command(config, "hash");
+
+    for flag in [
+        "--cap-drop=ALL",
+        "--cap-add=NET_ADMIN",
+        "--read-only",
+        "no-new-privileges",
+        "/dev/net/tun",
+        TRANSLATOR_IMAGE,
+    ] {
+        assert!(mktun.contains(&flag.to_owned()), "mktun is missing {flag}");
+        assert!(run.contains(&flag.to_owned()), "the run is missing {flag}");
+    }
+    assert!(mktun.contains(&"--mktun".to_owned()));
+    assert!(
+        !mktun.contains(&TRANSLATOR_CONTAINER.to_owned()),
+        "the one-shot does not take the long-lived container's name"
+    );
+    assert!(run.contains(&TRANSLATOR_CONTAINER.to_owned()));
 }
