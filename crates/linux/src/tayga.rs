@@ -70,11 +70,37 @@ async fn links(handle: &Handle) -> Result<Vec<LinkMessage>, TaygaError> {
         })
 }
 
+/// The device named `name`, asked for by name so the kernel answers with it
+/// alone: this is read on every poll of the waits in set-up and on every
+/// inspection, and listing every device would make that cost what the host
+/// has rather than what was asked.
+///
+/// A kernel that has no such device answers `ENODEV`, which is the device not
+/// being there; every other failure is a listing that could not be read.
 async fn find_link(handle: &Handle, name: &str) -> Result<Option<LinkMessage>, TaygaError> {
-    Ok(links(handle)
-        .await?
-        .into_iter()
-        .find(|l| link_name(l) == Some(name)))
+    let found: Result<Vec<LinkMessage>, _> = handle
+        .link()
+        .get()
+        .match_name(name.to_owned())
+        .execute()
+        .try_collect()
+        .await;
+    match found {
+        Ok(links) => Ok(links.into_iter().next()),
+        Err(e) if is_no_such_device(&e) => Ok(None),
+        Err(e) => Err(e).context(NetlinkSnafu {
+            action: format!("reading the network device {name}"),
+        }),
+    }
+}
+
+/// Whether the kernel answered that there is no such device.
+fn is_no_such_device(e: &rtnetlink::Error) -> bool {
+    matches!(
+        e,
+        rtnetlink::Error::NetlinkError(msg)
+            if msg.code.is_some_and(|c| c.get().unsigned_abs() == libc::ENODEV as u32)
+    )
 }
 
 /// Every route of every table, IPv4 and IPv6. Only the conflict check wants
@@ -458,6 +484,8 @@ mod tests {
         // it is up, and which a tun device holds only while a process is
         // attached to it. A device that is not there is not the same answer.
         assert_eq!(attached("h9dummy").await.unwrap(), Some(true));
+        // Asked for by name, a device that is not there is the kernel's
+        // ENODEV, which is an absence rather than a listing that failed.
         assert_eq!(attached("h9absent").await.unwrap(), None);
     }
 
