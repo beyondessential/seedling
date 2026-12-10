@@ -24,6 +24,10 @@ Applies to the NAT64 translation and DNS64 synthesis the [runtime](../overview.m
 
 The condition in which the runtime provides its own NAT64 translator for its host's workloads.
 
+### Set-up translator
+
+A translator that is running, with its addresses and the routes that lead to it in place on the host.
+
 ## Mode
 
 The runtime MUST accept a `--nat64` option taking one of the values below:
@@ -83,12 +87,12 @@ The runtime MUST NOT set the translator up while the host holds an address or ro
 ## Translator lifecycle
 
 The runtime MUST run the translator as an [infrastructure container](actuation.md#infrastructure-container).
-While NAT64 is active, the translator MUST be operational before any workload container starts.
+While NAT64 is active, the translator MUST be [set up](#set-up-translator) before any workload container starts.
 While NAT64 is active, the runtime MUST keep the translator set up whenever any app is installed.
 While NAT64 is active, the runtime MUST set the translator up when it starts with an app installed, and when an app is installed after a period with none installed.
 When it starts with no app installed, the runtime MAY leave the translator torn down.
 The runtime MUST tear the translator down when no app is installed.
-While NAT64 is not active, the runtime MUST tear down a translator it finds set up, whether or not any app is installed.
+While NAT64 is not active, the runtime MUST tear down any part of a translator it finds on the host, whether or not any app is installed.
 
 The runtime MUST NOT tear the translator down when it shuts down.
 
@@ -97,11 +101,12 @@ The runtime MUST NOT tear the translator down when it shuts down.
 
 If the translator cannot be set up while NAT64 is active, the runtime MUST report an error and file a [`nat64_setup_failed`](faults.md#host-faults) fault.
 It MUST NOT start workload containers until set-up succeeds, and MUST retry set-up on each later reconciliation iteration.
-While NAT64 is active and any app is installed, the runtime MUST check on each reconciliation iteration that the translator is running, and MUST set up again a translator that is not.
+While NAT64 is active and any app is installed, the runtime MUST check on each reconciliation iteration that the translator is set up, and MUST set it up again if it is not.
+A translator found not set up on such an iteration has failed set-up, even where setting it up again then succeeds.
 
 A torn-down translator MUST leave none of the translator network's addresses or routes on the host.
-A teardown that cannot establish whether the translator is installed has failed.
-The runtime MUST NOT report the translator removed while it remains installed.
+A teardown that cannot establish whether any part of the translator remains on the host has failed.
+The runtime MUST NOT report the translator removed while any part of it remains on the host.
 After a failed teardown, the runtime MUST file a [`nat64_teardown_failed`](faults.md#host-faults) fault, and MUST attempt the teardown again on each iteration while no app is installed or NAT64 is not active.
 
 ## IPv6 egress

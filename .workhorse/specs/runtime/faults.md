@@ -200,7 +200,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `app_priorities_unreadable` | the runtime cannot read the stored [app priorities](priority.md#unreadable-priorities), or any one app's stored priority | the runtime next reads every stored priority | condition |
 | `scaling_decisions_unreadable` | the runtime cannot read the stored operator scaling decisions | the runtime next reads them | condition |
 | `slice_sync_failed` | applying the [resource-control groups](priority.md#resource-control-groups) has failed 5 consecutive times | the groups are next applied | condition |
-| `nat64_setup_failed` | setting up the NAT64 translator fails | the translator is next set up | condition |
+| `nat64_setup_failed` | setting up the NAT64 translator fails, or an iteration finds it not [set up](nat64.md#set-up-translator) while NAT64 is active and an app is installed | an iteration finds the translator set up, or the translator is torn down because no app is installed or NAT64 is not active | condition |
 | `nat64_detection_failed` | [detecting](nat64.md#detection) existing NAT64 is undetermined | detection succeeds | condition |
 | `nat64_teardown_failed` | tearing down the NAT64 translator fails | a teardown succeeds, or the translator is next set up | condition |
 | `metrics_unrecorded` | the runtime cannot store a sampling run's samples, roll them up or remove expired points | a later sampling run's samples are stored and its roll-ups and removals succeed | condition |
