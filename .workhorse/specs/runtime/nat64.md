@@ -60,7 +60,9 @@ A detection that succeeds after the runtime has started MUST NOT change whether 
 
 While NAT64 is active, the runtime MUST run a stateful NAT64 translator using the well-known prefix.
 Traffic from workload containers to an address within the well-known prefix MUST reach the translator.
-The translator MUST translate traffic to any unicast IPv4 address, private addresses included.
+The translator MUST translate traffic to any unicast IPv4 address, private addresses included, other than loopback addresses (`127.0.0.0/8`) and link-local addresses (`169.254.0.0/16`).
+The translator MUST NOT translate traffic to a loopback or link-local IPv4 address.
+Translated traffic remains subject to the rules on [pod traffic to the host](infrastructure.md#pod-traffic-to-the-host).
 IPv4 traffic the translator sends off the host MUST carry as its source the address the host would itself use toward that destination.
 Translated traffic delivered to the host itself MUST carry a source within the [translator network](#translator-addresses).
 The runtime MUST ensure that IPv6 and IPv4 forwarding are enabled on the host.
@@ -68,6 +70,7 @@ The runtime MUST ensure that IPv6 and IPv4 forwarding are enabled on the host.
 > [!NOTE]
 > RFC 6052 confines the well-known prefix to global IPv4 addresses, so that it never stands for an address that means different things on different networks.
 > Here the prefix is only used inside the host, and workloads reach site services on the local network, and the host itself where a mount grants it, through it.
+> Link-local addresses are excluded because they include the instance metadata services of cloud providers, which can hand out the host's credentials; workloads have the runtime's own [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) instead.
 
 ## Translator addresses
 
