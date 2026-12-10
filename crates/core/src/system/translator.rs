@@ -161,13 +161,23 @@ pub fn render_config(host_prefix: &Ipv6Net) -> String {
     )
 }
 
-/// Fingerprint of what the translator container is started with: its
-/// configuration and the image reference. The image is also compared by id.
-fn config_hash(config: &str) -> String {
+/// Fingerprint of everything the translator container is started with: its
+/// configuration, the image reference, and the privileges and mounts it is
+/// given. The image is also compared by id.
+///
+/// The privileges are in it because they are what a release may tighten:
+/// a translator whose configuration has not changed would otherwise keep the
+/// capabilities, mounts and security options it was started with for as long
+/// as it runs, which is until the host restarts.
+fn spec_hash(config: &str, config_path: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(config.as_bytes());
     hasher.update([0]);
     hasher.update(TRANSLATOR_IMAGE.as_bytes());
+    for flag in container_flags(config_path) {
+        hasher.update([0]);
+        hasher.update(flag.as_bytes());
+    }
     hasher
         .finalize()
         .iter()
@@ -316,7 +326,7 @@ pub async fn inspect(env: &TranslatorEnv<'_>) -> Result<Inspection, TranslatorEr
         .context(ContainerSnafu {
             action: "reading the translator image",
         })?;
-    let desired_config = config_hash(&render_config(env.host_prefix));
+    let desired_config = spec_hash(&render_config(env.host_prefix), &env.config_path());
     Ok(assess(
         record.as_ref(),
         link.as_ref(),
@@ -453,8 +463,8 @@ pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), 
     )?;
 
     let config = render_config(env.host_prefix);
-    let desired_config = config_hash(&config);
     let config_path = env.config_path();
+    let desired_config = spec_hash(&config, &config_path);
     std::fs::write(&config_path, &config).context(ConfigSnafu)?;
 
     let created = env

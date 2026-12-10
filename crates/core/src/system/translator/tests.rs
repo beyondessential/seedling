@@ -396,3 +396,29 @@ async fn a_device_made_again_under_a_live_translator_replaces_it() {
     assert!(fx.host.link(TRANSLATOR_LINK).await.unwrap().is_some());
     assert_ne!(first, second, "the translator was not started again");
 }
+
+// spec: NAT64#translator-replacement
+// The fingerprint a running translator is kept by covers the privileges it
+// was started with, so a release that tightens them replaces it rather than
+// leaving it on the old set for as long as it runs.
+#[test]
+fn the_fingerprint_covers_the_privileges_the_translator_was_started_with() {
+    let config = render_config(&host_prefix());
+    let path = Path::new("/var/lib/seedling/tayga.conf");
+    let hash = spec_hash(&config, path);
+
+    assert_ne!(
+        hash,
+        spec_hash(&format!("{config}log drop\n"), path),
+        "a changed configuration is a changed fingerprint"
+    );
+    assert!(
+        container_flags(path).contains(&"--cap-add=NET_ADMIN".to_owned()),
+        "the flags the fingerprint covers are the privileges"
+    );
+    assert_eq!(
+        hash,
+        spec_hash(&config, path),
+        "the same inputs, the same hash"
+    );
+}
