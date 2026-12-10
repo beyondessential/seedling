@@ -2442,6 +2442,11 @@ impl Reconciler {
                         self.nat64_translator != Nat64Translator::Installed
                     }
                     EnsureAction::SetUp { lost } => {
+                        // spec: FLT#host-faults
+                        // Reaching here is an inspection that was made, which
+                        // is what the undetermined fault waits on, whatever
+                        // the set-up below then does.
+                        self.clear_system_fault("nat64_state_undetermined");
                         if let Some(why) = &lost {
                             // spec: NAT64#translator-lifecycle
                             error!(reason = %why, "the NAT64 translator was found not set up");
@@ -2463,7 +2468,6 @@ impl Reconciler {
                                     self.clear_system_fault("nat64_setup_failed");
                                 }
                                 self.clear_system_fault("nat64_teardown_failed");
-                                self.clear_system_fault("nat64_state_undetermined");
                                 false
                             }
                             Err(e) => {
