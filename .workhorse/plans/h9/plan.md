@@ -75,3 +75,8 @@ Running rootless (with pasta for networking) is a possible future direction. It 
 - **Collision with a host CLAT.** A host running 464XLAT (clatd) also uses `192.0.0.0/29`. A host like that normally has network NAT64, so auto mode wouldn't activate ours, but `--nat64 enabled` on such a host would collide. Consider detecting an existing `192.0.0.0/29` route at set-up and failing with a clear fault rather than overriding it.
 - **Throughput.** User-space translation is slower than Jool. For single-server egress this is acceptable. If it ever matters, Tayga's multiqueue `workers` option exists in newer releases.
 - **Offline hosts.** The translator image has to be present before workloads start. This is the same dependency the resolver image already has, so it adds nothing new.
+
+## Docs to update with the code
+
+- `README.md` and `DEVELOP.md`: drop Jool and the kernel-module claim.
+- `docs/deploying.md`: the daemon no longer loads a kernel module for NAT64, and `jool-dkms`/`jool-tools` leave the package's recommends.
