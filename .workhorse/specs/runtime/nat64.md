@@ -104,7 +104,7 @@ It MUST NOT start workload containers until set-up succeeds, and MUST retry set-
 While NAT64 is active and any app is installed, the runtime MUST check on each reconciliation iteration that the translator is set up, and MUST set it up again if it is not.
 A translator found not set up on such an iteration has failed set-up, even where setting it up again then succeeds.
 
-A torn-down translator MUST leave none of the translator network's addresses or routes on the host.
+A torn-down translator MUST leave none of the addresses or routes the runtime set up for it on the host, the route for the well-known prefix included.
 A teardown that cannot establish whether any part of the translator remains on the host has failed.
 The runtime MUST NOT report the translator removed while any part of it remains on the host.
 After a failed teardown, the runtime MUST file a [`nat64_teardown_failed`](faults.md#host-faults) fault, and MUST attempt the teardown again on each iteration while no app is installed or NAT64 is not active.
