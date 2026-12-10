@@ -8,8 +8,8 @@ use seedling_core::system::types::{ForwardProto, IngressRule, MountRule, Service
 use super::{
     host_addresses::{AddrEvent, ElementChange, HostAddrs, Notice, held_v4, notice, set_elements},
     isolation::{
-        MARK_MASK, MARK_MOUNT, MARK_POD_NAT64, forwarding_rules, isolation_batch, nat64_drop_rules,
-        nat64_mark_rules, pod_source_rules, to_host_rules,
+        forwarding_rules, isolation_batch, nat64_drop_rules, nat64_source_rules, pod_source_rules,
+        to_host_rules,
     },
     metadata_address::{held_as_wanted, lifetimes},
     nft::{
@@ -282,8 +282,12 @@ fn set_ct_translated() -> serde_json::Value {
     json!({"mangle": {"key": {"ct": {"key": "mark"}}, "value": {"|": [{"ct": {"key": "mark"}}, CT_MARK_TRANSLATED]}}})
 }
 
-fn mark_is(mask: u32, value: u32) -> serde_json::Value {
-    json!({"match": {"op": "==", "left": {"&": [{"meta": {"key": "mark"}}, mask]}, "right": value}})
+fn iifname_translator() -> serde_json::Value {
+    json!({"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-nat64"}})
+}
+
+fn from_pod_source() -> serde_json::Value {
+    json!({"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "192.0.0.2"}})
 }
 
 // spec: INFRA#pod-network-sources
@@ -340,11 +344,13 @@ fn a_pod_bridge_passes_no_ipv4_and_no_ipv6_source_outside_the_host_prefix() {
 }
 
 // spec: INFRA#pod-traffic-to-the-host
+// spec: NAT64#translator
 #[test]
-fn pod_traffic_to_the_nat64_prefix_is_marked_and_mounted_traffic_doubly() {
-    let to_nat64 = || {
+fn pod_traffic_to_the_translator_takes_the_pod_or_mount_source_and_leaves_masqueraded() {
+    let to_translator = || {
         vec![
             iifname_pods(),
+            json!({"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdl-nat64"}}),
             json!({"match": {
                 "op": "==",
                 "left": {"payload": {"protocol": "ip6", "field": "daddr"}},
@@ -352,41 +358,48 @@ fn pod_traffic_to_the_nat64_prefix_is_marked_and_mounted_traffic_doubly() {
             }}),
         ]
     };
-    let or_mark = |bit: u32| json!({"mangle": {"key": {"meta": {"key": "mark"}}, "value": {"|": [{"meta": {"key": "mark"}}, bit]}}});
-    let mut pod = to_nat64();
-    // The pod bit is set and the mount bit cleared in the one statement, so a
-    // mount bit the packet arrived with cannot stand in for a translation.
-    pod.push(json!({"mangle": {
-        "key": {"meta": {"key": "mark"}},
-        "value": {"|": [{"&": [{"meta": {"key": "mark"}}, !MARK_MASK]}, MARK_POD_NAT64]},
-    }}));
-    let mut mount = to_nat64();
-    mount.extend([ct_translated(), or_mark(MARK_MOUNT)]);
+    let snat6 = |addr: &str| json!({"snat": {"addr": addr, "family": "ip6"}});
+    let mut mount = to_translator();
+    mount.extend([ct_translated(), snat6("fd5e:1234:5678:fc00::3")]);
+    let mut pod = to_translator();
+    pod.push(snat6("fd5e:1234:5678:fc00::2"));
 
-    let rules = nat64_mark_rules();
-    assert_eq!(rules.len(), 2);
-    assert_eq!(rule_json(&rules[0]), json!(pod));
-    assert_eq!(rule_json(&rules[1]), json!(mount));
+    let rules: Vec<_> = nat64_source_rules(&sample_prefix())
+        .iter()
+        .map(|r| rule_json(r))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            json!(mount),
+            json!(pod),
+            json!([
+                nfproto(2),
+                {"match": {
+                    "op": "==",
+                    "left": {"payload": {"protocol": "ip", "field": "saddr"}},
+                    "right": {"prefix": {"addr": "192.0.0.0", "len": 29}},
+                }},
+                {"match": {"op": "!=", "left": {"meta": {"key": "oifname"}}, "right": "sdl-nat64"}},
+                {"masquerade": null},
+            ]),
+        ],
+        "the mount rule comes first, as the first source translation a connection meets is the one it keeps"
+    );
 }
 
 #[test]
-fn the_marks_keep_clear_of_the_bits_host_tools_route_by() {
-    assert_eq!(MARK_MASK, MARK_POD_NAT64 | MARK_MOUNT);
-    assert_eq!(MARK_POD_NAT64 & MARK_MOUNT, 0);
+fn the_translated_connection_mark_keeps_clear_of_the_bits_host_tools_route_by() {
     assert_eq!(
-        MARK_MASK & 0x00ff_ffff,
+        CT_MARK_TRANSLATED & 0x00ff_ffff,
         0,
         "Tailscale's 0xff0000 and the low 16 bits"
-    );
-    assert_eq!(
-        CT_MARK_TRANSLATED & (MARK_MASK | 0x00ff_ffff),
-        0,
-        "a connection mark restored into the packet mark cannot set the isolation bits"
     );
     assert_eq!(CT_MARK_TRANSLATED.count_ones(), 1);
 }
 
 // spec: INFRA#forwarding-policy
+// spec: NAT64#translator
 #[test]
 fn forwarding_to_the_host_prefix_is_dropped_but_for_the_exceptions() {
     let resolver_dns = |proto: &str| {
@@ -404,6 +417,17 @@ fn forwarding_to_the_host_prefix_is_dropped_but_for_the_exceptions() {
     assert_eq!(
         rules,
         [
+            json!([
+                {"match": {
+                    "op": "==",
+                    "left": {"payload": {"protocol": "ip6", "field": "daddr"}},
+                    "right": {"set": [
+                        {"prefix": {"addr": "64:ff9b::7f00:0", "len": 104}},
+                        {"prefix": {"addr": "64:ff9b::a9fe:0", "len": 112}},
+                    ]},
+                }},
+                {"drop": null},
+            ]),
             json!([ct_established_related(), {"accept": null}]),
             json!([ct_translated(), {"accept": null}]),
             json!([
@@ -457,12 +481,14 @@ fn a_pod_reaches_the_host_by_accepted_or_mounted_connections_metadata_and_neighb
             ]),
             json!([iifname_pods(), to_metadata_endpoint(), metadata_port(), {"accept": null}]),
             json!([iifname_pods(), {"drop": null}]),
-            json!([nfproto(2), mark_is(MARK_MASK, MARK_POD_NAT64), {"drop": null}]),
+            json!([iifname_translator(), ct_established_related(), {"accept": null}]),
+            json!([nfproto(2), iifname_translator(), from_pod_source(), {"drop": null}]),
         ]
     );
 }
 
 // spec: INFRA#pod-traffic-to-the-host
+// spec: INFRA#forwarding-policy
 #[test]
 fn translated_pod_traffic_is_dropped_towards_the_proxy_resolver_and_pods() {
     let rules: Vec<_> = nat64_drop_rules().iter().map(|r| rule_json(r)).collect();
@@ -471,18 +497,19 @@ fn translated_pod_traffic_is_dropped_towards_the_proxy_resolver_and_pods() {
         [
             json!([
                 nfproto(2),
+                iifname_translator(),
+                from_pod_source(),
                 {"match": {
                     "op": "==",
                     "left": {"meta": {"key": "oifname"}},
                     "right": {"set": ["sdl-proxy", "sdl-resolver"]},
                 }},
-                mark_is(MARK_MASK, MARK_POD_NAT64),
                 {"drop": null},
             ]),
             json!([
-                nfproto(10),
-                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdp-*"}},
-                mark_is(MARK_POD_NAT64, MARK_POD_NAT64),
+                nfproto(2),
+                iifname_translator(),
+                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdl-nat64"}},
                 {"drop": null},
             ]),
         ]
@@ -500,28 +527,30 @@ fn the_isolation_table_is_replaced_whole_in_one_batch() {
     assert_eq!(cmds[0], json!({"add": {"table": table}}));
     assert_eq!(cmds[1], json!({"flush": {"table": table}}));
 
-    let chains: Vec<(String, String, i64)> = cmds
+    let chains: Vec<(String, String, String, i64)> = cmds
         .iter()
         .filter_map(|c| c["add"]["chain"].as_object())
         .map(|c| {
-            assert_eq!(c["type"], "filter");
             assert_eq!(c["policy"], "accept");
             (
                 c["name"].as_str().unwrap().to_owned(),
+                c["type"].as_str().unwrap().to_owned(),
                 c["hook"].as_str().unwrap().to_owned(),
                 c["prio"].as_i64().unwrap(),
             )
         })
         .collect();
-    let chain = |name: &str, hook: &str, prio: i64| (name.to_owned(), hook.to_owned(), prio);
+    let chain = |name: &str, kind: &str, hook: &str, prio: i64| {
+        (name.to_owned(), kind.to_owned(), hook.to_owned(), prio)
+    };
     assert_eq!(
         chains,
         [
-            chain("pod_sources", "prerouting", -300),
-            chain("nat64_marks", "prerouting", -90),
-            chain("forwarding", "forward", 0),
-            chain("to_host", "input", 0),
-            chain("nat64_drops", "postrouting", 0),
+            chain("pod_sources", "filter", "prerouting", -300),
+            chain("forwarding", "filter", "forward", 0),
+            chain("to_host", "filter", "input", 0),
+            chain("nat64_drops", "filter", "postrouting", 0),
+            chain("nat64_sources", "nat", "postrouting", 100),
         ]
     );
     assert!(
@@ -611,10 +640,14 @@ fn nets(nets: &[&str]) -> Vec<Ipv6Net> {
 
 // spec: INFRA#pod-traffic-to-the-host
 #[test]
-fn the_nat64_set_holds_the_proxy_and_resolver_subnets_whatever_the_host_holds() {
+fn the_nat64_set_holds_the_infrastructure_subnets_whatever_the_host_holds() {
     assert_eq!(
         set_elements([]),
-        nets(&["64:ff9b::a59:fe00/120", "64:ff9b::a59:ff00/120"])
+        nets(&[
+            "64:ff9b::a59:fe00/120",
+            "64:ff9b::a59:ff00/120",
+            "64:ff9b::c000:0/125",
+        ])
     );
 }
 
@@ -635,6 +668,7 @@ fn the_nat64_set_holds_each_host_address_once_outside_the_infrastructure_subnets
             "64:ff9b::a59:fe00/120",
             "64:ff9b::a59:ff00/120",
             "64:ff9b::7f00:1/128",
+            "64:ff9b::c000:0/125",
             "64:ff9b::c000:20a/128",
         ])
     );

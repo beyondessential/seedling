@@ -106,18 +106,18 @@ As built, the platform trait became `TranslatorHost`: forwarding, the collision 
   7. Start the transient unit `podman run --rm --network host --device /dev/net/tun --cap-drop ALL --cap-add NET_ADMIN --read-only --name <exact name> --label <spec hash> -v <config>:ro <image>` with `UnitStanding::Infrastructure` and `SEEDLING_INFRA=nat64`, modelled on `resolver/startup.rs`.
   8. Wait until the container is running and the TUN device has carrier.
 - [x] Teardown: stop the unit, remove the container, delete the TUN device, then confirm that neither the container nor the device remains, and that no route to it remains. Clear the record last. Port the "unrecognised listing is an error" tests from `jool.rs`.
-- [ ] Check that `delete_managed_routes` in `data_plane/routes.rs` can never match the translator's routes, and that the translator's teardown never touches service routes. Add a test for the filter.
+- [x] Check that `delete_managed_routes` in `data_plane/routes.rs` can never match the translator's routes, and that the translator's teardown never touches service routes. Add a test for the filter.
 - [x] Wire `seedling_linux::tayga::Tayga` in `crates/daemon/src/main.rs` in place of `jool::Jool`, and drop `pub mod jool` from `crates/linux/src/lib.rs`.
 
 ### Packet rules (`crates/linux/src/data_plane/isolation.rs`)
 
-- [ ] Replace `nat64_marks` and the `MARK_POD_NAT64`/`MARK_MOUNT`/`MARK_MASK` marks with a `type nat` postrouting chain that SNATs pod traffic leaving on the TUN device for `64:ff9b::/96`: to the mount source when `match_ct_translated` matches, otherwise to the pod source.
-- [ ] Drop pod traffic to `64:ff9b::7f00:0/104` and `64:ff9b::a9fe:0/112` (embedded loopback and link-local) ahead of translation, per NAT64#translator.
-- [ ] Rewrite the IPv4 to-host drop in `to_host_rules`: `iifname <tun> ip saddr <pod v4>` addressed to a local address, after established/related accept.
-- [ ] Rewrite the IPv4 rule in `nat64_drop_rules`: drop `iifname <tun> ip saddr <pod v4>` towards the proxy or resolver bridge. Replace the IPv6 hairpin rule with a forward drop of `iifname <tun> oifname <tun>`.
-- [ ] Add the NAT44 masquerade for `ip saddr 192.0.0.0/29` leaving any interface other than the TUN device.
-- [ ] Add the translator's `192.0.0.0/29`, in NAT64 form, to the `host_v4_nat64` set elements in `data_plane/host_addresses.rs`, per INFRA#pod-traffic-to-the-host.
-- [ ] Update `data_plane/tests.rs` for every rule above, and remove the mark tests.
+- [x] Replace `nat64_marks` and the `MARK_POD_NAT64`/`MARK_MOUNT`/`MARK_MASK` marks with a `type nat` postrouting chain that SNATs pod traffic leaving on the TUN device for `64:ff9b::/96`: to the mount source when `match_ct_translated` matches, otherwise to the pod source.
+- [x] Drop pod traffic to `64:ff9b::7f00:0/104` and `64:ff9b::a9fe:0/112` (embedded loopback and link-local) ahead of translation, per NAT64#translator.
+- [x] Rewrite the IPv4 to-host drop in `to_host_rules`: `iifname <tun> ip saddr <pod v4>` addressed to a local address, after established/related accept.
+- [x] Rewrite the IPv4 rule in `nat64_drop_rules`: drop `iifname <tun> ip saddr <pod v4>` towards the proxy or resolver bridge. Replace the IPv6 hairpin rule with a forward drop of `iifname <tun> oifname <tun>`.
+- [x] Add the NAT44 masquerade for `ip saddr 192.0.0.0/29` leaving any interface other than the TUN device.
+- [x] Add the translator's `192.0.0.0/29`, in NAT64 form, to the `host_v4_nat64` set elements in `data_plane/host_addresses.rs`, per INFRA#pod-traffic-to-the-host.
+- [x] Update `data_plane/tests.rs` for every rule above, and remove the mark tests.
 
 ### Interfaces
 

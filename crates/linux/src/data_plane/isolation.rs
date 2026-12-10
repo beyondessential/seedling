@@ -2,61 +2,57 @@
 //! and from the host.
 //!
 //! Every rule here depends only on the host prefix (and the metadata endpoint
-//! derived from it), the fixed bridge names and the NAT64 prefix, never on
-//! what any app contributes, so the table is built from the host prefix
-//! alone. It is replaced wholesale in one batch, which the kernel applies
+//! and translator addresses derived from it), the fixed bridge and device
+//! names and the NAT64 prefix, never on what any app contributes, so the table
+//! is built from the host prefix alone. It is replaced wholesale in one batch, which the kernel applies
 //! atomically, so the rules never lapse during a replace.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, net::Ipv4Addr};
 
-use ipnet::Ipv6Net;
+use ipnet::{Ipv4Net, Ipv6Net};
 use nftables::{
     batch::Batch,
-    expr::{
-        BinaryOperation, CT, Expression, Fib, FibFlag, FibResult, MetaKey, NamedExpression, SetItem,
-    },
+    expr::{CT, Expression, Fib, FibFlag, FibResult, MetaKey, NamedExpression, SetItem},
     schema::{FlushObject, NfCmd, NfListObject},
-    stmt::{Mangle, Match, Operator, Statement},
+    stmt::{Match, NAT, NATFamily, Operator, Statement},
     types::{NfChainType, NfHook},
 };
 
 use seedling_core::{
-    runtime::nat64_prefix::NAT64_PREFIX_NET,
-    system::{PROXY_BRIDGE, RESOLVER_BRIDGE, resolver::resolver_addr},
+    runtime::nat64_prefix::{NAT64_PREFIX_NET, synth_v4},
+    system::{
+        PROXY_BRIDGE, RESOLVER_BRIDGE,
+        resolver::resolver_addr,
+        translator::{
+            POD_SOURCE_V4, TRANSLATOR_LINK, mount_source_v6, pod_source_v6, translator_network_v4,
+        },
+    },
 };
 
 use super::nft::{
-    NFPROTO_IPV4, NFPROTO_IPV6, base_chain, match_ct_translated, match_eq, match_meta_eq,
+    NFPROTO_IPV4, PRIO_SRCNAT, base_chain, match_ct_translated, match_eq, match_meta_eq,
     match_metadata_endpoint, match_metadata_port, match_nfproto, match_not_pod_bridge,
     match_pod_bridge, meta, payload_expr, prefix_expr, rule_obj, table,
 };
 
 pub(super) const TABLE: &str = "seedling_isolation";
 pub(super) const CHAIN_SOURCES: &str = "pod_sources";
-pub(super) const CHAIN_MARKS: &str = "nat64_marks";
+pub(super) const CHAIN_NAT64_SOURCES: &str = "nat64_sources";
 pub(super) const CHAIN_FORWARD: &str = "forwarding";
 pub(super) const CHAIN_TO_HOST: &str = "to_host";
 pub(super) const CHAIN_NAT64_DROPS: &str = "nat64_drops";
 
 const PRIO_RAW: i32 = -300;
-/// After the translation table's destination NAT (-100), so a mount
-/// translation has already happened, and before Jool translates IPv6 to IPv4
-/// (`dstnat + 25`).
-const PRIO_MARKS: i32 = -90;
 const PRIO_FILTER: i32 = 0;
 
-/// Mark bit set on a pod's packets to the NAT64 prefix. Jool copies the mark
-/// onto the IPv4 packet it translates to, so the bit still identifies a pod's
-/// traffic after translation.
-///
-/// The bits sit above the `0xff0000` mask Tailscale routes by and the low 16
-/// bits other host tools use, and setting them leaves every other bit alone.
-pub(super) const MARK_POD_NAT64: u32 = 0x0100_0000;
-/// Mark bit set alongside [`MARK_POD_NAT64`] where a mount translation
-/// rewrote the packet's destination.
-pub(super) const MARK_MOUNT: u32 = 0x0200_0000;
-/// Both isolation mark bits.
-pub(super) const MARK_MASK: u32 = MARK_POD_NAT64 | MARK_MOUNT;
+/// A base chain: its name, type, hook, priority and rules.
+type ChainSpec = (
+    &'static str,
+    NfChainType,
+    NfHook,
+    i32,
+    Vec<Vec<Statement<'static>>>,
+);
 
 /// The batch that installs the isolation table, or replaces it with the same
 /// rules.
@@ -64,40 +60,45 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
     let mut batch = Batch::new();
     batch.add(NfListObject::Table(table(TABLE)));
     batch.add_cmd(NfCmd::Flush(FlushObject::Table(table(TABLE))));
-    let chains: [(&'static str, NfHook, i32, Vec<Vec<Statement<'static>>>); 5] = [
+    let chains: [ChainSpec; 5] = [
         (
             CHAIN_SOURCES,
+            NfChainType::Filter,
             NfHook::Prerouting,
             PRIO_RAW,
             pod_source_rules(host_prefix),
         ),
         (
-            CHAIN_MARKS,
-            NfHook::Prerouting,
-            PRIO_MARKS,
-            nat64_mark_rules(),
-        ),
-        (
             CHAIN_FORWARD,
+            NfChainType::Filter,
             NfHook::Forward,
             PRIO_FILTER,
             forwarding_rules(host_prefix),
         ),
         (
             CHAIN_TO_HOST,
+            NfChainType::Filter,
             NfHook::Input,
             PRIO_FILTER,
             to_host_rules(host_prefix),
         ),
         (
             CHAIN_NAT64_DROPS,
+            NfChainType::Filter,
             NfHook::Postrouting,
             PRIO_FILTER,
             nat64_drop_rules(),
         ),
+        (
+            CHAIN_NAT64_SOURCES,
+            NfChainType::NAT,
+            NfHook::Postrouting,
+            PRIO_SRCNAT,
+            nat64_source_rules(host_prefix),
+        ),
     ];
-    for (name, hook, prio, rules) in chains {
-        batch.add(base_chain(TABLE, name, NfChainType::Filter, hook, prio));
+    for (name, kind, hook, prio, rules) in chains {
+        batch.add(base_chain(TABLE, name, kind, hook, prio));
         for stmts in rules {
             batch.add(rule_obj(TABLE, name, stmts));
         }
@@ -145,30 +146,48 @@ pub(super) fn pod_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'stat
     ]
 }
 
+/// Pod traffic leaving for the translator is source-translated to the pod
+/// source, or the mount source for a connection a mount translation
+/// rewrote, so the translator maps it to an IPv4 address that says which it
+/// was; and what the translator sends off the host is masqueraded.
 // spec: INFRA#pod-traffic-to-the-host
-pub(super) fn nat64_mark_rules() -> Vec<Vec<Statement<'static>>> {
-    let to_nat64 = || {
+// spec: NAT64#translator
+pub(super) fn nat64_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {
+    let to_translator = || {
         vec![
             match_pod_bridge(MetaKey::Iifname),
-            match_eq(
-                payload_expr("ip6", "daddr"),
-                prefix_expr(
-                    NAT64_PREFIX_NET.network().to_string(),
-                    NAT64_PREFIX_NET.prefix_len(),
-                ),
-            ),
+            match_meta_eq(MetaKey::Oifname, TRANSLATOR_LINK),
+            match_eq(payload_expr("ip6", "daddr"), nat64_prefix_expr()),
         ]
     };
-    let mut pod = to_nat64();
-    // The isolation bits are cleared as the pod bit is set, so only the rule
-    // below can produce the mounted state. The kernel already clears a mark a
-    // pod sets on its own packets as they leave the container's network
-    // namespace, but the drops that read these bits are a boundary, and this
-    // keeps them from resting on that.
-    pod.push(set_pod_mark());
-    let mut mount = to_nat64();
-    mount.extend([match_ct_translated(), or_mark(MARK_MOUNT)]);
-    vec![pod, mount]
+    let mut mount = to_translator();
+    mount.extend([
+        match_ct_translated(),
+        snat(NATFamily::IP6, mount_source_v6(host_prefix).to_string()),
+    ]);
+    let mut pod = to_translator();
+    pod.push(snat(NATFamily::IP6, pod_source_v6(host_prefix).to_string()));
+    vec![
+        mount,
+        pod,
+        // spec: NAT64#translator
+        // Traffic the translator sends off the host leaves from the address
+        // the host would itself use; traffic for the host itself keeps its
+        // translator-network source, which the rules on the input hook read.
+        vec![
+            match_nfproto(NFPROTO_IPV4),
+            match_eq(
+                payload_expr("ip", "saddr"),
+                v4_prefix_expr(translator_network_v4()),
+            ),
+            Statement::Match(Match {
+                left: meta(MetaKey::Oifname),
+                right: Expression::String(Cow::Borrowed(TRANSLATOR_LINK)),
+                op: Operator::NEQ,
+            }),
+            Statement::Masquerade(None),
+        ],
+    ]
 }
 
 pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {
@@ -185,6 +204,22 @@ pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'stat
         ]
     };
     vec![
+        // spec: NAT64#translator
+        // spec: INFRA#forwarding-policy
+        // Loopback and link-local IPv4 destinations never reach the
+        // translator: the latter hold cloud instance metadata services.
+        vec![
+            match_eq(
+                payload_expr("ip6", "daddr"),
+                Expression::Named(NamedExpression::Set(
+                    untranslated_destinations()
+                        .into_iter()
+                        .map(|net| SetItem::Element(nat64_expr(net)))
+                        .collect(),
+                )),
+            ),
+            Statement::Drop(None),
+        ],
         // spec: INFRA#forwarding-policy
         vec![
             match_ct_state_established_related(),
@@ -257,12 +292,19 @@ pub(super) fn to_host_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>
         // spec: INFRA#pod-traffic-to-the-host
         vec![match_pod_bridge(MetaKey::Iifname), Statement::Drop(None)],
         // spec: INFRA#pod-traffic-to-the-host
-        // A pod's traffic that NAT64 translated to one of the host's IPv4
-        // addresses is delivered here, on loopback and with no connection
-        // tracked, so only the marks tell it apart.
+        vec![
+            match_meta_eq(MetaKey::Iifname, TRANSLATOR_LINK),
+            match_ct_state_established_related(),
+            Statement::Accept(None),
+        ],
+        // spec: INFRA#pod-traffic-to-the-host
+        // A pod's traffic the translator delivers to one of the host's IPv4
+        // addresses comes from the pod source; a mount's, from the mount
+        // source, is let through.
         vec![
             match_nfproto(NFPROTO_IPV4),
-            match_mark(MARK_MASK, MARK_POD_NAT64),
+            match_meta_eq(MetaKey::Iifname, TRANSLATOR_LINK),
+            match_eq(payload_expr("ip", "saddr"), v4_expr(POD_SOURCE_V4)),
             Statement::Drop(None),
         ],
     ]
@@ -273,6 +315,8 @@ pub(super) fn nat64_drop_rules() -> Vec<Vec<Statement<'static>>> {
         // spec: INFRA#pod-traffic-to-the-host
         vec![
             match_nfproto(NFPROTO_IPV4),
+            match_meta_eq(MetaKey::Iifname, TRANSLATOR_LINK),
+            match_eq(payload_expr("ip", "saddr"), v4_expr(POD_SOURCE_V4)),
             match_eq(
                 meta(MetaKey::Oifname),
                 Expression::Named(NamedExpression::Set(vec![
@@ -280,19 +324,61 @@ pub(super) fn nat64_drop_rules() -> Vec<Vec<Statement<'static>>> {
                     SetItem::Element(Expression::String(Cow::Borrowed(RESOLVER_BRIDGE))),
                 ])),
             ),
-            match_mark(MARK_MASK, MARK_POD_NAT64),
             Statement::Drop(None),
         ],
+        // spec: INFRA#forwarding-policy
         // spec: INFRA#pod-traffic-to-the-host
-        // Only Jool hairpinning a pod's NAT64 traffic into another session
-        // brings a pod's mark back out towards a pod.
+        // Only a pod addressing the translator network through the NAT64
+        // prefix sends the translator's output straight back into it, towards
+        // another pod.
         vec![
-            match_nfproto(NFPROTO_IPV6),
-            match_pod_bridge(MetaKey::Oifname),
-            match_mark(MARK_POD_NAT64, MARK_POD_NAT64),
+            match_nfproto(NFPROTO_IPV4),
+            match_meta_eq(MetaKey::Iifname, TRANSLATOR_LINK),
+            match_meta_eq(MetaKey::Oifname, TRANSLATOR_LINK),
             Statement::Drop(None),
         ],
     ]
+}
+
+/// The IPv4 destinations the translator never translates.
+// spec: NAT64#translator
+fn untranslated_destinations() -> [Ipv4Net; 2] {
+    [
+        Ipv4Net::new(Ipv4Addr::new(127, 0, 0, 0), 8).expect("valid IPv4 prefix"),
+        Ipv4Net::new(Ipv4Addr::new(169, 254, 0, 0), 16).expect("valid IPv4 prefix"),
+    ]
+}
+
+/// `net` in the NAT64 prefix, as a prefix expression.
+fn nat64_expr(net: Ipv4Net) -> Expression<'static> {
+    prefix_expr(
+        synth_v4(net.network()).to_string(),
+        NAT64_PREFIX_NET.prefix_len() + net.prefix_len(),
+    )
+}
+
+fn nat64_prefix_expr() -> Expression<'static> {
+    prefix_expr(
+        NAT64_PREFIX_NET.network().to_string(),
+        NAT64_PREFIX_NET.prefix_len(),
+    )
+}
+
+fn v4_prefix_expr(net: Ipv4Net) -> Expression<'static> {
+    prefix_expr(net.network().to_string(), net.prefix_len())
+}
+
+fn v4_expr(addr: Ipv4Addr) -> Expression<'static> {
+    Expression::String(Cow::Owned(addr.to_string()))
+}
+
+fn snat(family: NATFamily, addr: String) -> Statement<'static> {
+    Statement::SNAT(Some(NAT {
+        addr: Some(Expression::String(Cow::Owned(addr))),
+        family: Some(family),
+        port: None,
+        flags: None,
+    }))
 }
 
 fn host_prefix_expr(host_prefix: &Ipv6Net) -> Expression<'static> {
@@ -304,43 +390,6 @@ fn match_meta_neq(key: MetaKey, value: &'static str) -> Statement<'static> {
         left: meta(key),
         right: Expression::String(Cow::Borrowed(value)),
         op: Operator::NEQ,
-    })
-}
-
-/// `meta mark & <mask> == <value>`.
-fn match_mark(mask: u32, value: u32) -> Statement<'static> {
-    match_eq(
-        Expression::BinaryOperation(Box::new(BinaryOperation::AND(
-            meta(MetaKey::Mark),
-            Expression::Number(mask),
-        ))),
-        Expression::Number(value),
-    )
-}
-
-/// `meta mark set meta mark & ~MARK_MASK | MARK_POD_NAT64`: the isolation
-/// bits taken from whatever the packet carries, and the pod bit set.
-fn set_pod_mark() -> Statement<'static> {
-    Statement::Mangle(Mangle {
-        key: meta(MetaKey::Mark),
-        value: Expression::BinaryOperation(Box::new(BinaryOperation::OR(vec![
-            Expression::BinaryOperation(Box::new(BinaryOperation::AND(
-                meta(MetaKey::Mark),
-                Expression::Number(!MARK_MASK),
-            ))),
-            Expression::Number(MARK_POD_NAT64),
-        ]))),
-    })
-}
-
-/// `meta mark set meta mark | <bit>`, keeping every other bit of the mark.
-fn or_mark(bit: u32) -> Statement<'static> {
-    Statement::Mangle(Mangle {
-        key: meta(MetaKey::Mark),
-        value: Expression::BinaryOperation(Box::new(BinaryOperation::OR(vec![
-            meta(MetaKey::Mark),
-            Expression::Number(bit),
-        ]))),
     })
 }
 

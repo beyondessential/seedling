@@ -44,8 +44,6 @@ pub(super) const NFPROTO_IPV4: u32 = 2;
 /// this bit rather than by its NAT status, which a destination NAT by any
 /// other software on the host sets as well.
 ///
-/// It sits apart from the isolation table's packet mark bits, so a host rule
-/// that copies connection marks into packet marks cannot set those.
 pub(super) const CT_MARK_TRANSLATED: u32 = 0x0400_0000;
 
 pub(super) fn table(name: &'static str) -> Table<'static> {
