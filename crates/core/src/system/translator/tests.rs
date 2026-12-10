@@ -39,6 +39,10 @@ struct OneShot {
     /// Whether the one-shot leaves a device behind, as a host without
     /// `/dev/net/tun` does not.
     makes_device: AtomicBool,
+    /// Whether the one-shot hangs rather than ending, as one whose podman has
+    /// wedged does, and makes the device only if it is ever let finish.
+    lingers: AtomicBool,
+    running: AtomicBool,
     ran: AtomicBool,
 }
 
@@ -53,6 +57,10 @@ impl OneShot {
     /// Run it, as the process manager does when the runtime starts its unit.
     fn run(&self) {
         self.ran.store(true, Ordering::SeqCst);
+        if self.lingers.load(Ordering::SeqCst) {
+            self.running.store(true, Ordering::SeqCst);
+            return;
+        }
         if self.makes_device.load(Ordering::SeqCst) {
             self.host.plant_device(TRANSLATOR_LINK);
         }
@@ -80,13 +88,25 @@ impl ProcessManager for OneShotProcess {
         name: &'a str,
     ) -> BoxFuture<'a, Result<Option<crate::system::types::UnitState>, BoxError>> {
         if name == MKTUN_UNIT {
-            // It ran and ended, so the supervisor has forgotten it.
-            return async { Ok(None) }.boxed();
+            // One that ended is forgotten by the supervisor; one that hangs is
+            // still active.
+            let running = self.one_shot.running.load(Ordering::SeqCst);
+            return async move {
+                Ok(running.then(|| crate::system::types::UnitState {
+                    active: crate::system::types::ActiveState::Active,
+                    ..Default::default()
+                }))
+            }
+            .boxed();
         }
         self.inner.unit_state(name)
     }
 
     fn stop_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
+        if name == MKTUN_UNIT {
+            self.one_shot.running.store(false, Ordering::SeqCst);
+            return async { Ok(()) }.boxed();
+        }
         self.inner.stop_unit(name)
     }
 
@@ -634,4 +654,28 @@ fn the_verdict_needs_the_image_only_for_a_running_translator() {
             "the image changed a verdict that was already settled"
         );
     }
+}
+
+// spec: NAT64#translator-lifecycle
+// A set-up that ran out of time can leave its one-shot running, and one that
+// went on to make the device after a teardown had confirmed it gone would
+// leave a device nothing names. The teardown stops it first.
+#[tokio::test(start_paused = true)]
+async fn a_teardown_stops_a_one_shot_left_running() {
+    let fx = Fixture::new();
+    let db = fx.db();
+    fx.one_shot.lingers.store(true, Ordering::SeqCst);
+
+    let err = set_up_all(&fx.env(&db)).await.unwrap_err();
+    assert!(
+        matches!(err, TranslatorError::TimedOut { .. }),
+        "expected the device wait to run out, got {err}"
+    );
+    assert!(fx.one_shot.running.load(Ordering::SeqCst));
+
+    tear_down(&fx.env(&db)).await.unwrap();
+    assert!(
+        !fx.one_shot.running.load(Ordering::SeqCst),
+        "the one-shot outlived the teardown"
+    );
 }

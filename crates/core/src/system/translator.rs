@@ -867,6 +867,27 @@ async fn wait_until_attached(
 /// none of it remains before forgetting the record.
 // spec: NAT64#translator-lifecycle
 pub async fn tear_down(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
+    // The one-shot that makes the device goes first: one still running, as a
+    // set-up that ran out of time can leave it, would make the device again
+    // after the teardown had confirmed it gone, and leave a device nothing
+    // names, which the next set-up would refuse as someone else's.
+    let _ = env.process.stop_unit(MKTUN_UNIT).await;
+    let _ = env.process.reset_failed_unit(MKTUN_UNIT).await;
+    if env
+        .process
+        .unit_state(MKTUN_UNIT)
+        .await
+        .context(ContainerSnafu {
+            action: "reading the translator's device creation",
+        })?
+        .is_some_and(|unit| matches!(unit.active, ActiveState::Active | ActiveState::Activating))
+    {
+        return RemainsSnafu {
+            what: "the translator's device creation",
+        }
+        .fail();
+    }
+
     stop_container(env).await;
     if env
         .container
