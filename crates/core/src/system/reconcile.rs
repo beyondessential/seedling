@@ -63,9 +63,17 @@ mod state;
 /// timeout for that component and the tick moves on.
 const INFRA_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Per-tick budget for setting the NAT64 translator up, which may pull its
-/// image and waits for the translator to attach to its device.
+/// Per-tick budget for setting the NAT64 translator up once its image is on
+/// the host: its device, routes, container and the wait to attach. All of it
+/// is host work, which either moves or is wrong.
 const TRANSLATOR_ENSURE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long one tick may spend pulling the NAT64 translator's image. Far
+/// wider than the set-up budget, since a cold host on a slow link takes
+/// minutes and a pull cut short part-way starts again from nothing on the
+/// next tick, but still bounded, so a registry that stalls cannot hold the
+/// loop for good.
+const TRANSLATOR_PULL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Back-off for reapplying the resource-control slices after the supervisor
 /// refuses them. Capped rather than terminal: a host that recovers picks the
@@ -2433,12 +2441,34 @@ impl Reconciler {
                                 &format!("the NAT64 translator was found not set up: {why}"),
                             );
                         }
-                        let result = tokio::time::timeout(
-                            TRANSLATOR_ENSURE_TIMEOUT,
-                            translator::set_up(&env),
+                        // The pull is bounded on its own: it waits on the
+                        // network, not on the host, and cancelling it each
+                        // tick would leave a slow link never finishing one.
+                        let image = tokio::time::timeout(
+                            TRANSLATOR_PULL_TIMEOUT,
+                            translator::ensure_image(&env),
                         )
                         .await
-                        .unwrap_or_else(|_| Err(translator::TranslatorError::NotReady));
+                        .unwrap_or_else(|_| {
+                            Err(translator::TranslatorError::TimedOut {
+                                action: "pulling the translator image",
+                                seconds: TRANSLATOR_PULL_TIMEOUT.as_secs(),
+                            })
+                        });
+                        let result = match image {
+                            Ok(image) => tokio::time::timeout(
+                                TRANSLATOR_ENSURE_TIMEOUT,
+                                translator::set_up(&env, &image),
+                            )
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(translator::TranslatorError::TimedOut {
+                                    action: "setting the NAT64 translator up",
+                                    seconds: TRANSLATOR_ENSURE_TIMEOUT.as_secs(),
+                                })
+                            }),
+                            Err(e) => Err(e),
+                        };
                         match result {
                             Ok(()) => {
                                 self.nat64_translator = Nat64Translator::Installed;

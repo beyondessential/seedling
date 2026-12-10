@@ -18,6 +18,13 @@ struct Fixture {
     prefix: Ipv6Net,
 }
 
+/// Put the image on the host and set the translator up, as the reconciler
+/// does in its two steps.
+async fn set_up_all(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
+    let image = ensure_image(env).await?;
+    set_up(env, &image).await
+}
+
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -216,7 +223,7 @@ fn a_translator_is_set_up_only_with_its_device_routes_and_container() {
 async fn set_up_routes_the_device_and_starts_the_container() {
     let fx = Fixture::new();
     let db = fx.db();
-    set_up(&fx.env(&db)).await.unwrap();
+    set_up_all(&fx.env(&db)).await.unwrap();
 
     let held = fx.host.link(TRANSLATOR_LINK).await.unwrap().unwrap();
     assert!(held.up);
@@ -243,7 +250,7 @@ async fn a_teardown_after_a_restart_removes_what_the_record_names() {
     let fx = Fixture::new();
     {
         let db = fx.db();
-        set_up(&fx.env(&db)).await.unwrap();
+        set_up_all(&fx.env(&db)).await.unwrap();
     }
 
     let db = fx.db();
@@ -271,7 +278,7 @@ async fn a_device_the_record_does_not_name_is_not_taken_over() {
         .unwrap();
 
     assert!(matches!(
-        set_up(&fx.env(&db)).await,
+        set_up_all(&fx.env(&db)).await,
         Err(TranslatorError::ForeignLink)
     ));
     tear_down(&fx.env(&db)).await.unwrap();

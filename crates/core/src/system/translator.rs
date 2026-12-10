@@ -196,6 +196,8 @@ pub enum TranslatorError {
     ForeignLink,
     #[snafu(display("image {TRANSLATOR_IMAGE} not found after pull"))]
     ImageMissing,
+    #[snafu(display("{action} took longer than {seconds}s"))]
+    TimedOut { action: &'static str, seconds: u64 },
     #[snafu(display("the translator did not attach to its device in time"))]
     NotReady,
     #[snafu(display("{what} remains after the teardown"))]
@@ -370,12 +372,45 @@ fn assess(
     }
 }
 
-/// Set the translator up, replacing a running one whose image or
-/// configuration is not current and keeping one that is.
+/// Have the translator's image on the host, pulling it if it is not, and
+/// answer with its id.
+///
+/// This is where a set-up waits on the network, so it is done on its own:
+/// the rest of set-up is host work that either moves or is wrong, while a
+/// pull on a slow link legitimately takes minutes.
+// spec: NAT64#translator-lifecycle
+pub async fn ensure_image(env: &TranslatorEnv<'_>) -> Result<String, TranslatorError> {
+    if !env
+        .container
+        .image_exists(TRANSLATOR_IMAGE)
+        .await
+        .context(ContainerSnafu {
+            action: "looking for the translator image",
+        })?
+    {
+        env.container
+            .pull_image(TRANSLATOR_IMAGE)
+            .await
+            .context(ContainerSnafu {
+                action: "pulling the translator image",
+            })?;
+    }
+    env.container
+        .local_image_id(TRANSLATOR_IMAGE)
+        .await
+        .context(ContainerSnafu {
+            action: "reading the translator image",
+        })?
+        .ok_or(TranslatorError::ImageMissing)
+}
+
+/// Set the translator up from the image [`ensure_image`] put on the host,
+/// replacing a running one whose image or configuration is not current and
+/// keeping one that is.
 // spec: NAT64#translator
 // spec: NAT64#translator-lifecycle
 // spec: NAT64#translator-replacement
-pub async fn set_up(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
+pub async fn set_up(env: &TranslatorEnv<'_>, desired_image: &str) -> Result<(), TranslatorError> {
     env.host.ensure_forwarding().await.context(HostSnafu {
         action: "enabling forwarding",
     })?;
@@ -419,30 +454,6 @@ pub async fn set_up(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
         },
     )?;
 
-    if !env
-        .container
-        .image_exists(TRANSLATOR_IMAGE)
-        .await
-        .context(ContainerSnafu {
-            action: "looking for the translator image",
-        })?
-    {
-        env.container
-            .pull_image(TRANSLATOR_IMAGE)
-            .await
-            .context(ContainerSnafu {
-                action: "pulling the translator image",
-            })?;
-    }
-    let desired_image = env
-        .container
-        .local_image_id(TRANSLATOR_IMAGE)
-        .await
-        .context(ContainerSnafu {
-            action: "reading the translator image",
-        })?
-        .ok_or(TranslatorError::ImageMissing)?;
-
     let config = render_config(env.host_prefix);
     let desired_config = config_hash(&config);
     let config_path = env.config_path();
@@ -480,7 +491,7 @@ pub async fn set_up(env: &TranslatorEnv<'_>) -> Result<(), TranslatorError> {
         })?
         .filter(|c| matches!(c.status, ContainerStatus::Running));
     let current = running.as_ref().is_some_and(|c| {
-        c.image_id.as_deref() == Some(desired_image.as_str())
+        c.image_id.as_deref() == Some(desired_image)
             && c.spec_hash.as_deref() == Some(desired_config.as_str())
     });
     if !current {
