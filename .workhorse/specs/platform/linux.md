@@ -25,6 +25,8 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | BTRFS | A copy-on-write Linux filesystem, [BTRFS](https://btrfs.readthedocs.io/). |
 | subvolume | A part of a BTRFS filesystem that can be snapshotted on its own, [subvolumes](https://btrfs.readthedocs.io/en/latest/Subvolumes.html). |
 | nftables | The Linux kernel's packet-filtering framework, [nftables](https://wiki.nftables.org/). |
+| TUN interface | A virtual network interface through which a user-space program sends and receives IP packets, [TUN/TAP](https://docs.kernel.org/networking/tuntap.html). |
+| kernel lockdown | A kernel mode that, among other restrictions, refuses to load a kernel module not signed for the running kernel, [kernel_lockdown(7)](https://man7.org/linux/man-pages/man7/kernel_lockdown.7.html). |
 | TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | storage hierarchy | The TPM hierarchy under which keys for protecting data are created, controlled by the TPM's owner, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
@@ -42,6 +44,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | system resolver | systemd-resolved, at its extra stub listener `127.0.0.54:53` |
 | snapshotting volume store | a BTRFS filesystem, as [volume storage](#volume-storage) settles |
 | packet-filtering rules | rules in nftables, as the [packet filter](#packet-filter) settles |
+| NAT64 translator | a user-space translator exchanging packets with the host through a TUN interface, as the [NAT64 translator](#nat64-translator) section settles |
 | machine identifier | the contents of `/etc/machine-id`, with surrounding whitespace removed |
 | hardware key store | a TPM, as [secret key sealing](#secret-key-sealing) settles |
 
@@ -202,6 +205,14 @@ The runtime MUST replace the whole contents of that table on each apply, and MUS
 
 > [!NOTE]
 > A fixed table of its own lets the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and makes Seedling's rules easy to tell apart when inspecting the host.
+
+## NAT64 translator
+
+The [NAT64 translator](../runtime/nat64.md#translator) MUST NOT need any kernel module that is not built with the host's kernel.
+The runtime MUST provide NAT64 on a host that enforces kernel lockdown.
+
+> [!NOTE]
+> Under kernel lockdown, a hardened host commonly trusts only its distribution's signing key, so a translator shipped as a separately built kernel module cannot be loaded there.
 
 ## Forwarding
 

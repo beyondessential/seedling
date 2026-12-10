@@ -22,7 +22,7 @@ A container the runtime runs for a Deployment or Job instance.
 
 ### Infrastructure container
 
-A container the runtime runs for itself rather than for an [app](../overview.md#app): the proxy or the resolver.
+A container the runtime runs for itself rather than for an [app](../overview.md#app): the proxy, the resolver or the [NAT64 translator](nat64.md#translator).
 
 ### Breadcrumb
 
@@ -73,7 +73,7 @@ The runtime MUST tag every journal entry a container produces with the fields be
 | `SEEDLING_RESOURCE_KIND` | workload containers and breadcrumbs | the resource's kind, in lower case |
 | `SEEDLING_RESOURCE` | workload containers and breadcrumbs | the resource's name |
 | `SEEDLING_INSTANCE` | workload containers and breadcrumbs | the instance's display name |
-| `SEEDLING_INFRA` | infrastructure containers, the daemon and the web interface | `proxy`, `resolver`, `daemon` or `web` |
+| `SEEDLING_INFRA` | infrastructure containers, the daemon and the web interface | `proxy`, `resolver`, `nat64`, `daemon` or `web` |
 | `SEEDLING_RT_CALL` | breadcrumbs | the name of the `rt.*` method recorded without its `rt.` prefix, such as `start` or `warm_images`; `sub_action` for an action invocation; `unit_create`; or `replay` |
 | `SEEDLING_SCRIPT_POS` | breadcrumbs | the script position of the call, as `<file>:<line>:<column>` |
 

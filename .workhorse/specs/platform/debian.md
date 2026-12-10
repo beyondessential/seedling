@@ -23,7 +23,7 @@ Each release MUST publish the package to the BES APT repository at `https://tool
 
 ## Package relations
 
-The package MUST depend on what the daemon needs on every host, and MUST only recommend what it needs for an optional facility, such as the [snapshotting volume store](linux.md#volume-storage), [NAT64](../runtime/nat64.md) or the [backups](../runtime/backups.md) of its own state.
+The package MUST depend on what the daemon needs on every host, and MUST only recommend what it needs for an optional facility, such as the [snapshotting volume store](linux.md#volume-storage) or the [backups](../runtime/backups.md) of its own state.
 The package MUST recommend `bestool`, and MUST conflict with `bestool-alertd`.
 
 > [!NOTE]

@@ -11,16 +11,17 @@ Hosts that enforce kernel lockdown refuse to load the out-of-tree Jool module, s
 
 ## Translator layout
 
-Proposed addresses. Pick the exact values during implementation, checking them against how pod-network /64s are allocated within the host prefix.
+The translator network and translator address are in the NAT64 spec's translator addresses section. The two sources are internal to the implementation:
 
-| what | address |
-| --- | --- |
-| Tayga's own IPv4 (`ipv4-addr`) | `192.0.0.1` |
-| pod source, IPv4 side | `192.0.0.2` |
-| mount source, IPv4 side | `192.0.0.3` |
-| translator /64 | one /64 of the host prefix reserved for the translator (the mount endpoint already uses `:fffe::/64`) |
-| Tayga's own IPv6 (`ipv6-addr`), pod source, mount source | `::1`, `::2`, `::3` within the translator /64 |
-| NAT64 prefix | `64:ff9b::/96`, as now |
+| what | IPv6 | IPv4 |
+| --- | --- | --- |
+| translator network | `<host prefix>:fc00::/64` | `192.0.0.0/29` |
+| Tayga's own (`ipv6-addr`, `ipv4-addr`) | `<host prefix>:fc00::64` | `192.0.0.1` |
+| pod source | `<host prefix>:fc00::2` | `192.0.0.2` |
+| mount source | `<host prefix>:fc00::3` | `192.0.0.3` |
+| NAT64 prefix | `64:ff9b::/96` | |
+
+`fc` sits in the same byte as the resolver's `fd`, proxy's `ff` and the `fffe` endpoints, outside the resource-kind range pod networks use.
 
 Tayga config needs `wkpf-strict no`. Without it, Tayga refuses to translate RFC 1918 destinations under the well-known prefix, and pods would lose LAN site services and the host's own IPv4 addresses. That setting needs Tayga 0.9.4 or later. The pinned image must be at least that, and ideally 0.9.6, for `sd_notify` readiness and journal logging.
 
