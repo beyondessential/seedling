@@ -6,7 +6,7 @@ Seedling is a lightweight high-level container app management system.
 
 ## Goals
 
-**Lightweight:** it's designed to run easily on single servers with few resources, and does not require setting up Kubernetes or complicated networking. You get three binaries and one kernel module ([jool](https://nicmx.github.io/Jool/), for NAT64) — and you don't even need to set up Jool, Seedling does it for you.
+**Lightweight:** it's designed to run easily on single servers with few resources, and does not require setting up Kubernetes or complicated networking. You get three binaries, no kernel modules, and NAT64 for IPv6-only pods that Seedling sets up for you, in user space with [Tayga](https://github.com/apalrd/tayga), so it works on hardened hosts with kernel lockdown.
 
 **High-level:** you write app definitions which include high level concerns such as parameters, secret management, HTTPS and certificates, advanced upgrade and maintenance workflows, custom shells, volumes, and snapshots... in a friendly and simple syntax that doesn't make you want to die (ie not YAML). A web UI and full CLI is included.
 

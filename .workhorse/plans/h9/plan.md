@@ -128,11 +128,11 @@ As built, the platform trait became `TranslatorHost`: forwarding, the collision 
 
 ### Packaging and docs
 
-- [ ] Drop `jool-dkms, jool-tools` from `Recommends` in `.github/workflows/release.yml`, and fix the comment that mentions jool.
-- [ ] `README.md` and `DEVELOP.md`: drop Jool and the kernel-module claim.
-- [ ] `docs/deploying.md`: no kernel module for NAT64, and no NAT64 recommends.
-- [ ] `docs/networking.md`: rewrite the NAT64 section for the Tayga layout (TUN device, NAT66, then SIIT, then NAT44, and the address table), and the line saying the rewrite happens before Jool.
-- [ ] `docs/plans/real-system-test-harness.md`: replace the Jool mentions.
+- [x] Drop `jool-dkms, jool-tools` from `Recommends` in `.github/workflows/release.yml`, and fix the comment that mentions jool. `kmod` leaves `Depends` too: nothing loads a module any more.
+- [x] `README.md` and `DEVELOP.md`: drop Jool and the kernel-module claim.
+- [x] `docs/deploying.md`: no kernel module for NAT64, and no NAT64 recommends.
+- [x] `docs/networking.md`: rewrite the NAT64 section for the Tayga layout (TUN device, NAT66, then SIIT, then NAT44, and the address table), and the line saying the rewrite happens before Jool.
+- [x] `docs/plans/real-system-test-harness.md`: replace the Jool mentions.
 
 ### Verification
 

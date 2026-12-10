@@ -6,8 +6,9 @@ path is the `seedling` package from the BES APT repository; the same binaries
 are also published as standalone tarballs for other Linux hosts, and
 `seedling-ctl` and `seedling-web` are built for macOS and Windows too.
 
-The daemon is Linux-only: it loads the jool kernel module for NAT64, programs
-nftables, drives systemd, and controls podman. `seedling-ctl` and `seedling-web`
+The daemon is Linux-only: it programs nftables, drives systemd, and controls
+podman, which also runs its NAT64 translator, so it needs no kernel modules
+beyond the distribution's own and works under kernel lockdown. `seedling-ctl` and `seedling-web`
 have no such coupling and run anywhere.
 
 ## Install from the APT repository
@@ -28,13 +29,12 @@ sudo apt-get install seedling
 
 The package depends on `podman` (5.x — podman 4 is too old and 6 is not yet
 supported), `nftables`, `libsystemd0` and the tpm2-tss libraries, and recommends
-`btrfs-progs` (for named-volume snapshots), `jool-dkms` + `jool-tools` (for
-NAT64), `bestool` (the BES deployment CLI, which drives Tamanu through the
+`btrfs-progs` (for named-volume snapshots), `bestool` (the BES deployment CLI, which drives Tamanu through the
 daemon on a Seedling host — see [Host tooling](#host-tooling-bestool)), and
 `kopia` (for [backing up Seedling's own state](#backing-up-seedlings-own-state)
 through Canopy).
-Recommends are installed by default; if you run without NAT64 or on a
-non-btrfs data directory you can skip them with `--no-install-recommends`. It
+Recommends are installed by default; if you run on a non-btrfs data directory
+you can skip them with `--no-install-recommends`. It
 also suggests `tailscale`, used to front the web interface (see below); install
 it separately if you want that.
 
