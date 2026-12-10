@@ -989,6 +989,18 @@ node prefix, except the unspecified and link-local addresses neighbour
 discovery and SLAAC use. Together, a pod bridge passes only sources
 within its own /64.
 
+The chain also holds the IPv4 counterpart for the translator network:
+
+    ip saddr 192.0.0.0/29 fib saddr . iif oif missing drop
+
+The translator's sources are how its traffic is told apart once it
+reaches the host, so a `192.0.0.x` source must arrive where its route
+points, which while the translator is set up is `sdl-nat64` alone. The
+check is on the route rather than the device's name, so a host's own
+464XLAT client, which routes the same prefix to its own device, keeps its
+traffic. With no translator up, a default route covers the prefix and
+nothing is dropped, as there is nothing to forge.
+
 The chain runs at raw priority, ahead of every DNAT (-100) and of the
 route to the translator. Every other rule that scopes traffic by source prefix, mount
 translations above all, relies on it.

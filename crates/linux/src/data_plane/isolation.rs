@@ -123,6 +123,31 @@ pub(super) fn pod_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'stat
             ),
             Statement::Drop(None),
         ],
+        // spec: NAT64#translator-addresses
+        // A source in the translator network's IPv4 side must arrive on the
+        // interface its route points at. While the translator is set up that
+        // is its own device, so the sources it gives pod and mount traffic,
+        // which the rules on the host read, cannot be forged from anywhere
+        // else. The check is on the route, not the device's name: another
+        // translator on the host, such as a 464XLAT client, routes the same
+        // prefix to its own device, and its own traffic passes. With no
+        // translator up, a default route covers the prefix and nothing is
+        // dropped, as there is then nothing to forge.
+        vec![
+            match_nfproto(NFPROTO_IPV4),
+            match_eq(
+                payload_expr("ip", "saddr"),
+                v4_prefix_expr(translator_network_v4()),
+            ),
+            match_eq(
+                Expression::Named(NamedExpression::Fib(Fib {
+                    result: FibResult::Oif,
+                    flags: [FibFlag::Saddr, FibFlag::Iif].into_iter().collect(),
+                })),
+                Expression::Boolean(false),
+            ),
+            Statement::Drop(None),
+        ],
         // spec: INFRA#pod-network-sources
         vec![
             match_pod_bridge(MetaKey::Iifname),

@@ -320,17 +320,49 @@ fn host_prefix_sources_must_arrive_where_their_route_points_on_every_interface_b
     assert_eq!(rule.as_array().unwrap().len(), 4);
 }
 
+// spec: NAT64#translator-addresses
+// The sources the translator gives pod and mount traffic are read by the
+// rules on the host, so one arriving from anywhere but where it routes back
+// to is dropped, by the same reverse-path check that guards the host prefix.
+// The check is on the route rather than the device name, so another
+// translator on the host using the same prefix keeps its own traffic.
+#[test]
+fn a_translator_network_source_must_arrive_where_its_route_points() {
+    let rule = rule_json(&pod_source_rules(&sample_prefix())[1]);
+    assert_eq!(rule[0], nfproto(2));
+    assert_eq!(
+        rule[1],
+        json!({"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": {"prefix": {"addr": "192.0.0.0", "len": 29}}}})
+    );
+    let fib = &rule[2]["match"];
+    assert_eq!(fib["left"]["fib"]["result"], "oif");
+    let mut flags: Vec<&str> = fib["left"]["fib"]["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    flags.sort_unstable();
+    assert_eq!(flags, ["iif", "saddr"]);
+    assert_eq!(fib["right"], false);
+    assert_eq!(rule[3], json!({"drop": null}));
+    assert!(
+        !rule.to_string().contains("sdl-nat64"),
+        "keyed on the translator's device by name, it would drop another translator's traffic"
+    );
+}
+
 // spec: INFRA#pod-network-sources
 #[test]
 fn a_pod_bridge_passes_no_ipv4_and_no_ipv6_source_outside_the_host_prefix() {
     let rules = pod_source_rules(&sample_prefix());
-    assert_eq!(rules.len(), 3);
+    assert_eq!(rules.len(), 4);
     assert_eq!(
-        rule_json(&rules[1]),
+        rule_json(&rules[2]),
         json!([iifname_pods(), nfproto(2), {"drop": null}])
     );
     assert_eq!(
-        rule_json(&rules[2]),
+        rule_json(&rules[3]),
         json!([
             iifname_pods(),
             {"match": {
