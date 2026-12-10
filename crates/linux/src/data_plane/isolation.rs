@@ -174,8 +174,14 @@ pub(super) fn nat64_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'st
         // Traffic the translator sends off the host leaves from the address
         // the host would itself use; traffic for the host itself keeps its
         // translator-network source, which the rules on the input hook read.
+        //
+        // Only what arrives on the translator's own device is the translator's:
+        // the table is in force whether or not the translator is set up, and
+        // another translator on the host, such as a 464XLAT client, uses the
+        // same IPv4 prefix.
         vec![
             match_nfproto(NFPROTO_IPV4),
+            match_meta_eq(MetaKey::Iifname, TRANSLATOR_LINK),
             match_eq(
                 payload_expr("ip", "saddr"),
                 v4_prefix_expr(translator_network_v4()),

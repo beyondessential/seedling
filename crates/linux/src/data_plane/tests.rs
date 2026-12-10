@@ -375,6 +375,7 @@ fn pod_traffic_to_the_translator_takes_the_pod_or_mount_source_and_leaves_masque
             json!(pod),
             json!([
                 nfproto(2),
+                iifname_translator(),
                 {"match": {
                     "op": "==",
                     "left": {"payload": {"protocol": "ip", "field": "saddr"}},
@@ -384,7 +385,9 @@ fn pod_traffic_to_the_translator_takes_the_pod_or_mount_source_and_leaves_masque
                 {"masquerade": null},
             ]),
         ],
-        "the mount rule comes first, as the first source translation a connection meets is the one it keeps"
+        "the mount rule comes first, as the first source translation a connection meets is the one it keeps; \
+         only traffic arriving on the translator's device is masqueraded, so another translator on the \
+         host keeps its own"
     );
 }
 
