@@ -136,6 +136,8 @@ As built, the platform trait became `TranslatorHost`: forwarding, the collision 
 
 ### Verification
 
+Done so far: lint, fmt, spec and CI greps clean. An end-to-end run in throwaway user and network namespaces, with the pinned Tayga binary, a pod and a WAN namespace and the generated isolation table, reached an IPv4-only host and was refused the host's own address, link-local metadata, loopback, the translator network and the translator's address. A control run without the drop chains showed the host-address and translator-address blocks come from them. The real-host checks below are still to do.
+
 - [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`, and the `etc/ci/` greps.
 - [ ] On a real host with kernel lockdown, with NAT64 enabled:
   - a pod reaches an IPv4-only internet host and a LAN (RFC 1918) host;
