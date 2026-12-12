@@ -151,7 +151,7 @@ impl StubContainerRuntime {
             // with, so a stub host can create clusters.
             one_shot_output: Mutex::new(ExecOutput {
                 exit_code: 0,
-                stdout: b"postgres (PostgreSQL) 18.1\n26\n".to_vec(),
+                stdout: b"postgres (PostgreSQL) 18.1\n26\n26\n".to_vec(),
                 stderr: Vec::new(),
             }),
         }
