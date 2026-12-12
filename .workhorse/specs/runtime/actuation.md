@@ -81,6 +81,7 @@ The user namespace MUST map the container's user and group IDs 0 to 65535 onto i
 
 The runtime MUST allocate each range holder's ID range, and MUST record the allocation before the holder's first container is created.
 The runtime MUST NOT allocate a range any ID of which another holder's range holds, or which the host's user database holds for any user or group.
+If no free range remains, the runtime MUST NOT start the holder's container, and the failure to start it MUST name the exhaustion.
 If it cannot establish which IDs the host's user database holds, the runtime MUST NOT allocate a range, and MUST NOT start the container; for a workload container it MUST file [`start_failed`](faults.md#workload-faults) for the instance.
 The runtime MUST publish each range it holds in the host's user database, from before its holder's first container is created until the range is released.
 The runtime MUST record each publication before making it.
