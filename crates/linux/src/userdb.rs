@@ -60,17 +60,6 @@ impl Default for HostUserDatabase {
 }
 
 impl HostUserDatabase {
-    /// A user database publishing into `dir` and reading subordinate IDs from
-    /// `subuid` and `subgid`, for tests.
-    pub fn at(dir: PathBuf, subuid: PathBuf, subgid: PathBuf, nsswitch: PathBuf) -> Self {
-        Self {
-            dir,
-            subuid,
-            subgid,
-            nsswitch,
-        }
-    }
-
     fn paths(&self, name: &str, base: u32) -> [PathBuf; 5] {
         [
             self.dir.join(format!("{name}.user")),
