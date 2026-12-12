@@ -73,6 +73,25 @@ What changes is what a container's privileges mean:
 - The subordinate ID pool exists, does not overlap any other user's subordinate IDs, and is large enough.
   The runtime creates and records it, under a reserved name, and refuses to use one that overlaps another user's subordinate IDs.
 
+### Host hardening baseline
+
+Seedling hosts run the BES Linux images, hardened to the CIS Ubuntu Linux 26.04 Benchmark, Level 1 Server profile, minus the deviations the linux-images repository lists in its hardening register. Whatever this card adds has to run within that, as NAT64 had to when it moved to a user-space translator to run under kernel lockdown. Checked against the baseline:
+
+- **Unprivileged user namespaces are restricted** by AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`). Rootful podman creates each container's namespace as root, so the restriction does not apply, and the baseline needs no change. A workload that tries to create a user namespace of its own is still refused, as today.
+- **Kernel lockdown** (integrity mode) does not restrict ID-mapped mounts or user namespaces, and the change needs no kernel module.
+- **No sysctl changes.** The forwarding and reverse-path deviations already cover Seedling's networking, which is unchanged.
+- **AppArmor** stays enforcing. Containers keep the container engine's default profile.
+- **The subordinate ID pool** is an entry in the host's subordinate ID files. It does not need a login account. If podman needs the pool's name to exist as an account, that account must meet the profile's system-account rules: no login shell, locked password. The runtime keeps the files' ownership and mode as they are.
+- **Settings that already narrow host-wide privileges match the refused capabilities:**
+  - BPF is root-only (`kernel.unprivileged_bpf_disabled = 1`);
+  - perf is unavailable to unprivileged users (`kernel.perf_event_paranoid = 3`);
+  - the kernel log is restricted (`kernel.dmesg_restrict = 1`);
+  - kexec is disabled.
+
+  Under a user namespace a container can't get past any of these by being granted a capability, where today a granted capability acts as real root's would.
+- **`io_uring` is root-only** (`kernel.io_uring_disabled = 1`, with an opt-in group for the host's own Postgres). Today a container granted `SYS_ADMIN` holds the real capability and so could use it. Under a user namespace it cannot, and a mapped container user can't be in the host group either. `io_uring` is effectively unavailable to workloads, which is in line with the baseline.
+- **`ptrace` is admin-only** (`kernel.yama.ptrace_scope = 2`). Whether a granted `SYS_PTRACE` still lets a container trace its own processes under a user namespace needs checking.
+
 ### Upgrade
 
 A workload or infrastructure container found without a user namespace, where it should have one, is unfit and is replaced, as the runtime already replaces unfit pod networks. Volume data needs nothing, since it is already unshifted.
@@ -113,7 +132,7 @@ Gained over today:
   The process can reach host resources, but only as nobody.
 - Every container is separated from every other at the user level, so an escape from one pod cannot touch another pod's processes or files on the host, within an app or across apps. This is stronger than the per-app user of the set-aside design.
 - Granted capabilities lose their host-wide reach, so a definition granting one is far less dangerous if its container is compromised.
-- Unprivileged user namespaces don't need to be open to ordinary host users. Rootful podman creates the namespaces itself.
+- It fits the [host hardening baseline](#host-hardening-baseline) as it stands: no new deviation, no sysctl, no module, no relaxing of the AppArmor user-namespace restriction. Under it, the baseline's own narrowing of BPF, perf, the kernel log and `io_uring` can no longer be got round by granting a container a capability.
 
 Not gained:
 - conmon, crun and netavark still run as root. They are reached from inside a container only through the container's stdio and the runtime's set-up, a narrow surface, and the payload of an exploit lands in the namespace. The set-aside design would have made them unprivileged too.
@@ -136,7 +155,8 @@ Risks:
 - Networking is unchanged too. The VM's sockets are opened from inside the pod's network namespace (transparent socket impersonation), or through passt inside it. Pod addresses, isolation rules and metadata caller attribution keep working.
 - Capability semantics line up: under krun, a capability acts on the guest kernel only, which is also "not on the host". A definition that works user-namespaced keeps working when moved to krun.
 - To verify:
-  - `/dev/kvm` must be usable by the container's unmapped user (some distributions make it group-only).
+  - `/dev/kvm` must be usable by the container's unmapped user. Ubuntu makes it readable and writable by the `kvm` group only, and a container user under a user namespace can't be in a host group. So krun needs the device opened up to all users, or handed to the VMM some other way, and that is a decision for the hardening register when krun comes.
+  - The container engine's default AppArmor profile must allow the VMM the device and what libkrun needs.
   - Volumes reach the guest through the VMM's virtio-fs server over an ID-mapped mount, and that combination needs checking.
 - krun then becomes the opt-in stronger boundary, a VM per workload, for workloads that warrant it, on the same foundation.
 
@@ -169,7 +189,7 @@ Why it was set aside:
 - **Security, mixed:**
   - Gained: unprivileged runtime components, and no shared L2 or packet forwarding.
   - Risks:
-    - unprivileged user namespaces opened to the app users;
+    - unprivileged user namespaces opened to the app users, which the baseline restricts through AppArmor, so every app user's podman, pasta and helpers would need a profile exempting them: a new deviation from the hardening register;
     - host loopback as the path between pods;
     - weaker metadata caller attribution within an app;
     - NAT64-translated traffic losing its owner, which leaves the rule against pods reaching the host's own IPv4 addresses without a way to tell a pod's traffic from the host's own.
@@ -181,6 +201,8 @@ Why it was set aside:
 ## Open questions
 
 - [ ] The exact set of capabilities that only act on the host, checked against the kernel, for the language's accepted set.
+- [ ] Whether podman's automatic user namespaces need the pool's name to exist as an account (if so, a system account meeting the profile's rules).
+- [ ] Whether a granted `SYS_PTRACE` works within a container's user namespace under `ptrace_scope = 2`.
 
 ## Testing notes
 
@@ -194,3 +216,4 @@ Why it was set aside:
 - A script granting a host-only capability throws.
 - A container mounting a bind site volume on NFS is not started, and the fault names the volume and filesystem.
 - The runtime refuses a subordinate ID pool that overlaps another user's entry.
+- On a BES image host, the CIS compliance scan reports nothing new after the runtime has created its pool and started user-namespaced workloads.
