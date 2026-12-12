@@ -230,12 +230,13 @@ async fn commit(path: &Path, record: &Record) -> Result<(), TmpfsWriteError> {
     // never opens or follows anything already there.
     let (staging, mut file) = loop {
         let staging = path.with_file_name(format!(".{name}.{:016x}", rand::random::<u64>()));
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
-            .await
-        {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // The record names each declared path, which can carry a sensitive
+        // value, so it is the daemon's alone.
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&staging).await {
             Ok(file) => break (staging, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e).with_context(|_| context()),

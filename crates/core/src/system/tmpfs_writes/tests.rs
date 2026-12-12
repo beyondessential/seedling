@@ -362,6 +362,22 @@ async fn a_new_directory_carries_nothing_over_from_an_earlier_record() {
     assert_eq!(record.files.keys().collect::<Vec<_>>(), ["other"]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_record_is_readable_by_the_daemon_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = fixture();
+    f.create(&[("/key", "one")]).await;
+    assert!(withheld(f.update(&[("/key", "two")]).await).is_empty());
+
+    let mode = std::fs::metadata(record_path(&f.dir))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 // spec: ACTU#applied-write-record
 #[tokio::test]
 async fn a_record_commit_leaves_what_sits_beside_it() {
