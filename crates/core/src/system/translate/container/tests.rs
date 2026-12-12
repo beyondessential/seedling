@@ -33,31 +33,13 @@ fn base_spec() -> ContainerSpec {
 #[test]
 fn podman_args_basic_shape() {
     let spec = ContainerSpec {
-        name: "myapp-web".to_string(),
-        image: "docker.io/library/nginx:latest".to_string(),
         command: vec![
             "nginx".to_string(),
             "-g".to_string(),
             "daemon off;".to_string(),
         ],
-        entrypoint: vec![],
         env: vec![EnvVar::new("PORT", "8080").unwrap()],
-        mounts: vec![],
-        network: "seedling-abc123".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -84,29 +66,13 @@ fn podman_args_volume_mount() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
         mounts: vec![Mount {
             source: MountSource::Volume("my-vol".to_string()),
             target: "/data".to_string(),
             read_only: true,
         }],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -121,25 +87,9 @@ fn podman_args_add_host_ipv6() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
         hosts: vec![("localmount".to_string(), IpAddr::V6(ip))],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -154,25 +104,8 @@ fn podman_args_hardening_defaults() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -199,25 +132,13 @@ fn podman_args_hardening_overrides() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
         memory: Some(512 << 20),
         cpus: Some(1.5),
         extra_caps: vec!["NET_RAW".to_string(), "NET_BIND_SERVICE".to_string()],
         writable_rootfs: true,
         pids_limit: 1024,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -243,28 +164,12 @@ fn podman_args_dns_servers_produce_dns_flags() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
         dns_servers: vec![
             Ipv6Addr::from_str("fd5e:ed12:3456:0500::1").unwrap(),
             Ipv6Addr::from_str("fd5e:ed12:3456:0500::2").unwrap(),
         ],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -284,25 +189,8 @@ fn podman_args_no_dns_flags_when_unset() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
     let args = podman_args(&spec);
     assert!(!args.iter().any(|a| a == "--dns"));
@@ -314,25 +202,9 @@ fn podman_args_workdir() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
         workdir: Some("/app".to_string()),
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
     let args = podman_args(&spec);
     assert!(args.contains(&"--workdir=/app".to_string()));
@@ -576,12 +448,7 @@ fn podman_args_emit_health_check_flags_when_declared() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
         health: Some(HealthCheckSpec {
             command: vec!["/bin/check".to_string()],
             interval: Duration::from_secs(7),
@@ -589,18 +456,7 @@ fn podman_args_emit_health_check_flags_when_declared() {
             retries: 2,
             start_period: Duration::from_secs(15),
         }),
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -625,25 +481,8 @@ fn podman_args_omit_health_check_flags_when_absent() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
