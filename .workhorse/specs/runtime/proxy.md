@@ -20,7 +20,7 @@ Applies to the proxy through which the [runtime](../overview.md#runtime) serves 
 | SNI | The TLS Server Name Indication extension, [RFC 6066 §3](https://www.rfc-editor.org/rfc/rfc6066#section-3). |
 | connection ID | An identifier carried in DTLS records that associates them with a session independently of the sender's address, [RFC 9146](https://www.rfc-editor.org/rfc/rfc9146) for DTLS 1.2 and [RFC 9147 §9](https://www.rfc-editor.org/rfc/rfc9147#section-9) for DTLS 1.3. |
 | `Forwarded` | The HTTP field by which a proxy discloses the request it forwards, [RFC 7239](https://www.rfc-editor.org/rfc/rfc7239). |
-| `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` | The unstandardised fields carrying the client's address, the protocol and the host of a forwarded request, as [MDN describes them](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For). |
+| `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port` | The unstandardised fields carrying the client's address, and the protocol, host and port of a forwarded request, as [MDN describes them](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For). |
 
 ## Terminology
 
@@ -277,6 +277,7 @@ Every proxied route MUST set these fields on each request it forwards, replacing
 | `X-Forwarded-For` | the address the request is attributed to |
 | `X-Forwarded-Proto` | `https` for a request that arrived over TLS or QUIC, and `http` otherwise |
 | `X-Forwarded-Host` | the authority the client sent: the request's `:authority` on HTTP/2 and HTTP/3 where it carries one, and its `Host` otherwise |
+| `X-Forwarded-Port` | the port the request arrived on |
 | `Forwarded` | a single element whose `for`, `proto` and `host` parameters carry the values of `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` |
 
 In `Forwarded`, an IPv6 address in `for` MUST be enclosed in brackets, and a parameter value that is not a token MUST be written as a quoted string, as [RFC 7239 §4 and §6](https://www.rfc-editor.org/rfc/rfc7239#section-4) require.

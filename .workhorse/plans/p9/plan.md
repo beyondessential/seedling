@@ -10,5 +10,5 @@
 - [ ] Stop the source of proxy-network traffic to pod networks being translated
 - [ ] Host constant `PROXY_SOURCE_SUBNET` (IpSubnet) from the host prefix
 - [ ] `definitions check`: default `fd5e:0:0:ff00::/64`, `--const` parses a subnet and refuses IPv4
-- [ ] Forwarding fields on proxied routes, set before the app's request header operations
+- [ ] Forwarding fields (including `X-Forwarded-Port`) on proxied routes, set before the app's request header operations
 - [ ] Update docs/bsl-scripting.md (constants table, `--const` defaults) and docs/networking.md (HTTP ingress, proxy-to-pod source)
