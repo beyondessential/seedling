@@ -2274,6 +2274,21 @@ impl CustomType for RuntimeInstance {
                 |this: &mut Self,
                  target: Dynamic,
                  path: &str,
+                 contents: rhai::Blob|
+                 -> Result<(), Box<EvalAltResult>> {
+                    if !is_in_action_closure() {
+                        return Err("rt.write may only be called inside an action closure".into());
+                    }
+                    let (write_target, instance) = resolve_volume_write_target(this, target)?;
+                    this.do_write(write_target, instance, path, &contents)
+                },
+            )
+            // spec: RT#volume-writes
+            .with_fn(
+                "write",
+                |this: &mut Self,
+                 target: Dynamic,
+                 path: &str,
                  file: crate::defs::file::File|
                  -> Result<(), Box<EvalAltResult>> {
                     if !is_in_action_closure() {

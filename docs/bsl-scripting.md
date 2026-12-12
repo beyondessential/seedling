@@ -168,7 +168,7 @@ let vol = app.volume("data")
     .exported(#{ description: "App data" })  // advertise to control plane
     .readonly()                              // read-only mount
     .tmpfs()                                 // RAM-backed; does not survive reboot
-    .write("/config.json", contents)         // pre-populate a file (string or File)
+    .write("/config.json", contents)         // pre-populate a file (string, Blob or File)
     .write_dir("/errors", app.dir("pages")); // copy a bundle folder in
 ```
 
@@ -256,7 +256,7 @@ rt.restart(deployment)          // rotate a Deployment's instances per on_update
 rt.signal(target, "SIGHUP")     // deliver a POSIX signal to PID 1 of every running instance
 rt.warm_certs(resources)        // pre-provision TLS certs for ingresses
 rt.warm_images(resources)       // pre-pull container images without starting them
-rt.write(volume, path, contents)         // write a file (string or File) into a volume at action time
+rt.write(volume, path, contents)         // write a file (string, Blob or File) into a volume at action time
 rt.exec(target, argv, options?)          // run argv inside a running container, returns Executed
 
 // Started methods — all block until state is reached (deadline a duration in whole seconds, not zero):
@@ -1092,7 +1092,7 @@ let banner = app.file("banner.txt").text();       // throws if the file is not U
 
 - `app.file(path)` returns a `File`; `app.dir(path)` returns a `Directory` of every file beneath `path`. Paths are relative to the bundle root and cannot escape it; a missing file, or a folder with nothing in it, throws.
 - Both read the bundle the app was evaluated from, in any context.
-- `volume.write` and `rt.write` accept a `File` as well as a string. `volume.write_dir(path, dir)` writes a whole directory, and may target the volume root.
+- `volume.write` and `rt.write` accept a `File` or a Blob as well as a string, writing either byte for byte. A Blob carries bytes a definition computes, such as `std::decode_hex(key.value())`, which no string can hold when they are not valid UTF-8. `volume.write_dir(path, dir)` writes a whole directory, and may target the volume root.
 
 Bundles are limited to regular files and folders, 2 MiB in total. The [bundle-tour demo](../demos/bundle-tour/) uses every field of `seedling.toml`, sidecar files and includes. See [Deploying](deploying.md#app-definitions) for pushing a folder and publishing a bundle to a registry.
 

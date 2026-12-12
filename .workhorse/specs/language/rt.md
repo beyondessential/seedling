@@ -160,8 +160,8 @@ Each call MUST run its command at most once, including when the action closure i
 
 ### Volume writes
 
-`rt.write(target, path: string, contents: string)` and `rt.write(target, path: string, contents: File)` write a file into a volume, and return no value.
-A string `contents` MUST be written as its UTF-8 bytes, and a [`File`](bundle.md#bundle-files) byte for byte as the bundle holds it.
+`rt.write(target, path: string, contents: string)`, `rt.write(target, path: string, contents: Blob)` and `rt.write(target, path: string, contents: File)` write a file into a volume, and return no value.
+A string `contents` MUST be written as its UTF-8 bytes, a Blob byte for byte, and a [`File`](bundle.md#bundle-files) byte for byte as the bundle holds it.
 
 `target` is one of:
 

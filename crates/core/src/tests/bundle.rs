@@ -196,6 +196,44 @@ fn rt_write_with_a_file_writes_its_bytes() {
     assert_eq!(writes[0].contents, PNG);
 }
 
+// spec: RT#volume-writes
+#[test]
+fn rt_write_with_a_blob_writes_its_bytes() {
+    use crate::runtime::barrier::replay::{InMemoryActionLog, OperationResult};
+    let writer = Arc::new(super::volume::RecordingVolumeWriter::default());
+    let log = InMemoryActionLog::new();
+    let result = super::volume::run_action_with_writer_in(
+        r#"
+        let keys = app.volume("keys");
+        app.on_action("seed", |rt, _param| {
+            rt.write(keys, "/key", std::decode_hex("89504e4700ff"));
+        });
+        "#,
+        &[],
+        "seed",
+        Arc::clone(&writer),
+        &log,
+    );
+    assert!(matches!(result, OperationResult::Completed), "{result:?}");
+    let writes = writer.writes.lock();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].contents, PNG);
+}
+
+// spec: VOL#declared-file-writes
+#[test]
+fn volume_write_with_a_blob_writes_its_bytes() {
+    let (_, _, app, _) = run_test_script_in(
+        r#"app.volume("keys").write("/key", std::decode_hex("89504e4700ff"));"#,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        volume_writes(&app, "keys"),
+        vec![("/key".to_owned(), PNG.to_vec())]
+    );
+}
+
 const METADATA: &[u8] =
     b"[metadata]\nversion = \"2.71.4\"\nimages = { tag = \"2.71.4-dev.abc1234\" }";
 

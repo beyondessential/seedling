@@ -368,7 +368,9 @@ pub(crate) fn preview_template(
     let mut resources_json: Vec<Value> = def
         .resources
         .iter()
-        .map(|(id, resource)| resource_static_json(id.kind, id.name.as_str(), resource, &def))
+        .map(|(id, resource)| {
+            resource_static_json(id.kind, id.name.as_str(), resource, &def, &sensitive)
+        })
         .collect();
     redact_def_strings(&mut resources_json, &sensitive);
 

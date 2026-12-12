@@ -1,7 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use seedling_protocol::events::OiEvent;
 use serde_json::{Value, json};
+use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use crate::{
     oi::test_support::TestOi,
@@ -32,8 +36,51 @@ fn enrolled_oi(backup_now: &'static str) -> TestOi {
     oi
 }
 
-fn settle(oi: &TestOi) {
-    oi.block_on(async { tokio::time::sleep(Duration::from_millis(100)).await });
+/// Long enough for a run to finish on a loaded CI runner.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// Poll `check` until it gives a value, panicking with `what` and the last
+/// thing `check` saw once [`DEADLINE`] passes.
+fn wait_for<T>(oi: &TestOi, what: &str, mut check: impl FnMut() -> Result<T, String>) -> T {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        match check() {
+            Ok(value) => return value,
+            Err(seen) if Instant::now() >= deadline => {
+                panic!("timed out waiting for {what}; last saw {seen}")
+            }
+            Err(_) => oi.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await }),
+        }
+    }
+}
+
+/// The events `events` receives, gathered until `done` holds of them.
+fn events_until(
+    oi: &TestOi,
+    events: &mut Receiver<OiEvent>,
+    what: &str,
+    done: impl Fn(&[OiEvent]) -> bool,
+) -> Vec<OiEvent> {
+    let mut seen = Vec::new();
+    wait_for(oi, what, || {
+        loop {
+            match events.try_recv() {
+                Ok(event) => seen.push(event),
+                Err(TryRecvError::Empty) => break,
+                Err(e) => panic!("the event channel failed: {e}"),
+            }
+        }
+        if done(&seen) {
+            Ok(std::mem::take(&mut seen))
+        } else {
+            Err(format!("{seen:?}"))
+        }
+    })
+}
+
+/// The status of the `seedling-logs` backup type.
+fn logs_status(oi: &TestOi) -> Value {
+    oi.call("/backups/status", json!({})).unwrap()["types"][1].take()
 }
 
 // spec: BKPM#status
@@ -89,12 +136,15 @@ fn a_run_answers_its_identifier_before_it_ends_and_emits_its_start() {
         .call("/backups/run", json!({ "type": "seedling-logs" }))
         .unwrap();
     let run_id = result["run_id"].as_str().unwrap().to_owned();
-    settle(&oi);
 
-    let started = std::iter::from_fn(|| events.try_recv().ok())
-        .find(|e| matches!(e, OiEvent::BackupStarted { .. }))
-        .map(|e| serde_json::to_value(e).unwrap())
-        .expect("the start is announced");
+    let started = events_until(&oi, &mut events, "the start to be announced", |seen| {
+        seen.iter()
+            .any(|e| matches!(e, OiEvent::BackupStarted { .. }))
+    })
+    .into_iter()
+    .find(|e| matches!(e, OiEvent::BackupStarted { .. }))
+    .map(|e| serde_json::to_value(e).unwrap())
+    .unwrap();
     assert_eq!(started["backup_type"], "seedling-logs");
     assert_eq!(started["run_id"], run_id);
     assert_eq!(started["trigger"], "operator");
@@ -115,11 +165,15 @@ fn a_run_answers_its_identifier_before_it_ends_and_emits_its_start() {
     assert!(message.contains(&run_id), "{message}");
 
     oi.backup_runner.release();
-    settle(&oi);
-    let status = oi.call("/backups/status", json!({})).unwrap();
-    assert_eq!(status["types"][1]["running"], Value::Null);
-    assert_eq!(status["types"][1]["last_run"]["outcome"], "success");
-    assert_eq!(status["types"][1]["last_run"]["run_id"], run_id);
+    let status = wait_for(&oi, "the run to end", || {
+        let status = logs_status(&oi);
+        if status["last_run"]["run_id"] == run_id && status["running"].is_null() {
+            Ok(status)
+        } else {
+            Err(status.to_string())
+        }
+    });
+    assert_eq!(status["last_run"]["outcome"], "success");
 }
 
 // spec: BKP#starting-a-run
@@ -131,13 +185,19 @@ fn a_host_report_answer_listing_a_type_starts_a_run_of_it_and_a_stranger_is_igno
     oi.block_on(async move {
         let _ = crate::runtime::canopy::report(&state).await;
     });
-    settle(&oi);
 
+    let status = wait_for(&oi, "the run to end", || {
+        let status = logs_status(&oi);
+        if status["last_run"].is_null() {
+            Err(status.to_string())
+        } else {
+            Ok(status)
+        }
+    });
+    assert_eq!(status["last_run"]["trigger"], "canopy");
     let started = oi.backup_runner.started();
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0].backup_type, "seedling-logs");
-    let status = oi.call("/backups/status", json!({})).unwrap();
-    assert_eq!(status["types"][1]["last_run"]["trigger"], "canopy");
 }
 
 // spec: BKP#configuration-consistency
@@ -167,14 +227,20 @@ fn a_secret_that_cannot_be_decrypted_fails_the_run_before_anything_is_uploaded_a
 
     oi.call("/backups/run", json!({ "type": "seedling-config" }))
         .unwrap();
-    settle(&oi);
 
+    let last = wait_for(&oi, "the run to end", || {
+        let mut status = oi.call("/backups/status", json!({})).unwrap();
+        let last = status["types"][0]["last_run"].take();
+        if last.is_null() {
+            Err(status.to_string())
+        } else {
+            Ok(last)
+        }
+    });
     assert!(
         oi.backup_runner.sources().is_empty(),
         "nothing was snapshotted"
     );
-    let status = oi.call("/backups/status", json!({})).unwrap();
-    let last = &status["types"][0]["last_run"];
     assert_eq!(last["outcome"], "failure");
     let error = last["error"].as_str().unwrap();
     assert!(
@@ -202,17 +268,20 @@ fn the_backup_events_are_written_to_the_audit_log() {
     let mut events = oi.state.event_tx.subscribe();
     oi.call("/backups/run", json!({ "type": "seedling-logs" }))
         .unwrap();
-    settle(&oi);
 
-    let written: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok())
-        .filter(|e| {
-            matches!(
-                e,
-                OiEvent::BackupStarted { .. } | OiEvent::BackupEnded { .. }
-            )
-        })
-        .map(|e| entry(&e).expect("the event can be written"))
-        .collect();
+    let written: Vec<Value> = events_until(&oi, &mut events, "the run to end", |seen| {
+        seen.iter()
+            .any(|e| matches!(e, OiEvent::BackupEnded { .. }))
+    })
+    .into_iter()
+    .filter(|e| {
+        matches!(
+            e,
+            OiEvent::BackupStarted { .. } | OiEvent::BackupEnded { .. }
+        )
+    })
+    .map(|e| entry(&e).expect("the event can be written"))
+    .collect();
     assert_eq!(written.len(), 2);
     assert_eq!(written[0]["type"], "BackupStarted");
     assert_eq!(written[1]["type"], "BackupEnded");
