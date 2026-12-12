@@ -129,7 +129,7 @@ pub enum ActuateError {
     },
     #[snafu(display("tmpfs volume: {source}"))]
     TmpfsWrites {
-        source: crate::system::tmpfs_writes::TmpfsWriteError,
+        source: Box<crate::system::tmpfs_writes::TmpfsWriteError>,
         backtrace: snafu::Backtrace,
     },
     // spec: ACTU#ordering-and-workloads
@@ -299,7 +299,7 @@ pub(crate) async fn ensure_named_tmpfs_volume_dir(
         writes,
     )
     .await
-    .context(TmpfsWritesSnafu)?;
+    .map_err(|e| TmpfsWritesSnafu.into_error(Box::new(e)))?;
     Ok(())
 }
 

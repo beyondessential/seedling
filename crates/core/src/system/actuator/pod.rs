@@ -707,6 +707,80 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "a container's own");
     }
 
+    fn named_tmpfs(data: &std::path::Path, writes: &[(&str, &str)]) -> ContainerVolume {
+        let name = VolumeName::for_app("app", "keys");
+        ContainerVolume {
+            name: name.as_str().to_owned(),
+            host_path: Some(data.join("tmpfs-volumes").join(name.as_str())),
+            bind_name: Some(name),
+            def: VolumeDef {
+                tmpfs: true,
+                writes: writes
+                    .iter()
+                    .map(|(p, c)| ((*p).to_owned(), bytes::Bytes::from((*c).to_owned())))
+                    .collect(),
+                ..Default::default()
+            },
+            remove_on_stop: false,
+        }
+    }
+
+    fn target(system: &System, vol: &ContainerVolume, writes: &[(&str, &str)]) {
+        let writes: Vec<_> = writes
+            .iter()
+            .map(|(p, c)| ((*p).to_owned(), bytes::Bytes::from((*c).to_owned())))
+            .collect();
+        let writes =
+            crate::system::tmpfs_writes::Writes::new(system.tmpfs.cipher(), &writes).unwrap();
+        system.tmpfs.set_targets(
+            [(
+                vol.name.clone(),
+                crate::system::tmpfs_writes::Target {
+                    writes: Arc::new(writes),
+                    sensitive: Default::default(),
+                },
+            )]
+            .into(),
+        );
+    }
+
+    // spec: ACTU#ordering-and-workloads
+    #[tokio::test]
+    async fn a_start_waits_while_a_named_tmpfs_volume_is_not_in_line() {
+        let (data, system) = system();
+        let vol = named_tmpfs(data.path(), &[("/key", "one")]);
+
+        // Created and seeded by the start, but the app's current writes are
+        // not known yet.
+        let err = ensure_volumes(&system, std::slice::from_ref(&vol))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ActuateError::TmpfsVolumeNotInLine { .. }),
+            "{err}"
+        );
+
+        target(&system, &vol, &[("/key", "one")]);
+        ensure_volumes(&system, std::slice::from_ref(&vol))
+            .await
+            .unwrap();
+
+        target(&system, &vol, &[("/key", "two")]);
+        let err = ensure_volumes(&system, std::slice::from_ref(&vol))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ActuateError::TmpfsVolumeNotInLine { .. }),
+            "{err}"
+        );
+        let key = vol.host_path.as_ref().unwrap().join("key");
+        assert_eq!(
+            std::fs::read_to_string(key).unwrap(),
+            "one",
+            "a start does not bring the volume in line itself"
+        );
+    }
+
     // spec: ACTU#volume-creation-and-seeding
     #[tokio::test]
     async fn a_failed_seed_takes_the_anonymous_volume_back_out() {
