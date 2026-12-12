@@ -94,7 +94,7 @@ fn parse_version_line(line: &str) -> Option<String> {
 
 /// The major version of a PostgreSQL version: its leading number, as in `18`
 /// of `18.1` or `19` of `19beta1`.
-pub fn major_of(version: &str) -> Option<u32> {
+fn major_of(version: &str) -> Option<u32> {
     let digits: String = version.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok().filter(|&m| m > 0)
 }

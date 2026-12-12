@@ -24,7 +24,7 @@ pub enum Reach {
 
 /// Connect to the cluster whose socket is in `socket_dir` as its superuser.
 // spec: PGCL#reaching-a-cluster
-pub async fn connect(socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
+async fn connect(socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
     let mut config = tokio_postgres::Config::new();
     config
         .host_path(socket_dir)

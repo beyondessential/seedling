@@ -13,7 +13,7 @@ use super::{
 const DATA_MOUNT: &str = "/var/lib/postgresql/data";
 
 /// Where the socket directory is mounted in the cluster's container.
-pub const SOCKET_MOUNT: &str = "/run/postgresql";
+const SOCKET_MOUNT: &str = "/run/postgresql";
 
 /// The cluster's definition, with `@BASE_IMAGE@`, `@USER@`, `@ENTRY@` and the
 /// mount and port placeholders filled from its record.
