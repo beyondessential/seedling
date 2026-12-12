@@ -219,6 +219,31 @@ fn faults_and_restarts_take_a_clusters_key() {
     assert_eq!(code, "not_found");
 }
 
+// spec: PGCL#cluster-key
+#[test]
+fn a_malformed_key_or_app_name_is_refused_by_its_noun() {
+    let oi = TestOi::new();
+    let refusal = |app: &str| oi.call("/faults/list", json!({ "app": app })).unwrap_err();
+    assert_eq!(
+        refusal("_postgres/../etc"),
+        (
+            "requirements_invalid".to_owned(),
+            "invalid cluster key \"_postgres/../etc\": invalid name '../etc': must be 3 to 63 \
+             characters matching ^[a-zA-Z][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        refusal("ab"),
+        (
+            "requirements_invalid".to_owned(),
+            "invalid app name \"ab\": invalid name 'ab': must be 3 to 63 characters matching \
+             ^[a-zA-Z][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$"
+                .to_owned()
+        )
+    );
+}
+
 // spec: PGM#changing-a-cluster
 // spec: PRIO#priority-setting
 #[test]
