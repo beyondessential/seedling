@@ -453,7 +453,7 @@ pub enum TmpfsUpdate {
 /// ID range: not a hash of anything, so no running container matches it and
 /// the container is replaced, onto a range allocated as it starts.
 // spec: ACTU#user-namespaces
-pub const UNALLOCATED_ID_RANGE_HASH: &str = "unallocated-id-range";
+const UNALLOCATED_ID_RANGE_HASH: &str = "unallocated-id-range";
 
 pub struct Actuator {
     driver: Arc<System>,
