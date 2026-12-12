@@ -195,6 +195,12 @@ This applies to every volume, of whatever kind, and to whatever an external volu
 > [!NOTE]
 > Volume content is stored as the container sees it, so a volume moves between apps, through a hold and a restore, and into a volume shell with its ownership intact, and a bind site volume shows an operator's files with their own owners.
 
+The runtime MUST mount every volume into a container so that set-user-ID and set-group-ID bits and device files on it take no effect.
+
+> [!NOTE]
+> A file container root creates is stored as owned by host root, so a set-user-ID executable left on a volume would run as host root for anyone on the host able to reach it.
+> Managed volume storage sits beneath directories only root can traverse; a bind site volume's host path is as reachable on the host as the operator makes it.
+
 A file stored as owned by an ID outside 0 to 65535 appears in a container as the overflow user, and the container's capabilities do not extend to it.
 
 A volume whose storage is on a filesystem that cannot be mounted through an ID mapping MUST NOT be mounted.
