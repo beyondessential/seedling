@@ -103,18 +103,10 @@ fn major_of(version: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    fn output(stdout: &str) -> ExecOutput {
-        ExecOutput {
-            exit_code: 0,
-            stdout: stdout.as_bytes().to_vec(),
-            stderr: Vec::new(),
-        }
-    }
-
     // spec: PGCL#images
     #[test]
     fn a_debian_build_is_read() {
-        let facts = parse_probe(&output(
+        let facts = parse_probe(&ExecOutput::ok(
             "postgres (PostgreSQL) 18.1 (Debian 18.1-1.pgdg13+2)\n26\n26\n",
         ))
         .unwrap();
@@ -144,7 +136,7 @@ mod tests {
             stderr: b"postgres: not found".to_vec(),
         };
         assert!(parse_probe(&failed).is_err());
-        assert!(parse_probe(&output("nginx version: 1.27\n0\n0\n")).is_err());
-        assert!(parse_probe(&output("postgres (PostgreSQL) 18.1\n")).is_err());
+        assert!(parse_probe(&ExecOutput::ok("nginx version: 1.27\n0\n0\n")).is_err());
+        assert!(parse_probe(&ExecOutput::ok("postgres (PostgreSQL) 18.1\n")).is_err());
     }
 }

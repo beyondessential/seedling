@@ -32,11 +32,7 @@ fn listed(oi: &TestOi) -> Vec<Value> {
 fn probing(probe: &str) -> TestOi {
     let dir = tempfile::tempdir().unwrap();
     let containers = Arc::new(StubContainerRuntime::new(dir.keep().join("vols")));
-    containers.set_one_shot_output(ExecOutput {
-        exit_code: 0,
-        stdout: probe.as_bytes().to_vec(),
-        stderr: Vec::new(),
-    });
+    containers.set_one_shot_output(ExecOutput::ok(probe));
     TestOi::with_container_runtime(containers)
 }
 

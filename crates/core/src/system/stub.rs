@@ -146,11 +146,7 @@ impl StubContainerRuntime {
             execs: Mutex::default(),
             // What a PostgreSQL 18 image answers the cluster's image probe
             // with, so a stub host can create clusters.
-            one_shot_output: Mutex::new(ExecOutput {
-                exit_code: 0,
-                stdout: b"postgres (PostgreSQL) 18.1\n26\n26\n".to_vec(),
-                stderr: Vec::new(),
-            }),
+            one_shot_output: Mutex::new(ExecOutput::ok("postgres (PostgreSQL) 18.1\n26\n26\n")),
         }
     }
 
@@ -610,14 +606,7 @@ impl ContainerRuntime for StubContainerRuntime {
         _argv: &'a [String],
         _extra_env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
-        async move {
-            Ok(ExecOutput {
-                exit_code: 0,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            })
-        }
-        .boxed()
+        async move { Ok(ExecOutput::ok("")) }.boxed()
     }
 
     fn run_to_completion<'a>(

@@ -237,6 +237,17 @@ pub struct ExecOutput {
     pub stderr: Vec<u8>,
 }
 
+impl ExecOutput {
+    /// A run that succeeded, writing `stdout` and nothing to stderr.
+    pub fn ok(stdout: impl Into<Vec<u8>>) -> Self {
+        Self {
+            exit_code: 0,
+            stdout: stdout.into(),
+            stderr: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Mount {
     pub source: MountSource,
