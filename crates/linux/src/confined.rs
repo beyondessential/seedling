@@ -272,18 +272,36 @@ pub fn inspect(root: &Path, rel: &ConfinedPath) -> Result<ConfinedEntry, Confine
 pub fn replace(root: &Path, rel: &ConfinedPath, contents: &[u8]) -> Result<(), ConfinedWriteError> {
     let path = root.join(rel.to_string());
     let dir = require_parent(root, rel)?;
-    let staging = format!(".{}.seedling-new", rel.file_name());
-    let fd = fs::openat(
-        dir.as_fd(),
-        &staging,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        FILE_MODE,
-    )
-    .map_err(|e| io_error(path.clone(), e))?;
-    std::fs::File::from(fd)
+    // A name made fresh for each attempt and created exclusively, so staging
+    // never opens a file the app or another declared write put there.
+    let (staging, fd) = loop {
+        let staging = format!(
+            ".{}.seedling-{:016x}",
+            rel.file_name(),
+            rand::random::<u64>()
+        );
+        match fs::openat(
+            dir.as_fd(),
+            &staging,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            FILE_MODE,
+        ) {
+            Ok(fd) => break (staging, fd),
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(io_error(path, e)),
+        }
+    };
+    let written = std::fs::File::from(fd)
         .write_all(contents)
-        .map_err(|e| IoSnafu { path: path.clone() }.into_error(e))?;
-    fs::renameat(dir.as_fd(), &staging, dir.as_fd(), rel.file_name()).map_err(|e| io_error(path, e))
+        .map_err(|e| IoSnafu { path: path.clone() }.into_error(e))
+        .and_then(|()| {
+            fs::renameat(dir.as_fd(), &staging, dir.as_fd(), rel.file_name())
+                .map_err(|e| io_error(path, e))
+        });
+    if written.is_err() {
+        let _ = fs::unlinkat(dir.as_fd(), &staging, AtFlags::empty());
+    }
+    written
 }
 
 /// Create the directory `rel` beneath `root`.
@@ -522,6 +540,23 @@ mod tests {
         );
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(names.len(), 1);
+    }
+
+    // spec: ACTU#bringing-a-directory-in-line
+    #[test]
+    fn replace_leaves_a_file_named_like_a_staging_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".f.seedling-new"), b"the app's").unwrap();
+
+        replace(dir.path(), &rel("f"), b"declared").unwrap();
+
+        assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"declared");
+        assert_eq!(
+            std::fs::read(dir.path().join(".f.seedling-new")).unwrap(),
+            b"the app's"
+        );
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(names.len(), 2);
     }
 
     #[test]

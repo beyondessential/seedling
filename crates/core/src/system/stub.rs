@@ -1380,8 +1380,17 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
         async move {
             let dir = stub_require_parent(root, rel)?;
-            let staging = dir.join(format!(".{}.seedling-new", rel.file_name()));
-            std::fs::write(&staging, contents).map_err(|e| stub_io(&staging, e))?;
+            let staging = dir.join(format!(
+                ".{}.seedling-{:016x}",
+                rel.file_name(),
+                rand::random::<u64>()
+            ));
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staging)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, contents))
+                .map_err(|e| stub_io(&staging, e))?;
             let path = dir.join(rel.file_name());
             std::fs::rename(&staging, &path).map_err(|e| stub_io(&path, e))
         }
