@@ -198,10 +198,14 @@ pub trait ContainerRuntime: Send + Sync + 'static {
 
     // Volumes
     fn volume_exists<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>>;
+    /// Create a container-runtime volume. Given an `owner`, its root is
+    /// created owned by it and the container runtime does not re-own it when
+    /// a container first mounts it.
     fn create_volume<'a>(
         &'a self,
         name: &'a str,
         tmpfs: bool,
+        owner: Option<volume_store::VolumeOwner>,
     ) -> BoxFuture<'a, Result<(), BoxError>>;
     fn remove_volume<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>>;
     /// Returns the host filesystem path where the named volume is mounted.
@@ -791,7 +795,7 @@ impl System {
         cipher: Arc<crate::runtime::secrets::Cipher>,
     ) -> Result<SystemSetup, BoxError> {
         let volume_store =
-            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?;
+            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage::default()))?;
         let placeholder_client = reqwest::Client::builder()
             .build()
             .expect("default reqwest client builds");
@@ -837,7 +841,7 @@ impl System {
             data_plane: Arc::new(stub::StubDataPlane::default()),
             volume_store: volume_store::VolumeStore::new(
                 data_dir,
-                Arc::new(stub::StubVolumeStorage),
+                Arc::new(stub::StubVolumeStorage::default()),
             )
             .expect("the volume store opens"),
             journal: Arc::new(stub::StubJournal),

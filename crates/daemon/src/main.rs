@@ -1829,7 +1829,7 @@ mod tests {
         let data_dir = tempfile::tempdir().expect("temp data dir");
         let (driver, _caddy_admin) = System::setup_stubbed(
             data_dir.path(),
-            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage),
+            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage::default()),
             std::sync::Arc::new(seedling_core::system::stub::StubJournal),
             std::sync::Arc::new(seedling_core::runtime::secrets::Cipher::ephemeral()),
         )
@@ -1870,7 +1870,7 @@ mod tests {
         let data_dir = tempfile::tempdir().expect("temp data dir");
         let (driver, _caddy_admin) = System::setup_stubbed(
             data_dir.path(),
-            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage),
+            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage::default()),
             std::sync::Arc::new(seedling_core::system::stub::StubJournal),
             std::sync::Arc::new(seedling_core::runtime::secrets::Cipher::ephemeral()),
         )
@@ -1894,7 +1894,7 @@ mod tests {
             .expect("record the volume");
         driver
             .container
-            .create_volume(&volume.name, false)
+            .create_volume(&volume.name, false, None)
             .await
             .expect("create the volume");
 

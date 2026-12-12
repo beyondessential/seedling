@@ -25,29 +25,29 @@ Specs: [Volumes](../../specs/language/volume.md#ownership) (VOL), [Actuation](..
 
 ### Storage layer
 
-- [ ] `crates/core/src/system/volume_store.rs`: add `VolumeOwner` and `DeclaredWrites`. Give `write_confined`, `replace_confined` and `mkdir_confined` an owner parameter. Add `own_root(path, owner)` to `VolumeStorage` and `VolumeStore`, which opens the root `O_DIRECTORY | O_NOFOLLOW` and `fchown`s it
-- [ ] `crates/linux/src/confined.rs`: `write` `fchown`s the opened file before writing and each directory it created, `replace` `fchown`s the staging fd before the rename, and `mkdir` `fchown`s the new directory. Add `chown` for an existing regular file beneath the root (no symlink at any name, re-checked as a regular file on the opened fd) for the tmpfs `Holding` case. Cite `ACTU#storage-confinement` and `VOL#ownership`
-- [ ] `crates/linux/src/volume_storage.rs`: wire the new parameters through, and implement `own_root`
-- [ ] `crates/core/src/system/stub.rs`: record the owner of each confined write, directory and root, so core tests can assert on ownership without root
-- [ ] `crates/linux/src/confined.rs` tests: ownership on written, replaced and created paths, run where the test can chown (skipped otherwise, as other privileged tests are). An existing directory along the path keeps its owner
+- [x] `crates/core/src/system/volume_store.rs`: add `VolumeOwner` and `DeclaredWrites`. Give `write_confined`, `replace_confined` and `mkdir_confined` an owner parameter. Add `own_root(path, owner)` to `VolumeStorage` and `VolumeStore`, which opens the root `O_PATH | O_DIRECTORY | O_NOFOLLOW` and re-owns it through that descriptor. Add `own_confined` for an existing regular file or directory beneath the root
+- [x] `crates/linux/src/confined.rs`: `write` `fchown`s the opened file before writing and each directory it created, `replace` `fchown`s the staging fd before the rename, and `mkdir` `fchown`s the new directory. Add `chown` for an existing regular file beneath the root (no symlink at any name, re-checked as a regular file on the opened fd) for the tmpfs `Holding` case. Cite `ACTU#storage-confinement` and `VOL#ownership`
+- [x] `crates/linux/src/volume_storage.rs`: wire the new parameters through, and implement `own_root`
+- [x] `crates/core/src/system/stub.rs`: record the owner of each confined write, directory and root, so core tests can assert on ownership without root
+- [x] `crates/linux/src/confined.rs` tests: ownership on written, replaced and created paths, run where the test can chown (skipped otherwise, as other privileged tests are). An existing directory along the path keeps its owner
 
 ### Creation and seeding
 
-- [ ] `crates/core/src/system/actuator.rs`: `ensure_named_volume`, `ensure_named_volume_storage`, `ensure_tmpfs_volume_dir` and `safe_volume_write` take `&DeclaredWrites` or an owner. Own the root right after creation and before the first write, inside the creation hold. Cite `ACTU#volume-ownership`
-- [ ] `crates/core/src/system/actuator/pod.rs`: pass the owner through for named volumes, and in `ensure_anonymous_volume`. Check podman's first-mount chown and, if it applies, set uid/gid in `create_volume`'s options (`crates/linux/src/podman.rs`, `system/backends.rs`)
-- [ ] Tests in `crates/core/src/system/actuator` / `tests/volume.rs`: named, tmpfs and anonymous volumes come up with the root, the files and the created directories owned as declared. A non-tmpfs volume whose owner changes later keeps the original owner
+- [x] `crates/core/src/system/actuator.rs`: `ensure_named_volume`, `ensure_named_volume_storage`, `ensure_tmpfs_volume_dir` and `safe_volume_write` take `&DeclaredWrites` or an owner. Own the root right after creation and before the first write, inside the creation hold. Cite `ACTU#volume-ownership`
+- [x] `crates/core/src/system/actuator/pod.rs`: pass the owner through for named volumes, and in `ensure_anonymous_volume`. Podman re-owns an empty fresh volume to the first container's user (then to the owner of the mount target in the image) unless it was created with `o=uid=N,gid=M`, so `create_volume` takes the owner and passes it as that option (`crates/linux/src/podman.rs`, `system/backends.rs`); checked against podman 6.2
+- [x] Tests in `crates/core/src/system/actuator` / `tests/volume.rs`: named, tmpfs and anonymous volumes come up with the root, the files and the created directories owned as declared. A non-tmpfs volume whose owner changes later keeps the original owner
 
 ### Tmpfs passes
 
-- [ ] `crates/core/src/system/tmpfs_writes.rs`: `Writes::new` takes the owner and folds it into the set digest. `create_held` owns the root. `Pass` re-owns the root and `record.dirs`, passes the owner to `replace_confined` and `mkdir_confined`, and re-owns the file in `Decision::Holding`. `named_tmpfs_volumes` and `TmpfsVolumes::writes` (and `same_declared`) carry the owner. Cite `ACTU#volume-ownership`
-- [ ] `crates/core/src/system/reconcile/volumes.rs`: carry the owner from the definition into the pass
-- [ ] `crates/core/src/system/tmpfs_writes/tests.rs`: an owner change alone makes the directory not in line, and the next pass re-owns the root, the recorded directories and the runtime's files. A file left as the app's keeps its owner. Adopting a directory with no record re-owns the declared files it records
+- [x] `crates/core/src/system/tmpfs_writes.rs`: `Writes::new` takes the owner and folds it into the set digest. `create_held` owns the root. `Pass` re-owns the root and `record.dirs`, passes the owner to `replace_confined` and `mkdir_confined`, and re-owns the file in `Decision::Holding`. `named_tmpfs_volumes` and `TmpfsVolumes::writes` (and `same_declared`) carry the owner. Cite `ACTU#volume-ownership`
+- [x] `crates/core/src/system/reconcile/volumes.rs`: carry the owner from the definition into the pass
+- [x] `crates/core/src/system/tmpfs_writes/tests.rs`: an owner change alone makes the directory not in line, and the next pass re-owns the root, the recorded directories and the runtime's files. A file left as the app's keeps its owner. Adopting a directory with no record re-owns the declared files it records
 
 ### `rt.write`
 
-- [ ] `crates/core/src/runtime/barrier/runtime.rs`: `VolumeWriteTarget::NamedVolume` and the anonymous variant carry the volume's owner, and an `ExternalVolume` target uses 0:0. Cite `RT#volume-writes`
-- [ ] `crates/core/src/runtime/operations/adapters.rs`: pass the owner to `ensure_named_volume_storage`, `ensure_named_tmpfs_volume_dir` and `safe_volume_write`
-- [ ] Test: `rt.write` into an owned volume creates the file and its parents with the owner, and re-owns a file it overwrites. Into an external volume it writes 0:0
+- [x] `crates/core/src/runtime/barrier/runtime.rs`: `VolumeWriteTarget::NamedVolume` and the anonymous variant carry the volume's owner, and an `ExternalVolume` target uses 0:0. Cite `RT#volume-writes`
+- [x] `crates/core/src/runtime/operations/adapters.rs`: pass the owner to `ensure_named_volume_storage`, `ensure_named_tmpfs_volume_dir` and `safe_volume_write`
+- [x] Test: `rt.write` into an owned volume creates the file and its parents with the owner, and re-owns a file it overwrites. Into an external volume it writes 0:0
 
 ### Surfaces and docs
 

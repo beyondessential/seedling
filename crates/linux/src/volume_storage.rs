@@ -6,8 +6,11 @@ use std::path::Path;
 use futures_util::FutureExt;
 use seedling_core::system::{
     BoxFuture,
-    volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeStorage},
+    volume_store::{
+        ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner, VolumeStorage,
+    },
 };
+use snafu::IntoError;
 
 /// Volumes as BTRFS subvolumes or plain directories.
 pub struct HostVolumeStorage {
@@ -98,8 +101,40 @@ impl VolumeStorage for HostVolumeStorage {
         root: &'a Path,
         rel_path: &'a str,
         contents: &'a [u8],
+        owner: VolumeOwner,
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
-        crate::confined::write_async(root, rel_path, contents).boxed()
+        crate::confined::write_async(root, rel_path, contents, Some(owner)).boxed()
+    }
+
+    fn own_root<'a>(
+        &'a self,
+        path: &'a Path,
+        owner: VolumeOwner,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        let path = path.to_path_buf();
+        async move {
+            tokio::task::spawn_blocking(move || crate::confined::own_root(&path, owner))
+                .await
+                .unwrap_or_else(|e| {
+                    Err(seedling_core::system::volume_store::IoSnafu {
+                        path: std::path::PathBuf::from("<task join error>"),
+                    }
+                    .into_error(std::io::Error::other(e)))
+                })
+        }
+        .boxed()
+    }
+
+    fn own_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+        owner: VolumeOwner,
+    ) -> BoxFuture<'a, Result<bool, ConfinedWriteError>> {
+        crate::confined::blocking(root, rel, move |root, rel| {
+            crate::confined::own_existing(root, rel, owner)
+        })
+        .boxed()
     }
 
     fn inspect_confined<'a>(
@@ -120,10 +155,11 @@ impl VolumeStorage for HostVolumeStorage {
         root: &'a Path,
         rel: &'a ConfinedPath,
         contents: &'a [u8],
+        owner: VolumeOwner,
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
         let contents = contents.to_vec();
         crate::confined::blocking(root, rel, move |root, rel| {
-            crate::confined::replace(root, rel, &contents)
+            crate::confined::replace(root, rel, &contents, owner)
         })
         .boxed()
     }
@@ -132,8 +168,12 @@ impl VolumeStorage for HostVolumeStorage {
         &'a self,
         root: &'a Path,
         rel: &'a ConfinedPath,
+        owner: VolumeOwner,
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
-        crate::confined::blocking(root, rel, crate::confined::mkdir).boxed()
+        crate::confined::blocking(root, rel, move |root, rel| {
+            crate::confined::mkdir(root, rel, owner)
+        })
+        .boxed()
     }
 
     fn unlink_confined<'a>(
@@ -235,7 +275,12 @@ mod tests {
         store.create(&name).await.unwrap();
 
         let err = store
-            .write_confined(&store.path(&name), "../escape", b"elsewhere")
+            .write_confined(
+                &store.path(&name),
+                "../escape",
+                b"elsewhere",
+                Default::default(),
+            )
             .await
             .unwrap_err();
 

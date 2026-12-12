@@ -11,27 +11,37 @@ use crate::system::stub::StubVolumeStorage;
 struct Fixture {
     _tmp: tempfile::TempDir,
     store: VolumeStore,
+    stub: Arc<StubVolumeStorage>,
     cipher: Cipher,
     dir: PathBuf,
 }
 
 fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let store = VolumeStore::new(tmp.path(), Arc::new(StubVolumeStorage)).unwrap();
+    let stub = Arc::new(StubVolumeStorage::default());
+    let store = VolumeStore::new(tmp.path(), stub.clone()).unwrap();
     let dir = tmp.path().join("tmpfs-volumes").join("app-volume-keys");
     Fixture {
         _tmp: tmp,
         store,
+        stub,
         cipher: Cipher::for_tests(),
         dir,
     }
 }
 
-fn declared(writes: &[(&str, &str)]) -> Vec<(String, Bytes)> {
-    writes
-        .iter()
-        .map(|(path, contents)| ((*path).to_owned(), Bytes::from(contents.to_string())))
-        .collect()
+fn declared(writes: &[(&str, &str)]) -> DeclaredWrites {
+    owned_by(VolumeOwner::default(), writes)
+}
+
+fn owned_by(owner: VolumeOwner, writes: &[(&str, &str)]) -> DeclaredWrites {
+    DeclaredWrites {
+        owner,
+        files: writes
+            .iter()
+            .map(|(path, contents)| ((*path).to_owned(), Bytes::from(contents.to_string())))
+            .collect(),
+    }
 }
 
 impl Fixture {
@@ -51,6 +61,36 @@ impl Fixture {
         update(&self.store, &self.cipher, &self.dir, &self.writes(writes))
             .await
             .unwrap()
+    }
+
+    async fn create_owned(&self, owner: VolumeOwner, writes: &[(&str, &str)]) {
+        assert!(
+            ensure_dir(
+                &self.store,
+                &self.cipher,
+                &self.dir,
+                &owned_by(owner, writes)
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    async fn update_owned(&self, owner: VolumeOwner, writes: &[(&str, &str)]) -> PassOutcome {
+        let writes = Writes::new(&self.cipher, &owned_by(owner, writes)).unwrap();
+        update(&self.store, &self.cipher, &self.dir, &writes)
+            .await
+            .unwrap()
+    }
+
+    /// The owner the runtime last gave `path`, the volume's root for "".
+    fn owner(&self, path: &str) -> Option<VolumeOwner> {
+        let path = if path.is_empty() {
+            self.dir.clone()
+        } else {
+            self.dir.join(path)
+        };
+        self.stub.owner(&path)
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -579,4 +619,70 @@ async fn a_parameter_change_holds_gate_runs_until_its_volume_is_in_line() {
 
     assert!(all_in_line(&volumes_state, &app, &after).await.unwrap());
     assert_eq!(f.read("server.key").as_deref(), Some("two"));
+}
+
+const ONE: VolumeOwner = VolumeOwner {
+    uid: 10001,
+    gid: 10001,
+};
+
+const TWO: VolumeOwner = VolumeOwner {
+    uid: 10002,
+    gid: 20,
+};
+
+// spec: ACTU#volume-ownership
+#[tokio::test]
+async fn creation_gives_the_root_files_and_directories_the_owner() {
+    let f = fixture();
+    f.create_owned(ONE, &[("/sub/key", "one")]).await;
+
+    assert_eq!(f.owner(""), Some(ONE));
+    assert_eq!(f.owner("sub"), Some(ONE));
+    assert_eq!(f.owner("sub/key"), Some(ONE));
+}
+
+// spec: ACTU#volume-ownership
+#[tokio::test]
+async fn a_change_of_owner_alone_brings_the_directory_in_line_with_it() {
+    let f = fixture();
+    let writes = [("/sub/key", "one"), ("/edited", "one")];
+    f.create_owned(ONE, &writes).await;
+    f.put("edited", "the app's");
+
+    let changed = Writes::new(&f.cipher, &owned_by(TWO, &writes)).unwrap();
+    assert_eq!(
+        standing(&f.dir, Some(changed.set_digest())).await,
+        Standing::NotInLine,
+        "a change of owner is a change to the declared writes"
+    );
+    assert_eq!(withheld(f.update_owned(TWO, &writes).await), ["edited"]);
+
+    assert_eq!(f.owner(""), Some(TWO));
+    assert_eq!(f.owner("sub"), Some(TWO));
+    assert_eq!(f.owner("sub/key"), Some(TWO));
+    assert_eq!(f.read("sub/key").as_deref(), Some("one"));
+    assert_eq!(
+        f.owner("edited"),
+        Some(ONE),
+        "a file the app changed keeps the owner it has"
+    );
+    assert_eq!(
+        standing(&f.dir, Some(changed.set_digest())).await,
+        Standing::InLine
+    );
+}
+
+// spec: ACTU#volume-ownership
+// spec: ACTU#applied-write-record
+#[tokio::test]
+async fn adopting_a_directory_gives_its_declared_files_the_owner() {
+    let f = fixture();
+    f.create_owned(ONE, &[("/key", "one")]).await;
+    std::fs::remove_file(record_path(&f.dir)).unwrap();
+
+    f.update_owned(TWO, &[("/key", "one")]).await;
+
+    assert_eq!(f.owner(""), Some(TWO));
+    assert_eq!(f.owner("key"), Some(TWO));
 }

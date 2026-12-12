@@ -220,7 +220,7 @@ impl TestOi {
         let driver = driver.unwrap_or_else(|| {
             System::setup_stubbed(
                 data_dir.path(),
-                std::sync::Arc::new(crate::system::stub::StubVolumeStorage),
+                std::sync::Arc::new(crate::system::stub::StubVolumeStorage::default()),
                 std::sync::Arc::new(crate::system::stub::StubJournal),
                 Arc::new(Cipher::for_tests()),
             )

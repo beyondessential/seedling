@@ -136,7 +136,7 @@ fn owner_of(source: &str, name: &str) -> crate::system::volume_store::VolumeOwne
     let id = def
         .resources
         .keys()
-        .find(|id| id.kind == ResourceKind::Volume && &*id.name == name)
+        .find(|id| id.kind == ResourceKind::Volume && *id.name == name)
         .unwrap();
     match &def.resources[id] {
         defs::resource::Resource::Volume(vol) => vol.def.lock().owner,
@@ -942,12 +942,63 @@ fn rt_write_anonymous_volume_invokes_writer() {
     let writes = writer.writes.lock().clone();
     assert_eq!(writes.len(), 1);
     match &writes[0].target {
-        VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs } => {
+        VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs, .. } => {
             assert!(anon_id.starts_with("seedling-anon-"));
             assert!(!tmpfs);
         }
         other => panic!("expected AnonymousVolume, got {other:?}"),
     }
+}
+
+/// The owner each `rt.write` in `script`'s `seed` action is told to give
+/// its file, in the order of the writes.
+fn rt_write_owners(script: &str) -> Vec<(u32, u32)> {
+    use crate::runtime::barrier::replay::{InMemoryActionLog, OperationResult};
+
+    let writer = Arc::new(RecordingVolumeWriter::default());
+    writer.mappings.lock().insert(
+        "incoming".to_owned(),
+        crate::runtime::barrier::ResolvedExternalWrite {
+            host_path: "/srv/incoming".into(),
+            read_only: false,
+        },
+    );
+    let result = run_action_with_writer(
+        script,
+        "seed",
+        Arc::clone(&writer),
+        &InMemoryActionLog::new(),
+    );
+    assert!(matches!(result, OperationResult::Completed), "{result:?}");
+    writer
+        .writes
+        .lock()
+        .iter()
+        .map(|w| {
+            let owner = w.target.owner();
+            (owner.uid, owner.gid)
+        })
+        .collect()
+}
+
+// spec: RT#volume-writes
+// spec: VOL#ownership
+#[test]
+fn rt_write_gives_the_file_its_volumes_owner() {
+    let owners = rt_write_owners(
+        r#"
+        let cfg = app.volume("cfg").owner(10001, 20);
+        let plain = app.volume("plain");
+        let incoming = app.external_volume("incoming");
+        app.on_action("seed", |rt, _param| {
+            rt.write(cfg, "/a", "x");
+            rt.write(app.volume().owner(10002), "/b", "x");
+            rt.write(plain, "/c", "x");
+            rt.write(incoming, "/d", "x");
+        });
+        "#,
+    );
+    assert_eq!(owners, [(10001, 20), (10002, 10002), (0, 0), (0, 0)]);
 }
 
 // spec: RT#volume-writes
