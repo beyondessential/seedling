@@ -343,6 +343,26 @@ fn deleting_or_restarting_an_unknown_cluster_is_not_found() {
     }
 }
 
+// spec: PGM#restarting-a-cluster
+#[test]
+fn a_restart_not_seen_starting_from_a_known_server_waits_for_a_second_one() {
+    let started = |at: &str| Some(at.to_owned());
+
+    // The server did not answer when the restart was asked for, so the first
+    // one to answer may still be the old one.
+    let mut baseline = None;
+    assert!(!super::restarted(&mut baseline, None));
+    assert!(!super::restarted(&mut baseline, started("10:00")));
+    assert!(!super::restarted(&mut baseline, started("10:00")));
+    assert!(!super::restarted(&mut baseline, None));
+    assert!(super::restarted(&mut baseline, started("10:05")));
+
+    let mut baseline = started("09:00");
+    assert!(!super::restarted(&mut baseline, started("09:00")));
+    assert!(!super::restarted(&mut baseline, None));
+    assert!(super::restarted(&mut baseline, started("10:00")));
+}
+
 // spec: PGCL#clusters
 #[test]
 fn a_cluster_is_reloaded_as_a_cluster() {

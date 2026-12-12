@@ -497,6 +497,24 @@ fn started_at(state: &OiState, record: &ClusterRecord) -> Option<String> {
     }
 }
 
+/// Whether the server answering, started at `now`, is a later one than the
+/// `baseline` it is compared with.
+///
+/// With no baseline, the server that answers first may still be the one the
+/// restart replaces, so it becomes the baseline rather than the answer.
+fn restarted(baseline: &mut Option<String>, now: Option<String>) -> bool {
+    let Some(now) = now else {
+        return false;
+    };
+    match baseline {
+        Some(before) => *before != now,
+        None => {
+            *baseline = Some(now);
+            false
+        }
+    }
+}
+
 // spec: PGM#restarting-a-cluster
 // spec: PGCL#settings
 pub(crate) fn restart_cluster(
@@ -505,7 +523,7 @@ pub(crate) fn restart_cluster(
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = cluster_name(&params.name)?;
-    let (record, before) = {
+    let (record, mut baseline) = {
         let _clusters = state.postgres_clusters.lock();
         let record = existing(state, &name)?;
         let key = record.key();
@@ -524,17 +542,15 @@ pub(crate) fn restart_cluster(
             .db
             .call(move |db| restart_gens::bump_restart_gen(db, &key_owned, DEPLOYMENT))
             .map_err(|e| OiError::internal(format!("recording the restart: {e}")))?;
-        // spec: PGCL#clusters
-        ctx.events.postgres_cluster_restarted(&name, "operator");
         state.tick_notify.notify_one();
         (record, before)
     };
 
     let deadline = Instant::now() + RESTART_WAIT;
     loop {
-        if let Some(now) = started_at(state, &record)
-            && before.as_ref() != Some(&now)
-        {
+        if restarted(&mut baseline, started_at(state, &record)) {
+            // spec: PGCL#clusters
+            ctx.events.postgres_cluster_restarted(&name, "operator");
             return Ok(json!({ "restarted": true }));
         }
         if Instant::now() >= deadline {
