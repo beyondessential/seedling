@@ -5,13 +5,14 @@ use std::{
     time::Duration,
 };
 
+use futures_util::FutureExt;
 use ipnet::Ipv6Net;
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use snafu::{ResultExt, Snafu};
 
 use crate::system::{
-    ContainerRuntime, ProcessManager, RESOLVER_BRIDGE,
+    BoxFuture, ContainerRuntime, ProcessManager, RESOLVER_BRIDGE,
     types::{
         ContainerState, ContainerStatus, SPEC_HASH_LABEL, TransientRestart, TransientUnitSpec,
     },
@@ -276,30 +277,49 @@ async fn stop_slot(
 // Health checking
 // ---------------------------------------------------------------------------
 
+/// Asks the resolver listening at an address whether it is healthy.
+pub trait ResolverHealth: Send + Sync {
+    /// Whether the resolver at `addr` answers that it is healthy. One that
+    /// cannot be reached, or does not answer in time, is not.
+    fn is_healthy<'a>(&'a self, addr: &'a Ipv6Addr) -> BoxFuture<'a, bool>;
+}
+
+/// Asks the resolver over its HTTP health endpoint.
+pub struct HttpResolverHealth;
+
+impl ResolverHealth for HttpResolverHealth {
+    fn is_healthy<'a>(&'a self, addr: &'a Ipv6Addr) -> BoxFuture<'a, bool> {
+        async move {
+            let health_url = format!("http://[{addr}]:8080/health");
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap_or_default();
+            client
+                .get(&health_url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        }
+        .boxed()
+    }
+}
+
 #[tracing::instrument(skip_all, fields(%container_name))]
 async fn poll_until_healthy(
     container_name: &str,
     container: &dyn ContainerRuntime,
+    health: &dyn ResolverHealth,
     deadline: tokio::time::Instant,
     resolver_ip: &Ipv6Addr,
 ) -> Result<ResolverAddrs, ResolverStartupError> {
-    let health_url = format!("http://[{}]:8080/health", resolver_ip);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap_or_default();
-
     loop {
         if tokio::time::Instant::now() >= deadline {
             return TimeoutSnafu.fail();
         }
         if let Ok(Some(state)) = container.inspect(container_name).await
             && matches!(state.status, ContainerStatus::Running)
-            && client
-                .get(&health_url)
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
+            && health.is_healthy(resolver_ip).await
         {
             return Ok(ResolverAddrs { v6: *resolver_ip });
         }
@@ -343,6 +363,7 @@ pub async fn teardown_resolver(container: &dyn ContainerRuntime, process: &dyn P
 pub async fn ensure_resolver_running(
     container: &dyn ContainerRuntime,
     process: &dyn ProcessManager,
+    health: &dyn ResolverHealth,
     node_prefix: &Ipv6Net,
     data_dir: &Path,
     upstreams: &[SocketAddr],
@@ -425,17 +446,7 @@ pub async fn ensure_resolver_running(
         Some(state) if matches!(state.status, ContainerStatus::Running) => {
             let assessment = assess_running(&state, &desired_id, &desired_config);
             if assessment == Running::UpToDate {
-                let health_url = format!("http://[{}]:8080/health", resolver_ip);
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(2))
-                    .build()
-                    .unwrap_or_default();
-                let healthy = client
-                    .get(&health_url)
-                    .send()
-                    .await
-                    .is_ok_and(|r| r.status().is_success());
-                if healthy {
+                if health.is_healthy(&resolver_ip).await {
                     inline_health_fail_count.store(0, Ordering::Relaxed);
                     return Ok(ResolverAddrs { v6: resolver_ip });
                 }
@@ -509,7 +520,7 @@ pub async fn ensure_resolver_running(
     )
     .await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    let addrs = poll_until_healthy(&active, container, deadline, &resolver_ip).await?;
+    let addrs = poll_until_healthy(&active, container, health, deadline, &resolver_ip).await?;
     let conn = resolver_db_open(data_dir).context(DbSnafu)?;
     write_active_container(&conn, &active).context(DbSnafu)?;
     Ok(addrs)

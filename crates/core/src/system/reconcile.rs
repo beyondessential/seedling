@@ -1795,6 +1795,7 @@ impl Reconciler {
             resolver::ensure_resolver_running(
                 &*self.driver.container,
                 &*self.driver.process,
+                &*self.driver.resolver_health,
                 &self.node_prefix,
                 &self.data_dir,
                 &self.dns_upstreams,

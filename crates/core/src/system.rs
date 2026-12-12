@@ -462,6 +462,8 @@ pub struct System {
     /// The host's user database, in which ID ranges are checked free and
     /// published.
     pub users: Arc<dyn crate::runtime::id_ranges::UserDatabase>,
+    /// How the resolver is asked whether it is healthy.
+    pub resolver_health: Arc<dyn resolver::ResolverHealth>,
     /// Whether the container runtime and process manager are reachable.
     /// While either is not, the daemon runs degraded: the
     /// backend is an erroring stub (see [`unavailable`]), the OI, database and
@@ -767,6 +769,7 @@ impl System {
             journal: platform.journal,
             translator: platform.translator,
             users: platform.users,
+            resolver_health: Arc::new(resolver::HttpResolverHealth),
             backends,
             isolation,
             nat64_seen: translator::Observed::default(),
@@ -827,6 +830,7 @@ impl System {
             journal,
             translator: Arc::new(stub::StubTranslatorHost::default()),
             users: Arc::new(stub::StubUserDatabase::default()),
+            resolver_health: Arc::new(resolver::HttpResolverHealth),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
@@ -867,6 +871,7 @@ impl System {
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
             users: Arc::new(stub::StubUserDatabase::default()),
+            resolver_health: Arc::new(resolver::HttpResolverHealth),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
@@ -903,6 +908,7 @@ impl System {
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
             users: Arc::new(stub::StubUserDatabase::default()),
+            resolver_health: Arc::new(stub::StubResolverHealth),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),

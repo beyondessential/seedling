@@ -1379,6 +1379,15 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
     }
 }
 
+/// A resolver that answers healthy wherever it is asked.
+pub struct StubResolverHealth;
+
+impl super::resolver::ResolverHealth for StubResolverHealth {
+    fn is_healthy<'a>(&'a self, _addr: &'a Ipv6Addr) -> BoxFuture<'a, bool> {
+        async { true }.boxed()
+    }
+}
+
 /// Stub volume storage: plain directories, none of them snapshottable.
 /// Confinement refuses a path whose `..` or symlinks would leave the root, as
 /// a host's storage does, though it judges the path before writing rather than
