@@ -93,13 +93,17 @@ pub fn list(db: &Db) -> rusqlite::Result<Vec<ClusterRecord>> {
 
 /// The recorded cluster whose key `app` is, if any.
 ///
-/// The key is looked up against the recorded names, never parsed for its
-/// shape: a key no cluster is recorded under names none.
+/// The key's prefix only yields a candidate name; the recorded name decides,
+/// matched in full against the `name` primary key. A key no cluster is
+/// recorded under, and a name that carries no cluster key prefix, name none.
 pub fn by_key(db: &Db, app: &AppName) -> rusqlite::Result<Option<ClusterRecord>> {
+    let Some(candidate) = app.as_str().strip_prefix(POSTGRES_CLUSTER_KEY_PREFIX) else {
+        return Ok(None);
+    };
     db.conn
         .query_row(
-            &format!("SELECT {COLUMNS} FROM postgres_clusters WHERE ?1 = ?2 || name"),
-            params![app, POSTGRES_CLUSTER_KEY_PREFIX],
+            &format!("SELECT {COLUMNS} FROM postgres_clusters WHERE name = ?1"),
+            params![candidate],
             from_row,
         )
         .optional()
@@ -174,6 +178,9 @@ mod tests {
         assert!(by_key(&db, &unrecorded).unwrap().is_none());
         let prefix_only = AppName::new_unchecked(POSTGRES_CLUSTER_KEY_PREFIX);
         assert!(by_key(&db, &prefix_only).unwrap().is_none());
+        // The prefix names a cluster only where the name begins with it.
+        let embedded = AppName::new_unchecked(format!("app{POSTGRES_CLUSTER_KEY_PREFIX}main"));
+        assert!(by_key(&db, &embedded).unwrap().is_none());
     }
 
     #[test]
