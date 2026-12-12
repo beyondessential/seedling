@@ -7,6 +7,7 @@ pub mod data_plane;
 pub mod fd_store;
 pub mod host;
 pub mod host_report;
+pub mod idmap_probe;
 pub mod journal;
 pub mod metrics;
 pub mod netinfo;
