@@ -21,6 +21,7 @@ mod known_hosts;
 mod logs;
 mod metrics;
 mod op;
+mod postgres;
 mod restarts;
 mod services;
 mod shell;
@@ -164,12 +165,18 @@ enum Command {
         #[arg(long)]
         app: Option<String>,
     },
-    /// Clear all active faults for an app, or for `_system` or `seedling`
+    /// Clear all active faults for an app, a Postgres cluster's key, `_system`
+    /// or `seedling`
     ClearFaults { app: String },
     /// The metrics the server samples
     Metrics {
         #[command(subcommand)]
         command: metrics::MetricsCommand,
+    },
+    /// Postgres clusters
+    Postgres {
+        #[command(subcommand)]
+        command: postgres::PostgresCommand,
     },
     /// Container restart history and the crash-loop rate derived from it
     Restarts {
@@ -458,6 +465,7 @@ async fn main() {
             );
         }
         Command::Metrics { command } => metrics::dispatch(&client, command).await,
+        Command::Postgres { command } => postgres::dispatch(&client, command).await,
         Command::Restarts { command } => restarts::dispatch(&client, command).await,
         Command::Events => {
             op::dispatch_events(

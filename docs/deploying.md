@@ -669,6 +669,33 @@ an administrator there to deal with. It is exercised end to
 end by the status reports the runtime sends every minute, whose outcome
 `canopy status` shows.
 
+## Postgres clusters
+
+Seedling runs PostgreSQL servers itself, as named clusters, for apps' databases.
+A cluster is created by an operator and never by an app's definition.
+
+```bash
+seedling-ctl postgres clusters create main \
+  --base-image ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie
+seedling-ctl postgres clusters list
+seedling-ctl postgres clusters update main --priority normal
+seedling-ctl postgres clusters restart main --yes
+seedling-ctl postgres clusters delete main --yes
+```
+
+The base image must be an image of PostgreSQL 18 or later; Seedling runs it once when the cluster is created to read its major version and the user it runs PostgreSQL as, and refuses one it cannot read.
+CloudNativePG's minimal images and the official `postgres` images both work.
+Until Seedling fetches an image catalog, every create names its base image.
+
+A cluster runs as a set of workloads under its key, `_postgres/<name>`, which no app can be named, so a cluster can share a name with an app.
+Its faults, restarts, logs and metrics are those of its key: `seedling-ctl faults --app _postgres/main`, `seedling-ctl restarts list --app _postgres/main`, and `seedling-ctl postgres clusters logs main`.
+It gets the same container hardening as an app's workloads, with no added privileges, and defaults to the `high` app priority.
+It does not appear among the apps.
+
+A cluster's data is a volume in Seedling's volume store, a BTRFS subvolume where the data directory is on BTRFS.
+Its socket is in `/run/seedling/postgres/<name>`, which only Seedling and the cluster can reach: Seedling connects as the `postgres` superuser over it, and every other connection is refused.
+Deleting a cluster stops it and holds its data as a held volume under its key, named `data`, to delete or restore like any other held volume.
+
 ## The web interface (seedling-web)
 
 `seedling-web.service` is **enabled and started on install**. Its daemon

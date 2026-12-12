@@ -18,30 +18,31 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters, Cluster states, Cl
 ### A cluster is a registry entry under its key
 
 - Each cluster is an `AppEntry` in the `AppRegistry`, named `AppName::new_unchecked("_postgres/<name>")`, so the reconciler, desired state, crash-loop detection, restart records, faults, priority and app metrics take it as they take an app. `AppName` validation rejects `_` and `/`, so no operator app can share the key.
-- The entry carries a recorded kind (`AppKind::Cluster`, `AppKind::Operator` for the rest). Everything that tells clusters from apps reads the kind, never the key's shape.
-- Cluster entries are not written to `registered_apps`. A `postgres_clusters` table (name, major, base image, budget weight, created at) is the record, and startup builds the entries from it.
-- Operator-facing iteration goes through a registry method that yields operator apps only; the reconciler, metrics and gates keep iterating everything. Each existing `names()` / `iter()` caller is sorted into one or the other (services list, volumes list, registries, app status, `/apps/list`, Canopy reporting, configuration backup are operator-only).
+- The entry carries a recorded kind (`AppKind::PostgresCluster(name)`, `AppKind::Operator` for the rest). Everything that tells clusters from apps reads the kind, never the key's shape.
+- Cluster entries are registered in `registered_apps` like an app's (generations, seed, install, set-up), so every per-app table keeps working. A `postgres_clusters` row (name, major, base image, uid, gid, budget weight, created at) is the record that the key is a cluster's, and `load_from_db` sets the kind from it.
+- `AppRegistry::names()` and `iter()` yield operator apps only, so a caller nobody sorted keeps clusters out. The reconciler, reconcile state and app metrics use `all_names()` / `iter_all()`. The config export's `registered_apps` query excludes cluster keys.
 - `AppName`'s serde `Deserialize` validates, so a cluster key fails to read back from any JSON that holds one. Audit persisted JSON and OI params that cluster entries can reach before relying on them.
 
 ### Names built from the key
 
 - Unit names, pod network names, slice names and volume directories are formatted from the app name, and `/` is invalid in all of them. One function turns an app name into its name component: operator apps unchanged, cluster keys with `/` replaced by `.` (`_postgres.main`). App names hold neither `_` nor `.`, so the mapping is injective, and `slice_component`'s `-`→`_` substitution stays unambiguous because only cluster components start with `_`.
 - Every call site that formats an app name into a runtime name goes through it: `runtime/identity.rs` display names and volume directories, `linux/src/systemd/priority.rs` slices, `system/actuator/pod.rs` units and networks. Add a test that no cluster component equals any operator app's.
-- The `_postgres/` prefix and its component form live in `crates/core/src/reserved.rs`, with a note on why no app can collide.
+- `AppName::name_component()` and `PostgresClusterName::key()` live beside `AppName` in the protocol crate, so the linux crate's slice naming shares them.
 
 ### The built-in definition
 
-- The cluster's definition is a BSL bundle embedded in the binary, evaluated with parameters for the base image and major. It declares one Deployment with one container, the `data` volume, and a Service on 5432. Parameters change only through cluster methods.
-- What BSL cannot express is added at translation for entries of kind `Cluster`: the socket directory bind mount, the config file bind mounts and a larger `/dev/shm`. Kept to that list; nothing reaches it from a definition.
+- The cluster's definition is a BSL script template built into the binary, rendered from the cluster's record (base image, user, major). A record change will make a new generation. It declares one Deployment, a Service on 5432, and two external volumes, `data` and `run`.
+- The data volume and socket directory are runtime-managed, not BSL volumes: an app uninstall holds named volumes under their display name, and PGCL wants the data held as `data` under the key. `try_resolve_external_volumes` binds `data` and `run` for a recorded cluster, so no translation special case is needed.
+- `/dev/shm` stays at podman's default; sizing it belongs with the tuning card, which sets the shared-memory settings.
 - Hardening comes from `podman_args` as for apps: no added capabilities, running as the image's postgres user, with the data volume and socket directory owned by that user. `writable_rootfs` stays off; PostgreSQL writes only to the data volume, the socket directory and `/tmp`.
-- The container's entry runs `initdb` when the data directory holds no `PG_VERSION` (superuser `postgres`, UTF-8, `C.UTF-8` locale), then execs `postgres` with `hba_file`, `unix_socket_directories`, `listen_addresses`, `port` and `password_encryption` set on the command line. Settings the runtime manages are not written to `postgresql.conf`.
+- The container's entry runs `initdb` when `pgdata/PG_VERSION` is missing (superuser `postgres`, UTF-8, builtin `C.UTF-8` locale), writes `pg_hba.conf` beside `pgdata`, then execs `postgres` with `hba_file`, `unix_socket_directories`, `listen_addresses`, `port` and `password_encryption` on the command line.
+- The base image's major, version and postgres uid/gid are read once at creation by running it (`ContainerRuntime::run_to_completion`), and the uid/gid recorded so the runtime gives the data and socket directories to that user (`VolumeStorage::give_to`) without adding container privileges.
 
 ### Superuser and reaching the cluster
 
-- The runtime connects as `postgres` over the cluster's Unix socket. The socket directory is a host directory under the data dir, mode 0700, owned by the cluster's user, mounted only into the cluster's own container (and, later, the shell card's jobs).
-- The runtime writes `pg_hba.conf`: `local all postgres trust`, then `reject` for everything else. Trust over the socket rests on the directory's permissions; anyone who can open it can already read the secret store. The mapping card adds the `host` lines for app roles.
+- The runtime connects as `postgres` over the cluster's Unix socket (`tokio-postgres`). The socket directory is `/run/seedling/postgres/<name>` (under `/run` so a socket path fits the platform limit), mode 0700, owned by the cluster's user, mounted only into the cluster's own container (and, later, the shell card's jobs). Stub systems keep it under their data dir.
+- The entry script writes `pg_hba.conf`: `local all postgres trust`, then `reject` for everything else. Trust over the socket rests on the directory's permissions; anyone who can open it can already read the secret store. The mapping card adds the `host` lines for app roles.
 - The Service gives the cluster an address on its pod network, and no ingress or forward reaches it from outside the host.
-- The Postgres client is the one `bestool-postgres` builds on, so the tuning card shares it. Confirm with `cargo tree` when adding it.
 
 ### Creation without the catalog
 
@@ -50,13 +51,14 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters, Cluster states, Cl
 
 ### States
 
-- `starting`: the instance is starting, or running but a connection over the socket fails. `running`: a connection over the socket succeeds and `SELECT version()` answers; record the observed version for `version`. `stopped`: deletion is stopping it. `failed`: the entry holds `crash_loop`, or the unit has failed. `unknown`: any step of observing fails (registry entry unreadable, instance status unreadable, probe error other than "not accepting connections"). An earlier observation never stands in for a failed one.
+- `starting`: installed, not crash-looping, and the socket refuses or is absent, or the server says it is starting. `running`: a superuser connection answers its version. `stopped`: deletion is stopping it. `failed`: the key holds `crash_loop`. `unknown`: no registry entry, unreadable faults, or any other connection error. An earlier observation never stands in for a failed one.
+- A restart bumps the Deployment's restart generation and waits until `pg_postmaster_start_time()` differs from before.
 
 ### Deletion
 
-- A per-host cluster lock (one async mutex over cluster records) is held across the check and the deletion; the mapping card's map, remap and adoption take the same lock, which keeps "no mapping names it" and the delete one step.
-- Order: mark `stopped`, uninstall the entry and wait for its instances to stop, hold the `data` volume with `VolumeStore::hold(name, "_postgres/<name>", reason)`, delete the record and the `app_priorities` row, drop the entry, clear every fault filed against the key, emit `HeldVolumeCreated` and `PostgresClusterDeleted`. A failure to hold answers `internal` and leaves the record and the entry in place, so the delete can be retried.
-- Check that `/volumes/held/restore` (and its CLI) refuse a held volume whose app is a cluster key rather than restoring it into nothing; restoring clusters is a later card.
+- `OiState::postgres_clusters` is held across every cluster change; the mapping card's map, remap and adoption take the same lock, which keeps "no mapping names it" and the delete one step.
+- Order: move the entry to `Uninstalling` and wait (up to 5 minutes) for the reconciler's teardown to reach `NotInstalled`, hold the data with `VolumeStore::hold_as(.., "data", key, ..)`, then in one transaction delete the record and every piece of the key's state (`discard_app_state`, shared with app deregistration, which clears its faults), drop the entry and the socket directory. A timeout or a failed hold puts the cluster back to installed and answers `internal`.
+- ACTU lets an operator restore any held volume as a site volume, a cluster's data included, so nothing refuses it.
 
 ### Priority
 
@@ -66,35 +68,33 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters, Cluster states, Cl
 
 ### Identity and storage
 
-- [ ] Migration v94: `postgres_clusters` table; spec citation on the `const`.
-- [ ] `reserved.rs`: cluster key prefix, `ClusterKey` constructor from a validated cluster name, name-component function; tests for injectivity against operator names.
-- [ ] Route `identity.rs` display names and volume directories, slice names, unit and network names through the name-component function; unit test that a cluster key yields valid unit, slice and network names.
-- [ ] `AppKind` on `AppEntry`; operator-only iteration on `AppRegistry`; sort every existing `names()` / `iter()` caller; test that `/apps/list`, services list and volumes list omit a cluster entry.
-- [ ] Audit serde-deserialised `AppName` in persisted state and OI params reachable by cluster entries; fix any that would fail on a key.
+- [x] Migration v94: `postgres_clusters` table; spec citation on the `const`.
+- [x] `PostgresClusterName`, its `key()`, and `AppName::name_component()`; tests that a cluster's component matches no app name.
+- [x] Route `identity.rs` display names and volume directories, slice names, unit and network names through the name component; tests for a cluster key's instance and slice names.
+- [x] `AppKind` on `AppEntry`; operator-only `names()` / `iter()`; runtime callers moved to the `_all` variants; config export excludes clusters.
+- [x] Cluster keys through serde-validated `AppName`s: `/restarts/list` takes a string; journal export attributes cluster logs; CLI logs go through `postgres clusters logs`.
 
 ### The cluster app
 
-- [ ] Embedded cluster bundle (Deployment, `data` volume, Service on 5432) with `base_image` and `major` parameters; evaluation test.
-- [ ] Translation additions for `AppKind::Cluster`: socket directory bind mount, `pg_hba.conf` bind mount, shm size; test the podman args for a cluster entry against an app's (same hardening, only those additions).
-- [ ] Socket directory creation and ownership; `pg_hba.conf` writer.
-- [ ] Entry command: `initdb` on an empty data directory, then `postgres` with the managed settings.
-- [ ] Postgres client dependency (via `cargo add`, full version) and a socket connection helper for the superuser.
-- [ ] Cluster subsystem in `crates/core/src/runtime/postgres/`: load records at startup and register entries, create, update, restart, delete, the cluster lock.
-- [ ] Image major detection: pull, run `postgres --version` hardened, parse; tests for parse, below-18 and mismatch rejections.
-- [ ] State observation per the rules above; tests that a failed observation gives `unknown`.
-- [ ] Deletion with hold, fault clearing and the held-volume restore refusal; test that a failed hold leaves the cluster intact.
+- [x] Built-in definition template (Deployment, Service on 5432, `data` and `run` external volumes); evaluation test.
+- [x] External volume resolution binds a recorded cluster's data and socket directory.
+- [x] Socket directory and data volume creation, handed to the image's user.
+- [x] Entry command: `initdb` on an empty data directory, `pg_hba.conf`, then `postgres` with the managed settings.
+- [x] `tokio-postgres` and a superuser socket connection (`runtime/postgres/probe.rs`).
+- [x] Image probe: pull, run hardened, parse version and uid/gid; tests for parse, below-18 and mismatch rejections.
+- [x] State observation; tests that a failed observation gives `unknown`.
+- [x] Deletion with hold under `data`, state discard and fault clearing; a timeout or failed hold restarts the cluster.
 
 ### Interface
 
-- [ ] Protocol types for `/postgres/clusters/list`, `create`, `update` (priority, budget weight), `restart`, `delete`.
-- [ ] OI handlers in `crates/core/src/oi/handler/postgres.rs`, dispatched from `handler.rs`; name validation and the `not_found`, `requirements_invalid` and `internal` answers PGM gives; restart waits for `running` or answers `internal` after 5 minutes.
-- [ ] Events `PostgresClusterCreated`, `PostgresClusterUpdated`, `PostgresClusterRestarted`, `PostgresClusterDeleted` in `protocol/src/events.rs`, with `EventSender` helpers and event tests; audit entries follow from the events.
-- [ ] `/faults/list` and `/faults/clear` accept the key of an existing cluster (`oi/handler/faults.rs` `fault_app`); `/restarts/list` takes a string and accepts cluster keys; `/logs/stream` accepts cluster keys (`oi/logs.rs`); `journal::owner()` attributes cluster log entries. Tests for each, including `not_found` for the key of a cluster that does not exist.
-- [ ] Keep cluster entries out of Canopy app reports and the configuration backup's apps.
-- [ ] CLI `postgres clusters list|create|update|restart|delete` in `crates/ctl/src/postgres.rs`; `restart` and `delete` send only with `--yes` and otherwise print the console's consequence.
+- [x] OI handlers in `crates/core/src/oi/handler/postgres.rs` for list, create, update (priority, budget weight), restart, delete, with the PGM answers.
+- [x] Events `PostgresClusterCreated`, `PostgresClusterUpdated`, `PostgresClusterRestarted`, `PostgresClusterDeleted`; audit entries follow from the events.
+- [x] `/faults/list`, `/faults/clear` and `/restarts/list` accept a cluster key; `/logs/stream` already does through the registry.
+- [x] CLI `postgres clusters list|create|update|restart|delete|logs`; `restart` and `delete` send only with `--yes`.
+- [ ] Handler tests pass (`oi/handler/postgres/tests.rs`), and the config export test.
 
 ### Finish
 
 - [ ] Run the daemon on a btrfs dev host: create a cluster from a PostgreSQL 18 image, connect as superuser, restart, kill the postmaster to see crash-loop handling, read its logs, faults, restarts and metrics by key, delete and find the held volume.
-- [ ] `docs/`: operator guide for clusters (create, list, restart, delete, held data) and the runtime overview's note on built-in apps.
+- [x] `docs/`: operator guide for clusters and the runtime overview's section.
 - [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.

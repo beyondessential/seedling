@@ -986,7 +986,10 @@ pub fn try_resolve_external_volumes(
                 paths::DATA_VOLUME,
                 vol_store.path(&paths::data_volume(&cluster.name)),
             ),
-            (paths::SOCKET_VOLUME, paths::socket_dir(&cluster.name)),
+            (
+                paths::SOCKET_VOLUME,
+                vol_store.postgres_socket_dir(&cluster.name),
+            ),
         ] {
             resolved.insert(
                 ExternalVolumeName::new_unchecked(volume),

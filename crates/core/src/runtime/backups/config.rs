@@ -233,7 +233,12 @@ fn apps(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
     let names = rows(
         db,
         "the registered apps",
-        "SELECT name FROM registered_apps ORDER BY name",
+        // spec: PGCL#clusters
+        // A Postgres cluster's workloads are registered under its key, and
+        // are not an app.
+        "SELECT name FROM registered_apps \
+         WHERE name NOT IN (SELECT '_postgres/' || name FROM postgres_clusters) \
+         ORDER BY name",
         &[],
     )?;
     for row in names {

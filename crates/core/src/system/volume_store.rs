@@ -181,7 +181,10 @@ impl VolumeStore {
 
     /// The host directory holding the Postgres cluster `name`'s socket.
     // spec: PGCL#reaching-a-cluster
-    pub fn postgres_socket_dir(&self, name: &seedling_protocol::names::PostgresClusterName) -> PathBuf {
+    pub fn postgres_socket_dir(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+    ) -> PathBuf {
         self.postgres_sockets.join(name.as_str())
     }
 

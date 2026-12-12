@@ -634,3 +634,17 @@ fn staged_files_are_readable_by_their_owner_alone() {
         assert_eq!(mode, allowed, "{}", path.display());
     }
 }
+
+// spec: PGCL#clusters
+#[test]
+fn a_postgres_cluster_is_not_exported_as_an_app() {
+    let oi = oi_with_app();
+    oi.call(
+        "/postgres/clusters/create",
+        json!({ "name": "main", "base_image": "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie" }),
+    )
+    .expect("the cluster is created");
+    let tree = exported(&oi);
+    assert!(tree.keys().any(|k| k.starts_with("apps/demo/")));
+    assert!(!tree.keys().any(|k| k.contains("postgres")), "{:?}", tree.keys());
+}

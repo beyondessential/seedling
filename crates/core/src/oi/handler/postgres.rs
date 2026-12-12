@@ -3,8 +3,6 @@
 use std::{
     collections::BTreeMap,
     future::Future,
-    os::unix::fs::PermissionsExt,
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -107,8 +105,11 @@ fn observe(state: &OiState, record: &ClusterRecord) -> Observation {
         .get(key.as_str())
         .map(|entry| entry.phase.lock().clone());
     let crash_looping = crash_looping(state, &key);
-    let reach = (phase == Some(AppPhase::Installed) && crash_looping == Ok(false))
-        .then(|| block(probe::reach(&paths::socket_dir(&record.name))));
+    let reach = (phase == Some(AppPhase::Installed) && crash_looping == Ok(false)).then(|| {
+        block(probe::reach(
+            &state.driver.volume_store.postgres_socket_dir(&record.name),
+        ))
+    });
     Observation {
         phase,
         crash_looping,
@@ -193,12 +194,6 @@ pub(crate) struct CreateParams {
     priority: Option<String>,
 }
 
-/// Make `path` belong to the cluster's user alone.
-fn hand_over(path: &Path, record: &ClusterRecord) -> std::io::Result<()> {
-    std::os::unix::fs::chown(path, Some(record.uid), Some(record.gid))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-}
-
 /// Create the cluster's data volume and socket directory, owned by the user
 /// its base image runs PostgreSQL as.
 // spec: PGCL#clusters
@@ -214,10 +209,13 @@ fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiErro
             store.path(&data).display()
         )));
     }
-    let socket = paths::socket_dir(&record.name);
-    let prepared = hand_over(&store.path(&data), record).and_then(|()| {
-        std::fs::create_dir_all(&socket)?;
-        hand_over(&socket, record)
+    let socket = store.postgres_socket_dir(&record.name);
+    let prepared = block(async {
+        store
+            .give_to(&store.path(&data), record.uid, record.gid)
+            .await?;
+        tokio::fs::create_dir_all(&socket).await?;
+        store.give_to(&socket, record.uid, record.gid).await
     });
     if let Err(e) = prepared {
         discard_storage(state, record);
@@ -234,11 +232,11 @@ fn discard_storage(state: &OiState, record: &ClusterRecord) {
     if let Err(e) = block(state.driver.volume_store.remove(&data)) {
         tracing::error!(cluster = %record.name, "removing the data volume of a failed create: {e}");
     }
-    remove_socket_dir(&record.name);
+    remove_socket_dir(state, &record.name);
 }
 
-fn remove_socket_dir(name: &PostgresClusterName) {
-    let socket = paths::socket_dir(name);
+fn remove_socket_dir(state: &OiState, name: &PostgresClusterName) {
+    let socket = state.driver.volume_store.postgres_socket_dir(name);
     if let Err(e) = std::fs::remove_dir_all(&socket)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -521,8 +519,10 @@ pub(crate) struct NameParams {
 }
 
 /// When the cluster's server started, where it answers.
-fn started_at(record: &ClusterRecord) -> Option<String> {
-    match block(probe::reach(&paths::socket_dir(&record.name))) {
+fn started_at(state: &OiState, record: &ClusterRecord) -> Option<String> {
+    match block(probe::reach(
+        &state.driver.volume_store.postgres_socket_dir(&record.name),
+    )) {
         Reach::Accepting { started_at, .. } => Some(started_at),
         _ => None,
     }
@@ -550,7 +550,7 @@ pub(crate) fn restart_cluster(
                 "cluster {name} is not running its workloads"
             )));
         }
-        let before = started_at(&record);
+        let before = started_at(state, &record);
 
         // spec: CTL#deployment-restart
         // The cluster's container is respecified, which replaces it.
@@ -568,7 +568,7 @@ pub(crate) fn restart_cluster(
 
     let deadline = Instant::now() + RESTART_WAIT;
     loop {
-        if let Some(now) = started_at(&record)
+        if let Some(now) = started_at(state, &record)
             && before.as_ref() != Some(&now)
         {
             return Ok(json!({ "restarted": true }));
@@ -690,7 +690,7 @@ pub(crate) fn delete_cluster(
             ))
         })?;
     state.registry.write().deregister(key.as_str());
-    remove_socket_dir(&name);
+    remove_socket_dir(state, &name);
 
     let held_id = held.map(|meta| meta.id);
     tracing::info!(cluster = %name, ?held_id, "deleted Postgres cluster");
@@ -698,3 +698,6 @@ pub(crate) fn delete_cluster(
     ctx.events.postgres_cluster_deleted(&name, held_id);
     Ok(json!({ "deleted": true, "held_id": held_id }))
 }
+
+#[cfg(test)]
+mod tests;
