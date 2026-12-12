@@ -43,7 +43,13 @@ pub(crate) fn pod_network_name_of(display_name: &str) -> String {
 
 // spec: LINUX#supervised-units
 pub(crate) fn unit_name(instance: &ResourceInstance) -> String {
-    format!("seedling-{}.service", instance.display_name)
+    unit_name_of(&instance.display_name)
+}
+
+/// The name of the unit of the instance displayed as `display_name`.
+// spec: LINUX#supervised-units
+pub(crate) fn unit_name_of(display_name: &str) -> String {
+    format!("seedling-{display_name}.service")
 }
 
 pub(super) fn map_on_exit(on_exit: OnExit) -> TransientRestart {
@@ -537,6 +543,28 @@ impl Actuator {
     }
 
     // spec: RCN#reconciliation-loop
+    /// Whether no unit and no container of the pod instance named
+    /// `display_name` is established to remain. A check that fails is not
+    /// established gone.
+    // spec: ACTU#user-namespaces
+    // Only once no unit and no container of the instance is left: a range
+    // released while either remained could be handed to another holder with
+    // this one's container still mapping it.
+    pub(crate) async fn pod_holder_gone(&self, display_name: &str) -> bool {
+        let unit_gone = matches!(
+            self.driver
+                .process
+                .unit_state(&unit_name_of(display_name))
+                .await,
+            Ok(None)
+                | Ok(Some(UnitState {
+                    active: ActiveState::Inactive | ActiveState::Failed,
+                    ..
+                }))
+        );
+        unit_gone && matches!(self.driver.container.inspect(display_name).await, Ok(None))
+    }
+
     /// Stop a pod instance and remove what it was set up with: its unit, its
     /// container, the anonymous volumes created for it, and its network.
     ///
@@ -604,23 +632,7 @@ impl Actuator {
         // The network is gone, so its prefix is free for another.
         self.release_pod_prefix(instance);
 
-        // spec: ACTU#user-namespaces
-        // Only once no unit and no container of the instance is left: a range
-        // released while either remained could be handed to another holder
-        // with this one's container still mapping it.
-        let unit_gone = matches!(
-            self.driver.process.unit_state(&unit).await,
-            Ok(None)
-                | Ok(Some(UnitState {
-                    active: ActiveState::Inactive | ActiveState::Failed,
-                    ..
-                }))
-        );
-        let container_gone = matches!(
-            self.driver.container.inspect(&instance.display_name).await,
-            Ok(None)
-        );
-        if unit_gone && container_gone {
+        if self.pod_holder_gone(&instance.display_name).await {
             match self.release_id_range(crate::runtime::id_ranges::Holder::pod(
                 instance.display_name.clone(),
             )) {

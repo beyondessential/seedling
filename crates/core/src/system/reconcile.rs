@@ -1697,6 +1697,23 @@ impl Reconciler {
         let (apps, dropped_apps) = self.snapshot_all_apps();
         self.note_teardown_identities_read(&apps);
 
+        // spec: ACTU#user-namespaces
+        // An app whose desired state could not be computed may have any of
+        // its pods running, so no pod's range is released while one is
+        // dropped.
+        if dropped_apps == 0 {
+            let running_pods: HashSet<String> = apps
+                .iter()
+                .flat_map(|app| &app.desired.resources)
+                .filter(|dr| {
+                    matches!(dr.definition, Resource::Deployment(_) | Resource::Job(_))
+                        && dr.desired != LifecycleState::Unscheduled
+                })
+                .map(|dr| dr.instance.display_name.clone())
+                .collect();
+            self.release_ended_ranges(Some(&running_pods)).await;
+        }
+
         if apps.is_empty() {
             // spec: RCN#applying-absolute-state — an empty snapshot list
             // means "no app is installed" only when nothing was dropped on the
@@ -2527,8 +2544,15 @@ impl Reconciler {
     /// many paths, some before its container exists; those that end without
     /// releasing their range, and those a daemon restart ended, are released
     /// here.
+    ///
+    /// With `running_pods`, the display names of the pod instances the
+    /// desired state has running, also release the range of every other pod
+    /// instance once no unit and no container of it is established to remain:
+    /// a stop that could not establish that leaves the range to this sweep.
+    /// Without it, which pods are to run is not known, and no pod's range is
+    /// released.
     // spec: ACTU#user-namespaces
-    async fn release_ended_ranges(&self, _running_pods: Option<&HashSet<String>>) {
+    async fn release_ended_ranges(&self, running_pods: Option<&HashSet<String>>) {
         use crate::{
             runtime::id_ranges::{self, HolderKind},
             system::types::{ContainerFilter, SESSION_ID_LABEL},
@@ -2537,41 +2561,49 @@ impl Reconciler {
         let ranges = match self.db.call(id_ranges::all) {
             Ok((ranges, _)) => ranges,
             Err(e) => {
-                warn!("cannot read the ID range records to release ended sessions' ranges: {e}");
+                warn!("cannot read the ID range records to release ended holders' ranges: {e}");
                 return;
             }
         };
         for range in ranges {
-            if range.holder.kind != HolderKind::Shell {
-                continue;
-            }
-            let session: Option<seedling_protocol::names::SessionId> = range.holder.id.parse().ok();
-            if session.is_some_and(|id| self.shells.contains(&id)) {
-                continue;
-            }
-            let containers = self
-                .driver
-                .container
-                .list(ContainerFilter {
-                    label: Some((SESSION_ID_LABEL, range.holder.id.as_str())),
-                    ..Default::default()
-                })
-                .await;
-            match containers {
-                Ok(containers) if containers.is_empty() => {}
-                Ok(_) => continue,
-                Err(e) => {
-                    warn!(holder = %range.holder, "cannot tell whether an ended session's container remains, so its ID range stays held: {e}");
-                    continue;
+            match range.holder.kind {
+                HolderKind::Shell => {
+                    let session: Option<seedling_protocol::names::SessionId> =
+                        range.holder.id.parse().ok();
+                    if session.is_some_and(|id| self.shells.contains(&id)) {
+                        continue;
+                    }
+                    let containers = self
+                        .driver
+                        .container
+                        .list(ContainerFilter {
+                            label: Some((SESSION_ID_LABEL, range.holder.id.as_str())),
+                            ..Default::default()
+                        })
+                        .await;
+                    match containers {
+                        Ok(containers) if containers.is_empty() => {}
+                        Ok(_) => continue,
+                        Err(e) => {
+                            warn!(holder = %range.holder, "cannot tell whether an ended session's container remains, so its ID range stays held: {e}");
+                            continue;
+                        }
+                    }
                 }
+                HolderKind::Pod => {
+                    let Some(running_pods) = running_pods else {
+                        continue;
+                    };
+                    if running_pods.contains(&range.holder.id)
+                        || !self.actuator.pod_holder_gone(&range.holder.id).await
+                    {
+                        continue;
+                    }
+                }
+                HolderKind::Proxy | HolderKind::Resolver => continue,
             }
-            let users = Arc::clone(&self.driver.users);
-            let holder = range.holder.clone();
-            if let Err(e) = self
-                .db
-                .call(move |db| id_ranges::release(db, &*users, &holder))
-            {
-                warn!(holder = %range.holder, "cannot release an ended session's ID range: {e}");
+            if let Err(e) = self.actuator.release_id_range(range.holder.clone()) {
+                warn!(holder = %range.holder, "cannot release an ended holder's ID range: {e}");
             }
         }
     }
