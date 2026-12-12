@@ -139,6 +139,18 @@ If a declared write fails, the runtime MUST remove storage the same step created
 The runtime MUST apply a tmpfs volume's declared writes each time it creates the volume's directory, including after the host restarts.
 A tmpfs volume's directory and contents MUST survive a restart of the runtime while the host stays up.
 
+## Volume ownership
+
+The runtime MUST give a volume's root directory the volume's [owner](../language/volume.md#ownership) as part of the step that creates its storage, before any container mounts it.
+A non-tmpfs volume's storage MUST keep the owner the runtime gave its root directory, declared files and the directories created for them when it created the storage, whatever owner the app declares later.
+
+> [!NOTE]
+> An app owns its non-tmpfs volume's contents once it has them, as [volume creation and seeding](#volume-creation-and-seeding) sets out, and a workload with the capability to can change their owners itself.
+
+A named tmpfs volume's owner is part of the app's current declared writes for the volume, so a change of owner brings its directory [in line](#in-line) as a change to its declared writes does.
+A pass MUST give the volume's root directory, each directory the record names, and each declared path it writes or records as the runtime's, the volume's owner.
+A path the pass leaves as the app's keeps the owner it has.
+
 ## Tmpfs declared write changes
 
 While a named tmpfs volume's directory exists, the runtime MUST keep it [in line](#in-line) with the app's current declared file writes for the volume, without recreating the directory.
@@ -287,7 +299,7 @@ Confinement MUST cover every component of a path.
 The runtime MUST resolve a parent directory it creates on the way to a write under the same confinement as the write.
 The runtime MUST refuse a path that escapes its root, and MUST create nothing along the way to it.
 
-The runtime MUST create each file a [declared file write](../language/volume.md#declared-file-writes) writes with permissions no broader than `0640`.
+The runtime MUST create each file a [declared file write](../language/volume.md#declared-file-writes) or [`rt.write`](../language/rt.md#volume-writes) writes with permissions no broader than `0640`, and each directory it creates on the way to one with permissions no broader than `0750`.
 
 Storage whose own path is a symbolic link is not owned by the runtime.
 The runtime MUST refuse to create, hold or delete such a path, with an error naming it.

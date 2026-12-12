@@ -173,6 +173,8 @@ Any other `target` MUST make `rt.write` throw, including an ExternalVolume that 
 A Volume declared [read-only](volume.md#storage-options) MUST make `rt.write` throw.
 `path` MUST be validated as a [volume write path](volume.md#write-paths) is, and an invalid `path` MUST make `rt.write` throw.
 
+The file, and each directory created on the way to it, MUST have a Volume's [owner](volume.md#ownership), and an ExternalVolume's file and directories MUST have the owner 0 and group 0, as a container mounting the volume sees them.
+
 If a named Volume's storage does not exist, the runtime MUST create it and apply its declared file writes, as [volume creation and seeding](../runtime/actuation.md#volume-creation-and-seeding) specifies, before writing the file.
 
 The runtime MUST NOT write the file again when a container using the volume restarts.
