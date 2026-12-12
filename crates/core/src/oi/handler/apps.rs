@@ -989,6 +989,11 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
         "dynamic_resources": dynamic_resources_json,
         "stopped_resources": stopped_resources_json,
         "params": params_json,
+        // spec: APPS#description
+        "awaiting_param": match &status {
+            crate::runtime::apps::AppStatus::AwaitingParams { param } => Some(param.as_str()),
+            _ => None,
+        },
         "unknown_params": unknown_params_json,
         "actions": actions_json,
         "gates": gates_json,
@@ -1766,7 +1771,7 @@ pub(crate) fn install_app(state: &OiState, params: AppParams, ctx: &RequestCtx) 
         if !matches!(*entry.phase.lock(), AppPhase::NotInstalled) {
             return Err(already_installed(name));
         }
-        definition_refusal(&params.app, &entry.script_error)?;
+        install_refusal(&params.app, &entry.script_error)?;
         Arc::clone(&entry.phase)
     };
 
@@ -1777,8 +1782,28 @@ pub(crate) fn install_app(state: &OiState, params: AppParams, ctx: &RequestCtx) 
         return Err(already_installed(name));
     }
     // spec: ACI#install
-    if let Some(entry) = state.registry.read().get(name) {
-        definition_refusal(&params.app, &entry.script_error)?;
+    let declared = match state.registry.read().get(name) {
+        Some(entry) => {
+            install_refusal(&params.app, &entry.script_error)?;
+            entry.app.def.load_full()
+        }
+        None => return Err(OiError::not_found(format!("app not found: {name}"))),
+    };
+    // spec: PARAM#required-parameters
+    // The values are read as stored now: the definition the registry holds
+    // may have been evaluated with earlier ones.
+    let stored = {
+        let (name, cipher) = (params.app.clone(), Arc::clone(&state.cipher));
+        state
+            .db
+            .call(move |db| crate::runtime::apps::load_all_params_for_app(db, &cipher, &name))
+            .map_err(|e| OiError::internal(format!("could not read the app's parameters: {e}")))?
+    };
+    let unvalued = crate::runtime::apps::unvalued_required(&declared.params, |name| {
+        stored.get(name).is_some_and(|v| !v.is_empty())
+    });
+    if !unvalued.is_empty() {
+        return Err(validation_error(&unvalued));
     }
 
     // spec: ING#claims-across-apps
@@ -1823,6 +1848,19 @@ pub(crate) fn install_app(state: &OiState, params: AppParams, ctx: &RequestCtx) 
 
     tracing::info!(app = %name, "install accepted; app is now installed");
     Ok(json!({}))
+}
+
+/// The refusal of an install while the app's definition fails to evaluate,
+/// other than by awaiting a parameter, which the required check refuses.
+// spec: ACI#install
+fn install_refusal(
+    app: &AppName,
+    script_error: &Option<(crate::runtime::apps::ScriptError, jiff::Timestamp)>,
+) -> Result<(), OiError> {
+    match script_error {
+        Some((e, _)) if e.awaited().is_some() => Ok(()),
+        _ => definition_refusal(app, script_error),
+    }
 }
 
 fn already_installed(name: &str) -> OiError {
@@ -2174,6 +2212,7 @@ pub(crate) fn update_app(
         Arc::clone(&bundle),
         source.clone(),
         app,
+        None,
         generation,
     );
 

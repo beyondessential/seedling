@@ -3264,3 +3264,112 @@ fn checks_of_an_app_that_is_not_registered_are_not_found() {
         .unwrap_err();
     assert_eq!(err.0, "not_found");
 }
+
+const AWAITING_SCRIPT: &str = r#"
+    app.param("first").kind("text");
+    let version = app.param("version").required(true).value();
+    app.param("later").kind("text");
+"#;
+
+// spec: PARAM#awaiting-a-parameter
+// spec: APPS#status-derivation
+// spec: APPS#description
+#[test]
+fn a_registered_app_awaiting_a_parameter_waits_for_it_without_a_fault() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": AWAITING_SCRIPT }),
+    )
+    .unwrap();
+
+    let faults = oi.call("/faults/list", json!({ "app": "demo" })).unwrap();
+    assert_eq!(faults.as_array().unwrap().len(), 0, "{faults}");
+    let list = oi.call("/apps/list", json!({})).unwrap();
+    assert_eq!(list[0]["status"], "awaiting_params");
+
+    let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(show["status"], "awaiting_params");
+    assert_eq!(show["awaiting_param"], "version");
+    let names: Vec<_> = show["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["first", "version"], "the provisional declarations");
+}
+
+// spec: ACI#install
+// spec: PARAM#provisional-declarations
+#[test]
+fn install_waits_for_every_required_parameter() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": AWAITING_SCRIPT }),
+    )
+    .unwrap();
+    let (code, message) = oi
+        .call("/apps/install", json!({ "app": "demo" }))
+        .unwrap_err();
+    assert_eq!(code, "validation_failed");
+    assert!(message.contains("version"), "{message}");
+
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "version": "1.0" } }),
+    )
+    .unwrap();
+    let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(show["status"], "not_installed");
+    assert!(show["awaiting_param"].is_null());
+    assert_eq!(show["params"].as_array().unwrap().len(), 3);
+    oi.call("/apps/install", json!({ "app": "demo" })).unwrap();
+}
+
+// spec: ACI#install
+#[test]
+fn install_refuses_a_required_parameter_the_definition_does_not_read() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": r#"
+            app.param("token").required(true);
+            app.param("mode").required(true).default_value("fast");
+        "# }),
+    )
+    .unwrap();
+    let (code, message) = oi
+        .call("/apps/install", json!({ "app": "demo" }))
+        .unwrap_err();
+    assert_eq!(code, "validation_failed");
+    assert!(
+        message.contains("token") && !message.contains("mode"),
+        "{message}"
+    );
+}
+
+// spec: PARAM#provisional-declarations
+#[test]
+fn unsetting_the_awaited_parameter_keeps_the_last_good_declarations() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": AWAITING_SCRIPT }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "version": "1.0" } }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "version": null } }),
+    )
+    .unwrap();
+    let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(show["status"], "awaiting_params");
+    assert_eq!(show["params"].as_array().unwrap().len(), 3);
+}

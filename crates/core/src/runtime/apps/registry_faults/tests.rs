@@ -24,6 +24,7 @@ fn entry_with_script(name: &str, script: &str) -> AppEntry {
         bundle: Arc::new(seedling_bundle::Bundle::from_stored_script(script)),
         source: crate::runtime::definition::Source::unknown_push(),
         app: app_def,
+        provisional: false,
         phase: Arc::new(parking_lot::Mutex::new(AppPhase::NotInstalled)),
         active_progress: Arc::new(parking_lot::RwLock::new(None)),
         sessions: Default::default(),

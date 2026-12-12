@@ -3244,6 +3244,19 @@ impl Reconciler {
                     }
                     let app_name_owned = app.name.clone();
                     let phase_handle = Arc::clone(&app.phase_handle);
+                    // spec: PARAM#awaiting-a-parameter
+                    // Once not installed, an app awaiting a parameter is not
+                    // faulted for it.
+                    let awaiting =
+                        self.app_registry
+                            .read()
+                            .get(app.name.as_str())
+                            .is_some_and(|entry| {
+                                entry
+                                    .script_error
+                                    .as_ref()
+                                    .is_some_and(|(e, _)| e.awaited().is_some())
+                            });
                     let moved = self.db.call(move |db| {
                         // spec: TRD#teardown
                         // The recorded instances go first, and a failure to
@@ -3297,6 +3310,15 @@ impl Reconciler {
                                 &app_name_owned,
                                 kind,
                             );
+                        }
+                        if awaiting
+                            && let Err(e) = crate::runtime::faults::clear_faults_by_kind(
+                                db,
+                                &app_name_owned,
+                                "script_error",
+                            )
+                        {
+                            error!(app = %app_name_owned, "uninstall: could not clear the script error of an app awaiting a parameter: {e}");
                         }
                         true
                     });

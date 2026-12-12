@@ -73,6 +73,7 @@ fn make_entry(name: &str, script_error: Option<&str>) -> AppEntry {
         bundle: Arc::default(),
         source: Source::unknown_push(),
         app: crate::defs::app::App::default(),
+        provisional: false,
         phase: Arc::new(parking_lot::Mutex::new(AppPhase::NotInstalled)),
         active_progress: Arc::new(parking_lot::RwLock::new(None)),
         sessions: Default::default(),
@@ -536,7 +537,7 @@ fn replace_definition_installs_bundle_and_source() {
         reference: "ghcr.io/acme/api-def:1".into(),
         digest: "sha256:abc".into(),
     };
-    assert!(reg.replace_definition(&app("myapp"), bundle, source.clone(), evaluated, 2));
+    assert!(reg.replace_definition(&app("myapp"), bundle, source.clone(), evaluated, None, 2));
     let entry = reg.get("myapp").unwrap();
     assert_eq!(script_text(&entry.bundle), new_script);
     assert_eq!(entry.source, source);

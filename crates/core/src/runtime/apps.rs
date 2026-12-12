@@ -201,6 +201,11 @@ pub enum AppPhase {
 // spec: APPS#status-derivation
 #[derive(Debug, Clone)]
 pub enum AppStatus {
+    /// The app is not installed, and its latest evaluation awaits `param`.
+    // spec: PARAM#awaiting-a-parameter
+    AwaitingParams {
+        param: ParamName,
+    },
     NotInstalled,
     Installing,
     Uninstalling,
@@ -216,6 +221,7 @@ pub enum AppStatus {
 impl AppStatus {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::AwaitingParams { .. } => "awaiting_params",
             Self::NotInstalled => "not_installed",
             Self::Installing => "installing",
             Self::Uninstalling => "uninstalling",
@@ -309,6 +315,10 @@ pub struct AppEntry {
     /// evaluated from, which is where validators are taken from when a
     /// proposed change fails to evaluate.
     pub app: App,
+    /// Whether `app` holds only what a failed evaluation declared before it
+    /// stopped, the current definition having no evaluation that succeeded.
+    // spec: PARAM#provisional-declarations
+    pub provisional: bool,
     /// Shared with the reconciler so it can transition the phase when cleanup completes.
     pub phase: Arc<Mutex<AppPhase>>,
     /// Shared with the reconciler and operation runner to track in-progress ops.
@@ -438,6 +448,7 @@ impl AppRegistry {
                 bundle,
                 source,
                 app,
+                provisional: script_error.is_some(),
                 phase: Arc::new(Mutex::new(AppPhase::NotInstalled)),
                 active_progress: Arc::new(RwLock::new(None)),
                 sessions: Arc::default(),
@@ -511,6 +522,7 @@ impl AppRegistry {
         match raw_error {
             None => {
                 entry.app = app;
+                entry.provisional = false;
                 entry.script_error = None;
                 ReloadOutcome::Applied
             }
@@ -519,6 +531,12 @@ impl AppRegistry {
             // dropped rather than published, so the previous good definition
             // keeps running and nothing downstream can diff against it.
             Some(e) => {
+                // spec: PARAM#provisional-declarations
+                // With no good definition to keep, the latest evaluation's
+                // declarations stand in for one.
+                if entry.provisional {
+                    entry.app = app;
+                }
                 entry.script_error = Some((e.clone(), Timestamp::now()));
                 ReloadOutcome::KeptPrevious(e)
             }
@@ -545,6 +563,7 @@ impl AppRegistry {
         bundle: Arc<Bundle>,
         source: Source,
         app: App,
+        script_error: Option<ScriptError>,
         generation: generations::Generation,
     ) -> bool {
         let Some(entry) = self.entries.get_mut(name.as_str()) else {
@@ -553,7 +572,9 @@ impl AppRegistry {
         entry.bundle = bundle;
         entry.source = source;
         entry.app = app;
-        entry.script_error = None;
+        // spec: PARAM#provisional-declarations
+        entry.provisional = script_error.is_some();
+        entry.script_error = script_error.map(|e| (e, Timestamp::now()));
         entry.current_generation = generation;
         true
     }
@@ -678,6 +699,7 @@ impl AppRegistry {
                     bundle,
                     source,
                     app,
+                    provisional: script_error.is_some(),
                     phase: Arc::new(Mutex::new(phase)),
                     active_progress: Arc::new(RwLock::new(None)),
                     sessions: Arc::default(),
@@ -1312,6 +1334,30 @@ fn run_seeded_definition(
     let mut rejections = run_validators(&engine, &ast, script, &validators, parsed, limits);
     rejections.sort_by(|a, b| a.name.cmp(&b.name));
     (app, Ok(rejections))
+}
+
+/// The reason validation and install give a required parameter with no value.
+// spec: PARAM#required-parameters
+pub const REQUIRED_REASON: &str = "required, and has no value";
+
+/// A rejection for each parameter `declared` makes required that has neither
+/// a value `has_value` accepts nor a default, in order of name.
+// spec: PARAM#required-parameters
+pub fn unvalued_required(
+    declared: &BTreeMap<ParamName, crate::defs::param_def::ParamDef>,
+    has_value: impl Fn(&str) -> bool,
+) -> Vec<Rejection> {
+    declared
+        .iter()
+        .filter(|(name, def)| {
+            def.required && def.default_value.is_none() && !has_value(name.as_str())
+        })
+        .map(|(name, _)| Rejection {
+            name: name.as_str().to_owned(),
+            reason: REQUIRED_REASON.to_owned(),
+            runaway: false,
+        })
+        .collect()
 }
 
 /// Stored values, as values supplied as strings.
