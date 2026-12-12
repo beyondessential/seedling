@@ -96,8 +96,11 @@ The runtime MUST release a range only once it has established that no supervised
 The runtime MUST remove a range's publication before it releases the range.
 The runtime MUST remove only the publications it recorded making.
 
-A container whose process would run as a user or group outside 0 to 65535 cannot run in its user namespace.
+A container whose process would run as a user, group or supplementary group outside 0 to 65535 cannot run in its user namespace.
 The runtime MUST NOT start such a container, and the failure to start it MUST name the ID.
+
+> [!NOTE]
+> Files in a container's image owned by IDs outside 0 to 65535 appear in the container as owned by an unmapped user, as files on a volume do.
 
 ### Failures to start
 
