@@ -63,6 +63,7 @@ It MUST refuse it with `not_found` if the app is not registered.
 It MUST refuse it with `operation_in_progress` if another change to the app is being applied.
 
 The server MUST evaluate the new definition with the [proposed values](params.md#proposed-values), then validate those values against it.
+A new definition whose evaluation [awaits a parameter](../language/parameter.md#awaiting-a-parameter) does not count as failing to evaluate for this request: for an app that is `NotInstalled`, validation uses its [provisional declarations](../language/parameter.md#provisional-declarations), and for any other app, validation rejects the awaited parameter, as [parameter validation](params.md#validation) specifies.
 A member of `params` that gives a parameter's stored value, or `null` for a parameter with no stored value, changes nothing.
 
 If the definition cannot be fetched, breaks the bundle rules, does not support the running Seedling version, fails to parse or evaluate, or fails validation, the server MUST refuse the request with the matching error and MUST leave everything observable as it was.

@@ -40,7 +40,8 @@ The runtime MUST store it, and it takes effect once the app's definition declare
 The server MUST validate a definition update and a parameter change before it persists any part of the change.
 
 Validation [checks the kind](../language/parameter.md#kind-checks) of every parameter that is set in the proposed values.
-While the app is `Installed`, validation MUST also reject each [required](../language/parameter.md#required-parameters) parameter that would have no [value](../language/parameter.md#value), with the reason that it is required.
+Unless the app is `NotInstalled`, validation MUST also reject each [required](../language/parameter.md#required-parameters) parameter that would have no [value](../language/parameter.md#value), with the reason that it is required.
+Unless the app is `NotInstalled`, an evaluation of the proposed values that [awaits a parameter](../language/parameter.md#awaiting-a-parameter) MUST fail validation, rejecting the awaited parameter with the reason that it is required.
 A value supplied as a boolean for a parameter whose kind is not `boolean`, or as an integer for one whose kind is neither `integer` nor `quantity`, MUST fail validation, as MUST one supplied so for an unknown parameter.
 If every kind accepts its value, validation then runs the [validator](../language/parameter.md#validators) of each such parameter against the proposed values.
 The kinds, required flags and validators are those the proposed definition declares when evaluated with the proposed values.
@@ -115,11 +116,13 @@ The result has these members.
 | `diff` | array | one entry per resource added, removed or modified |
 | `gates_would_run` | array of strings | where the app is installed, in ascending order, the names of the gates the evaluated definition declares that would be [unsatisfied](../runtime/gates.md#gate-state) under it and the proposed values |
 | `errors` | array of strings | the parse or evaluation errors, if the evaluated definition fails to parse or evaluate |
+| `awaiting_param` | string or null | the parameter the evaluated definition [awaits](../language/parameter.md#awaiting-a-parameter), or `null` where it awaits none |
 | `rejections` | array | one `{ "name": <string>, "reason": <string> }` for each parameter whose kind check, required check or validator rejects the proposed values, or whose validator is stopped at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time), with a `reason` saying so |
 | `images` | object or null | present only when `discover_images` is `true`: the `per_handler` and `all_images` members [image discovery](images.md#image-discovery) reports in lenient mode for the evaluated definition under the proposed values, or `null` where its handlers could not be probed |
 
 If the evaluated definition fails to parse or evaluate, the result MUST carry `errors` and no other member.
-An evaluation that [awaits a parameter](../language/parameter.md#awaiting-a-parameter) fails to evaluate for this purpose, and its error names the parameter.
+An evaluation that [awaits a parameter](../language/parameter.md#awaiting-a-parameter) does not count as failing to evaluate for this purpose.
+Its result MUST carry `awaiting_param` naming the parameter, an empty `diff`, and, where the request proposes a change, in `rejections` what [validation](#validation) of the proposed values would reject.
 Otherwise `errors` MUST be empty.
 If the request carries neither a proposed definition nor `proposed_params`, `diff` and `rejections` MUST be empty.
 
