@@ -145,6 +145,13 @@ impl ContainerRuntime for UnavailableContainerRuntime {
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
         Box::pin(async { Err(unavailable()) })
     }
+
+    fn run_to_completion<'a>(
+        &'a self,
+        _spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
 }
 
 /// A `ProcessManager` whose every operation fails with an "unavailable" error.

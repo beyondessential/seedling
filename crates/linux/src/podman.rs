@@ -1200,6 +1200,34 @@ impl ContainerRuntime for PodmanRuntime {
             })
         })
     }
+
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
+        Box::pin(async move {
+            let argv = podman_args(&spec);
+            let mut cmd = tokio::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..]);
+            let output = cmd.output().await.map_err(|e| -> BoxError {
+                ProtocolSnafu {
+                    message: format!("podman run spawn failed: {e}"),
+                }
+                .build()
+                .into()
+            })?;
+            let status = output.status;
+            let exit_code = status.code().unwrap_or_else(|| {
+                use std::os::unix::process::ExitStatusExt;
+                128 + status.signal().unwrap_or(0)
+            });
+            Ok(ExecOutput {
+                exit_code,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            })
+        })
+    }
 }
 
 #[cfg(test)]

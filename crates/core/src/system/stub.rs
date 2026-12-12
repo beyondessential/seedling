@@ -89,6 +89,10 @@ pub struct StubContainerRuntime {
     pull_faults: Mutex<HashMap<String, PullFault>>,
     /// The shell session containers asked for, in order.
     execs: Mutex<Vec<ContainerSpec>>,
+    /// The containers run to completion, in order.
+    one_shot_runs: Mutex<Vec<ContainerSpec>>,
+    /// What each container run to completion writes and exits with.
+    one_shot_output: Mutex<ExecOutput>,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -142,7 +146,25 @@ impl StubContainerRuntime {
             refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
             execs: Mutex::default(),
+            one_shot_runs: Mutex::default(),
+            // What a PostgreSQL 18 image answers the cluster's image probe
+            // with, so a stub host can create clusters.
+            one_shot_output: Mutex::new(ExecOutput {
+                exit_code: 0,
+                stdout: b"postgres (PostgreSQL) 18.1\n26\n".to_vec(),
+                stderr: Vec::new(),
+            }),
         }
+    }
+
+    /// The containers run to completion, in order.
+    pub fn one_shot_runs(&self) -> Vec<ContainerSpec> {
+        self.one_shot_runs.lock().clone()
+    }
+
+    /// Set what every later container run to completion writes and exits with.
+    pub fn set_one_shot_output(&self, output: ExecOutput) {
+        *self.one_shot_output.lock() = output;
     }
 
     /// How many shell session containers were asked for, though none starts.
@@ -602,6 +624,17 @@ impl ContainerRuntime for StubContainerRuntime {
                 stdout: Vec::new(),
                 stderr: Vec::new(),
             })
+        }
+        .boxed()
+    }
+
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
+        async move {
+            self.one_shot_runs.lock().push(spec);
+            Ok(self.one_shot_output.lock().clone())
         }
         .boxed()
     }

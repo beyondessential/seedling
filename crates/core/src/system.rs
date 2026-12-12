@@ -232,6 +232,13 @@ pub trait ContainerRuntime: Send + Sync + 'static {
         argv: &'a [String],
         extra_env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>>;
+
+    /// Run a container from `spec` to completion and return what it wrote and
+    /// its exit code. The container is removed once it exits.
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>>;
 }
 
 pub trait ProcessManager: Send + Sync + 'static {
