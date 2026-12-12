@@ -206,7 +206,9 @@ async fn ensure_volumes(driver: &System, volumes: &[ContainerVolume]) -> Result<
                     .await;
                     let why = match standing {
                         Standing::InLine => None,
-                        Standing::NotInLine => Some("a pass over it is due".to_owned()),
+                        Standing::NotInLine => {
+                            Some("its record names other writes, or none".to_owned())
+                        }
                         Standing::Absent => Some("its directory is gone".to_owned()),
                         Standing::Unknown(why) => Some(why),
                     };
