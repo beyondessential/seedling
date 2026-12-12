@@ -6,6 +6,8 @@ use std::{
 use rhai::{Array, Dynamic, EvalAltResult, TypeBuilder};
 use seedling_protocol::env::EnvVar;
 
+use crate::runtime::id_ranges::RANGE_SIZE;
+
 const FORBIDDEN_MOUNTPOINTS: &[&str] = &[
     "/", "/proc", "/sys", "/dev", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/usr", "/boot",
     "/run",
@@ -230,7 +232,7 @@ fn validate_capability(cap: &str) -> Result<String, Box<EvalAltResult>> {
 }
 
 /// The highest user or group id a container's user namespace maps.
-const MAX_CONTAINER_ID: u64 = 65535;
+const MAX_CONTAINER_ID: u64 = RANGE_SIZE as u64 - 1;
 
 /// Rejects a `user` spec naming a numeric user or group id the container's user
 /// namespace does not map. Names are resolved in the image, so are left alone.
