@@ -9,6 +9,11 @@ use super::paths::PORT;
 /// How long a connection attempt may take before it counts as failed.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the whole exchange may take before it counts as failed. A server
+/// that accepts the connection and then never answers is a failure to observe,
+/// not an answer.
+const REACH_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// What a connection attempt to a cluster found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
@@ -46,6 +51,18 @@ async fn connect(socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
 /// and the version it runs.
 // spec: PGCL#cluster-states
 pub async fn reach(socket_dir: &Path) -> Reach {
+    match tokio::time::timeout(REACH_TIMEOUT, ask(socket_dir)).await {
+        Ok(reach) => reach,
+        Err(_) => Reach::Failed(format!(
+            "the cluster did not answer within {} seconds",
+            REACH_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// One exchange with the cluster: connect, then ask for its version and start
+/// time.
+async fn ask(socket_dir: &Path) -> Reach {
     let client = match connect(socket_dir).await {
         Ok(client) => client,
         Err(e) => return classify(&e),
@@ -93,6 +110,22 @@ fn classify(e: &tokio_postgres::Error) -> Reach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: PGCL#cluster-states
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_accepts_and_never_answers_is_a_failure_to_observe() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::UnixListener::bind(dir.path().join(".s.PGSQL.5432")).unwrap();
+        // Accept and hold the connection open, saying nothing.
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+
+        assert!(matches!(reach(dir.path()).await, Reach::Failed(_)));
+    }
 
     // spec: PGCL#cluster-states
     #[tokio::test]
