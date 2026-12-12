@@ -73,18 +73,22 @@ Hosts run the BES linux-images CIS Ubuntu 26.04 Level 1 Server baseline. None of
 ## Checklist
 
 - [ ] Verify the userdb drop-in record shape and file naming, and that `ps`, `top` and the journal resolve a published block by name on a BES host
+- [ ] Verify rootful podman with explicit ID maps creates the container's network, mount, IPC, UTS and PID namespaces owned by its user namespace (a granted `NET_BIND_SERVICE` binds port 80, `NET_ADMIN` configures the pod network); if not, create the network namespace from inside the user namespace
 - [ ] Verify ID-mapped overlay layers with explicit maps on the BES kernel, and settle the image-mapping probe
 - [ ] Verify a granted `SYS_PTRACE` works within a container's user namespace under `kernel.yama.ptrace_scope = 2`, and record the result in the CTR note if it doesn't
 - [ ] Check whether the NAT64 translator can run namespaced with a daemon-owned TUN device; if so, add it to the ACTU list
 - [ ] Range table migration and allocator, with the undetermined variant split from "free"
 - [ ] userdb publication, republish at start, removal by recorded name; reserved `seedling-` prefix
-- [ ] Release on established container removal; start-up sweep
+- [ ] Ranges per range holder (pod instance, shell session, proxy, resolver), kept while the holder's supervised unit or any container exists; password file lock held through publication
+- [ ] Release on established removal of every unit and container of the holder; publication recorded before written and removed before release; start-up republish and orphan sweep
 - [ ] Explicit ID maps on workload, proxy, resolver and shell session containers
-- [ ] ID-mapped volume mounts for every volume kind; per-filesystem probe and `volume_not_mappable`
-- [ ] `user_namespaces_unavailable` checks and hold-back of namespaced container starts
+- [ ] ID-mapped, `nosuid,nodev` mounts for every volume kind and for infrastructure containers' own storage (the proxy's certificate store); per-filesystem probe, `volume_not_mappable`, undetermined kept apart
+- [ ] Bind site volume creation refuses an unmappable `host_path` (`requirements_invalid`) or an undetermined one (`internal`); volume shells refuse unmappable volumes likewise
+- [ ] Facility determination at start and each iteration (skipped while podman is unreachable); `user_namespaces_unavailable` and `user_namespaces_undetermined`; hold-back of every range holder's container
+- [ ] Failure reporting per holder: `start_failed`, `caddy_failed`, `resolver_failed`, shell session failure; exhaustion named
 - [ ] `id_ranges_unpublished` fault with back-off
-- [ ] Unfit-container detection by mapping and replacement
-- [ ] Capability set trimmed; numeric user/group bound in `container.user`; out-of-range image user reported as `start_failed`
+- [ ] Unfit-container detection on observation (no namespace, no recorded range, wrong mapping); replace, except the proxy through a proxy upgrade, running Jobs left to finish, live shell sessions left to end
+- [ ] Capability set trimmed (`LEASE` included); numeric user/group bound in `container.user`; out-of-range image user reported as `start_failed`
 - [ ] Data directory and tmpfs location at `0700`
 - [ ] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
 - [ ] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults
