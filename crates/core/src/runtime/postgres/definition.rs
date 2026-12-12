@@ -141,4 +141,30 @@ mod tests {
         record.base_image = r#"x"); app.deployment("evil"#.to_owned();
         assert!(script(&record).contains(r#".image("x\"); app.deployment(\"evil")"#));
     }
+
+    /// The bundle's hash is taken over this text, so any change to it changes
+    /// every cluster's recorded bundle.
+    #[test]
+    fn the_script_text_is_unchanged() {
+        assert_eq!(
+            script(&ClusterRecord::for_tests("main")),
+            r##"
+app.description("Postgres cluster");
+
+let postgres = app.service("postgres");
+let data = app.external_volume("data");
+let run = app.external_volume("run");
+
+app.deployment("postgres")
+    .image("ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie")
+    .user("26:26")
+    .command(["/bin/sh", "-c", "set -eu\nexport PATH=\"/usr/lib/postgresql/18/bin:$PATH\"\npgdata=/var/lib/postgresql/data/pgdata\nif [ ! -s \"$pgdata/PG_VERSION\" ]; then\n  initdb --pgdata=\"$pgdata\" --username=postgres --encoding=UTF8 --locale=C \\\n    --locale-provider=builtin --builtin-locale=C.UTF-8 \\\n    --auth-local=trust --auth-host=reject\nfi\ncat > /var/lib/postgresql/data/pg_hba.conf <<'HBA'\nlocal all postgres trust\nlocal all all reject\nhost all all all reject\nHBA\nexec postgres -D \"$pgdata\" \\\n  -c hba_file=/var/lib/postgresql/data/pg_hba.conf \\\n  -c listen_addresses='*' \\\n  -c port=5432 \\\n  -c unix_socket_directories=/run/postgresql \\\n  -c password_encryption=scram-sha-256\n"])
+    .tcp(5432, postgres.port(5432))
+    .mount("/var/lib/postgresql/data", data)
+    .mount("/run/postgresql", run)
+    .stop_signal("SIGINT")
+    .stop_timeout("60s");
+"##
+        );
+    }
 }
