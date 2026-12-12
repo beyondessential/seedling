@@ -4911,18 +4911,16 @@ mod tests {
     // spec: ACTU#user-namespaces
     #[test]
     fn an_ended_sessions_range_is_released_once_its_container_is_gone() {
-        use crate::runtime::id_ranges::{Holder, ensure, recorded};
+        use crate::runtime::id_ranges::{Holder, recorded};
 
         let (oi, containers, _dir) = with_stub_containers();
         let reconciler = test_reconciler(&oi);
         let ended = seedling_protocol::names::SessionId::generate();
         let lingering = seedling_protocol::names::SessionId::generate();
         for id in [ended, lingering] {
-            let users = Arc::clone(&oi.state.driver.users);
-            let holder = Holder::shell(id.to_string());
-            oi.state
-                .db
-                .call(move |db| ensure(db, &*users, &holder))
+            reconciler
+                .actuator
+                .ensure_id_range(Holder::shell(id.to_string()))
                 .unwrap();
         }
         let lingering_id = lingering.to_string();
@@ -4957,16 +4955,14 @@ mod tests {
     // spec: ACTU#user-namespaces
     #[test]
     fn a_pods_range_is_released_once_nothing_of_it_remains_and_it_is_not_to_run() {
-        use crate::runtime::id_ranges::{Holder, ensure, recorded};
+        use crate::runtime::id_ranges::{Holder, recorded};
 
         let (oi, containers, _dir) = with_stub_containers();
         let reconciler = test_reconciler(&oi);
         for name in ["app-web-gone", "app-web-lingering", "app-web-running"] {
-            let users = Arc::clone(&oi.state.driver.users);
-            let holder = Holder::pod(name);
-            oi.state
-                .db
-                .call(move |db| ensure(db, &*users, &holder))
+            reconciler
+                .actuator
+                .ensure_id_range(Holder::pod(name))
                 .unwrap();
         }
         containers.seed_container("app-web-lingering", &[]);
