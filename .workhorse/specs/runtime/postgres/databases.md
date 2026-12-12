@@ -127,18 +127,19 @@ On adoption, the runtime MUST:
 The runtime MUST hold a Postgres database's database on its cluster when its app is [uninstalled](../app-teardown.md#teardown), when an operator removes or changes its mapping, and when the app is [deregistered](../app-teardown.md#deregistration).
 The runtime MUST NOT hold it when the app's definition merely stops declaring it, but MUST stop each of its roles from logging in until the definition declares it again.
 
-To hold a database, the runtime MUST first record the held database durably, with the app, the Postgres database's name, the cluster it is on and the names allocated for it, and only then stop each of its roles from logging in, end the sessions connected to it, and rename the database and each role to the held database's names.
+To hold a database, the runtime MUST first record the held database durably, with the app, the Postgres database's name, the cluster it is on, each of its roles with the declared name it had, the names allocated for the held database and its roles, why it is held and when, and only then stop each of its roles from logging in, end the sessions connected to it, and rename the database and each role to the held database's names.
 A hold MUST fail while the cluster is not running.
 Where the renaming fails, the runtime MUST rename back what it renamed, let the roles log in again, remove the held database's record, and fail the operation that needed the hold, leaving it as it was.
 When the runtime starts and finds a held database recorded whose renaming it did not record as finished, it MUST finish the renaming.
 
 A failed hold fails an unmapping, a remapping or a deregistration, which the runtime MUST reject or leave undone.
 An uninstall MUST NOT complete while a hold it needs has not succeeded: the runtime MUST retry the hold, with a wait that starts at one minute, doubles with each consecutive failure and is capped at one hour, and MUST hold the [`postgres_hold_failed`](../faults.md#app-faults) fault for the Postgres database until it succeeds.
-Should the app declare the Postgres database again, or be installed again, it gets a new database under its unchanged recorded names.
+The next time the Postgres database is live on a cluster other than by a restore, the runtime creates a new database for it under its unchanged recorded names.
 The runtime MUST NOT drop a held database until an operator confirms it.
+Dropping a held database MUST drop its roles with it, and discard its record.
 
 An operator MAY restore a held database into a Postgres database of the same app and name that is not mapped, by mapping that Postgres database to the held database's cluster with the held database named.
-On a restore, the runtime MUST rename the held database and each of its roles that the definition declares back to their recorded names, adopt them as [adoption](#adoption-of-placed-databases) specifies, and discard the held database's record.
+On a restore, the runtime MUST rename the held database and every one of its roles to the Postgres database's recorded names, allocating a recorded name for a role that has none, adopt them as [adoption](#adoption-of-placed-databases) specifies, and discard the held database's record.
 
 > [!NOTE]
 > A held database keeps its data on its cluster, as a held volume keeps an app volume's, so an uninstall or a mistaken unmapping loses nothing until an operator confirms it.

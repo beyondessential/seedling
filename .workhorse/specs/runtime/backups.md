@@ -65,6 +65,7 @@ It MUST also hold, for the host:
 - its [Postgres clusters](postgres/clusters.md#clusters), each with its major version, base image, budget weight and setting overrides, and the entries an operator added to its [host catalog](postgres/clusters.md#host-catalog).
 
 For each registered app, it MUST also hold each of its [Postgres databases](../language/postgres.md#postgres-database)' recorded names, its roles' passwords and its mapping.
+It MUST hold the record of each [held database](postgres/databases.md#held-databases).
 
 A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records of DNS names](canopy-dns.md#records), the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
 
