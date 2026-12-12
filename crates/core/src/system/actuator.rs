@@ -919,6 +919,30 @@ impl Actuator {
         resource: &Resource,
         gate_keys: &GateKeyDigests,
     ) -> Result<Option<String>, SpecHashError> {
+        self.spec_hash_on(instance, resource, gate_keys, true)
+    }
+
+    /// The spec hash this instance's current definition yields for a
+    /// container in no user namespace: what a container started before
+    /// containers ran in user namespaces carries when its definition is
+    /// otherwise unchanged.
+    // spec: ACTU#user-namespaces
+    pub fn spec_hash_without_id_range(
+        &self,
+        instance: &ResourceInstance,
+        resource: &Resource,
+        gate_keys: &GateKeyDigests,
+    ) -> Result<Option<String>, SpecHashError> {
+        self.spec_hash_on(instance, resource, gate_keys, false)
+    }
+
+    fn spec_hash_on(
+        &self,
+        instance: &ResourceInstance,
+        resource: &Resource,
+        gate_keys: &GateKeyDigests,
+        with_id_range: bool,
+    ) -> Result<Option<String>, SpecHashError> {
         if !matches!(resource, Resource::Deployment(_) | Resource::Job(_)) {
             return Ok(None);
         }
@@ -942,12 +966,17 @@ impl Actuator {
         // A container whose holder has no recorded range is unfit, so the
         // desired hash is one no container's can equal.
         let holder = crate::runtime::id_ranges::Holder::pod(instance.display_name.clone());
-        let Some(id_range) = self
-            .db
-            .call(move |db| crate::runtime::id_ranges::recorded(db, &holder))
-            .context(spec_hash_error::IdRangeRecordSnafu)?
-        else {
-            return Ok(Some(UNALLOCATED_ID_RANGE_HASH.to_owned()));
+        let id_range = if with_id_range {
+            let Some(range) = self
+                .db
+                .call(move |db| crate::runtime::id_ranges::recorded(db, &holder))
+                .context(spec_hash_error::IdRangeRecordSnafu)?
+            else {
+                return Ok(Some(UNALLOCATED_ID_RANGE_HASH.to_owned()));
+            };
+            Some(range.base)
+        } else {
+            None
         };
         let external =
             try_resolve_external_volumes(&self.db, &self.driver.volume_store, &instance.app)
@@ -1006,7 +1035,7 @@ impl Actuator {
             }
             _ => return Ok(None),
         };
-        spec.id_range = Some(id_range.base);
+        spec.id_range = id_range;
 
         Ok(Some(spec_hash(&spec)))
     }

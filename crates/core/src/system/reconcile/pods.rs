@@ -378,11 +378,23 @@ async fn observe_one_pod<'a>(
     // The spec is stale when the desired hash is known and either differs
     // from the observed hash or the observed hash is absent (container
     // predates the spec-hash label).
-    let spec_stale = match (observed_spec_hash, desired_spec_hash) {
+    let mut spec_stale = match (&observed_spec_hash, &desired_spec_hash) {
         (Some(observed), Some(desired)) => observed != desired,
         (None, Some(_)) => true,
         _ => false,
     };
+    // spec: ACTU#user-namespaces
+    // A running Job whose container is unfit only for being in no user
+    // namespace is left to finish, not restarted at once as a stale Job is.
+    if spec_stale
+        && matches!(dr.definition, Resource::Job(_))
+        && let Some(observed) = &observed_spec_hash
+        && actuator
+            .spec_hash_without_id_range(&dr.instance, &dr.definition, gate_keys)
+            .is_ok_and(|unmapped| unmapped.as_ref() == Some(observed))
+    {
+        spec_stale = false;
+    }
 
     let unit_failed = facts
         .iter()
