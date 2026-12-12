@@ -191,14 +191,14 @@ A volume shell's `ShellStarted` event MUST carry `app` `"_volumes"` and the name
 
 ### Volume shell privileges
 
-The root user in a volume shell MUST be able to read and traverse every file on a mounted volume whose owner and group fall within IDs 0 to 65535, whichever user in that range owns it.
-On a volume mounted read-write, the root user MUST also be able to modify every such file, and change its ownership and mode.
-A file owned by an ID outside that range appears as owned by an unmapped user, as for any container's [volume mounts](../runtime/actuation.md#volume-mounts).
+The root user in a volume shell MUST be able to read and traverse every file on a mounted volume whose owner and group fall within IDs 0 to 65535.
+On a volume mounted read-write, the root user MUST also be able to modify every such file, change its mode, and change its owner and group to any IDs within that range.
 
 > [!NOTE]
 > Workload containers drop every Linux capability by default, which leaves root inside them subject to file permission checks.
 > A volume shell restores `CAP_DAC_OVERRIDE`, `CAP_DAC_READ_SEARCH`, `CAP_CHOWN` and `CAP_FOWNER`; without them root cannot enter a directory such as a database's `0700` data directory owned by another user.
-> The shell's container runs in a [user namespace](../runtime/actuation.md#user-namespaces) like any other, so those capabilities reach the files whose IDs it maps.
+> The shell's container runs in a [user namespace](../runtime/actuation.md#user-namespaces) like any other, so those capabilities reach the files whose IDs that namespace maps.
+> A file owned by an ID outside 0 to 65535 appears as owned by an unmapped user, as for any container's [volume mounts](../runtime/actuation.md#volume-mounts), and cannot be repaired from a volume shell.
 
 ### Volume shell image
 
