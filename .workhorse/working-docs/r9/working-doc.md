@@ -33,7 +33,8 @@ R9 is the tracking card for managed Postgres. It absorbs E5's Postgres entries (
 
 - An app declares a named database need in BSL, as it declares an external volume.
 - An operator maps the need to a cluster. Seedling then creates the database and the app's roles on that cluster. Until it is mapped, the need is unmapped, as for an unmapped external volume.
-- The app reaches its database through the cluster's service, mounted into its pods as for any mapped service.
+- The app reaches its database through the cluster's service. A pod that talks to the database mounts it explicitly, as for any service; a pod without the mount cannot reach it, whatever credentials it holds.
+- A declaration can state a minimum major. Mapping it to a cluster of an older major is refused.
 
 ### Roles and privileges
 
@@ -59,9 +60,12 @@ R9 is the tracking card for managed Postgres. It absorbs E5's Postgres entries (
 - PostgreSQL 18 is the floor. Clusters run official or CloudNativePG minimal images.
 - Extensions come as separate extension images, mounted read-only into the cluster's container and found through PostgreSQL 18's extension control path, as CloudNativePG's image volume extensions do. An extension image matches the cluster's major, OS distribution and architecture.
 - Seedling ships a catalog mapping extension names to extension images per major, starting from CloudNativePG's, and operators can add or override entries per host. A declared extension the catalog or the cluster's image cannot supply leaves the database unready, with a fault.
+- Cluster and extension images are checked against the registry allowlist as any app's images are, catalog entries included. Pins apply to them as to any app's images.
 
 ### Cluster lifecycle
 
+- An operator creates a cluster with a name, a major, a base image (from the catalog by default) and an optional budget share. A new cluster holds no databases.
+- The console has a top-level section for clusters, each listing its databases and the apps mapped to them.
 - Deleting a cluster is refused while any app's database need is mapped to it. Otherwise the cluster goes and its data is held, its held databases included, as for a deleted managed site volume.
 
 ### Tuning
@@ -82,28 +86,45 @@ R9 is the tracking card for managed Postgres. It absorbs E5's Postgres entries (
 - bestool-psql's query audit is kept in Seedling's data directory, in bestool's own format, and Seedling backs it up in the shape bestool already uses for this data.
 - Embedding bestool-psql gives a better story than an app could offer: it runs inside the daemon, with no client image to ship, and its query audit can join Seedling's own records.
 
+## Implementation options
+
+### BSL sketch
+
+```rhai
+let db = app.database("main")       // declared need, mapped by an operator
+    .min_major(18)
+    .extension("vector")
+    .role("reporting");             // extra login role, granted by the app
+
+pod.mount(db);                      // the cluster's service at localmount
+api.env("DATABASE_URL", db.url());  // owner role, password included
+api.env("REPORTING_ROLE", db.role("reporting").name());  // allocated name
+```
+
+Method names are placeholders until the split.
+
 ## Open questions
 
 - [x] How an app asks for a database, and how that request reaches a cluster. Declared need, operator maps it to a cluster.
 - [x] How the app connects. Through the cluster's service, with a generated password per role.
 - [x] Who creates roles and extensions. Seedling, from the declaration; the app grants privileges as owner.
-- [ ] Exact BSL shape of the database declaration and the connection details it yields.
+- [x] BSL shape, in outline. See the sketch under Implementation options; explicit pod mount; optional minimum major.
 - [x] Database and role names on the cluster. Seedling allocates and records them; BSL hands them to the app.
 - [x] Cluster deletion. Refused while mapped; otherwise held.
-- [ ] Cluster creation: what an operator gives (name, major, image, share) and what a fresh cluster starts with.
+- [x] Cluster creation. Name, major, base image, optional share; starts empty.
 - [x] Database lifecycle on app uninstall, and on remapping. Held on uninstall; remap only onto a matching database the operator placed.
 - [x] Major version upgrades. Operator-run, in place, snapshotted first.
 - [x] Minor version updates. Operator-set version per cluster.
 - [x] Base images. PG18 floor, official or CloudNativePG minimal images.
 - [x] How a declared extension name resolves to an extension image. A catalog Seedling ships, extendable per host.
-- [ ] How cluster and extension images meet the registry allowlist and pins.
+- [x] Registry allowlist and pins. As for any app's images.
 - [x] Tuning budget across several clusters. Even split, operator-overridable share.
 - [x] Which role a database shell connects as. The operator chooses, superuser or one database's owner.
 - [x] Where bestool-psql's query audit goes. Seedling's data directory, bestool's format.
 - [ ] (Tech design) Which shape bestool uses to back up bestool-psql's audit data, and which backup type Seedling files it under.
 - [x] Backups. Whole cluster, base backups plus WAL, under the cluster's own Canopy application.
 - [x] Restore of one database. Restore the cluster as a new cluster, then remap by adoption.
-- [ ] How clusters appear in the console.
+- [x] How clusters appear in the console. A top-level section, listing databases and mapped apps.
 - [x] "Apps-shaped underneath". A built-in app, listed apart.
 - [x] Which E5 breakdown entries this card replaces. R9 absorbs WAL archiving, point-in-time restore and cluster metrics; an issue on E5 asks for them to be dropped there. D9 needs no Postgres part on its backup declaration.
 
@@ -119,5 +140,6 @@ R9 is the tracking card for managed Postgres. It absorbs E5's Postgres entries (
 - **Owner role over superuser or CREATEROLE.** A superuser app can read or break every other database on the cluster. CREATEROLE would let an app make cluster-wide role names Seedling has not allocated. An app that wants to create its own roles (such as reporting roles) instead declares them and copes with them already existing.
 - **No name mapping at authentication.** Postgres maps user names only for peer, ident, certificate and GSS authentication, and the client still connects under the real role name. A pooler could alias names on the connection, but role names also appear inside SQL (grants), which no connection-level mapping reaches. So the app learns the allocated names instead.
 - **Remap by adoption rather than by Seedling moving data.** Seedling stays out of copying databases between clusters; the operator moves them by hand, and Seedling only checks the target matches and takes it over.
+- **Explicit database mounts over mounts inferred from use.** Inferring would mean tracking `db`'s values through the script, which breaks once a value is rebuilt by string formatting or passed through a volume, so the mount would be silently missing in the less obvious cases. Explicit mounts match services and keep network access visible in the definition.
 - **Whole-cluster backups without per-database dumps.** Restoring as a new cluster and remapping by adoption already recovers one database, so dumps would add a second backup path for no new capability.
 - **Named operator-made clusters over one per host or one per app.** One per host makes upgrades and outages hit every app at once and leaves no room for two majors side by side. One per app splits memory tuning across clusters and multiplies archives. Named clusters cover both cases at an operator's choice.
