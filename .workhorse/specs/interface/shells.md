@@ -170,6 +170,8 @@ The server MUST allow shell sessions to run concurrently with lifecycle operatio
 
 The server MUST reject an empty `volumes` with `requirements_invalid`.
 The server MUST reject a request referencing a volume that does not exist, or whose storage does not exist, with `not_found`.
+The server MUST reject a request referencing a volume whose storage cannot be [mounted through an ID mapping](../runtime/actuation.md#volume-mounts) with `requirements_invalid`, naming the volume and the type of filesystem its storage is on.
+If the server cannot establish whether a volume's storage can be mounted that way, it MUST answer with `internal` in place of the handshake response, saying so.
 If the server cannot prepare the volume shell's image, network or [ID range](../runtime/actuation.md#id-range), it MUST answer with `internal` in place of the handshake response.
 
 The server MUST mount each volume at `/mnt/<display name>`.
