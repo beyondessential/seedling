@@ -2,6 +2,8 @@
 
 R9's specs (PGDB, PGCL, PGDA, PGM and the edits around them) describe the whole feature. Each card below builds its part of them, with its operator methods and CLI commands, and updates `docs/` for what it adds. The console view comes last, once the methods it drives exist.
 
+WAL archiving through Canopy and restoring clusters (from a base backup, to a point in time, or from held data) are not part of R9: they follow as their own cards against main once R9 has landed, each specifying its own behaviour first.
+
 ## Run Postgres clusters
 
 The cluster foundation: operator-made clusters as built-in apps under their `_postgres/<name>` key, kept apart from apps. Covers creating, listing, restarting and deleting clusters, their states, their data volume and its hold on deletion, the cluster's service and superuser, and the hardening, logs, container metrics and priority they share with apps. The faults, restarts and logs methods learn to take a cluster key. Cluster creation takes an explicit base image here; the catalog card adds the defaults.
@@ -43,14 +45,6 @@ Moves BKP's state from per-type to per-source. Reports each cluster to Canopy as
 
 The Postgres view at `/postgres`: clusters with their databases and held databases, unmapped databases and the catalog, with every control the methods offer, the dangerous-mode guards and the confirmations. Follows the cards whose methods it drives.
 
-## Archive Postgres WAL through Canopy
-
-Archives each cluster's WAL continuously into the WAL archive Canopy names, with Seedling setting the cluster's archive and restore commands, in the layout and under the credentials Canopy's device backups define. Specifies its own behaviour first. Builds on E5's WAL design, redesigned for managed clusters. Follows the backups card.
-
-## Restore Postgres clusters
-
-Brings a cluster back from a base backup, optionally to a point in time through its WAL archive, or from held data such as a pre-upgrade snapshot, as a new cluster. That gives single-database recovery through remapping by adoption. Specifies its own behaviour first. Follows the WAL archiving card.
-
 ## Graph Postgres clusters
 
-Samples Postgres-level figures for each cluster (connections, database sizes, transactions, cache hit ratio, locks, WAL written, archiving lag) and graphs them in the console. Specifies its own metrics first. Follows the cluster card and the WAL archiving card for archiving lag.
+Samples Postgres-level figures for each cluster (connections, database sizes, transactions, cache hit ratio, locks, WAL written) and graphs them in the console beside its container metrics. Specifies its own metrics first. Archiving lag joins them with the WAL archiving card, later. Follows the cluster card.
