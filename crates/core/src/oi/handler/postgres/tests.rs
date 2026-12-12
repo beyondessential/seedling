@@ -1,12 +1,21 @@
 use std::{sync::Arc, time::Duration};
 
-use seedling_protocol::events::OiEvent;
+use seedling_protocol::{events::OiEvent, names::PostgresClusterName};
 use serde_json::{Value, json};
 
+use super::StartedWith;
 use crate::{
+    defs::resource::ResourceKind,
     oi::test_support::TestOi,
-    runtime::apps::AppPhase,
-    system::{stub::StubContainerRuntime, types::ExecOutput},
+    runtime::{
+        apps::AppPhase,
+        history,
+        identity::{InstanceId, ResourceInstance},
+    },
+    system::{
+        stub::StubContainerRuntime,
+        types::{ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL},
+    },
 };
 
 const IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
@@ -28,12 +37,22 @@ fn listed(oi: &TestOi) -> Vec<Value> {
         .clone()
 }
 
-/// A harness whose base images report `probe` when run.
-fn probing(probe: &str) -> TestOi {
+/// A harness and the container runtime under it, so a test can plant the
+/// containers the reconciler would create.
+fn with_containers() -> (TestOi, Arc<StubContainerRuntime>) {
     let dir = tempfile::tempdir().unwrap();
     let containers = Arc::new(StubContainerRuntime::new(dir.keep().join("vols")));
+    (
+        TestOi::with_container_runtime(containers.clone()),
+        containers,
+    )
+}
+
+/// A harness whose base images report `probe` when run.
+fn probing(probe: &str) -> TestOi {
+    let (oi, containers) = with_containers();
     containers.set_one_shot_output(ExecOutput::ok(probe));
-    TestOi::with_container_runtime(containers)
+    oi
 }
 
 /// Stand in for the reconciler's teardown: once the cluster's app is being
@@ -394,24 +413,108 @@ fn deleting_or_restarting_an_unknown_cluster_is_not_found() {
     }
 }
 
+/// The cluster's deployment instance, recorded as the reconciler records it
+/// before creating its container.
+fn deployment_instance(oi: &TestOi) -> ResourceInstance {
+    oi.state
+        .db
+        .call(|db| {
+            history::get_or_create_singleton(
+                db,
+                &PostgresClusterName::new("main").unwrap().key(),
+                ResourceKind::Deployment,
+                Some("postgres"),
+            )
+        })
+        .expect("the deployment's instance is recorded")
+}
+
+/// Plant the container running `instance`, started with `generation` where it
+/// carries one.
+fn running(
+    containers: &StubContainerRuntime,
+    instance: &ResourceInstance,
+    generation: Option<&str>,
+) {
+    let id = instance.id.to_hex();
+    let mut labels = vec![(INSTANCE_LABEL, id.as_str())];
+    if let Some(generation) = generation {
+        labels.push((RESTART_GEN_LABEL, generation));
+    }
+    containers.seed_container(&instance.display_name, &labels);
+}
+
 // spec: PGM#restarting-a-cluster
+// spec: CTL#deployment-restart
 #[test]
-fn a_restart_not_seen_starting_from_a_known_server_waits_for_a_second_one() {
-    let started = |at: &str| Some(at.to_owned());
+fn a_restart_is_answered_once_the_cluster_runs_the_generation_it_recorded() {
+    // The container the restart replaces still runs: one from before any
+    // restart was recorded, or one an earlier restart put there. Neither
+    // turns on whether the cluster answered when the restart was asked for,
+    // so a cluster that was down, starting or crash looping then is answered
+    // for by its replacement all the same.
+    assert!(!super::replaced(&StartedWith::Generation(0), 1));
+    assert!(!super::replaced(&StartedWith::Generation(2), 3));
 
-    // The server did not answer when the restart was asked for, so the first
-    // one to answer may still be the old one.
-    let mut baseline = None;
-    assert!(!super::restarted(&mut baseline, None));
-    assert!(!super::restarted(&mut baseline, started("10:00")));
-    assert!(!super::restarted(&mut baseline, started("10:00")));
-    assert!(!super::restarted(&mut baseline, None));
-    assert!(super::restarted(&mut baseline, started("10:05")));
+    // The replacement carries the generation the restart recorded, or a later
+    // one where another restart followed it, and only a container created
+    // since the restart was recorded can carry either.
+    assert!(super::replaced(&StartedWith::Generation(3), 3));
+    assert!(super::replaced(&StartedWith::Generation(4), 3));
 
-    let mut baseline = started("09:00");
-    assert!(!super::restarted(&mut baseline, started("09:00")));
-    assert!(!super::restarted(&mut baseline, None));
-    assert!(super::restarted(&mut baseline, started("10:00")));
+    // No container, and a container that could not be read, are each the wait
+    // going on rather than a restart that has been applied.
+    assert!(!super::replaced(&StartedWith::NoContainer, 3));
+    assert!(!super::replaced(
+        &StartedWith::Unknown("the container runtime is away".to_owned()),
+        3
+    ));
+}
+
+// spec: CTL#deployment-restart
+#[test]
+fn the_generation_read_is_the_one_the_clusters_own_container_carries() {
+    let (oi, containers) = with_containers();
+    created(&oi);
+    let key = PostgresClusterName::new("main").unwrap().key();
+    let _entered = oi.entered();
+    let read = || super::started_with(&oi.state, &key);
+
+    // Nothing is running the cluster until the reconciler has recorded its
+    // deployment's instance and created a container for it.
+    assert!(matches!(read(), StartedWith::NoContainer));
+    let instance = deployment_instance(&oi);
+    assert!(matches!(read(), StartedWith::NoContainer));
+
+    // A container of another instance is not the cluster's, even where it is
+    // named as the cluster's is.
+    let other = ResourceInstance {
+        id: InstanceId::generate(),
+        ..instance.clone()
+    };
+    running(&containers, &other, Some("9"));
+    assert!(matches!(read(), StartedWith::NoContainer));
+
+    // A container started before any restart was recorded carries no
+    // generation, which is generation 0.
+    running(&containers, &instance, None);
+    assert!(matches!(read(), StartedWith::Generation(0)));
+
+    running(&containers, &instance, Some("2"));
+    assert!(matches!(read(), StartedWith::Generation(2)));
+
+    // A container the restart replaced, left standing beside its
+    // replacement, does not hide it.
+    let lingering = ResourceInstance {
+        display_name: format!("{}-replaced", instance.display_name),
+        ..instance.clone()
+    };
+    running(&containers, &lingering, Some("1"));
+    assert!(matches!(read(), StartedWith::Generation(2)));
+
+    // A generation that cannot be read is not a generation.
+    running(&containers, &instance, Some("later"));
+    assert!(matches!(read(), StartedWith::Unknown(_)));
 }
 
 // spec: PGCL#clusters

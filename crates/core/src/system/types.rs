@@ -25,6 +25,20 @@ pub const SPEC_HASH_LABEL: &str = "seedling.spec-hash";
 /// it, so both sides name it from here.
 pub const APP_LABEL: &str = "seedling.app";
 
+/// Label carrying the identity of the resource instance a container runs, as
+/// its hexadecimal form. Written by the translation that builds a container's
+/// spec and read by whoever looks for the container of a known instance, so
+/// both sides name it from here.
+pub const INSTANCE_LABEL: &str = "seedling.instance";
+
+/// Label carrying the restart generation a container was started with, absent
+/// where no restart has been recorded for its deployment. Written by the
+/// translation that builds a container's spec and read back off the running
+/// container by whoever waits for a restart to be applied, so both sides name
+/// it from here.
+// spec: CTL#deployment-restart
+pub const RESTART_GEN_LABEL: &str = "seedling.restart-gen";
+
 /// Label marking an operator session's container, and which kind of session.
 /// Written when a shell is opened and read by the sweeps that remove sessions
 /// a daemon restart left behind, and by the startup sweep, which keeps a pod

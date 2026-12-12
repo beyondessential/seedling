@@ -388,6 +388,12 @@ impl TestOi {
         self.rt.block_on(f)
     }
 
+    /// Enter the harness's own runtime, as a dispatch does, so that a piece of
+    /// a handler called on its own may await what the handler awaits.
+    pub fn entered(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.rt.enter()
+    }
+
     /// Dispatch `method` with `params` and return the parsed `result` value,
     /// or the error `(code, message)` pair.
     pub fn call(&self, method: &str, params: Value) -> Result<Value, (String, String)> {

@@ -23,8 +23,8 @@ use crate::{
     system::{
         translate::proxy::{node_metadata_addr, node_mount_addr},
         types::{
-            APP_LABEL, ContainerSpec, HealthCheckSpec, Mount, MountSource, ResolvedExternalMount,
-            SPEC_HASH_LABEL,
+            APP_LABEL, ContainerSpec, HealthCheckSpec, INSTANCE_LABEL, Mount, MountSource,
+            RESTART_GEN_LABEL, ResolvedExternalMount, SPEC_HASH_LABEL,
         },
     },
 };
@@ -52,10 +52,8 @@ impl ConfigStamp {
         use sha2::{Digest, Sha256};
         // spec: CTL#deployment-restart
         if self.restart_gen > 0 {
-            spec.labels.insert(
-                "seedling.restart-gen".to_string(),
-                self.restart_gen.to_string(),
-            );
+            spec.labels
+                .insert(RESTART_GEN_LABEL.to_string(), self.restart_gen.to_string());
         }
         // spec: UPD#spec-hash
         if !self.gate_keys.is_empty() {
@@ -424,7 +422,7 @@ fn spec_from_pod(
 
     let mut labels = BTreeMap::new();
     labels.insert(APP_LABEL.to_string(), instance.app.as_str().to_owned());
-    labels.insert("seedling.instance".to_string(), instance.id.to_hex());
+    labels.insert(INSTANCE_LABEL.to_string(), instance.id.to_hex());
     labels.insert("seedling.kind".to_string(), format!("{:?}", instance.kind));
     labels.insert(
         "seedling.display-name".to_string(),

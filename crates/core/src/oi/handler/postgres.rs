@@ -16,12 +16,13 @@ use serde_json::{Map, Value, json};
 
 use super::definition::block_on;
 use crate::{
+    defs::resource::ResourceKind,
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
         apps::{AppKind, AppPhase, AppRegistry, seeds::store_app_seed, transition_phase},
         definition::Source,
         faults::{self, FaultScope},
-        gates, generations,
+        gates, generations, history,
         postgres::{
             clusters::{self, ClusterRecord},
             definition, image, paths,
@@ -32,6 +33,7 @@ use crate::{
         restart_gens,
         seeds::{AppSeed, Seed},
     },
+    system::types::{ContainerFilter, INSTANCE_LABEL, RESTART_GEN_LABEL},
 };
 
 /// The major version below which a cluster is refused.
@@ -517,31 +519,106 @@ pub(crate) struct NameParams {
     name: String,
 }
 
-/// When the cluster's server started, where it answers.
-fn started_at(state: &OiState, record: &ClusterRecord) -> Option<String> {
-    match block_on(probe::reach(
+/// Whether the cluster's server answers.
+fn answering(state: &OiState, record: &ClusterRecord) -> bool {
+    let reach = block_on(probe::reach(
         &state.driver.volume_store.postgres_socket_dir(&record.name),
-    )) {
-        Reach::Accepting { started_at, .. } => Some(started_at),
-        _ => None,
+    ));
+    if let Reach::Failed(reason) = &reach {
+        tracing::debug!(cluster = %record.name, %reason, "could not tell whether the cluster answers");
+    }
+    matches!(reach, Reach::Accepting { .. })
+}
+
+/// The restart generation the container running the cluster was started with,
+/// where that can be told.
+enum StartedWith {
+    /// The container carries this generation. One started before any restart
+    /// was recorded carries no generation, which is generation 0.
+    Generation(u64),
+    /// No container runs the cluster: the reconciler has not created one yet,
+    /// or has taken the old one away to put its replacement in its place.
+    NoContainer,
+    /// Which generation the container carries could not be told, which is
+    /// neither a container at a generation nor no container at all.
+    Unknown(String),
+}
+
+/// The restart generation the container running the cluster's deployment was
+/// started with.
+///
+/// The containers it reads are those carrying the identity recorded for the
+/// deployment's instance, rather than any container whose name is shaped like
+/// the cluster's. Where a replaced container still stands beside its
+/// replacement, the generation is the latest of theirs.
+// spec: CTL#deployment-restart
+fn started_with(state: &OiState, key: &AppName) -> StartedWith {
+    let lookup = key.clone();
+    let recorded = state
+        .db
+        .call(move |db| history::instances_for_app(db, &lookup));
+    let instance = match recorded {
+        Ok(instances) => instances.into_iter().find(|instance| {
+            instance.kind == ResourceKind::Deployment
+                && instance.name.as_deref() == Some(DEPLOYMENT)
+        }),
+        Err(e) => {
+            return StartedWith::Unknown(format!("reading the cluster's instances: {e}"));
+        }
+    };
+    // The reconciler records the instance before it creates the container, so
+    // an instance it has not recorded has no container either.
+    let Some(instance) = instance else {
+        return StartedWith::NoContainer;
+    };
+
+    let id = instance.id.to_hex();
+    let listed = block_on(state.container_runtime.list(ContainerFilter {
+        label: Some((INSTANCE_LABEL, &id)),
+        ..ContainerFilter::default()
+    }));
+    let containers = match listed {
+        Ok(containers) => containers,
+        Err(e) => {
+            return StartedWith::Unknown(format!("listing the cluster's containers: {e}"));
+        }
+    };
+    let mut latest: Option<u64> = None;
+    for container in containers {
+        let generation = match container.labels.get(RESTART_GEN_LABEL) {
+            // A container started before any restart was recorded for the
+            // deployment carries no generation, which is generation 0.
+            None => 0,
+            Some(generation) => match generation.parse() {
+                Ok(generation) => generation,
+                Err(e) => {
+                    return StartedWith::Unknown(format!(
+                        "the restart generation {generation:?} of container {}: {e}",
+                        container.name
+                    ));
+                }
+            },
+        };
+        latest = Some(latest.map_or(generation, |latest: u64| latest.max(generation)));
+    }
+    match latest {
+        Some(generation) => StartedWith::Generation(generation),
+        None => StartedWith::NoContainer,
     }
 }
 
-/// Whether the server answering, started at `now`, is a later one than the
-/// `baseline` it is compared with.
+/// Whether the restart recorded as generation `wanted` has been applied: the
+/// container running the cluster was started with that generation or a later
+/// one, which only a container created since the restart was recorded can
+/// carry.
 ///
-/// With no baseline, the server that answers first may still be the one the
-/// restart replaces, so it becomes the baseline rather than the answer.
-fn restarted(baseline: &mut Option<String>, now: Option<String>) -> bool {
-    let Some(now) = now else {
-        return false;
-    };
-    match baseline {
-        Some(before) => *before != now,
-        None => {
-            *baseline = Some(now);
-            false
-        }
+/// What could not be told is not an applied restart, and neither is a cluster
+/// with no container: the wait goes on until one of them answers for itself.
+// spec: CTL#deployment-restart
+fn replaced(started_with: &StartedWith, wanted: u64) -> bool {
+    match started_with {
+        StartedWith::Generation(generation) => *generation >= wanted,
+        StartedWith::NoContainer | StartedWith::Unknown(_) => false,
     }
 }
 
@@ -553,7 +630,9 @@ pub(crate) fn restart_cluster(
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = cluster_name(&params.name)?;
-    let (record, mut baseline) = {
+    // Nothing that waits on the cluster itself runs under the lock, which
+    // every other cluster's create, update, restart and delete waits on.
+    let (record, key, generation) = {
         let _clusters = state.postgres_clusters.lock();
         let record = existing(state, &name)?;
         let key = record.key();
@@ -563,22 +642,30 @@ pub(crate) fn restart_cluster(
                 "cluster {name} is not running its workloads"
             )));
         }
-        let before = started_at(state, &record);
 
         // spec: CTL#deployment-restart
         // The cluster's container is respecified, which replaces it.
         let key_owned = key.clone();
-        state
+        let generation = state
             .db
             .call(move |db| restart_gens::bump_restart_gen(db, &key_owned, DEPLOYMENT))
             .map_err(|e| OiError::internal(format!("recording the restart: {e}")))?;
         state.tick_notify.notify_one();
-        (record, before)
+        (record, key, generation)
     };
 
     let deadline = Instant::now() + RESTART_WAIT;
     loop {
-        if restarted(&mut baseline, started_at(state, &record)) {
+        let started_with = started_with(state, &key);
+        if let StartedWith::Unknown(reason) = &started_with {
+            tracing::debug!(cluster = %name, %reason, "could not tell whether the cluster's container has been replaced");
+        }
+        // spec: PGM#restarting-a-cluster
+        // The restart is answered once the container the restart replaces is
+        // gone and its replacement's server answers, so a cluster that was
+        // down when the restart was asked for is answered for too, and the
+        // answer still means the cluster is running again.
+        if replaced(&started_with, generation) && answering(state, &record) {
             // spec: PGCL#clusters
             ctx.events.postgres_cluster_restarted(&name, "operator");
             return Ok(json!({ "restarted": true }));
