@@ -1298,12 +1298,16 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
             let entry = reg.get(name).expect("confirmed registered");
             (
                 entry.app.def.load_full(),
-                entry.script_error.as_ref().map(|(why, _)| why.to_string()),
+                entry.script_error.as_ref().map(|(why, _)| why.clone()),
                 *entry.phase.lock() == AppPhase::Installed,
             )
         };
+        // spec: PRM#change-planning
         if let Some(why) = script_error {
-            return Ok(json!({ "errors": [why] }));
+            return Ok(match why.awaited() {
+                Some(param) => awaiting_plan(param, params.discover_images),
+                None => json!({ "errors": [why.to_string()] }),
+            });
         }
         let gates_would_run = if installed {
             gate_surface::would_run(state, &params.app, &current, None)?
@@ -1313,6 +1317,7 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         let mut result = json!({
             "diff": Vec::<Value>::new(),
             "gates_would_run": gates_would_run,
+            "awaiting_param": null,
             "rejections": Vec::<Value>::new(),
             "errors": Vec::<String>::new(),
         });
@@ -1329,6 +1334,7 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
 
     // A proposed definition is refused on the same terms an update with it
     // would be, before anything is evaluated.
+    let proposed_definition_given = !proposed_definition.is_empty();
     let proposed_bundle = if proposed_definition.is_empty() {
         let reg = state.registry.read();
         Arc::clone(&reg.get(name).expect("confirmed registered").bundle)
@@ -1361,10 +1367,42 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         &seed,
         &state.script_limits,
     );
-    let rejections = match evaluation {
-        Ok(r) => r,
-        Err(e) => return Ok(json!({ "errors": [e.to_string()] })),
+    if let Some(e) = &evaluation.failure
+        && e.awaited().is_none()
+    {
+        return Ok(json!({ "errors": [e.to_string()] }));
+    }
+    // spec: PRM#validation
+    // Planning parameter changes alone validates them as a parameter change
+    // does, falling back to the last good evaluation.
+    let (last_good, not_installed) = {
+        let reg = state.registry.read();
+        let entry = reg.get(name).expect("confirmed registered");
+        (
+            (!proposed_definition_given && !entry.provisional).then(|| {
+                (
+                    Arc::clone(&entry.app.bundle),
+                    entry.app.stored.lock().clone(),
+                )
+            }),
+            *entry.phase.lock() == AppPhase::NotInstalled,
+        )
     };
+    let rejections = super::params::rejections_of(
+        state,
+        &params.app,
+        (&proposed_app, &evaluation),
+        &proposed_supplied,
+        last_good,
+        &seed,
+        not_installed,
+    );
+    // spec: PRM#change-planning
+    if let Some(param) = evaluation.failure.as_ref().and_then(|e| e.awaited()) {
+        let mut result = awaiting_plan(param, params.discover_images);
+        result["rejections"] = Value::Array(rejections_json(rejections));
+        return Ok(result);
+    }
     let current_app = {
         let reg = state.registry.read();
         let entry = reg.get(name).expect("confirmed registered");
@@ -1423,17 +1461,12 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         }
     }
 
-    // spec: PRM#validation
-    let rejections: Vec<Value> = rejections
-        .into_iter()
-        .map(|r| json!({ "name": r.name, "reason": r.reason }))
-        .collect();
-
     let mut result = json!({
         "diff": diff,
         "gates_would_run": gates_would_run,
+        "awaiting_param": null,
         "errors": Vec::<String>::new(),
-        "rejections": rejections,
+        "rejections": rejections_json(rejections),
     });
     if params.discover_images {
         result["images"] = planned_images(
@@ -1445,6 +1478,31 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         );
     }
     Ok(result)
+}
+
+// spec: PRM#validation
+fn rejections_json(rejections: Vec<crate::runtime::apps::Rejection>) -> Vec<Value> {
+    rejections
+        .into_iter()
+        .map(|r| json!({ "name": r.name, "reason": r.reason }))
+        .collect()
+}
+
+/// The plan of a definition that awaits `param`: no diff, since it declares
+/// only what it reached, no gates, and no images to probe.
+// spec: PRM#change-planning
+fn awaiting_plan(param: &ParamName, discover_images: bool) -> Value {
+    let mut result = json!({
+        "diff": Vec::<Value>::new(),
+        "gates_would_run": Vec::<String>::new(),
+        "awaiting_param": param.as_str(),
+        "rejections": Vec::<Value>::new(),
+        "errors": Vec::<String>::new(),
+    });
+    if discover_images {
+        result["images"] = Value::Null;
+    }
+    result
 }
 
 /// The images a planned definition's handlers might pull, probed in lenient
@@ -2081,12 +2139,13 @@ pub(crate) fn update_app(
     let Resolved { bundle, source } = definition::resolve(state, params.definition, ctx)?;
     bundle.check_installable(&version::running())?;
 
-    let (previous_generation, previous_named_volumes) = {
+    let (previous_generation, previous_named_volumes, not_installed) = {
         let reg = state.registry.read();
         let entry = reg.get(name).expect("confirmed registered");
         (
             entry.current_generation,
             named_volumes(&entry.app.def.load()),
+            *entry.phase.lock() == AppPhase::NotInstalled,
         )
     };
 
@@ -2115,10 +2174,30 @@ pub(crate) fn update_app(
         &seed,
         &state.script_limits,
     );
-    let rejections = evaluation.map_err(|e| evaluation_error("", &e))?;
+    // spec: APPS#update
+    // A definition awaiting a parameter does not fail to evaluate here: an app
+    // that is not installed takes it, and validation rejects it for any other.
+    if let Some(e) = &evaluation.failure
+        && e.awaited().is_none()
+    {
+        return Err(evaluation_error("", e));
+    }
+    let rejections = super::params::rejections_of(
+        state,
+        &params.app,
+        (&app, &evaluation),
+        &proposed_supplied,
+        None,
+        &seed,
+        not_installed,
+    );
     if !rejections.is_empty() {
         return Err(validation_error(&rejections));
     }
+    let script_error = evaluation.failure;
+    // spec: PARAM#provisional-declarations
+    // Nothing is derived from what a definition awaiting a parameter declared.
+    let applied = script_error.is_none();
 
     // The new definition decides which changed parameters are secret.
     let secret: std::collections::BTreeMap<ParamName, bool> = {
@@ -2177,7 +2256,7 @@ pub(crate) fn update_app(
                 &cipher,
                 &name_owned,
                 &app_for_migration,
-                true,
+                applied,
             );
             // spec: CTL#resource-stop
             stopped::discard_undeclared(db, &name_owned, &declared)?;
@@ -2212,7 +2291,7 @@ pub(crate) fn update_app(
         Arc::clone(&bundle),
         source.clone(),
         app,
-        None,
+        script_error,
         generation,
     );
 
@@ -2229,7 +2308,7 @@ pub(crate) fn update_app(
     };
     let removed_volumes: Vec<String> = previous_named_volumes
         .into_iter()
-        .filter(|n| !current_named_volumes.contains(n))
+        .filter(|n| applied && !current_named_volumes.contains(n))
         .collect();
     hold_removed_volumes(state, &params.app, &removed_volumes, ctx);
 
@@ -2254,7 +2333,7 @@ pub(crate) fn update_app(
         });
     }
     // spec: AUTO#clamping
-    {
+    if applied {
         let running = state.registry.read().get(name).map(|e| e.app.clone());
         if let Some(running) = running {
             let name_owned = params.app.clone();
@@ -2274,11 +2353,13 @@ pub(crate) fn update_app(
     // or port for its proto, is no longer declared in the new AppDef.
     crate::oi::forwards::end_undeclared_forwards(state, name);
 
-    // spec: SCHED#schedule-records
-    sync_action_schedules(state, &params.app);
+    if applied {
+        // spec: SCHED#schedule-records
+        sync_action_schedules(state, &params.app);
 
-    // spec: IMG#pin-reconciliation
-    super::images::reconcile_pins_post_update(state, &params.app);
+        // spec: IMG#pin-reconciliation
+        super::images::reconcile_pins_post_update(state, &params.app);
+    }
 
     tracing::info!(app = %name, generation, "updated app");
     // spec: EVT#app-events

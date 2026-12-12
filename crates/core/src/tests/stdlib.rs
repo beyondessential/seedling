@@ -296,7 +296,8 @@ fn a_validator_derives_what_the_top_level_derives() {
         &seed(1),
         &crate::ScriptLimits::default(),
     );
-    let rejections = outcome.expect("evaluates");
+    assert_eq!(outcome.failure, None, "evaluates");
+    let rejections = outcome.rejections;
     assert!(
         rejections.is_empty(),
         "{:?}",

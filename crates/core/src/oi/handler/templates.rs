@@ -395,7 +395,9 @@ pub(crate) fn preview_template(
         "resources": resources_json,
         "params": params_json,
         "actions": actions_json,
-        "script_error": err.map(|e| e.to_string()),
+        // spec: TPL#preview
+        "script_error": err.as_ref().filter(|e| e.awaited().is_none()).map(|e| e.to_string()),
+        "awaiting_param": err.as_ref().and_then(|e| e.awaited()).map(|p| p.as_str()),
     }))
 }
 

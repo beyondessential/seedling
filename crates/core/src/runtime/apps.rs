@@ -1121,6 +1121,27 @@ pub struct Rejection {
     pub runaway: bool,
 }
 
+/// How an evaluation that validated proposed values ended.
+// spec: PRM#validation
+#[derive(Debug, Clone, Default)]
+pub struct Validation {
+    /// Why the evaluation failed, where it failed.
+    pub failure: Option<ScriptError>,
+    /// What the kinds and validators rejected: those the evaluation declared
+    /// where it succeeded, its provisional declarations where it awaits a
+    /// parameter, and none where it failed otherwise.
+    pub rejections: Vec<Rejection>,
+}
+
+impl Validation {
+    fn failed(e: ScriptError) -> Self {
+        Self {
+            failure: Some(e),
+            rejections: Vec::new(),
+        }
+    }
+}
+
 /// Evaluate a definition with `params`.
 ///
 /// The returned `App` is populated up to wherever the script threw; see
@@ -1133,8 +1154,8 @@ pub fn evaluate(
     seed: &crate::runtime::seeds::AppSeed,
     limits: &crate::ScriptLimits,
 ) -> (App, Option<ScriptError>) {
-    let (app, result) = run_definition(name, bundle, params, seed, None, limits);
-    (app, result.err())
+    let (app, validation) = run_definition(name, bundle, params, seed, None, limits);
+    (app, validation.failure)
 }
 
 /// Evaluate a definition with `params`, then check the kind of every
@@ -1151,7 +1172,7 @@ pub fn evaluate_validated(
     proposed: &BTreeMap<String, SuppliedValue>,
     seed: &crate::runtime::seeds::AppSeed,
     limits: &crate::ScriptLimits,
-) -> (App, Result<Vec<Rejection>, ScriptError>) {
+) -> (App, Validation) {
     run_definition(name, bundle, params, seed, Some(proposed), limits)
 }
 
@@ -1182,7 +1203,7 @@ fn run_definition(
     seed: &crate::runtime::seeds::AppSeed,
     validate: Option<&BTreeMap<String, SuppliedValue>>,
     limits: &crate::ScriptLimits,
-) -> (App, Result<Vec<Rejection>, ScriptError>) {
+) -> (App, Validation) {
     let frame = crate::runtime::seeds::AppSeedFrame::enter(seed);
     let (mut app, mut result) = run_seeded_definition(name, bundle, params, validate, limits);
     app.seed = Some(seed.clone());
@@ -1200,8 +1221,8 @@ fn run_definition(
     let derived = match frame.take_derived(|p| secret.contains(p), limits.max_derived_values) {
         Ok(derived) => derived,
         Err(e) => {
-            if result.is_ok() {
-                result = Err(ScriptError::failed(e));
+            if result.failure.is_none() {
+                result = Validation::failed(ScriptError::failed(e));
             }
             crate::runtime::redact::SensitiveValues::default()
         }
@@ -1226,15 +1247,18 @@ fn run_definition(
             .collect();
         sensitive.extend(&app.def.load().sensitive(&proposed));
     }
-    let result = match result {
-        Ok(rejections) => Ok(rejections
+    let result = Validation {
+        failure: result
+            .failure
+            .map(|e| e.map(|e| sensitive.mask(&e).into_owned())),
+        rejections: result
+            .rejections
             .into_iter()
             .map(|r| Rejection {
                 reason: sensitive.mask(&r.reason).into_owned(),
                 ..r
             })
-            .collect()),
-        Err(e) => Err(e.map(|e| sensitive.mask(&e).into_owned())),
+            .collect(),
     };
     (app, result)
 }
@@ -1245,7 +1269,7 @@ fn run_seeded_definition(
     params: &BTreeMap<String, String>,
     validate: Option<&BTreeMap<String, SuppliedValue>>,
     limits: &crate::ScriptLimits,
-) -> (App, Result<Vec<Rejection>, ScriptError>) {
+) -> (App, Validation) {
     let (engine, mut scope, app) = match setup_language(limits, Arc::clone(bundle)) {
         Ok(language) => language,
         // spec: CONST#host-constants
@@ -1254,7 +1278,7 @@ fn run_seeded_definition(
         Err(e) => {
             return (
                 App::with_bundle(Arc::clone(bundle)),
-                Err(ScriptError::failed(e)),
+                Validation::failed(ScriptError::failed(e)),
             );
         }
     };
@@ -1263,7 +1287,7 @@ fn run_seeded_definition(
         Ok(s) => s,
         // A stored definition that no longer reads as one (only possible
         // for a bundle written for another Seedling) evaluates to nothing.
-        Err(e) => return (app, Err(ScriptError::failed(e.to_string()))),
+        Err(e) => return (app, Validation::failed(ScriptError::failed(e.to_string()))),
     };
     // spec: PRM#parameter-storage — pre-populate stored values so is_set()/value() work
     // during script evaluation. AppDef.params (the BSL-declared set) is
@@ -1293,11 +1317,9 @@ fn run_seeded_definition(
     let evaluation = crate::evaluation::Evaluation::start(limits);
     let ran = crate::defs::compile(&engine, script.text())
         .map_err(remap)
-        .and_then(|ast| {
-            engine
-                .run_ast_with_scope(&mut scope, &ast)
-                .map(|()| ast)
-                .map_err(remap)
+        .map(|ast| {
+            let run = engine.run_ast_with_scope(&mut scope, &ast).map_err(remap);
+            (ast, run)
         });
     crate::defs::app::clear_appdef_holder();
     let validators = validate.map(|_| crate::defs::app::end_validator_capture());
@@ -1307,33 +1329,57 @@ fn run_seeded_definition(
     if evaluation.exceeded() {
         return (
             app,
-            Err(ScriptError::Runaway(
+            Validation::failed(ScriptError::Runaway(
                 crate::evaluation::out_of_time_message(limits),
             )),
         );
     }
     drop(evaluation);
-    let ast = match ran {
-        Ok(ast) => ast,
-        Err(e) => return (app, Err(e)),
+    let (ast, run) = match ran {
+        Ok(ran) => ran,
+        Err(e) => return (app, Validation::failed(e)),
+    };
+    let awaiting = match run {
+        Ok(()) => None,
+        // spec: PRM#validation
+        // An evaluation that awaits a parameter is validated against its
+        // provisional declarations.
+        Err(e) if validate.is_some() && e.awaited().is_some() => Some(e),
+        Err(e) => return (app, Validation::failed(e)),
     };
     // spec: BSL#evaluation
-    if let Err(e) = crate::defs::finish_evaluation(&app, limits) {
-        return (app, Err(ScriptError::failed(e)));
+    if awaiting.is_none()
+        && let Err(e) = crate::defs::finish_evaluation(&app, limits)
+    {
+        return (app, Validation::failed(ScriptError::failed(e)));
     }
     let (Some(proposed), Some(mut validators)) = (validate, validators) else {
-        return (app, Ok(Vec::new()));
+        return (app, Validation::default());
     };
     let parsed = match check_kinds(&app.def.load().params, proposed, &limits.helpers()) {
         Ok(parsed) => parsed,
         // spec: PARAM#kind-checks
         // No validator runs while any kind rejects its value.
-        Err(rejections) => return (app, Ok(rejections)),
+        Err(rejections) => {
+            return (
+                app,
+                Validation {
+                    failure: awaiting,
+                    rejections,
+                },
+            );
+        }
     };
     validators.retain(|name, _| parsed.contains_key(name.as_str()));
     let mut rejections = run_validators(&engine, &ast, script, &validators, parsed, limits);
     rejections.sort_by(|a, b| a.name.cmp(&b.name));
-    (app, Ok(rejections))
+    (
+        app,
+        Validation {
+            failure: awaiting,
+            rejections,
+        },
+    )
 }
 
 /// The reason validation and install give a required parameter with no value.

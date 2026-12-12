@@ -786,8 +786,9 @@ fn rejections(
         &crate::runtime::seeds::AppSeed::for_tests(),
         &crate::ScriptLimits::default(),
     );
+    assert_eq!(outcome.failure, None, "evaluates");
     outcome
-        .expect("evaluates")
+        .rejections
         .into_iter()
         .map(|r| (r.name, r.reason))
         .collect()
