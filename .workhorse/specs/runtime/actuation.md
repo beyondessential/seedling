@@ -79,6 +79,7 @@ The runtime MUST create the container's network, mount, IPC, UTS and PID namespa
 > [!NOTE]
 > A process that breaks out of its container lands as a host user that owns no host file and holds no capability on the host, rather than as root.
 > Each holder having a range of its own keeps an escape from one pod away from every other pod's processes, in the same app or another.
+> The [NAT64 translator](nat64.md#translator) is not a range holder: it works a device in the host's own network namespace, which a user namespace of its own would leave it no capability over.
 > A capability granted to a container acts on the namespaces its user namespace owns, so a network namespace owned elsewhere would leave a granted `NET_ADMIN` or `NET_BIND_SERVICE` with nothing to act on.
 
 The runtime MUST allocate each range holder's ID range, and MUST record the allocation before the holder's first container is created.
