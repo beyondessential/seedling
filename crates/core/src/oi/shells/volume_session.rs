@@ -309,7 +309,7 @@ pub(crate) async fn open_volume_shell_session(
 
     // spec: ACTU#user-namespaces
     // spec: SHL#volume-shells
-    let id_range = match super::ensure_session_range(&state, &session_id) {
+    let id_range = match super::ensure_session_range(&state, &session_id).await {
         Ok(base) => base,
         Err(e) => {
             super::remove_session_network(&state, &net_name).await;
