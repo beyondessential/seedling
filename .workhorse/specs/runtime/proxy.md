@@ -281,7 +281,6 @@ Every proxied route MUST set these fields on each request it forwards, replacing
 | `Forwarded` | a single element whose `for`, `proto` and `host` parameters carry the values of `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` |
 
 In `Forwarded`, an IPv6 address in `for` MUST be enclosed in brackets, and a parameter value that is not a token MUST be written as a quoted string, as [RFC 7239 §4 and §6](https://www.rfc-editor.org/rfc/rfc7239#section-4) require.
-Every proxied route MUST answer a request whose authority holds a double quote or a backslash with 400 (Bad Request), and MUST NOT forward it.
 Every proxied route MUST remove any `X-Real-IP` field from each request it forwards.
 A proxied route MUST set these fields before applying its request [header operations](#header-operations), so that an operation the app declares on one of them prevails.
 
@@ -289,7 +288,7 @@ A proxied route MUST set these fields before applying its request [header operat
 > The proxy trusts nothing in front of it, so a value a client wrote into a field the proxy sets or removes never reaches a pod.
 > A pod that trusts these fields from addresses within [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants), and from nowhere else, learns the client's address from the proxy alone.
 > `X-Real-IP` is removed so that a value a client wrote cannot pass for one the proxy set.
-> No valid authority holds a double quote or a backslash, so refusing one costs no client anything, and keeps a client from closing the quoted `host` value and adding `Forwarded` parameters of its own.
+> A proxied route serves only its own [hostname](../language/ingress.md#hostnames), which holds no double quote or backslash, so a client cannot close the quoted `host` value and add `Forwarded` parameters of its own.
 > An ingress that does not terminate HTTP carries no forwarding fields, so its pods see the proxy's address and not the client's.
 
 ## Header operations

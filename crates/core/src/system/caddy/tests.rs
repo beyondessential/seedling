@@ -1816,7 +1816,7 @@ fn a_direction_with_no_operations_is_left_out_entirely() {
             .iter()
             .map(|h| h["handler"].clone())
             .collect::<Vec<_>>(),
-        ["subroute", "map", "headers", "reverse_proxy"]
+        ["map", "headers", "reverse_proxy"]
     );
     let request = &handler(&handle, "reverse_proxy")["headers"]["request"];
     // Only the operation declared is named, so the emitted document says
@@ -2196,10 +2196,7 @@ fn a_redirect_takes_its_place_in_the_longest_prefix_ordering() {
     // The redirect answers for its own path while the shorter proxied prefix
     // serves the rest, which is the whole of what this card is for.
     assert_eq!(handlers(&json, 0), vec!["static_response"]);
-    assert_eq!(
-        handlers(&json, 1),
-        vec!["subroute", "map", "headers", "reverse_proxy"]
-    );
+    assert_eq!(handlers(&json, 1), vec!["map", "headers", "reverse_proxy"]);
 }
 
 // spec: PRX#redirect-routes
@@ -2782,10 +2779,7 @@ fn a_proxied_route_sets_the_forwarding_fields_the_proxy_does_not_set_itself() {
         "app.example.com",
         vec![limited_route("/", None)],
     ));
-    assert_eq!(
-        chain_names(&handle),
-        ["subroute", "map", "headers", "reverse_proxy"]
-    );
+    assert_eq!(chain_names(&handle), ["map", "headers", "reverse_proxy"]);
 
     let map = handler(&handle, "map");
     assert_eq!(map["source"], "{http.request.remote.host}");
@@ -2811,29 +2805,6 @@ fn a_proxied_route_sets_the_forwarding_fields_the_proxy_does_not_set_itself() {
     for field in ["X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"] {
         assert!(request["set"].get(field).is_none(), "{field}");
     }
-}
-
-// spec: PRX#forwarding-fields
-#[test]
-fn an_authority_that_would_break_the_forwarded_quoting_is_refused() {
-    let handle = handle_for(&vhost_with(
-        "app.example.com",
-        vec![limited_route("/", None)],
-    ));
-    assert_eq!(chain_names(&handle)[0], "subroute");
-    let guard = &handler(&handle, "subroute")["routes"][0];
-    assert_eq!(
-        guard["handle"],
-        serde_json::json!([{"handler": "static_response", "status_code": 400}])
-    );
-    let pattern = guard["match"][0]["vars_regexp"]["{http.request.hostport}"]["pattern"]
-        .as_str()
-        .unwrap();
-    let regex = regex_automata::meta::Regex::new(pattern).unwrap();
-    assert!(regex.is_match("app.example.com\";for=\"192.0.2.1"));
-    assert!(regex.is_match("app.example.com:1\\"));
-    assert!(!regex.is_match("app.example.com:443"));
-    assert!(!regex.is_match("[2001:db8::1]:8443"));
 }
 
 // spec: PRX#forwarding-fields
@@ -2928,6 +2899,6 @@ fn a_configuration_persisted_before_the_forwarding_fields_renders_with_them() {
     let cfg = super::startup::parse_cached_proxy_config(old).expect("the old config loads");
     assert_eq!(
         chain_names(&handle_for(&cfg)),
-        ["subroute", "map", "headers", "reverse_proxy"]
+        ["map", "headers", "reverse_proxy"]
     );
 }

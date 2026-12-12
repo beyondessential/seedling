@@ -723,20 +723,9 @@ const FORWARDED_FOR_VAR: &str = "{seedling.forwarded.for}";
 /// front of it. These handlers add the rest, ahead of the proxy so that an
 /// app's request operations, which the proxy applies last, still prevail.
 // spec: PRX#forwarding-fields
-fn forwarding_handlers() -> [Value; 3] {
+fn forwarding_handlers() -> [Value; 2] {
     let peer = "{http.request.remote.host}";
     [
-        // The authority goes into `Forwarded` raw, inside a quoted string.
-        // No valid authority holds a quote or a backslash, and HTTP/1.1 and
-        // HTTP/2 refuse one that does; this refuses it on every protocol, so
-        // a client can never close the string and add parameters of its own.
-        json!({
-            "handler": "subroute",
-            "routes": [{
-                "match": [{"vars_regexp": {"{http.request.hostport}": {"pattern": "[\"\\\\]"}}}],
-                "handle": [{"handler": "static_response", "status_code": 400}],
-            }],
-        }),
         // An IPv6 address is bracketed, and every value quoted, which
         // RFC 7239 allows of a token as well as requiring it of the rest.
         json!({
@@ -753,6 +742,9 @@ fn forwarding_handlers() -> [Value; 3] {
             "handler": "headers",
             "request": {
                 "set": {
+                    // The authority goes in raw: a proxied route matches only
+                    // its own hostname, which holds no character a quoted
+                    // string would need escaped.
                     "Forwarded": [format!(
                         "for={FORWARDED_FOR_VAR};proto=\"{{http.request.scheme}}\";host=\"{{http.request.hostport}}\""
                     )],
