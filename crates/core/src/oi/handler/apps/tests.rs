@@ -3373,3 +3373,169 @@ fn unsetting_the_awaited_parameter_keeps_the_last_good_declarations() {
     assert_eq!(show["status"], "awaiting_params");
     assert_eq!(show["params"].as_array().unwrap().len(), 3);
 }
+
+const REQUIRED_SCRIPT: &str = r#"
+    let version = app.param("version").required(true).value();
+"#;
+
+/// An app running `REQUIRED_SCRIPT` with a version set, installed.
+fn installed_with_version() -> TestOi {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": REQUIRED_SCRIPT }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "version": "1.0" } }),
+    )
+    .unwrap();
+    oi.install("demo");
+    oi
+}
+
+// spec: PRM#validation
+#[test]
+fn an_installed_app_keeps_its_required_parameters() {
+    let oi = installed_with_version();
+    for unset in [json!(null), json!("")] {
+        let (code, message) = oi
+            .call(
+                "/apps/params/set",
+                json!({ "app": "demo", "params": { "version": unset } }),
+            )
+            .unwrap_err();
+        assert_eq!(code, "validation_failed");
+        assert!(message.contains("version"), "{message}");
+    }
+}
+
+// spec: PRM#validation
+#[test]
+fn a_not_installed_app_may_leave_a_required_parameter_unset() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": REQUIRED_SCRIPT }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "version": "1.0" } }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "version": null } }),
+    )
+    .unwrap();
+}
+
+// spec: PRM#parameter-storage
+#[test]
+fn an_empty_string_unsets_a_parameter() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": r#"app.param("mode").default_value("fast");"# }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "mode": "slow" } }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "mode": "" } }),
+    )
+    .unwrap();
+    let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    let mode = &show["params"][0];
+    assert_eq!(mode["is_set"], false, "{mode}");
+    assert!(mode["value"].is_null(), "{mode}");
+
+    let generation = show["generation"].clone();
+    let result = oi
+        .call(
+            "/apps/params/set",
+            json!({ "app": "demo", "params": { "mode": "" } }),
+        )
+        .unwrap();
+    assert_eq!(result["generation"], generation, "a no-op");
+}
+
+// spec: APPS#update
+#[test]
+fn an_update_awaiting_a_parameter_is_taken_only_while_not_installed() {
+    let oi = TestOi::with_app("demo");
+    oi.call(
+        "/apps/update",
+        json!({ "app": "demo", "script": REQUIRED_SCRIPT }),
+    )
+    .unwrap();
+    let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(show["status"], "awaiting_params");
+
+    let oi = installed_with_version();
+    let (code, message) = oi
+        .call(
+            "/apps/update",
+            json!({ "app": "demo", "script": r#"
+                let version = app.param("version").required(true).value();
+                let channel = app.param("channel").required(true).value();
+            "# }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "validation_failed");
+    assert!(message.contains("channel"), "{message}");
+}
+
+// spec: PRM#change-planning
+#[test]
+fn a_plan_awaiting_a_parameter_names_it() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": REQUIRED_SCRIPT }),
+    )
+    .unwrap();
+    let plan = oi.call("/apps/plan", json!({ "app": "demo" })).unwrap();
+    assert_eq!(plan["awaiting_param"], "version", "{plan}");
+    assert_eq!(plan["errors"], json!([]));
+
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({ "app": "demo", "proposed_params": { "version": "1.0" } }),
+        )
+        .unwrap();
+    assert!(plan["awaiting_param"].is_null(), "{plan}");
+
+    let oi = installed_with_version();
+    let plan = oi
+        .call(
+            "/apps/plan",
+            json!({ "app": "demo", "proposed_params": { "version": null } }),
+        )
+        .unwrap();
+    assert_eq!(plan["awaiting_param"], "version", "{plan}");
+    assert_eq!(plan["rejections"][0]["name"], "version", "{plan}");
+}
+
+// spec: IMGM#image-discovery
+#[test]
+fn discovery_over_a_definition_that_has_never_evaluated_names_the_awaited_parameter() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": REQUIRED_SCRIPT }),
+    )
+    .unwrap();
+    let (code, message) = oi
+        .call("/apps/images/discover", json!({ "app": "demo" }))
+        .unwrap_err();
+    assert_eq!(code, "script_error");
+    assert!(message.contains("version"), "{message}");
+}
