@@ -1,0 +1,97 @@
+# K9: User-namespaced workload containers
+
+Every workload container, the proxy, the resolver and every shell session's container runs under rootful podman in a user namespace of its own. Each one maps container IDs 0 to 65535 onto a 64K block the runtime allocates from systemd's container range and publishes through userdb. Volumes are mounted ID-mapped so on-disk ownership is unchanged. Networking is untouched. Specs: Actuation (ACTU), Containers (CTR), Shells (SHL), Faults (FLT), Linux platform (LINUX).
+
+The working doc keeps the full reasoning, including the set-aside rootless and per-pod pasta design and the evaluation.
+
+## Design notes
+
+### Container creation
+
+- Pass explicit `--uidmap 0:<base>:65536` and `--gidmap 0:<base>:65536` (or the API equivalents) per container. Don't use `--userns=auto`: the runtime owns allocation.
+- Volume bind mounts get podman's `idmap` mount option, with an identity mapping for the on-disk side, so container ID N maps to on-disk N. This covers app volumes, tmpfs volumes (tmpfs supports ID-mapped mounts from kernel 6.3), external and site volumes, and operation-scoped volumes.
+- Images: containers/storage overlay uses ID-mapped lower layers when the kernel supports them. Confirm it does so with explicit maps as it does with `--userns=auto`, and find what podman reports so the runtime can tell support apart from a silent copy fallback.
+- The NAT64 translator stays outside a user namespace unless the device check below shows it can be handed a TUN device it owns. The translator isn't in the spec's list, so it stays out by default.
+
+### Range allocation
+
+- New table, through a new `version < N` migration block in `crates/core/src/runtime/db.rs` (never edit an existing block). Columns:
+  - block base;
+  - owner kind (instance, shell session, proxy, resolver);
+  - owner id;
+  - publication record name;
+  - published flag;
+  - allocation time.
+
+  Unique on base. Written with `ON CONFLICT ... DO UPDATE` naming only its own columns.
+- Allocate:
+  1. Take glibc's `lckpwdf()`.
+  2. Enumerate users and groups through NSS (`getpwent`/`getgrent`) and the subordinate ID files.
+  3. Pick the lowest free 64K-aligned block in `0x00080000`–`0x6FFFFFFF` that no record and no other recorded block touches.
+  4. Commit the row.
+  5. Release the lock.
+
+  An enumeration that fails is an undetermined result, its own variant, never "free". It fails the start with `start_failed`.
+- Publish: `/run/userdb/<name>.user` and `<name>.group` JSON records (disposition `container`), plus the UID and GID symlinks nss-systemd expects. Confirm the exact file naming against nss-systemd(8). Write atomically (temporary file, then rename).
+- Record names: `seedling-` plus a short, unique, user-name-safe form of the owner. Add the prefix to `crates/core/src/reserved.rs`. Deletion only removes files whose name the table records: never a prefix scan alone.
+- Republish every held block at start, before any container is created. Failures go to `id_ranges_unpublished`, retried with back-off up to a cap, keyed `(_system, id_ranges_unpublished, "")`.
+- Release: only after observing the container gone (a removal that succeeded, or a listing that read and lacks it). A listing that could not be read releases nothing. Remove the publication first, then the row. A release that removed the file but not the row is retried.
+- At start, sweep for rows whose owner no longer exists, by the same "established gone" rule.
+
+### Unfit containers
+
+During observation, inspect each container's ID mappings. Replace a container with no user namespace, or one whose mapping differs from the recorded block, as the runtime replaces unfit pod networks. That covers dev and test hosts that already run rootful containers.
+
+### Host facilities (`user_namespaces_unavailable`)
+
+- Image mapping support: decide the probe (podman's storage info, or a throwaway mapped container) during the image check below.
+- User database: after publishing, resolve the record by UID through NSS. Not resolving, while `nsswitch.conf` leaves out `systemd`, means "missing"; an NSS error means "undetermined".
+- The check runs each iteration while the fault is active, and holds back all namespaced container starts.
+
+### Volumes that cannot be mapped
+
+Per filesystem holding volume storage, probe once whether an ID-mapped clone mount (`open_tree` + `mount_setattr`) succeeds, and cache the result by device. A refusal files `volume_not_mappable` for each instance mounting such a volume, naming the volume and the filesystem type, and withholds the instance. A probe error is undetermined, not "cannot be mapped".
+
+### Capabilities and users
+
+- Remove from the accepted `cap_add` set: `AUDIT_CONTROL`, `AUDIT_READ`, `AUDIT_WRITE`, `BLOCK_SUSPEND`, `BPF`, `LINUX_IMMUTABLE`, `MAC_ADMIN`, `MAC_OVERRIDE`, `MKNOD`, `PERFMON`, `SYS_MODULE`, `SYS_PACCT`, `SYS_RAWIO`, `SYS_TIME`, `SYS_TTY_CONFIG`, `SYSLOG`, `WAKE_ALARM`. Every use of these is checked against the initial user namespace.
+- `container.user` with a numeric uid or gid above 65535 throws.
+- An image-named user that resolves outside the range fails at start with `start_failed` naming the ID.
+- Update fixtures and tests that use the removed capabilities, and the web UI and CLI capability lists if they enumerate them.
+
+### Directories
+
+The runtime creates, or tightens to, `0700` on the data directory and the tmpfs location.
+
+### Host baseline
+
+Hosts run the BES linux-images CIS Ubuntu 26.04 Level 1 Server baseline. None of this needs a deviation:
+- rootful podman creates the namespaces, so `apparmor_restrict_unprivileged_userns` doesn't apply;
+- nothing writes to `/etc/passwd`, `/etc/group` or the subordinate ID files;
+- no sysctl or kernel module is involved.
+
+## Checklist
+
+- [ ] Verify the userdb drop-in record shape and file naming, and that `ps`, `top` and the journal resolve a published block by name on a BES host
+- [ ] Verify ID-mapped overlay layers with explicit maps on the BES kernel, and settle the image-mapping probe
+- [ ] Verify a granted `SYS_PTRACE` works within a container's user namespace under `kernel.yama.ptrace_scope = 2`, and record the result in the CTR note if it doesn't
+- [ ] Check whether the NAT64 translator can run namespaced with a daemon-owned TUN device; if so, add it to the ACTU list
+- [ ] Range table migration and allocator, with the undetermined variant split from "free"
+- [ ] userdb publication, republish at start, removal by recorded name; reserved `seedling-` prefix
+- [ ] Release on established container removal; start-up sweep
+- [ ] Explicit ID maps on workload, proxy, resolver and shell session containers
+- [ ] ID-mapped volume mounts for every volume kind; per-filesystem probe and `volume_not_mappable`
+- [ ] `user_namespaces_unavailable` checks and hold-back of namespaced container starts
+- [ ] `id_ranges_unpublished` fault with back-off
+- [ ] Unfit-container detection by mapping and replacement
+- [ ] Capability set trimmed; numeric user/group bound in `container.user`; out-of-range image user reported as `start_failed`
+- [ ] Data directory and tmpfs location at `0700`
+- [ ] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
+- [ ] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults
+- [ ] Run the CIS compliance scan on a BES host with workloads running
+
+## Later (krun)
+
+krun fits on top unchanged: its VMM runs in the container's namespace, and networking and metadata attribution keep working. When it comes:
+- `/dev/kvm` is `kvm`-group only on Ubuntu, and an unmapped user can't be in that group, so opening it up is a hardening-register decision;
+- check the containers' AppArmor profile, and virtio-fs over ID-mapped mounts.

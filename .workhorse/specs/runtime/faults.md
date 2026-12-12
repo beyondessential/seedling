@@ -81,12 +81,14 @@ The runtime MUST file and clear the faults below against the app the instance be
 | `observe_failed` | the instance | observing the instance fails on 3 consecutive iterations of the reconciliation loop | an observation of the instance succeeds | condition |
 | `instance_identity_unreadable` | the instance | the runtime cannot read the instance's recorded [identity](identity.md) when starting it | the instance starts | event |
 | `external_volume_not_mapped` | the instance | the instance mounts an external volume that has no mapping, or whose mapping's target does not exist | the instance starts | condition |
+| `volume_not_mappable` | the instance | the instance mounts a volume whose storage cannot be [mounted through an ID mapping](actuation.md#volume-mounts) | the instance starts, or no longer mounts such a volume | condition |
 | `crash_loop` | the instance | the instance's restart rate reaches the [configured threshold](autonomous.md#crash-loop-detection), or its supervisor has [given up restarting it](autonomous.md#restart-pacing) | the instance has stayed running, with no recovery restart, for the [restart window](autonomous.md#crash-loop-detection), or an operator clears it | latched |
 | `health_check_failed` | the instance | the instance has a [healthcheck](../language/deployment.md#health-checks) and has been unhealthy without a break for longer than `start_period` plus `retries` × `interval` | the instance is observed healthy, or is unscheduled | condition |
 | `health_check_replace_failed` | the Deployment | the [replacement guard](autonomous.md#replacement-guard) trips for the Deployment | the app's [generation](../overview.md#generation) changes, or an operator clears it | latched |
 
 An `image_pull_failed` fault MUST name the image reference.
 An `external_volume_not_mapped` fault MUST name the external volume, and the runtime MUST NOT start the instance while the external volume is unmapped or its mapping's target does not exist.
+A `volume_not_mappable` fault MUST name the volume and the type of filesystem its storage is on.
 
 A `crash_loop` fault MUST state which of its two triggers filed it.
 
@@ -94,7 +96,7 @@ A `health_check_replace_failed` fault MUST identify the failed replacement and t
 
 ### Withholding faults
 
-A withholding fault is one under which the runtime keeps back something the app needs until the fault clears: `external_volume_not_mapped`, `crash_loop` ([no automatic restart](autonomous.md#restart-pacing)), `health_check_replace_failed` ([no further replacements](autonomous.md#replacement-guard)), `gate_failed`, `gate_check_unavailable` and `gate_state_unreadable` (the gate's dependants [wait](../language/gate.md#start-order)), and `evaluation_runaway` and `breaker_state_unreadable` with an empty subject or a gate as subject (the definition, or the gate's body, is [not evaluated](engine-limits.md#breakers) with the inputs that tripped it, or at all).
+A withholding fault is one under which the runtime keeps back something the app needs until the fault clears: `external_volume_not_mapped`, `volume_not_mappable`, `crash_loop` ([no automatic restart](autonomous.md#restart-pacing)), `health_check_replace_failed` ([no further replacements](autonomous.md#replacement-guard)), `gate_failed`, `gate_check_unavailable` and `gate_state_unreadable` (the gate's dependants [wait](../language/gate.md#start-order)), and `evaluation_runaway` and `breaker_state_unreadable` with an empty subject or a gate as subject (the definition, or the gate's body, is [not evaluated](engine-limits.md#breakers) with the inputs that tripped it, or at all).
 An app holding one is [`faulted`](../interface/apps.md#status-derivation) rather than `degraded`.
 
 ## Volume faults
@@ -197,6 +199,8 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | kind | filed when | clears when | shape |
 | --- | --- | --- | --- |
 | `container_runtime_unavailable` | the runtime is running without a working container runtime or process supervisor | a [probe](infrastructure.md#unavailable-backends) finds both reachable | condition |
+| `user_namespaces_unavailable` | the container runtime cannot give a user-namespaced container its image without copying it, the host's user database does not resolve the ranges the runtime publishes, or either cannot be established, as [user namespaces](actuation.md#user-namespaces) sets out | a check finds both facilities present | condition |
+| `id_ranges_unpublished` | the runtime cannot publish an [ID range](actuation.md#id-range) it holds, or cannot remove the publication of one it has released | every range it holds is published, and no publication it made remains for a released range | condition |
 | `app_priorities_unreadable` | the runtime cannot read the stored [app priorities](priority.md#unreadable-priorities), or any one app's stored priority | the runtime next reads every stored priority | condition |
 | `scaling_decisions_unreadable` | the runtime cannot read the stored operator scaling decisions | the runtime next reads them | condition |
 | `slice_sync_failed` | applying the [resource-control groups](priority.md#resource-control-groups) has failed 5 consecutive times | the groups are next applied | condition |
@@ -236,6 +240,8 @@ When following changes to the host's IPv4 addresses into the redirection of [pod
 When writing the translations of [shell sessions' mounts](infrastructure.md#mount-endpoint-addressing) fails other than while a session starts, the runtime MUST file `packet_filter_failed` with the subject `sessions`, and MUST clear it once the translations it holds are those the live sessions need.
 A `metadata_endpoint_failed` fault MUST name the failure, and MUST state that no workloads or shell sessions will start until the endpoint is served.
 A `container_runtime_unavailable` fault MUST name the unavailable backend and state that no workloads will be actuated until it is reachable.
+A `user_namespaces_unavailable` fault MUST name each facility that is missing or could not be established, saying which, and MUST state that no workloads, shell sessions, proxy or resolver will start until both are present.
+An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
 
 ## Reporting faults
