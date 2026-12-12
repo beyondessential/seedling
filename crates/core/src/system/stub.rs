@@ -415,6 +415,10 @@ impl ContainerRuntime for StubContainerRuntime {
         .boxed()
     }
 
+    fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+        async move { Ok(true) }.boxed()
+    }
+
     fn list_images<'a>(&'a self) -> BoxFuture<'a, Result<Vec<ImageSummary>, BoxError>> {
         async move {
             let s = self.state.lock();

@@ -61,6 +61,10 @@ impl ContainerRuntime for UnavailableContainerRuntime {
         Box::pin(async { Err(unavailable()) })
     }
 
+    fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
     fn remove_image<'a>(
         &'a self,
         reference: &'a str,

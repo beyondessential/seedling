@@ -897,6 +897,24 @@ fn storage_roots(store: Option<&StoreInfo>) -> Result<Vec<PathBuf>, PodmanError>
     ])
 }
 
+/// Whether Podman's store reports that it mounts image layers ID-mapped
+/// ("Supports shifting"), rather than copying them re-owned for each user
+/// namespace. A store that reports nothing either way leaves it undetermined.
+// spec: LINUX#user-namespace-facilities
+fn supports_shifting(store: Option<&StoreInfo>) -> Result<bool, PodmanError> {
+    let reported = store
+        .and_then(|store| store.graph_status.as_ref())
+        .and_then(|status| status.get("Supports shifting"));
+    match reported.map(String::as_str) {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        other => Err(ProtocolSnafu {
+            message: format!("podman reports no clear \"Supports shifting\" for its store: {other:?}"),
+        }
+        .build()),
+    }
+}
+
 fn map_api_err(e: podman_rest_client::Error) -> PodmanError {
     ApiSnafu.into_error(Box::new(e))
 }
@@ -1065,6 +1083,20 @@ impl ContainerRuntime for PodmanRuntime {
 
     fn list_images<'a>(&'a self) -> BoxFuture<'a, Result<Vec<ImageSummary>, BoxError>> {
         Box::pin(async move { self.list_images_impl().await.map_err(Into::into) })
+    }
+
+    // spec: LINUX#user-namespace-facilities
+    fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(async move {
+            let info = self
+                .client
+                .v5()
+                .system()
+                .system_info_libpod()
+                .await
+                .map_err(map_api_err)?;
+            supports_shifting(info.store.as_ref()).map_err(Into::into)
+        })
     }
 
     fn remove_image<'a>(

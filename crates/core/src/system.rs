@@ -158,6 +158,11 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Option<String>, BoxError>>;
     /// Enumerate every image in local storage, with size and references.
     fn list_images<'a>(&'a self) -> BoxFuture<'a, Result<Vec<ImageSummary>, BoxError>>;
+    /// Whether the runtime gives a user-namespaced container its image by
+    /// mapping the image's content rather than copying it re-owned. An `Err`
+    /// is a runtime that could not say, never a "no".
+    // spec: ACTU#user-namespace-facilities
+    fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>>;
     /// Remove an image by reference (tag, digest ref, or image ID).
     /// Returns `true` when the image was removed, `false` when it was not
     /// present locally.
