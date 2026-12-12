@@ -1,0 +1,331 @@
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use bytes::Bytes;
+
+use super::*;
+use crate::system::stub::StubVolumeStorage;
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    store: VolumeStore,
+    cipher: Cipher,
+    dir: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = VolumeStore::new(tmp.path(), Arc::new(StubVolumeStorage)).unwrap();
+    let dir = tmp.path().join("tmpfs-volumes").join("app-volume-keys");
+    Fixture {
+        _tmp: tmp,
+        store,
+        cipher: Cipher::for_tests(),
+        dir,
+    }
+}
+
+fn declared(writes: &[(&str, &str)]) -> Vec<(String, Bytes)> {
+    writes
+        .iter()
+        .map(|(path, contents)| ((*path).to_owned(), Bytes::from(contents.to_string())))
+        .collect()
+}
+
+impl Fixture {
+    async fn create(&self, writes: &[(&str, &str)]) {
+        assert!(
+            ensure_dir(&self.store, &self.cipher, &self.dir, &declared(writes))
+                .await
+                .unwrap()
+        );
+    }
+
+    fn writes(&self, writes: &[(&str, &str)]) -> Writes {
+        Writes::new(&self.cipher, &declared(writes)).unwrap()
+    }
+
+    async fn update(&self, writes: &[(&str, &str)]) -> PassOutcome {
+        update(&self.store, &self.cipher, &self.dir, &self.writes(writes))
+            .await
+            .unwrap()
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(path)).ok()
+    }
+
+    fn put(&self, path: &str, contents: &str) {
+        std::fs::write(self.dir.join(path), contents).unwrap();
+    }
+
+    async fn standing(&self, writes: &[(&str, &str)]) -> Standing {
+        standing(&self.dir, Some(self.writes(writes).set_digest())).await
+    }
+}
+
+fn withheld(outcome: PassOutcome) -> Vec<String> {
+    match outcome {
+        PassOutcome::Completed(report) => report.withheld.iter().map(|p| p.to_string()).collect(),
+        other => panic!("expected a completed pass, got {other:?}"),
+    }
+}
+
+// spec: ACTU#applied-write-record
+#[tokio::test]
+async fn creation_seeds_the_directory_and_commits_a_record_in_line_with_it() {
+    let f = fixture();
+    f.create(&[("/conf/key.pem", "one")]).await;
+
+    assert_eq!(f.read("conf/key.pem").as_deref(), Some("one"));
+    assert_eq!(f.standing(&[("/conf/key.pem", "one")]).await, Standing::InLine);
+    assert_eq!(
+        f.standing(&[("/conf/key.pem", "two")]).await,
+        Standing::NotInLine
+    );
+    let record = std::fs::read_to_string(record_path(&f.dir)).unwrap();
+    assert!(
+        !record.contains("one"),
+        "the record holds digests, not contents"
+    );
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn a_changed_write_reaches_a_file_the_app_left_alone() {
+    let f = fixture();
+    f.create(&[("/key.pem", "one")]).await;
+
+    assert!(withheld(f.update(&[("/key.pem", "two")]).await).is_empty());
+
+    assert_eq!(f.read("key.pem").as_deref(), Some("two"));
+    assert_eq!(f.standing(&[("/key.pem", "two")]).await, Standing::InLine);
+    assert!(matches!(
+        f.update(&[("/key.pem", "two")]).await,
+        PassOutcome::AlreadyInLine
+    ));
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn a_file_the_app_changed_or_deleted_stays_the_apps() {
+    let f = fixture();
+    f.create(&[("/edited", "one"), ("/deleted", "one")]).await;
+    f.put("edited", "the app's");
+    std::fs::remove_file(f.dir.join("deleted")).unwrap();
+
+    let left = withheld(f.update(&[("/edited", "two"), ("/deleted", "two")]).await);
+
+    assert_eq!(left, ["edited", "deleted"]);
+    assert_eq!(f.read("edited").as_deref(), Some("the app's"));
+    assert_eq!(f.read("deleted"), None);
+    // Still the app's at the next change.
+    let left = withheld(f.update(&[("/edited", "three"), ("/deleted", "three")]).await);
+    assert_eq!(left, ["edited", "deleted"]);
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn a_dropped_path_is_deleted_only_while_it_holds_the_runtimes_write() {
+    let f = fixture();
+    f.create(&[("/keep", "k"), ("/untouched", "u"), ("/edited", "e")])
+        .await;
+    f.put("edited", "the app's");
+
+    assert!(withheld(f.update(&[("/keep", "k")]).await).is_empty());
+
+    assert_eq!(f.read("untouched"), None);
+    assert_eq!(f.read("edited").as_deref(), Some("the app's"));
+    // Forgotten: declaring it again does not take the app's file.
+    let left = withheld(f.update(&[("/keep", "k"), ("/edited", "e")]).await);
+    assert_eq!(left, ["edited"]);
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn a_directory_the_runtime_made_goes_once_nothing_needs_it() {
+    let f = fixture();
+    f.create(&[("/a/b/one", "1"), ("/c/two", "2")]).await;
+    f.put("c/app-file", "the app's");
+
+    assert!(withheld(f.update(&[("/three", "3")]).await).is_empty());
+
+    assert!(!f.dir.join("a").exists());
+    assert_eq!(f.read("c/app-file").as_deref(), Some("the app's"));
+    // Once the app's file goes, the directory it kept goes at the next pass.
+    std::fs::remove_file(f.dir.join("c/app-file")).unwrap();
+    assert!(withheld(f.update(&[("/four", "4")]).await).is_empty());
+    assert!(!f.dir.join("c").exists());
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn anything_other_than_a_regular_file_is_left_as_it_is() {
+    let f = fixture();
+    f.create(&[("/link", "one"), ("/under/f", "one")]).await;
+    std::fs::remove_file(f.dir.join("link")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", f.dir.join("link")).unwrap();
+    std::fs::remove_dir_all(f.dir.join("under")).unwrap();
+    f.put("under", "a file now");
+
+    let left = withheld(f.update(&[("/link", "two"), ("/under/f", "two")]).await);
+
+    assert_eq!(left, ["link", "under/f"]);
+    assert!(f.dir.join("link").is_symlink());
+    assert_eq!(f.read("under").as_deref(), Some("a file now"));
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn a_write_not_yet_recorded_is_found_and_recorded_by_the_next_pass() {
+    let f = fixture();
+    f.create(&[("/key", "one")]).await;
+    // As a pass that stopped after writing and before recording leaves it.
+    f.put("key", "two");
+
+    assert!(withheld(f.update(&[("/key", "two")]).await).is_empty());
+    assert!(withheld(f.update(&[("/key", "three")]).await).is_empty());
+    assert_eq!(f.read("key").as_deref(), Some("three"));
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn only_the_last_write_to_a_path_counts() {
+    let f = fixture();
+    f.create(&[("/key", "one"), ("/./key", "two")]).await;
+    assert_eq!(f.read("key").as_deref(), Some("two"));
+    assert_eq!(
+        f.standing(&[("/key", "one"), ("/other/../key", "two")])
+            .await,
+        Standing::InLine
+    );
+}
+
+// spec: ACTU#applied-write-record
+#[tokio::test]
+async fn a_directory_with_no_record_is_created_and_seeded_again() {
+    let f = fixture();
+    f.create(&[("/key", "one")]).await;
+    f.put("upload", "the app's");
+    std::fs::remove_file(record_path(&f.dir)).unwrap();
+
+    assert!(matches!(
+        f.update(&[("/key", "two")]).await,
+        PassOutcome::Recreated
+    ));
+    assert_eq!(f.read("key").as_deref(), Some("two"));
+    assert_eq!(f.read("upload"), None);
+    assert_eq!(f.standing(&[("/key", "two")]).await, Standing::InLine);
+}
+
+// spec: ACTU#applied-write-record
+#[tokio::test]
+async fn a_record_that_cannot_be_read_leaves_the_directory_alone() {
+    let f = fixture();
+    f.create(&[("/key", "one")]).await;
+    std::fs::write(record_path(&f.dir), b"not a record").unwrap();
+
+    let err = update(&f.store, &f.cipher, &f.dir, &f.writes(&[("/key", "two")]))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, TmpfsWriteError::RecordUnreadable { .. }),
+        "{err}"
+    );
+    assert_eq!(f.read("key").as_deref(), Some("one"));
+    assert!(matches!(
+        f.standing(&[("/key", "two")]).await,
+        Standing::Unknown(_)
+    ));
+    // Creation finds it present and leaves it too.
+    assert!(
+        !ensure_dir(&f.store, &f.cipher, &f.dir, &declared(&[("/key", "two")]))
+            .await
+            .unwrap()
+    );
+    assert_eq!(f.read("key").as_deref(), Some("one"));
+}
+
+// spec: ACTU#volume-creation-and-seeding
+#[tokio::test]
+async fn a_creation_whose_writes_conflict_leaves_no_directory() {
+    let f = fixture();
+    let err = ensure_dir(
+        &f.store,
+        &f.cipher,
+        &f.dir,
+        &declared(&[("/a", "file"), ("/a/b", "beneath it")]),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, TmpfsWriteError::Conflict { .. }), "{err}");
+    assert!(!f.dir.exists());
+    assert!(!record_path(&f.dir).exists());
+}
+
+// spec: ACTU#applied-write-record
+#[tokio::test]
+async fn a_new_directory_carries_nothing_over_from_an_earlier_record() {
+    let f = fixture();
+    f.create(&[("/key", "one")]).await;
+    std::fs::remove_dir_all(&f.dir).unwrap();
+
+    f.create(&[("/other", "two")]).await;
+
+    let record = std::fs::read_to_string(record_path(&f.dir)).unwrap();
+    let record: Record = serde_json::from_str(&record).unwrap();
+    assert_eq!(record.files.keys().collect::<Vec<_>>(), ["other"]);
+}
+
+#[tokio::test]
+async fn standing_reports_a_missing_directory_as_absent() {
+    let f = fixture();
+    assert_eq!(f.standing(&[]).await, Standing::Absent);
+    assert!(matches!(
+        f.update(&[("/key", "one")]).await,
+        PassOutcome::Absent
+    ));
+}
+
+// spec: ACTU#failed-passes
+#[test]
+fn failed_passes_back_off_until_the_writes_change() {
+    let volumes = TmpfsVolumes::new(Arc::new(Cipher::for_tests()));
+    let now = Instant::now();
+
+    assert!(volumes.due("v", "a", now));
+    assert_eq!(volumes.failed("v", "a", now), Duration::from_secs(30));
+    assert!(!volumes.due("v", "a", now));
+    assert!(volumes.due("v", "a", now + Duration::from_secs(30)));
+    assert!(volumes.due("v", "b", now), "a change makes the next pass due");
+
+    assert_eq!(volumes.failed("v", "a", now), Duration::from_secs(60));
+    for _ in 0..10 {
+        volumes.failed("v", "a", now);
+    }
+    assert_eq!(volumes.failed("v", "a", now), Duration::from_secs(600));
+
+    volumes.completed("v");
+    assert!(volumes.due("v", "a", now));
+    assert_eq!(volumes.failed("v", "a", now), Duration::from_secs(30));
+}
+
+#[test]
+fn record_paths_sit_beside_the_volumes_root() {
+    assert_eq!(
+        record_path(Path::new("/run/seedling/tmpfs-volumes/app-volume-keys")),
+        Path::new("/run/seedling/tmpfs-records/app-volume-keys")
+    );
+}
+
+#[test]
+fn confined_paths_resolve_by_their_text() {
+    let path = |p: &str| ConfinedPath::normalise(p).map(|p| p.to_string());
+    assert_eq!(path("/a/./b/../c").as_deref(), Some("a/c"));
+    assert_eq!(path("/"), None);
+    assert_eq!(path("a/../.."), None);
+}

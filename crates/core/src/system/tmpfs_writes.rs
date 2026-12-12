@@ -1,0 +1,653 @@
+//! Keeping a named tmpfs volume's directory in line with the app's current
+//! declared writes for it.
+//!
+//! Each named tmpfs volume's directory has an applied write record beside it,
+//! in a sibling root of the tmpfs volumes root, holding keyed digests of what
+//! the runtime last wrote at each declared path. A pass compares each path
+//! with the record to tell the runtime's writes from the app's own, so a
+//! change to the declared writes reaches the files the app left alone and
+//! leaves the ones it changed.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use bytes::Bytes;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use snafu::{OptionExt, ResultExt, Snafu};
+
+use crate::{
+    runtime::secrets::Cipher,
+    system::volume_store::{
+        ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeStore,
+        owned_dir_async,
+    },
+};
+
+/// The name of the root the records are kept in, beside the tmpfs volumes
+/// root.
+pub const RECORDS_DIR_NAME: &str = "tmpfs-records";
+
+/// The delay before the first pass after a failed one.
+// spec: ACTU#failed-passes
+const FIRST_RETRY: Duration = Duration::from_secs(30);
+
+/// The longest delay between failed passes.
+// spec: ACTU#failed-passes
+const MAX_RETRY: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Snafu)]
+pub enum TmpfsWriteError {
+    #[snafu(display("declared write path {path:?} does not stay beneath the volume"))]
+    BadPath { path: String },
+    #[snafu(display("cannot digest the declared writes: {source}"))]
+    Digest {
+        source: crate::runtime::secrets::Error,
+    },
+    #[snafu(display("{source}"))]
+    Confined { source: ConfinedWriteError },
+    #[snafu(display("cannot commit the applied write record {path:?}: {source}"))]
+    Commit {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[snafu(display("the applied write record {path:?} cannot be read: {reason}"))]
+    RecordUnreadable { path: PathBuf, reason: String },
+    #[snafu(display("cannot create or remove the volume's directory {path:?}: {source}"))]
+    Directory {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[snafu(display("declared write {path} cannot be applied: {why}"))]
+    Conflict { path: String, why: &'static str },
+}
+
+/// The record of a directory's applied writes, beside `volume_dir` in the
+/// records root.
+// spec: ACTU#applied-write-record
+pub fn record_path(volume_dir: &Path) -> PathBuf {
+    let root = volume_dir.parent().unwrap_or(Path::new(""));
+    let name = volume_dir.file_name().unwrap_or_default();
+    root.with_file_name(RECORDS_DIR_NAME).join(name)
+}
+
+fn digest(cipher: &Cipher, bytes: &[u8]) -> Result<String, TmpfsWriteError> {
+    let digest = cipher.volume_write_digest(bytes).context(DigestSnafu)?;
+    Ok(hex::encode(digest.as_bytes()))
+}
+
+struct Write {
+    path: ConfinedPath,
+    contents: Bytes,
+    digest: String,
+}
+
+/// A volume's declared writes as a pass applies them: for each path, the
+/// last write the script declared to it, in the order of those writes, with
+/// the digest of its contents; and the digest of the set as a whole.
+// spec: ACTU#bringing-a-directory-in-line
+pub struct Writes {
+    entries: Vec<Write>,
+    set: String,
+}
+
+impl Writes {
+    pub fn new(cipher: &Cipher, declared: &[(String, Bytes)]) -> Result<Self, TmpfsWriteError> {
+        let mut resolved = Vec::with_capacity(declared.len());
+        let mut last = HashMap::new();
+        for (i, (path, contents)) in declared.iter().enumerate() {
+            let path = ConfinedPath::normalise(path).context(BadPathSnafu { path })?;
+            last.insert(path.clone(), i);
+            resolved.push((path, contents));
+        }
+        let mut entries = Vec::with_capacity(last.len());
+        let mut canonical = Vec::new();
+        for (i, (path, contents)) in resolved.into_iter().enumerate() {
+            if last.get(&path) != Some(&i) {
+                continue;
+            }
+            let digest = digest(cipher, contents)?;
+            let name = path.to_string();
+            canonical.extend_from_slice(&(name.len() as u64).to_be_bytes());
+            canonical.extend_from_slice(name.as_bytes());
+            canonical.extend_from_slice(digest.as_bytes());
+            entries.push(Write {
+                path,
+                contents: contents.clone(),
+                digest,
+            });
+        }
+        let set = digest(cipher, &canonical)?;
+        Ok(Self { entries, set })
+    }
+
+    /// The digest of the set of writes, which a directory's record names once
+    /// a pass over them has completed.
+    pub fn set_digest(&self) -> &str {
+        &self.set
+    }
+
+    fn names(&self, path: &str) -> bool {
+        self.entries.iter().any(|w| w.path.to_string() == path)
+    }
+}
+
+/// What the runtime last applied to a named tmpfs volume's directory.
+// spec: ACTU#applied-write-record
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    /// The digest of the set of writes the directory was last brought in
+    /// line with.
+    set: Option<String>,
+    /// The digest of what the runtime last wrote at each path, or last found
+    /// there holding its declared contents.
+    files: BTreeMap<String, String>,
+    /// The directories the runtime created on the way to a declared path.
+    dirs: BTreeSet<String>,
+}
+
+/// A record as read back: missing and unreadable are kept apart, so a record
+/// that could not be read is never taken for one that is not there.
+// spec: ACTU#applied-write-record
+pub enum Loaded {
+    Missing,
+    Unreadable(String),
+    Present(Record),
+}
+
+pub async fn load(path: &Path) -> Loaded {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(record) => Loaded::Present(record),
+            Err(e) => Loaded::Unreadable(e.to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded::Missing,
+        Err(e) => Loaded::Unreadable(e.to_string()),
+    }
+}
+
+/// Replace the record at `path` with `record` in one step.
+async fn commit(path: &Path, record: &Record) -> Result<(), TmpfsWriteError> {
+    let context = || CommitSnafu {
+        path: path.to_path_buf(),
+    };
+    let bytes = serde_json::to_vec(record)
+        .map_err(std::io::Error::other)
+        .with_context(|_| context())?;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|_| context())?;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let staging = path.with_file_name(format!(".{name}.new"));
+    tokio::fs::write(&staging, bytes)
+        .await
+        .with_context(|_| context())?;
+    tokio::fs::rename(&staging, path)
+        .await
+        .with_context(|_| context())
+}
+
+/// Remove the record at `path`, if there is one.
+pub async fn forget(path: &Path) -> std::io::Result<()> {
+    match tokio::fs::remove_file(path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// When a pass commits its record: after each change, for a directory that
+/// already counts as seeded, or once at the end, for one being created.
+#[derive(Clone, Copy)]
+enum Commit {
+    EachStep,
+    AtEnd,
+}
+
+/// The declared paths a pass left holding contents other than their
+/// declared ones.
+#[derive(Debug, Default)]
+pub struct PassReport {
+    pub withheld: Vec<ConfinedPath>,
+}
+
+struct Pass<'a> {
+    store: &'a VolumeStore,
+    cipher: &'a Cipher,
+    dir: &'a Path,
+    record_path: &'a Path,
+    commit: Commit,
+}
+
+impl Pass<'_> {
+    async fn checkpoint(&self, record: &Record) -> Result<(), TmpfsWriteError> {
+        match self.commit {
+            Commit::EachStep => commit(self.record_path, record).await,
+            Commit::AtEnd => Ok(()),
+        }
+    }
+
+    async fn inspect(&self, path: &ConfinedPath) -> Result<ConfinedEntry, TmpfsWriteError> {
+        self.store
+            .inspect_confined(self.dir, path)
+            .await
+            .context(ConfinedSnafu)
+    }
+
+    // spec: ACTU#bringing-a-directory-in-line
+    async fn run(&self, record: &mut Record, writes: &Writes) -> Result<PassReport, TmpfsWriteError> {
+        self.delete_dropped(record, writes).await?;
+        self.remove_unneeded_dirs(record, writes).await?;
+        let report = self.write(record, writes).await?;
+        // spec: ACTU#in-line
+        record.set = Some(writes.set.clone());
+        commit(self.record_path, record).await?;
+        Ok(report)
+    }
+
+    /// Delete each path the record holds a digest for and the writes no
+    /// longer name, where it still holds the runtime's write, and forget it.
+    async fn delete_dropped(&self, record: &mut Record, writes: &Writes) -> Result<(), TmpfsWriteError> {
+        let dropped: Vec<(String, String)> = record
+            .files
+            .iter()
+            .filter(|(path, _)| !writes.names(path))
+            .map(|(path, digest)| (path.clone(), digest.clone()))
+            .collect();
+        for (name, recorded) in dropped {
+            if let Some(path) = ConfinedPath::normalise(&name)
+                && let ConfinedEntry::File(held) = self.inspect(&path).await?
+                && digest(self.cipher, &held)? == recorded
+            {
+                self.store
+                    .unlink_confined(self.dir, &path)
+                    .await
+                    .context(ConfinedSnafu)?;
+            }
+            // Deleted before it is forgotten, so a pass that stops between
+            // the two finds the entry again and nothing at the path.
+            record.files.remove(&name);
+            self.checkpoint(record).await?;
+        }
+        Ok(())
+    }
+
+    /// Remove each directory the runtime created that holds nothing and has
+    /// no declared path beneath it, the deepest first.
+    async fn remove_unneeded_dirs(
+        &self,
+        record: &mut Record,
+        writes: &Writes,
+    ) -> Result<(), TmpfsWriteError> {
+        let mut dirs: Vec<String> = record.dirs.iter().cloned().collect();
+        dirs.sort_by_key(|name| std::cmp::Reverse(name.matches('/').count()));
+        for name in dirs {
+            let Some(path) = ConfinedPath::normalise(&name) else {
+                record.dirs.remove(&name);
+                self.checkpoint(record).await?;
+                continue;
+            };
+            if writes.entries.iter().any(|w| w.path.is_beneath(&path)) {
+                continue;
+            }
+            match self
+                .store
+                .rmdir_confined(self.dir, &path)
+                .await
+                .context(ConfinedSnafu)?
+            {
+                RmdirOutcome::NotEmpty => {}
+                RmdirOutcome::Removed | RmdirOutcome::NotADirectory => {
+                    record.dirs.remove(&name);
+                    self.checkpoint(record).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn write(&self, record: &mut Record, writes: &Writes) -> Result<PassReport, TmpfsWriteError> {
+        let mut report = PassReport::default();
+        for write in &writes.entries {
+            let name = write.path.to_string();
+            let recorded = record.files.get(&name).cloned();
+            let replace = match self.inspect(&write.path).await? {
+                ConfinedEntry::File(held) => {
+                    let held = digest(self.cipher, &held)?;
+                    if held == write.digest {
+                        // Already holding its declared contents, whoever
+                        // wrote them, so a later change still reaches it.
+                        if recorded.as_deref() != Some(&write.digest) {
+                            record.files.insert(name, write.digest.clone());
+                            self.checkpoint(record).await?;
+                        }
+                        continue;
+                    }
+                    recorded.as_deref() == Some(&held)
+                }
+                ConfinedEntry::Absent => recorded.is_none(),
+                ConfinedEntry::Directory
+                | ConfinedEntry::Other
+                | ConfinedEntry::BeneathNonDirectory => false,
+            };
+            if !replace || !self.make_parents(record, &write.path).await? {
+                report.withheld.push(write.path.clone());
+                continue;
+            }
+            self.store
+                .replace_confined(self.dir, &write.path, &write.contents)
+                .await
+                .context(ConfinedSnafu)?;
+            // Written before it is recorded, so a pass that stops between the
+            // two finds the declared contents there and records them then.
+            record.files.insert(name, write.digest.clone());
+            self.checkpoint(record).await?;
+        }
+        Ok(report)
+    }
+
+    /// Create each missing directory above `path`, recording each before
+    /// creating it. False when something other than a directory is in the
+    /// way.
+    async fn make_parents(&self, record: &mut Record, path: &ConfinedPath) -> Result<bool, TmpfsWriteError> {
+        for dir in path.ancestors() {
+            match self.inspect(&dir).await? {
+                ConfinedEntry::Directory => {}
+                ConfinedEntry::Absent => {
+                    record.dirs.insert(dir.to_string());
+                    self.checkpoint(record).await?;
+                    self.store
+                        .mkdir_confined(self.dir, &dir)
+                        .await
+                        .context(ConfinedSnafu)?;
+                }
+                ConfinedEntry::File(_)
+                | ConfinedEntry::Other
+                | ConfinedEntry::BeneathNonDirectory => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+}
+
+async fn remove_dir(path: &Path) -> Result<(), TmpfsWriteError> {
+    match tokio::fs::remove_dir_all(path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).context(DirectorySnafu {
+            path: path.to_path_buf(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Create a named tmpfs volume's directory, seed it with `writes` and commit
+/// its record, as one step. The caller holds the creation hold and has
+/// found nothing at `volume_dir`. False when something outside the runtime
+/// made the directory first, which is then not seeded here.
+// spec: ACTU#volume-creation-and-seeding
+// spec: ACTU#applied-write-record
+async fn create_held(
+    store: &VolumeStore,
+    cipher: &Cipher,
+    volume_dir: &Path,
+    writes: &Writes,
+) -> Result<bool, TmpfsWriteError> {
+    let record_path = record_path(volume_dir);
+    // A record left by an earlier directory of the same volume says nothing
+    // about this one.
+    forget(&record_path).await.context(CommitSnafu {
+        path: record_path.clone(),
+    })?;
+    if let Some(parent) = volume_dir.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .context(DirectorySnafu { path: parent })?;
+    }
+    match tokio::fs::create_dir(volume_dir).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => {
+            return Err(e).context(DirectorySnafu {
+                path: volume_dir.to_path_buf(),
+            });
+        }
+    }
+    let pass = Pass {
+        store,
+        cipher,
+        dir: volume_dir,
+        record_path: &record_path,
+        commit: Commit::AtEnd,
+    };
+    let seeded = match pass.run(&mut Record::default(), writes).await {
+        // A write left out of an empty directory is one declared beneath
+        // another declared file.
+        Ok(report) => match report.withheld.first() {
+            None => Ok(()),
+            Some(path) => Err(TmpfsWriteError::Conflict {
+                path: path.to_string(),
+                why: "a directory above it is declared as a file",
+            }),
+        },
+        Err(e) => Err(e),
+    };
+    if let Err(e) = seeded {
+        if let Err(cleanup) = remove_dir(volume_dir).await {
+            tracing::error!(
+                path = %volume_dir.display(),
+                "seeding failed and the directory it created could not be removed, \
+                 so the volume will stay unseeded: {cleanup}"
+            );
+        }
+        let _ = forget(&record_path).await;
+        return Err(e);
+    }
+    Ok(true)
+}
+
+/// Create a named tmpfs volume's directory if it is absent, seeding it with
+/// `declared` and committing its record. Returns whether this call created
+/// it.
+///
+/// A directory found present with no record is one whose creation did not
+/// finish, and is removed and created again. One whose record cannot be read
+/// is left as it is, for the reconciler to report.
+// spec: ACTU#volume-creation-and-seeding
+// spec: ACTU#applied-write-record
+pub async fn ensure_dir(
+    store: &VolumeStore,
+    cipher: &Cipher,
+    volume_dir: &Path,
+    declared: &[(String, Bytes)],
+) -> Result<bool, TmpfsWriteError> {
+    let _creating = store.hold_creation(volume_dir).await;
+    // spec: ACTU#storage-confinement
+    if owned_dir_async(volume_dir).await.context(DirectorySnafu {
+        path: volume_dir.to_path_buf(),
+    })? {
+        match load(&record_path(volume_dir)).await {
+            Loaded::Present(_) | Loaded::Unreadable(_) => return Ok(false),
+            Loaded::Missing => remove_dir(volume_dir).await?,
+        }
+    }
+    let writes = Writes::new(cipher, declared)?;
+    create_held(store, cipher, volume_dir, &writes).await
+}
+
+/// What a pass over a directory found and did.
+#[derive(Debug)]
+pub enum PassOutcome {
+    /// The directory does not exist.
+    Absent,
+    /// The record already names the writes.
+    AlreadyInLine,
+    /// The directory had no record, and was created and seeded again.
+    Recreated,
+    Completed(PassReport),
+}
+
+/// Bring a named tmpfs volume's existing directory in line with `writes`.
+// spec: ACTU#tmpfs-declared-write-changes
+pub async fn update(
+    store: &VolumeStore,
+    cipher: &Cipher,
+    volume_dir: &Path,
+    writes: &Writes,
+) -> Result<PassOutcome, TmpfsWriteError> {
+    let _creating = store.hold_creation(volume_dir).await;
+    // spec: ACTU#storage-confinement
+    if !owned_dir_async(volume_dir).await.context(DirectorySnafu {
+        path: volume_dir.to_path_buf(),
+    })? {
+        return Ok(PassOutcome::Absent);
+    }
+    let record_path = record_path(volume_dir);
+    let mut record = match load(&record_path).await {
+        // spec: ACTU#applied-write-record
+        Loaded::Missing => {
+            remove_dir(volume_dir).await?;
+            create_held(store, cipher, volume_dir, writes).await?;
+            return Ok(PassOutcome::Recreated);
+        }
+        Loaded::Unreadable(reason) => {
+            return RecordUnreadableSnafu {
+                path: record_path,
+                reason,
+            }
+            .fail();
+        }
+        Loaded::Present(record) => record,
+    };
+    if record.set.as_deref() == Some(writes.set_digest()) {
+        return Ok(PassOutcome::AlreadyInLine);
+    }
+    let pass = Pass {
+        store,
+        cipher,
+        dir: volume_dir,
+        record_path: &record_path,
+        commit: Commit::EachStep,
+    };
+    pass.run(&mut record, writes).await.map(PassOutcome::Completed)
+}
+
+/// Remove a named tmpfs volume's record, once its directory is gone.
+// spec: ACTU#applied-write-record
+pub async fn forget_dir(volume_dir: &Path) -> std::io::Result<()> {
+    forget(&record_path(volume_dir)).await
+}
+
+/// Where a directory stands against a set of writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    Absent,
+    InLine,
+    NotInLine,
+    /// The record could not be read, or the writes to compare it with are
+    /// not known.
+    Unknown(String),
+}
+
+/// Where `volume_dir` stands against the set of writes `target` digests.
+// spec: ACTU#in-line
+pub async fn standing(volume_dir: &Path, target: Option<&str>) -> Standing {
+    match owned_dir_async(volume_dir).await {
+        Ok(false) => return Standing::Absent,
+        Ok(true) => {}
+        Err(e) => return Standing::Unknown(e.to_string()),
+    }
+    let Some(target) = target else {
+        return Standing::Unknown("the app's current declared writes are not known".into());
+    };
+    match load(&record_path(volume_dir)).await {
+        Loaded::Missing => Standing::NotInLine,
+        Loaded::Unreadable(reason) => Standing::Unknown(reason),
+        Loaded::Present(record) if record.set.as_deref() == Some(target) => Standing::InLine,
+        Loaded::Present(_) => Standing::NotInLine,
+    }
+}
+
+struct Backoff {
+    failures: u32,
+    next: Instant,
+    set: String,
+}
+
+/// What the runtime holds in memory about its named tmpfs volumes: the
+/// app's current writes for each, by the volume's directory name, and the
+/// delay before each volume's next pass after a failure.
+pub struct TmpfsVolumes {
+    cipher: Arc<Cipher>,
+    targets: Mutex<HashMap<String, Arc<Writes>>>,
+    backoff: Mutex<HashMap<String, Backoff>>,
+}
+
+impl TmpfsVolumes {
+    pub fn new(cipher: Arc<Cipher>) -> Self {
+        Self {
+            cipher,
+            targets: Mutex::default(),
+            backoff: Mutex::default(),
+        }
+    }
+
+    pub fn cipher(&self) -> &Cipher {
+        &self.cipher
+    }
+
+    /// Replace the current writes of every named tmpfs volume. A volume
+    /// absent from `targets` has no known current writes until it is back.
+    pub fn set_targets(&self, targets: HashMap<String, Arc<Writes>>) {
+        self.backoff.lock().retain(|name, _| targets.contains_key(name));
+        *self.targets.lock() = targets;
+    }
+
+    pub fn target(&self, name: &str) -> Option<Arc<Writes>> {
+        self.targets.lock().get(name).cloned()
+    }
+
+    /// Whether a pass over `name` towards `set` is due at `now`.
+    // spec: ACTU#failed-passes
+    pub fn due(&self, name: &str, set: &str, now: Instant) -> bool {
+        self.backoff
+            .lock()
+            .get(name)
+            .is_none_or(|b| b.set != set || now >= b.next)
+    }
+
+    /// Note a failed pass over `name` towards `set`, and return the delay
+    /// before the next.
+    // spec: ACTU#failed-passes
+    pub fn failed(&self, name: &str, set: &str, now: Instant) -> Duration {
+        let mut backoff = self.backoff.lock();
+        let entry = backoff.entry(name.to_owned()).or_insert(Backoff {
+            failures: 0,
+            next: now,
+            set: set.to_owned(),
+        });
+        if entry.set != set {
+            entry.failures = 0;
+            entry.set = set.to_owned();
+        }
+        let delay = FIRST_RETRY
+            .saturating_mul(2u32.saturating_pow(entry.failures))
+            .min(MAX_RETRY);
+        entry.failures = entry.failures.saturating_add(1);
+        entry.next = now + delay;
+        delay
+    }
+
+    /// Note a completed pass over `name`.
+    // spec: ACTU#failed-passes
+    pub fn completed(&self, name: &str) {
+        self.backoff.lock().remove(name);
+    }
+}
+
+#[cfg(test)]
+mod tests;

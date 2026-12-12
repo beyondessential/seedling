@@ -40,6 +40,7 @@ pub mod resolver;
 pub mod session_mounts;
 pub mod startup_cleanup;
 pub mod stub;
+pub mod tmpfs_writes;
 pub mod translator;
 pub(crate) mod unavailable;
 pub mod volume_store;
