@@ -817,3 +817,39 @@ fn storage_that_cannot_be_held_refuses_the_create_and_stays() {
     assert!(listed(&oi).is_empty());
     assert!(oi.state.registry.read().get(KEY).is_none());
 }
+
+// spec: PGCL#images
+#[test]
+fn a_pull_that_does_not_finish_in_time_is_refused_as_a_pull() {
+    let (oi, containers) = with_containers();
+    containers.disturb_pulls_of(IMAGE, crate::system::stub::PullFault::Hang);
+    let _entered = oi.entered();
+    let error = super::pull(&oi.state, IMAGE, Duration::from_millis(100)).unwrap_err();
+    assert_eq!(error.code.wire_name(), "requirements_invalid");
+    assert!(
+        error.message.contains("the base image could not be pulled"),
+        "{}",
+        error.message
+    );
+}
+
+// spec: PGCL#images
+#[test]
+fn a_probe_that_does_not_finish_in_time_is_internal_and_its_container_removed() {
+    let (oi, containers) = with_containers();
+    containers.hang_one_shots();
+    let _entered = oi.entered();
+    let error = super::probe_image(&oi.state, IMAGE, Duration::from_millis(100)).unwrap_err();
+    assert_eq!(error.code.wire_name(), "internal");
+    let left: Vec<String> = oi
+        .block_on(crate::system::ContainerRuntime::list(
+            &*containers,
+            crate::system::types::ContainerFilter::default(),
+        ))
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .filter(|name| name.starts_with("seedling-postgres-probe-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}

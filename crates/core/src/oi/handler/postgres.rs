@@ -33,7 +33,7 @@ use crate::{
         restart_gens,
         seeds::{AppSeed, Seed},
     },
-    system::types::{ContainerFilter, INSTANCE_LABEL, RESTART_GEN_LABEL},
+    system::types::{ContainerFilter, ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL},
 };
 
 /// The major version below which a cluster is refused.
@@ -45,6 +45,14 @@ const RESTART_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How long a deletion waits for the cluster to stop.
 const STOP_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a create waits for its base image to be pulled. A PostgreSQL
+/// image is some hundreds of megabytes, which a slow link takes minutes over.
+const PULL_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a create waits for its base image to print its version and the
+/// ids it runs PostgreSQL as.
+const PROBE_WAIT: Duration = Duration::from_secs(60);
 
 const POLL: Duration = Duration::from_millis(500);
 
@@ -394,6 +402,50 @@ fn remove_socket_dir(state: &OiState, name: &PostgresClusterName) {
     }
 }
 
+/// Pull the base image `image`, giving up after `limit`.
+// spec: PGCL#images
+fn pull(state: &OiState, image: &str, limit: Duration) -> Result<(), OiError> {
+    let pulled = block_on(tokio::time::timeout(
+        limit,
+        state.container_runtime.pull_image(image),
+    ));
+    let failure = match pulled {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => format!("the pull did not finish within {} seconds", limit.as_secs()),
+    };
+    Err(invalid(format!(
+        "the base image could not be pulled, so its major version cannot be determined: {failure}"
+    )))
+}
+
+/// Run the base image `image` to report its version and the ids it runs
+/// PostgreSQL as, giving up after `limit`.
+// spec: PGCL#images
+fn probe_image(state: &OiState, image: &str, limit: Duration) -> Result<ExecOutput, OiError> {
+    let spec = image::probe_spec(image);
+    let container = spec.name.clone();
+    let ran = block_on(tokio::time::timeout(
+        limit,
+        state.container_runtime.run_to_completion(spec),
+    ));
+    match ran {
+        Ok(ran) => ran.map_err(|e| OiError::internal(format!("running the base image: {e}"))),
+        Err(_) => {
+            // Giving up on the run stops nothing the container runtime
+            // started, and a container whose program never exits would stand
+            // for good.
+            if let Err(e) = block_on(state.container_runtime.remove_container(&container, true)) {
+                tracing::warn!(%container, "removing the base image's probe container after it ran too long: {e}");
+            }
+            Err(OiError::internal(format!(
+                "running the base image: it did not finish within {} seconds",
+                limit.as_secs()
+            )))
+        }
+    }
+}
+
 // spec: PGM#creating-a-cluster
 // spec: PGCL#clusters
 pub(crate) fn create_cluster(
@@ -434,17 +486,8 @@ pub(crate) fn create_cluster(
     }
 
     // spec: PGCL#images
-    block_on(state.container_runtime.pull_image(&base_image)).map_err(|e| {
-        invalid(format!(
-            "the base image could not be pulled, so its major version cannot be determined: {e}"
-        ))
-    })?;
-    let output = block_on(
-        state
-            .container_runtime
-            .run_to_completion(image::probe_spec(&base_image)),
-    )
-    .map_err(|e| OiError::internal(format!("running the base image: {e}")))?;
+    pull(state, &base_image, PULL_WAIT)?;
+    let output = probe_image(state, &base_image, PROBE_WAIT)?;
     let facts = image::parse_probe(&output)
         .map_err(|e| invalid(format!("the base image is refused: {e}")))?;
     if facts.major < MIN_MAJOR {

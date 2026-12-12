@@ -930,9 +930,14 @@ fn exec_argv(name: &str, argv: &[String], extra_env: &[(String, String)]) -> Vec
 
 /// Run `podman` with `args` to completion and capture what it wrote. `what`
 /// names the subcommand in the message of a failure to spawn it.
+///
+/// A caller that stops waiting kills the `podman` process rather than leaving
+/// it running unwatched. What that process started in the container runtime
+/// may outlive it, and is for the caller to take away.
 async fn podman_output(args: &[String], what: &str) -> Result<ExecOutput, BoxError> {
     let output = Command::new("podman")
         .args(args)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| -> BoxError {

@@ -91,6 +91,9 @@ pub struct StubContainerRuntime {
     execs: Mutex<Vec<ContainerSpec>>,
     /// What each container run to completion writes and exits with.
     one_shot_output: Mutex<ExecOutput>,
+    /// Whether a container run to completion never exits, standing until it
+    /// is removed.
+    hang_one_shots: std::sync::atomic::AtomicBool,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -147,12 +150,21 @@ impl StubContainerRuntime {
             // What a PostgreSQL 18 image answers the cluster's image probe
             // with, so a stub host can create clusters.
             one_shot_output: Mutex::new(ExecOutput::ok("postgres (PostgreSQL) 18.1\n26\n26\n")),
+            hang_one_shots: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     /// Set what every later container run to completion writes and exits with.
     pub fn set_one_shot_output(&self, output: ExecOutput) {
         *self.one_shot_output.lock() = output;
+    }
+
+    /// Make every later container run to completion never exit, as one whose
+    /// program waits forever does not.
+    #[cfg(test)]
+    pub(crate) fn hang_one_shots(&self) {
+        self.hang_one_shots
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How many shell session containers were asked for, though none starts.
@@ -611,9 +623,33 @@ impl ContainerRuntime for StubContainerRuntime {
 
     fn run_to_completion<'a>(
         &'a self,
-        _spec: ContainerSpec,
+        spec: ContainerSpec,
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
-        async move { Ok(self.one_shot_output.lock().clone()) }.boxed()
+        async move {
+            if self
+                .hang_one_shots
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                {
+                    let mut s = self.state.lock();
+                    let image_id = Self::ensure_image_for(&mut s, &spec.image);
+                    let pid = Self::next_pid(&mut s);
+                    s.containers.insert(
+                        spec.name.clone(),
+                        StubContainer {
+                            spec,
+                            started_at: SystemTime::now(),
+                            pid,
+                            state: ContainerStatus::Running,
+                            image_id,
+                        },
+                    );
+                }
+                std::future::pending::<()>().await;
+            }
+            Ok(self.one_shot_output.lock().clone())
+        }
+        .boxed()
     }
 }
 
