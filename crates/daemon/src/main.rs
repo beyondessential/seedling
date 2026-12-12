@@ -840,7 +840,7 @@ async fn main() {
     };
     let oi_state = Arc::new(OiState {
         registry: Arc::clone(&engine.registry),
-        postgres_clusters: parking_lot::Mutex::new(()),
+        postgres_clusters: parking_lot::Mutex::default(),
         spki_fingerprint: std::sync::OnceLock::new(),
         start_time: Instant::now(),
         started_at: jiff::Timestamp::now(),

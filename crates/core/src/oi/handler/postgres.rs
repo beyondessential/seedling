@@ -437,8 +437,9 @@ pub(crate) fn create_cluster(
     // spec: PGCL#cluster-deletion
     // Held from the check that decides the name is free to the commit that
     // takes it, and no longer: pulling the image and running the probe would
-    // otherwise block every other cluster's restart and deletion.
-    let _clusters = state.postgres_clusters.lock();
+    // otherwise block this cluster's every other change.
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
     if taken_name(state, &name)? {
         return Err(invalid(format!("a cluster named {name} already exists")));
     }
@@ -538,7 +539,8 @@ pub(crate) fn update_cluster(
     let weight = params.budget_weight.map(budget_weight).transpose()?;
     let priority = params.priority.as_deref().map(app_priority).transpose()?;
 
-    let _clusters = state.postgres_clusters.lock();
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
     let record = existing(state, &name)?;
     let key = record.key();
 
@@ -698,9 +700,10 @@ pub(crate) fn restart_cluster(
 ) -> HandlerResult {
     let name = cluster_name(&params.name)?;
     // Nothing that waits on the cluster itself runs under the lock, which
-    // every other cluster's create, update, restart and delete waits on.
+    // this cluster's every other change waits on.
     let (record, key, generation) = {
-        let _clusters = state.postgres_clusters.lock();
+        let cluster = state.postgres_cluster_lock(&name);
+        let _cluster = cluster.lock();
         let record = existing(state, &name)?;
         let key = record.key();
         let installed = phase_of(state, &key).is_some_and(|p| *p.lock() == AppPhase::Installed);
@@ -774,8 +777,11 @@ pub(crate) fn delete_cluster(
     let name = cluster_name(&params.name)?;
     // spec: PGCL#cluster-deletion
     // Held from the check that no mapping names the cluster through to its
-    // record being gone, so no mapping can arrive in between.
-    let _clusters = state.postgres_clusters.lock();
+    // record being gone, so no mapping can arrive in between. It is this
+    // cluster's alone, so the wait for its containers to stop, up to five
+    // minutes, holds up nothing else.
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
     let record = existing(state, &name)?;
     let key = record.key();
     let phase = phase_of(state, &key).ok_or_else(|| {

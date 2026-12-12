@@ -1,10 +1,13 @@
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::Instant,
 };
 
 use parking_lot::RwLock;
+
+use seedling_protocol::names::PostgresClusterName;
 
 use crate::runtime::apps::AppRegistry;
 
@@ -13,10 +16,17 @@ use super::forwards::ForwardRegistry;
 /// Shared state for all OI request handlers.
 pub struct OiState {
     pub registry: Arc<RwLock<AppRegistry>>,
-    /// Held across every change to the host's Postgres clusters, so a check
-    /// against the clusters and the change it permits are one step.
+    /// One lock per cluster, taken across every change to that cluster, so a
+    /// check against it and the change the check permits are one step.
+    ///
+    /// Per cluster rather than host-wide, because a deletion holds its
+    /// cluster's lock while it waits up to five minutes for the containers to
+    /// stop, and no other cluster waits on that. A name's lock is kept once
+    /// made: whoever waits on it must meet whoever holds it, which a lock
+    /// replaced in the meantime would not.
     // spec: PGCL#cluster-deletion
-    pub postgres_clusters: parking_lot::Mutex<()>,
+    pub postgres_clusters:
+        parking_lot::Mutex<BTreeMap<PostgresClusterName, Arc<parking_lot::Mutex<()>>>>,
     /// Set once by the server after key generation; never changes after that.
     pub spki_fingerprint: OnceLock<String>,
     pub start_time: Instant,
@@ -136,6 +146,20 @@ impl crate::runtime::tls::env::Environment for OiEnvironment {
 }
 
 impl OiState {
+    /// The lock for changes to the cluster `name`, made on first use.
+    // spec: PGCL#cluster-deletion
+    pub(crate) fn postgres_cluster_lock(
+        &self,
+        name: &PostgresClusterName,
+    ) -> Arc<parking_lot::Mutex<()>> {
+        Arc::clone(
+            self.postgres_clusters
+                .lock()
+                .entry(name.clone())
+                .or_default(),
+        )
+    }
+
     // spec: FWD#forward-lifetime
     // spec: SHL#session-end
     /// Ends every forward and shell session of `app`, as when it leaves
