@@ -173,7 +173,7 @@ The runtime MUST relay the output of a workload container or a shell session unc
 
 ### Matching
 
-The runtime MUST match a value against the sensitive values of the app it concerns: the stored and default values of its secret parameters, every value its generation history records for a parameter that is secret now or records protected, the default values of the secret params of its actions and shells, and the derived values the evaluation of its current definition returned.
+The runtime MUST match a value against the sensitive values of the app it concerns: the stored and default values of its secret parameters, every value its generation history records for a parameter that is secret now or records protected, the default values of the secret params of its actions and shells, the derived values the evaluation of its current definition returned, and the recorded passwords of every role of its [Postgres databases](postgres/databases.md#allocation), whether or not its definition still declares them.
 It MUST also match a value a lifecycle operation or a shell session records against that operation's or session's sensitive values: the values of its own secret params and of the secret params of every action it has invoked, and the derived values its action closures returned.
 A helper result computed in an action closure is withheld as a derived value when an argument contains one of the operation's or session's sensitive values.
 It MUST match a value it reports from an earlier record, such as a generation history entry, against the sensitive values current when it builds the response or event reporting it.
