@@ -4323,6 +4323,78 @@ mod tests {
         assert!(active_kinds(&oi, "demo").is_empty());
     }
 
+    // spec: FLT#workload-faults
+    // spec: FLT#filing-and-clearing
+    #[test]
+    fn a_withholding_fault_is_filed_once_and_cleared_only_for_the_instance_that_started() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let reconciler = test_reconciler(&oi);
+        let app = AppName::new("demo").unwrap();
+        let first = volume_instance("demo", "one");
+        let second = volume_instance("demo", "two");
+        let held = |kind: &str| -> Vec<(String, String)> {
+            let app = app.clone();
+            let kind = kind.to_owned();
+            let mut held: Vec<_> = oi.state.db.call(move |db| {
+                crate::runtime::faults::list_active_faults(db, Some(&app))
+                    .unwrap()
+                    .into_iter()
+                    .filter(|f| f.kind == kind)
+                    .map(|f| (f.subject, f.description))
+                    .collect()
+            });
+            held.sort();
+            held
+        };
+
+        let failing = pods::PodActuationUpdate {
+            external_volume_failures: vec![
+                (first.clone(), "share".to_owned()),
+                (second.clone(), "share".to_owned()),
+            ],
+            volume_not_mappable_failures: vec![
+                (first.clone(), "on nfs4".to_owned()),
+                (second.clone(), "on nfs4".to_owned()),
+            ],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            reconciler.file_external_volume_faults(&app, &failing);
+            reconciler.file_volume_mappability_faults(&app, &failing);
+        }
+        let both = |description: &str| {
+            let mut both = vec![
+                (first.id.to_hex(), description.to_owned()),
+                (second.id.to_hex(), description.to_owned()),
+            ];
+            both.sort();
+            both
+        };
+        assert_eq!(
+            held("external_volume_not_mapped"),
+            both("external volume 'share' is not mapped for app 'demo'")
+        );
+        assert_eq!(held("volume_not_mappable"), both("on nfs4"));
+
+        let started = pods::PodActuationUpdate {
+            unit_healthy: vec![first.clone()],
+            ..Default::default()
+        };
+        reconciler.file_external_volume_faults(&app, &started);
+        reconciler.file_volume_mappability_faults(&app, &started);
+        assert_eq!(
+            held("external_volume_not_mapped"),
+            vec![(
+                second.id.to_hex(),
+                "external volume 'share' is not mapped for app 'demo'".to_owned()
+            )]
+        );
+        assert_eq!(
+            held("volume_not_mappable"),
+            vec![(second.id.to_hex(), "on nfs4".to_owned())]
+        );
+    }
+
     // spec: FLT#ingress-and-service-faults
     #[test]
     fn site_ingress_target_missing_is_keyed_by_attachment() {
