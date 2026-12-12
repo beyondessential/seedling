@@ -43,6 +43,15 @@ The runtime MUST protect a password at rest as it protects [stored secret parame
 > Database and role names are shared by every app on a cluster, and an app's name and a database's name together can be longer than PostgreSQL allows, so a name built from them alone could meet another.
 > Allocating the names before any mapping means a workload's connection details never wait on an operator, and do not change when the database moves.
 
+## Declarations
+
+What an app's definition declares of its Postgres databases, their roles, extensions, ports and minimum major versions, the runtime MUST take from the latest successful evaluation of the app's current definition, and MUST record durably with it.
+While the definition fails to evaluate, or its evaluation is withheld by a [breaker](../engine-limits.md#breakers), the runtime MUST go on acting on what it recorded.
+A failed or withheld evaluation MUST NOT stop a role from logging in, hold a database, or make a mapping count as unmapped.
+
+> [!NOTE]
+> A definition that fails to evaluate says nothing about which databases and roles the app uses, so the last known declarations stand, as they do for an app's [Canopy applications](../canopy-reporting.md#canopy-applications-of-an-app).
+
 ## Mappings
 
 An operator maps an app's Postgres database to a cluster.
