@@ -96,6 +96,7 @@ The [Linux platform](../platform/linux.md#container-id-ranges) settles where ran
 
 A holder MUST keep its range while any supervised unit or container of the holder exists, including between a container's exit and its supervisor's restart of it.
 The runtime MUST release a range only once it has established that no supervised unit and no container of its holder exists, including for a holder whose first container was never created.
+The runtime MUST release the range of a shell session that has ended, and of a pod instance it no longer intends to run, once it has established that no supervised unit and no container of the holder exists.
 The runtime MUST remove a range's publication before it releases the range.
 The runtime MUST remove only the publications it recorded making.
 
