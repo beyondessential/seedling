@@ -181,6 +181,7 @@ Each call MUST write at most once, including when the action closure is replayed
 
 > [!NOTE]
 > A file written into a tmpfs volume is lost when the host restarts, and the runtime does not write it again, whereas it reapplies a tmpfs volume's [declared file writes](volume.md#declared-file-writes).
+> A file written at a declared path of a named tmpfs volume is the app's, so a later change to that path's declared write leaves it as it is until the host restarts.
 
 ## Waiting on resource state
 

@@ -33,6 +33,7 @@ The runtime MUST mount a read-only volume read-only into every container that mo
 `volume.tmpfs()` declares the volume memory-backed.
 The runtime MUST hold a tmpfs volume's contents in memory only.
 A tmpfs volume's contents do not survive a restart of the host.
+A change to a named tmpfs volume's declared file writes MUST reach the volume while it exists, as [tmpfs declared write changes](../runtime/actuation.md#tmpfs-declared-write-changes) specifies: each declared file the app has not changed takes its new contents, a file the app has changed keeps the app's contents, and no container is restarted for it.
 
 ## Declared file writes
 
@@ -43,7 +44,7 @@ A string MUST be written as its UTF-8 encoding, a Blob byte for byte, and a [`Fi
 Each file MUST be written byte for byte as the bundle holds it.
 
 When the runtime seeds a volume, it MUST apply its declared file writes in the order the script declared them, and each MUST replace whatever its path held.
-When the runtime seeds a volume is specified by [actuation](../runtime/actuation.md#volume-creation-and-seeding), how a change to a tmpfs volume's declared file writes reaches the volume by [tmpfs declared write changes](../runtime/actuation.md#tmpfs-declared-write-changes), and the permissions of the files they create by [storage confinement](../runtime/actuation.md#storage-confinement).
+When the runtime seeds a volume is specified by [actuation](../runtime/actuation.md#volume-creation-and-seeding), and the permissions of the files declared writes create by [storage confinement](../runtime/actuation.md#storage-confinement).
 
 ### Write paths
 
