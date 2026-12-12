@@ -26,7 +26,8 @@ Keep each named tmpfs volume's directory in line with the app's current declared
 - Records live under `records_root(TMPFS_VOLUMES_DIR)`, `/run/seedling/tmpfs-records`.
 - Creation runs the same pass over the empty directory with the record buffered. A declared path the pass would leave out of an empty directory can only sit beneath another declared file, so creation fails on it as a conflict, as a seed write failing did before.
 - Gate runs compute the writes from the gate driver's own copy of the definition rather than the published ones, so a run never sees a target older than the definition that moved its key.
-- The reconciler's pass (`Actuator::update_tmpfs_volume`) reads the fixed `/run` tmpfs root, so it is exercised through the module and pod-start seams with temporary roots, not end to end through a reconciler tick.
+- The tmpfs volumes root is a field of `System::tmpfs` rather than a constant joined at each call site: the platform `System` keeps it at `/run/seedling/tmpfs-volumes`, and a stubbed one in its data directory, so reconciler tests run the pass against a temporary root. The translator takes it through `VolumeRoots` beside the named volumes directory.
+- The reconciler-level tests drive the volumes and pods phases directly: the stub resolver never answers its health check, so a whole tick stops before them.
 
 ## Confined file primitives
 
@@ -75,9 +76,9 @@ Keep each named tmpfs volume's directory in line with the app's current declared
 
 ## Integration tests and docs
 
-- [ ] `crates/core/src/tests/volume.rs`: a param change reaches a running app's tmpfs volume without restarting its container, and a file `rt.write` wrote at a declared path is kept
-- [ ] `crates/core/src/tests/volume.rs`: a seed rotation that changes a seed-derived write reaches the volume
+- [x] A param change reaches a running app's tmpfs volume with nothing calling for its container to restart, and a file the app wrote in the volume is kept (reconciler tests; the `rt.write` case is the app-edit case in the `tmpfs_writes` tests)
+- [x] A seed rotation that changes a seed-derived write reaches the volume (reconciler tests)
 - [x] A gate keyed on the same param runs only after the volume is in line, and finds the new file (`tmpfs_writes` tests, at the `all_in_line` check the gate driver makes)
-- [ ] A non-tmpfs volume's declared write change leaves its storage untouched
+- [x] A non-tmpfs volume's declared write change leaves its storage untouched (reconciler tests)
 - [x] `docs/failure-modes.md`: checked the record against the four questions; no new failure shape, so no entry. `docs/skill/debugging-runtime.md` notes the record and the waiting starts instead
 - [x] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`
