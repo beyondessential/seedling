@@ -141,15 +141,16 @@ A tmpfs volume's directory and contents MUST survive a restart of the runtime wh
 
 ## Tmpfs declared write changes
 
-While a tmpfs volume's directory exists, the runtime MUST bring it in line with the declared file writes of the app's current [generation](../overview.md#generation) whenever they differ from the writes last applied to it, without recreating the directory.
+While a named tmpfs volume's directory exists, the runtime MUST bring it in line with the declared file writes of the app's current [generation](../overview.md#generation) whenever they differ from the writes last applied to it, without recreating the directory.
 
 > [!NOTE]
 > A tmpfs volume holds nothing that survives a host restart, so its declared writes are derived from the definition, and a change to them is a change to what the volume should hold.
 > The directory is kept rather than recreated because it may also hold files a workload wrote, such as uploads, which a change to the definition must not take away.
+> An anonymous volume's declared writes come from the action closure that created it, not from the definition, so they do not change while it exists.
 
 ### Applied write record
 
-For each tmpfs volume directory, the runtime MUST record a digest of the contents each declared path held once the runtime last applied the declared writes.
+For each named tmpfs volume's directory, the runtime MUST record a digest of the contents each declared path held once the runtime last applied the declared writes.
 The runtime MUST compute each digest under the host's [secret key](secrets.md#secret-key), and MUST NOT record the contents themselves, nor anything from which they could be recovered without the secret key.
 A directory's record MUST start from the writes that seeded it, and MUST NOT carry anything over from an earlier directory of the same volume.
 The record MUST survive a restart of the runtime for as long as its directory does.
