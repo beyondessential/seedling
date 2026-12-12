@@ -212,3 +212,17 @@ No two share a file. Entries are in order of saving against risk.
 None of the candidates is a bug. One suspected, found while checking A4 and not covered by a test: `restart_cluster` takes `before` as `None` when the cluster does not answer at the time of the request, so the first poll that finds the old server answering satisfies `before != Some(now)` and the request answers `restarted: true` before the container has been replaced.
 
 Coverage gap, not a bug: nothing asserts the image probe's container is on no network with no added capabilities (`PGCL#images`).
+
+#### Round 1 result
+
+19 entries done as 18 commits, 3 reverted during the work (U3 registration persist, D-10 insert columns, A8a test event finder): each came out larger than what it replaced, so the estimates were wrong rather than the work. D-3 (the shared first breaker run) saved 4 rather than 20, because the shared function costs about 40 lines of signature and call.
+
+Measured against `origin/workhorse/r9`, `.workhorse/` and `Cargo.lock` excluded:
+
+- Prod: +2297 / -77 → +2280 / -131, so 2220 → 2149 net (-71).
+- Tests: +385 / -2 → +410 / -2, so 383 → 408 net (+25), being two guard tests (the definition's script text, the two faults refusal messages) less the fixture and probe-message savings.
+- Overall net -46.
+
+The adversarial review found no behaviour change in any production path, three suggestions and four nits. Fixed: the delete path's comment restored, a state test renamed to what it now asserts, and a note on the template's substitution order. Left: the podman PTY path taking its program name from argv[0] while the two other sites use a literal (outside the card's diff), and the faults noun chosen by a second prefix check (the text is pinned by a test).
+
+Lesson for round 2: an extraction only pays when the shared body is long against its signature. Count the signature and both call sites before proposing one.
