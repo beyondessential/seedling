@@ -61,7 +61,7 @@ impl Param {
         {
             return Ok(default);
         }
-        let thrown = format!("param '{}' is not set", self.name);
+        let thrown = rhai::ImmutableString::from(format!("param '{}' is not set", self.name));
         // spec: PARAM#awaiting-a-parameter
         if self
             .app
@@ -73,7 +73,7 @@ impl Param {
         {
             self.app.reads.lock().awaiting = Some((self.name.clone(), thrown.clone()));
         }
-        Err(thrown.into())
+        Err(EvalAltResult::ErrorRuntime(thrown.into(), rhai::Position::NONE).into())
     }
 }
 

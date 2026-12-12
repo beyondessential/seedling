@@ -1371,6 +1371,18 @@ fn a_caught_read_does_not_await() {
     "#;
     let failure = evaluation_failure(fails_otherwise, &[]).expect("fails");
     assert_eq!(failure.awaited(), None);
+    let throws_its_like = r#"
+        let v = "";
+        try { v = app.param("version").required(true).value(); } catch { }
+        throw "param 'version' is not set";
+    "#;
+    let failure = evaluation_failure(throws_its_like, &[]).expect("fails");
+    assert_eq!(failure.awaited(), None, "an equal message is not the read's");
+    let rethrows = r#"
+        let v = "";
+        try { v = app.param("version").required(true).value(); } catch (e) { throw e; }
+    "#;
+    assert_eq!(awaited(rethrows, &[]).as_deref(), Some("version"));
 }
 
 // spec: PARAM#awaiting-a-parameter

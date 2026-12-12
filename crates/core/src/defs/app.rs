@@ -692,9 +692,10 @@ pub(crate) struct ParamReads {
     /// The parameters whose value the script has asked for.
     pub(crate) read: BTreeSet<ParamName>,
     /// The required parameter whose read last threw for want of a value, with
-    /// the error it threw.
+    /// the error value it threw. The value is told apart by identity, so a
+    /// script throwing an equal message of its own does not pass for it.
     // spec: PARAM#awaiting-a-parameter
-    pub(crate) awaiting: Option<(ParamName, String)>,
+    pub(crate) awaiting: Option<(ParamName, rhai::ImmutableString)>,
 }
 
 impl App {
@@ -710,14 +711,17 @@ impl App {
     }
 
     /// The required parameter the evaluation awaits, where the error that
-    /// ended it is the one a read of that parameter threw.
+    /// ended it is the very value a read of that parameter threw.
     // spec: PARAM#awaiting-a-parameter
     pub(crate) fn awaited_by(&self, ended_by: &EvalAltResult) -> Option<ParamName> {
         let reads = self.reads.lock();
         let (param, thrown) = reads.awaiting.as_ref()?;
         match innermost_error(ended_by) {
             EvalAltResult::ErrorRuntime(value, _)
-                if value.clone().into_string().is_ok_and(|v| v == *thrown) =>
+                if value
+                    .clone()
+                    .into_immutable_string()
+                    .is_ok_and(|v| v.ptr_eq(thrown)) =>
             {
                 Some(param.clone())
             }
