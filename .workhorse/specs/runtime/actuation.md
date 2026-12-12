@@ -114,7 +114,12 @@ When this section keeps a range holder's container from starting, other than for
 | a shell session | the session's own failure, as [shell sessions](../interface/shells.md#session-startup) report it |
 
 
-When the runtime finds a container it runs that is not in a user namespace this section requires, or whose user namespace maps a range other than the one recorded for its holder, it MUST replace the container.
+On each observation, the runtime MUST judge unfit a range holder's container that is not in a user namespace, whose holder has no recorded range, or whose user namespace maps a range other than the one recorded for its holder.
+The runtime MUST replace an unfit container, except that:
+
+- it MUST replace the proxy's through a [proxy upgrade](proxy.md#proxy-upgrades);
+- it MUST leave a running Job instance's to finish;
+- it MUST leave a live shell session's until the session ends.
 
 ### User namespace facilities
 
