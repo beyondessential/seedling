@@ -6,6 +6,9 @@
 //! cached here once at daemon startup and read synchronously from
 //! `defs::constants()` each time an engine is set up for a script.
 
+use std::fmt;
+
+use ipnet::{IpNet, Ipv6Net};
 use parking_lot::RwLock;
 
 /// Snapshot of host facts captured at daemon startup.
@@ -35,6 +38,8 @@ pub struct SystemFacts {
     pub node_name: Result<String, String>,
     /// The processor architecture, as Rust names it (e.g. `x86_64`).
     pub cpu_architecture: String,
+    /// The subnets from which the proxy connects to pods, never empty.
+    pub proxy_source_subnets: Vec<IpNet>,
     /// IANA timezone name of the host (e.g. `Pacific/Auckland`); `None` while
     /// the host's local timezone is undetermined.
     pub timezone: Option<String>,
@@ -54,15 +59,48 @@ pub enum Undetermined {
     FailsRead,
 }
 
+/// The proxy's source subnet outside a running daemon: the proxy network of an
+/// all-zero host prefix.
+// spec: CLI#check-host-constants
+pub const CHECK_PROXY_SOURCE_SUBNET: Ipv6Net = Ipv6Net::new_assert(
+    std::net::Ipv6Addr::new(0xfd5e, 0, 0, 0xff00, 0, 0, 0, 0),
+    64,
+);
+
 /// The host constants that have no stand-in value while undetermined.
 pub const UNDETERMINABLE: [&str; 2] = ["AVAILABLE_MEMORY", "NODE_NAME"];
 
 /// The value of a host constant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum HostConstant {
     Int(i64),
     Bool(bool),
     Text(String),
+    Subnets(Vec<IpNet>),
+}
+
+/// The canonical text of the value, which is what a script reads.
+///
+/// Breaker inputs are the debug form of each constant, so deriving this
+/// would hash the shape of the types behind a value: a dependency bump or a
+/// new variant would churn every app's inputs without the host changing.
+impl fmt::Debug for HostConstant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Int(n) => write!(f, "{n}"),
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Text(t) => write!(f, "{t}"),
+            Self::Subnets(nets) => {
+                for (i, net) in nets.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(",")?;
+                    }
+                    write!(f, "{net}")?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 impl SystemFacts {
@@ -99,6 +137,10 @@ impl SystemFacts {
             constants.push(("NODE_NAME", HostConstant::Text(name.clone())));
         }
         constants.push((
+            "PROXY_SOURCE_SUBNETS",
+            HostConstant::Subnets(self.proxy_source_subnets.clone()),
+        ));
+        constants.push((
             "TIMEZONE",
             HostConstant::Text(self.timezone.clone().unwrap_or_else(|| "UTC".to_owned())),
         ));
@@ -133,6 +175,7 @@ impl Default for SystemFacts {
             has_snapshots: false,
             node_name: Ok(String::new()),
             cpu_architecture: std::env::consts::ARCH.to_owned(),
+            proxy_source_subnets: vec![IpNet::V6(CHECK_PROXY_SOURCE_SUBNET)],
             timezone: None,
             undetermined: Undetermined::FailsEvaluation,
         }

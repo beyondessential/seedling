@@ -21,7 +21,7 @@ use seedling_core::{
         Platform, System,
         host_probes::{Fact, HostConstants, HostProbes},
         nat64::should_activate_nat64,
-        node_prefix_from_machine_id,
+        node_prefix_from_machine_id, proxy_source_subnets,
         reconcile::Reconciler,
         resolver::{resolver_addr, resolver_gateway_addr, spawn_dns_forwarder},
     },
@@ -369,6 +369,7 @@ async fn main() {
         has_snapshots: use_btrfs,
         node_name: constants.node_name.clone().into_result(),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
+        proxy_source_subnets: proxy_source_subnets(&node_prefix),
         timezone: timezone_fact.determined(),
         undetermined: seedling_core::sysconst::Undetermined::FailsEvaluation,
     });

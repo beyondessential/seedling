@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::runtime::tls::state::is_caddy_internal;
 use crate::system::types::{
     HttpRedirect, L4Proto, L4Route, ProxyConfig, ProxyListenerProto, RedirectSegment, RouteBalance,
-    RouteCompress, RouteHeaderOps, RouteHeaders, RouteRateLimit, VirtualHost,
+    RouteCompress, RouteHeaderOps, RouteRateLimit, VirtualHost,
 };
 
 /// An address and transport one server of the rendered configuration binds.
@@ -577,16 +577,16 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                         })
                         .collect();
 
-                    let mut chain: Vec<Value> = Vec::with_capacity(4);
+                    let mut chain: Vec<Value> = Vec::with_capacity(7);
                     // spec: PRX#header-operations
-                    // Ahead of everything else, because its response
-                    // operations are deferred to when the response headers are
-                    // written. Sitting first is what puts them on a response
-                    // the proxy produced in the upstream's place — a
-                    // rate-limit rejection, or a failure to reach any upstream
-                    // — as well as on one an upstream returned.
-                    if !proxy.headers.is_empty() {
-                        chain.push(headers_handler(&proxy.headers));
+                    // Ahead of everything else, because its operations are
+                    // deferred to when the response headers are written.
+                    // Sitting first is what puts them on a response the proxy
+                    // produced in the upstream's place — a rate-limit
+                    // rejection, or a failure to reach any upstream — as well
+                    // as on one an upstream returned.
+                    if !proxy.headers.response.is_empty() {
+                        chain.push(response_headers_handler(&proxy.headers.response));
                     }
                     // spec: PRX#route-selection
                     // Answered at once rather than left to the proxy, which
@@ -618,12 +618,30 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                     if let Some(compress) = &proxy.compress {
                         chain.push(encode_handler(compress));
                     }
-                    chain.push(json!({
+                    chain.extend(forwarding_handlers());
+                    // spec: PRX#forwarding-fields
+                    // No `trusted_proxies`, here or on the server: Caddy then
+                    // trusts no peer, so it overwrites every forwarding field a
+                    // client sent and the client address is the peer's.
+                    // `private_ranges` is an opt-in shorthand, not the default.
+                    let mut reverse_proxy = json!({
                         "handler": "reverse_proxy",
                         "upstreams": upstreams,
                         // spec: PRX#balancing
                         "load_balancing": load_balancing(&proxy.balance),
-                    }));
+                    });
+                    // spec: PRX#header-operations
+                    // spec: PRX#forwarding-fields
+                    // On the proxy itself rather than in a handler ahead of
+                    // it: the proxy sets its own forwarding fields as it
+                    // forwards, over anything an earlier handler set, and
+                    // applies these after, so an app's operation on one of
+                    // them prevails.
+                    if !proxy.headers.request.is_empty() {
+                        reverse_proxy["headers"] =
+                            json!({ "request": header_ops(&proxy.headers.request) });
+                    }
+                    chain.push(reverse_proxy);
                     Value::Array(chain)
                 }
                 // spec: PRX#redirect-routes
@@ -640,10 +658,7 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                     // are deferred to when the headers are written, which is
                     // what puts them on the response this route serves.
                     if !headers.is_empty() {
-                        chain.push(headers_handler(&RouteHeaders {
-                            request: RouteHeaderOps::default(),
-                            response: headers.clone(),
-                        }));
+                        chain.push(response_headers_handler(headers));
                     }
                     if needs_request_parts {
                         chain.push(request_parts_handler(&route.prefix));
@@ -689,21 +704,59 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
 }
 
 // spec: PRX#header-operations
-fn headers_handler(headers: &RouteHeaders) -> Value {
-    let mut handler = serde_json::Map::new();
-    handler.insert("handler".into(), json!("headers"));
-    if !headers.request.is_empty() {
-        handler.insert("request".into(), header_ops(&headers.request));
-    }
-    if !headers.response.is_empty() {
-        let mut response = header_ops(&headers.response);
-        // Applied when the response headers are written rather than on the way
-        // in, so they reach whatever response the route ends up serving rather
-        // than only one that came back from an upstream.
-        response["deferred"] = json!(true);
-        handler.insert("response".into(), response);
-    }
-    Value::Object(handler)
+fn response_headers_handler(ops: &RouteHeaderOps) -> Value {
+    let mut response = header_ops(ops);
+    // Applied when the response headers are written rather than on the way
+    // in, so they reach whatever response the route ends up serving rather
+    // than only one that came back from an upstream.
+    response["deferred"] = json!(true);
+    json!({ "handler": "headers", "response": response })
+}
+
+/// The placeholder holding the `for` parameter of `Forwarded`, quoted.
+const FORWARDED_FOR_VAR: &str = "{seedling.forwarded.for}";
+
+/// The forwarding fields the proxy does not set for itself as it forwards.
+///
+/// The proxy sets `X-Forwarded-For`, `-Proto` and `-Host` itself, from the
+/// connection's peer, over whatever the client sent, as it trusts no proxy in
+/// front of it. These handlers add the rest, ahead of the proxy so that an
+/// app's request operations, which the proxy applies last, still prevail.
+// spec: PRX#forwarding-fields
+fn forwarding_handlers() -> [Value; 2] {
+    let peer = "{http.request.remote.host}";
+    [
+        // An IPv6 address is bracketed, and every value quoted, which
+        // RFC 7239 allows of a token as well as requiring it of the rest.
+        json!({
+            "handler": "map",
+            "source": peer,
+            "destinations": [FORWARDED_FOR_VAR],
+            "mappings": [{
+                "input_regexp": "^(.*:.*)$",
+                "outputs": ["\"[${1}]\""],
+            }],
+            "defaults": [format!("\"{peer}\"")],
+        }),
+        json!({
+            "handler": "headers",
+            "request": {
+                "set": {
+                    // The authority goes in raw: a proxied route matches only
+                    // its own hostname, which holds no character a quoted
+                    // string would need escaped.
+                    "Forwarded": [format!(
+                        "for={FORWARDED_FOR_VAR};proto=\"{{http.request.scheme}}\";host=\"{{http.request.hostport}}\""
+                    )],
+                    // Ingress redirection keeps the port a request was sent
+                    // to, so the port it reached the proxy on is the
+                    // ingress's.
+                    "X-Forwarded-Port": ["{http.request.local.port}"],
+                },
+                "delete": ["X-Real-IP"],
+            },
+        }),
+    ]
 }
 
 /// One direction's operations in the proxy's own vocabulary.

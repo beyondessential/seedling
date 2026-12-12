@@ -81,7 +81,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110) | HTTP semantics, under [HTTP](language/http-service.md), [ING](language/ingress.md), [PRX](runtime/proxy.md), [SITE](runtime/site-resources.md), [WEB](web/serving.md), [CNPY](runtime/canopy.md), [META](runtime/metadata-endpoint.md) |
 | [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111) | HTTP caching, under [WEB](web/serving.md) |
 | [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112) | HTTP/1.1, under [ING](language/ingress.md), [PRX](runtime/proxy.md), [META](runtime/metadata-endpoint.md) |
-| [RFC 7239](https://www.rfc-editor.org/rfc/rfc7239) | the `Forwarded` header, under [META](runtime/metadata-endpoint.md) |
+| [RFC 7239](https://www.rfc-editor.org/rfc/rfc7239) | the `Forwarded` header, under [META](runtime/metadata-endpoint.md), [PRX](runtime/proxy.md) |
 | [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113) | HTTP/2, under [ING](language/ingress.md), [PRX](runtime/proxy.md) |
 | [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114) | HTTP/3, under [ING](language/ingress.md), [PRX](runtime/proxy.md) |
 | [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585) | status 429, under [PRX](runtime/proxy.md) |

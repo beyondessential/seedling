@@ -301,13 +301,15 @@ The CLI MUST report an error and check nothing when an argument to `--set` has n
 | `AVAILABLE_MEMORY` | undetermined |
 | `HOST_HAS_IPV4`, `HOST_HAS_IPV6`, `NAT64_ACTIVE`, `HAS_SNAPSHOTS` | `false` |
 | `NODE_NAME` | the empty string |
+| `PROXY_SOURCE_SUBNETS` | `fd5e:0:0:ff00::/64` |
 | `TIMEZONE` | `UTC` |
 
 `definitions check` MUST accept `--const NAME=value`, which MAY be repeated, setting the host constant `NAME` to `value`.
-The CLI MUST read `value` as the constant's type: a decimal integer for an integer constant, `true` or `false` for a boolean constant, and the text as given for a string constant.
+The CLI MUST read `value` as the constant's type: a decimal integer for an integer constant, `true` or `false` for a boolean constant, subnets [`std::parse_ip_subnet`](../language/ip.md#subnets) accepts separated by commas for a subnet-list constant, and the text as given for a string constant.
 
 The CLI MUST report an error and check nothing when `NAME` is not a host constant, when the same constant is set more than once, or when `value` is not of the constant's type or breaks the rules [host constants](../language/constants.md#host-constants) give for it.
 A `TIMEZONE` value MUST be an [IANA time zone name](../language/constants.md#borrowed-terms).
+A `PROXY_SOURCE_SUBNETS` value MUST hold at least one subnet, of either family.
 While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the script reads it, with a `script` error at the expression that reads it.
 
 > [!NOTE]

@@ -195,8 +195,22 @@ impl CustomType for IpAddress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpSubnet(IpNet);
 
+impl From<IpSubnet> for IpNet {
+    fn from(subnet: IpSubnet) -> Self {
+        subnet.0
+    }
+}
+
 impl IpSubnet {
     const NAME: &str = "IpSubnet";
+
+    /// The subnet `net` lies in, its host bits cleared.
+    ///
+    /// Named rather than a `From`, since [`IpSubnet::parse`] refuses the
+    /// host bits this discards, and a caller should see which it gets.
+    pub fn truncated(net: IpNet) -> Self {
+        Self(net.trunc())
+    }
 
     // spec: IP#subnets
     pub fn parse(text: &str) -> Result<Self, String> {

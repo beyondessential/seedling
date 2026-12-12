@@ -203,6 +203,11 @@ The runtime MUST drop forwarded packets addressed to the host prefix, except:
 - packets arriving from the proxy network;
 - TCP and UDP packets from within the host prefix, addressed to the [resolver address](resolver.md#resolver-addresses) at port 53.
 
+The runtime MUST NOT translate the source address of a packet arriving from the proxy network and forwarded to a pod network.
+
+> [!NOTE]
+> A pod tells the proxy's connections apart from others by their source address, as [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants) gives it.
+
 The runtime MUST NOT forward a packet from one pod network to another unless it belongs to a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote, or is related to one.
 The runtime MUST keep this policy in force whenever a container on a pod network is running: before it first applies the rules it holds as absolute state, while an application of them is withheld, and across a restart of the runtime.
 

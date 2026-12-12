@@ -5457,6 +5457,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "futures-util",
+ "ipnet",
  "jiff 1.1.1",
  "lloggs",
  "pathdiff",
