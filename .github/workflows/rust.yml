@@ -65,6 +65,11 @@ jobs:
       # build) and asserts Cargo.lock is in sync.
       - name: cargo test
         run: cargo test --workspace --all-targets --locked
+      # The volume ownership tests give files IDs the runner does not hold.
+      # A user namespace of its own maps the runner's subordinate IDs, so it
+      # has CAP_CHOWN over them there.
+      - name: Volume ownership tests, in a user namespace
+        run: podman unshare cargo test -p seedling-linux --locked --lib confined -- --ignored
       - name: Check the example definitions
         run: cargo build -p seedling-ctl --locked && etc/ci/check-definitions.sh
 
