@@ -74,7 +74,7 @@ The runtime MUST tag every journal entry a container produces with the fields be
 | `SEEDLING_RESOURCE` | workload containers and breadcrumbs | the resource's name |
 | `SEEDLING_INSTANCE` | workload containers and breadcrumbs | the instance's display name |
 | `SEEDLING_INFRA` | infrastructure containers, the daemon and the web interface | `proxy`, `resolver`, `nat64`, `daemon` or `web` |
-| `SEEDLING_RT_CALL` | breadcrumbs | the name of the `rt.*` method recorded without its `rt.` prefix, such as `start` or `warm_images`; `sub_action` for an action invocation; `unit_create`; or `replay` |
+| `SEEDLING_RT_CALL` | breadcrumbs | the name of the `rt.*` method recorded without its `rt.` prefix, such as `start` or `warm_images`; `sub_action` for an action invocation; `unit_create`; `replay`; or `volume_write_withheld` |
 | `SEEDLING_SCRIPT_POS` | breadcrumbs | the script position of the call, as `<file>:<line>:<column>` |
 
 Every journal entry the daemon writes MUST carry `SEEDLING_INFRA` as `daemon`, and every entry the [web interface](../web/serving.md) writes MUST carry it as `web`.
@@ -88,7 +88,7 @@ It carries `SEEDLING_SCRIPT_POS` only where the script exposed the call's positi
 
 ## Breadcrumbs
 
-The runtime MUST write a breadcrumb to the system journal, tagged as above, for each `rt.*` call an action closure makes, each action it invokes, each process supervision unit it creates, and each replay pass of a [lifecycle operation](../overview.md#lifecycle-operation).
+The runtime MUST write a breadcrumb to the system journal, tagged as above, for each `rt.*` call an action closure makes, each action it invokes, each process supervision unit it creates, each replay pass of a [lifecycle operation](../overview.md#lifecycle-operation), and each declared path a pass over a tmpfs volume [leaves holding other contents](#bringing-a-directory-in-line).
 A log query at any granularity MUST return breadcrumbs and container output together, in time order.
 
 The runtime MUST write a call's breadcrumb when the call first executes, and MUST NOT write it again when the call is replayed.
@@ -190,6 +190,9 @@ The runtime MUST write a declared path's contents where the record holds no dige
 A path that is a regular file already holding its declared contents MUST be recorded as holding them, whoever wrote them.
 The runtime MUST leave every other declared path as it is, including a path that holds anything other than a regular file and a path beneath an entry that is not a directory, and such a path keeps its entry in the record.
 The runtime MUST write a file before recording its digest.
+
+Where a pass leaves a current declared path as it is and the path does not hold its declared contents, the runtime MUST write a `volume_write_withheld` [breadcrumb](#breadcrumbs) naming the volume and the path.
+That breadcrumb MUST NOT carry the declared contents nor the contents the path holds.
 
 The runtime MUST leave every path that neither the record nor the current declared writes name as it is.
 
