@@ -206,3 +206,36 @@ has not yet passed appears there with the kind `check`), and each gate's state u
 Query `current_operation` — if a row exists, an operation is in flight and
 the reconciler drives operation-mode desired state instead of steady state.
 Check `action_log` for the operation ID to see what barriers are pending.
+
+### 7. Containers and their user namespaces
+
+Every workload, shell session, proxy and resolver container runs in a user
+namespace of its own: container IDs 0 to 65535 map onto a 64K block of host
+IDs from systemd's container range, recorded in the `id_ranges` table and
+published as a userdb drop-in under `/run/userdb/`. On the host a container's
+processes and files show the block's name, `seedling-<holder>-<block>`:
+
+```bash
+ps -o user,pid,cmd -u seedling-web-8        # one container's processes
+getent passwd 524288                         # which holder a block belongs to
+sqlite3 seedling.db "SELECT base, holder_kind, holder_id, record_name, published, released FROM id_ranges"
+sudo podman inspect <container> --format '{{json .HostConfig.IDMappings}}'
+```
+
+Volumes are mounted ID-mapped, so files on disk carry the IDs the container
+sees (`ls -ln` on a volume directory and inside the container agree).
+
+Faults that hold containers back:
+
+- `user_namespaces_unavailable`: podman cannot map image layers into a user
+  namespace (`podman info` reports `"Supports shifting": "false"`), or the name
+  service switch does not consult systemd's user database (`passwd` and `group`
+  in `/etc/nsswitch.conf` lack `systemd`; install `libnss-systemd` and
+  `systemd-userdbd`). Nothing namespaced starts until both are fixed.
+- `user_namespaces_undetermined`: one of those checks could not be made; the
+  description says why.
+- `id_ranges_unpublished`: a drop-in under `/run/userdb/` could not be written
+  or removed; retried with back-off.
+- `volume_not_mappable` (per instance, withholding): a volume the instance
+  mounts is on a filesystem that cannot be ID-mapped, such as NFS or most FUSE
+  filesystems. Move the data to local storage and remap the external volume.
