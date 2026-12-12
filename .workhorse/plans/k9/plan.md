@@ -136,4 +136,7 @@ Run at Strong rigour (cap 4 rounds, clean = no critical and at most three sugges
 
 ### Log
 
-- Round 1: survey in flight (duplication, reuse, structure, altitude)
+- Round 1: surveys (duplication, reuse, structure, altitude) and Fable triage in `refactor/round1-*.md`; ledger in `refactor/round1-ledger.md` (11 Do, 3 Do-with-tests, 15 Leave). Six bugs found and filed (B1-B6).
+  - P1 translate tests: done (`f3744daf`, `81ba3afb`), tests -171+10 and -22.
+  - P2 Linux adapters, P3 docs/citations, bug fixes B1-B6: relaunched after a quota cut-off (first runs committed nothing).
+  - Next: P4 reconciler/infra/test builders after the bug fixes land (shares files with them), then P5 id-range lifecycle; then prove (adversarial review) and measure.
