@@ -7107,6 +7107,76 @@ mod tests {
         assert!(anonymous_volumes_recorded(&oi, &job).is_empty());
     }
 
+    // spec: ACTU#volume-mounts
+    // spec: FLT#workload-faults
+    #[test]
+    fn a_pod_mounting_a_volume_that_cannot_be_id_mapped_is_held_with_a_fault() {
+        use crate::runtime::site_volumes::{self, SiteVolumeDef, SiteVolumeKind};
+        use seedling_protocol::names::SiteVolumeName;
+
+        let (oi, _containers, dir) = with_stub_containers();
+        let share = dir
+            .path()
+            .join(crate::system::stub::UNMAPPABLE_COMPONENT)
+            .join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        let def = SiteVolumeDef {
+            name: SiteVolumeName::new("share").unwrap(),
+            kind: SiteVolumeKind::Bind {
+                host_path: share.display().to_string(),
+            },
+            created_at: jiff::Timestamp::now().to_string(),
+        };
+        oi.state
+            .db
+            .call(move |db| site_volumes::create(db, &def))
+            .unwrap();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"
+                let share = app.external_volume("share");
+                app.deployment("web")
+                    .image("docker.io/library/nginx:1.29")
+                    .mount("/share", share);
+            "# }),
+        )
+        .unwrap();
+        oi.call(
+            "/volumes/external/map",
+            serde_json::json!({
+                "app": "app",
+                "external_name": "share",
+                "target": { "kind": "site", "name": "share" },
+            }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        run_pods(&oi, &mut reconciler, 1);
+
+        let web = record(
+            &oi,
+            "app",
+            crate::defs::resource::ResourceKind::Deployment,
+            Some("web"),
+        );
+        assert!(
+            active_kinds(&oi, "app")
+                .iter()
+                .any(|(kind, _)| kind == "volume_not_mappable"),
+            "{:?}",
+            active_kinds(&oi, "app")
+        );
+        assert!(!container_exists(&oi, &web.display_name));
+    }
+
     // spec: ACTU#user-namespaces
     #[test]
     fn a_pod_holds_a_published_id_range_from_its_start_until_its_stop() {

@@ -20,8 +20,7 @@ use crate::{
         startup_cleanup,
         translate::container::podman_args,
         types::{
-            ActiveState, ContainerSpec, MountSource, TransientRestart, TransientUnitSpec,
-            UnitState,
+            ActiveState, ContainerSpec, MountSource, TransientRestart, TransientUnitSpec, UnitState,
         },
         volume_store::Mappability,
     },
@@ -436,9 +435,9 @@ impl Actuator {
         // spec: ACTU#user-namespaces
         // Recorded and published before the container is created, and kept
         // across the supervisor's restarts of it, which reuse this argv.
-        spec.id_range = Some(self.ensure_id_range(
-            crate::runtime::id_ranges::Holder::pod(instance.display_name.clone()),
-        )?);
+        spec.id_range = Some(self.ensure_id_range(crate::runtime::id_ranges::Holder::pod(
+            instance.display_name.clone(),
+        ))?);
         let argv = podman_args(&spec);
 
         let resource_kind_str = instance.kind.type_name();
@@ -498,7 +497,13 @@ impl Actuator {
             let MountSource::Bind(storage) = &mount.source else {
                 continue;
             };
-            match self.driver.volume_store.storage().id_mappable(storage).await {
+            match self
+                .driver
+                .volume_store
+                .storage()
+                .id_mappable(storage)
+                .await
+            {
                 Ok(Mappability::Mappable) => {}
                 Ok(Mappability::NotMappable { fstype }) => {
                     return VolumeNotMappableSnafu {

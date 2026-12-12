@@ -1054,6 +1054,73 @@ mod connection_tests {
         });
     }
 
+    // spec: SHL#volume-shells
+    // spec: ACTU#volume-mounts
+    #[test]
+    fn a_volume_shell_refuses_a_volume_on_an_unmappable_filesystem() {
+        use crate::runtime::site_volumes::{self, SiteVolumeDef, SiteVolumeKind};
+        use seedling_protocol::names::SiteVolumeName;
+
+        let oi = TestOi::new();
+        let dir = tempfile::tempdir().unwrap();
+        let share = dir
+            .path()
+            .join(crate::system::stub::UNMAPPABLE_COMPONENT)
+            .join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        // Recorded as one made before the filesystem under it changed: creation
+        // itself refuses such a path.
+        let def = SiteVolumeDef {
+            name: SiteVolumeName::new("share").unwrap(),
+            kind: SiteVolumeKind::Bind {
+                host_path: share.display().to_string(),
+            },
+            created_at: jiff::Timestamp::now().to_string(),
+        };
+        oi.state
+            .db
+            .call(move |db| site_volumes::create(db, &def))
+            .unwrap();
+        oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let (mut send, mut recv) = client.open_bi().await.expect("a stream");
+            let mut line = serde_json::to_vec(&json!({
+                "method": "/volumes/shell",
+                "params": {
+                    "volumes": [{ "kind": "site", "name": "share" }],
+                    "rows": 24,
+                    "cols": 80,
+                },
+            }))
+            .unwrap();
+            line.push(b'\n');
+            send.write_all(&line).await.expect("the request is sent");
+            let response = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(1 << 16))
+                .await
+                .expect("a response")
+                .expect("read the response");
+            let response: serde_json::Value =
+                serde_json::from_slice(&response).expect("a JSON response");
+            assert_eq!(
+                response["error"]["code"], "requirements_invalid",
+                "{response}"
+            );
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("nfs4")),
+                "{response}"
+            );
+        });
+    }
+
     /// Wait for `conn` to close, or give up: the handler notices the key
     /// went on its own schedule, not the test's.
     async fn await_closed(client: &OiClient) -> bool {

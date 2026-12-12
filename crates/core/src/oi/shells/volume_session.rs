@@ -210,6 +210,34 @@ pub(crate) async fn open_volume_shell_session(
         }
     }
 
+    // spec: SHL#volume-shells
+    // spec: ACTU#volume-mounts
+    for mount in &resolved {
+        match state
+            .driver
+            .volume_store
+            .storage()
+            .id_mappable(&mount.source)
+            .await
+        {
+            Ok(crate::system::volume_store::Mappability::Mappable) => {}
+            Ok(crate::system::volume_store::Mappability::NotMappable { fstype }) => err!(
+                "requirements_invalid",
+                format!(
+                    "volume {} is stored on a {fstype} filesystem, which cannot be ID-mapped into the shell",
+                    mount.display_name
+                )
+            ),
+            Err(e) => err!(
+                "internal",
+                format!(
+                    "cannot tell whether volume {}'s filesystem can be ID-mapped: {e}",
+                    mount.display_name
+                )
+            ),
+        }
+    }
+
     let session_name = resolved
         .iter()
         .map(|r| r.display_name.as_str())
