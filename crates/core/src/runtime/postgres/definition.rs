@@ -80,8 +80,9 @@ fn quoted(s: &str) -> String {
 
 /// The script text of the definition for `record`.
 ///
-/// The record's values are filled in last, so no text in them is taken for a
-/// placeholder.
+/// The record's values are filled in last, and the image reference, the one
+/// an operator writes freely, last of all, so no text in a record's value is
+/// taken for a placeholder.
 pub fn script(record: &ClusterRecord) -> String {
     TEMPLATE
         .replace("@ENTRY@", &quoted(ENTRY))
@@ -92,8 +93,8 @@ pub fn script(record: &ClusterRecord) -> String {
         .replace("@SOCKET_MOUNT@", SOCKET_MOUNT)
         .replace("@PORT@", &PORT.to_string())
         .replace("@MAJOR@", &record.major.to_string())
-        .replace("@BASE_IMAGE@", &quoted(&record.base_image))
         .replace("@USER@", &quoted(&format!("{}:{}", record.uid, record.gid)))
+        .replace("@BASE_IMAGE@", &quoted(&record.base_image))
 }
 
 /// The bundle of the definition for `record`.
