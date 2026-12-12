@@ -57,5 +57,5 @@ Specs: [Volumes](../../specs/language/volume.md#ownership) (VOL), [Actuation](..
 
 ### Finish
 
-- [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`, `etc/ci/check-defs-coercion.sh`
+- [x] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`, `etc/ci/check-defs-coercion.sh`
 - [ ] Dev VM (`docs/dev-vm.md`): a container running as 10001 reads a 0640 declared file from a read-only tmpfs volume owned by 10001, and a pass after an owner change re-owns it. Repeat on K9's branch once it lands, to confirm identity-mapped mounts show the same IDs
