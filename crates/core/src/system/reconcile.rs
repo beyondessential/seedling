@@ -7245,7 +7245,11 @@ mod tests {
             "{:?}",
             active_kinds(&oi, "app")
         );
-        assert!(!container_exists(&oi, &web), "{web} was started");
+        // The stub supervisor names a started container after its unit.
+        assert!(
+            !container_exists(&oi, &web) && !container_exists(&oi, &format!("seedling-{web}")),
+            "{web} was started"
+        );
     }
 
     // spec: ACTU#user-namespaces
