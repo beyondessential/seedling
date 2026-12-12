@@ -48,6 +48,9 @@ const STOP_WAIT: Duration = Duration::from_secs(5 * 60);
 
 const POLL: Duration = Duration::from_millis(500);
 
+/// The longest a restart's wait goes between looks at the cluster.
+const RESTART_POLL_MAX: Duration = Duration::from_secs(4);
+
 fn invalid(message: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::RequirementsInvalid, message.into())
 }
@@ -747,6 +750,7 @@ pub(crate) fn restart_cluster(
     };
 
     let deadline = Instant::now() + RESTART_WAIT;
+    let mut pauses = restart_pauses();
     loop {
         // The cluster's lock is not held across the wait, so a deletion may
         // land in it, and the wait is for nothing once it has.
@@ -765,15 +769,31 @@ pub(crate) fn restart_cluster(
             ctx.events.postgres_cluster_restarted(&name, "operator");
             return Ok(json!({ "restarted": true }));
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             let observed = observe(state, &record, &crash_looping_apps(state)).state;
             return Err(OiError::internal(format!(
                 "cluster {name} is not running again yet; it is {}, and the restart goes on",
                 observed.as_str()
             )));
         }
-        std::thread::sleep(POLL);
+        // spec: PGM#restarting-a-cluster
+        // The last pause ends at the deadline, so the answer comes at it.
+        let pause = pauses.next().unwrap_or(RESTART_POLL_MAX);
+        std::thread::sleep(pause.min(deadline - now));
     }
+}
+
+/// The pauses between a restart's looks at the cluster.
+///
+/// Nothing announces that the reconciler has replaced the cluster's container
+/// or that its server has come to answer, so each look reads the cluster's
+/// instances, lists its containers and tries a connection. A restart is often
+/// over in seconds, so the first looks come quickly, and the pauses double
+/// from there to a few seconds, which a restart running long waits for at no
+/// great cost.
+fn restart_pauses() -> impl Iterator<Item = Duration> {
+    std::iter::successors(Some(POLL), |pause| Some((*pause * 2).min(RESTART_POLL_MAX)))
 }
 
 // ---------------------------------------------------------------------------

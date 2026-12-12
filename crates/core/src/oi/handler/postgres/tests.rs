@@ -728,3 +728,23 @@ fn a_restart_waits_out_a_deletion_and_is_not_found_once_it_is_done() {
     let (code, _) = answered(&rx).unwrap_err();
     assert_eq!(code, "not_found");
 }
+
+#[test]
+fn a_restart_looks_at_its_cluster_ever_less_often_up_to_a_few_seconds_apart() {
+    let pauses: Vec<Duration> = super::restart_pauses().take(6).collect();
+    assert_eq!(
+        pauses,
+        [500, 1000, 2000, 4000, 4000, 4000].map(Duration::from_millis)
+    );
+
+    // A restart that runs its full five minutes looks at the cluster a few
+    // dozen times, not once every half second.
+    let mut waited = Duration::ZERO;
+    let looks = super::restart_pauses()
+        .take_while(|pause| {
+            waited += *pause;
+            waited < super::RESTART_WAIT
+        })
+        .count();
+    assert!(looks < 100, "{looks} looks");
+}
