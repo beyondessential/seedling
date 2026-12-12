@@ -96,7 +96,7 @@ mod tests {
 
     // spec: PGCL#cluster-states
     #[test]
-    fn a_crash_looping_cluster_is_failed_even_while_it_answers() {
+    fn a_crash_looping_cluster_is_failed_without_a_connection() {
         assert_eq!(
             observe(Some(AppPhase::Installed), Ok(true), unreachable).state,
             ClusterState::Failed

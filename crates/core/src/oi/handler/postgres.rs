@@ -583,6 +583,7 @@ pub(crate) fn delete_cluster(
         ))
     })?;
 
+    // Stop the cluster: its app's teardown stops its instances.
     if *phase.lock() == AppPhase::Installed {
         let (key_owned, phase_owned) = (key.clone(), Arc::clone(&phase));
         state

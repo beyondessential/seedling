@@ -73,6 +73,9 @@ fn quoted(s: &str) -> String {
 }
 
 /// The script text of the definition for `record`.
+///
+/// The record's values are filled in last, so no text in them is taken for a
+/// placeholder.
 pub fn script(record: &ClusterRecord) -> String {
     TEMPLATE
         .replace("@ENTRY@", &quoted(ENTRY))
