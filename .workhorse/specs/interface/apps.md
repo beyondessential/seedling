@@ -214,7 +214,7 @@ Whenever an instance's `health` changes, the runtime MUST emit an `InstanceHealt
 | `ingress` | `service` (string), `hostname` (string), `port` (integer), `tls` (boolean), `dtls` (boolean), `http_terminate` (`"http1"`, `"http2"` or null), `redirect` (`{ "port": <integer>, "code": <integer> }` or null), `description` (string or null) |
 | `deployment` | `container`, `pod`, `scale` (`{ "low": <integer>, "high": <integer> }`), `on_update` (`"rolling"` or `"replace"`), `on_terminate` (`"recreate"`), `priority` (string), `description` (string or null) |
 | `job` | `container`, `pod`, `deadline` (seconds, or null), `description` (string or null) |
-| `volume` | `readonly` (boolean), `tmpfs` (boolean), `writes` (object of path to contents, or to `null` for a [redacted](#redacted-values) write), `exported` (boolean), `export_description` (string or null), `description` (string or null) |
+| `volume` | `readonly` (boolean), `tmpfs` (boolean), `owner` (`{ "uid": <integer>, "gid": <integer> }`, the volume's [owner](../language/volume.md#ownership)), `writes` (object of path to contents, or to `null` for a [redacted](#redacted-values) write), `exported` (boolean), `export_description` (string or null), `description` (string or null) |
 | `external_volume` | `description` (string or null) |
 | `external_service` | `description` (string or null) |
 
