@@ -1271,11 +1271,19 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         _uid: u32,
         _gid: u32,
     ) -> BoxFuture<'a, std::io::Result<()>> {
-        use std::os::unix::fs::PermissionsExt;
-        async move {
-            tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            async move {
+                tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await
+            }
+            .boxed()
         }
-        .boxed()
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            todo!("a cluster's directories are given away by Unix ownership and mode")
+        }
     }
 
     fn create<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {

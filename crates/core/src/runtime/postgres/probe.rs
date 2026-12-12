@@ -2,11 +2,15 @@
 
 use std::{path::Path, time::Duration};
 
-use tokio_postgres::{Client, NoTls, error::SqlState};
+#[cfg(unix)]
+use tokio_postgres::NoTls;
+use tokio_postgres::{Client, error::SqlState};
 
+#[cfg(unix)]
 use super::paths::PORT;
 
 /// How long a connection attempt may take before it counts as failed.
+#[cfg(unix)]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long the whole exchange may take before it counts as failed. A server
@@ -29,6 +33,7 @@ pub enum Reach {
 
 /// Connect to the cluster whose socket is in `socket_dir` as its superuser.
 // spec: PGCL#reaching-a-cluster
+#[cfg(unix)]
 async fn connect(socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
     let mut config = tokio_postgres::Config::new();
     config
@@ -45,6 +50,11 @@ async fn connect(socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
         }
     });
     Ok(client)
+}
+
+#[cfg(not(unix))]
+async fn connect(_socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
+    todo!("a cluster is reached over its Unix socket, which this platform has none of")
 }
 
 /// Whether the cluster whose socket is in `socket_dir` accepts connections,
@@ -112,6 +122,7 @@ mod tests {
     use super::*;
 
     // spec: PGCL#cluster-states
+    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_server_that_accepts_and_never_answers_is_a_failure_to_observe() {
         let dir = tempfile::tempdir().unwrap();
@@ -128,6 +139,7 @@ mod tests {
     }
 
     // spec: PGCL#cluster-states
+    #[cfg(unix)]
     #[tokio::test]
     async fn no_socket_is_not_accepting() {
         let dir = tempfile::tempdir().unwrap();
