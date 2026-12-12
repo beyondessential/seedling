@@ -84,6 +84,12 @@ pub enum ActuateError {
         source: crate::runtime::pod_networks::AllocationError,
         backtrace: snafu::Backtrace,
     },
+    // spec: ACTU#failures-to-start
+    #[snafu(display("{source}"))]
+    IdRange {
+        source: crate::runtime::id_ranges::RangeError,
+        backtrace: snafu::Backtrace,
+    },
     #[snafu(display("image {reference} not found and pull failed"))]
     ImageUnavailable {
         reference: String,
@@ -142,6 +148,8 @@ pub enum SpecHashError {
     },
     #[snafu(display("cannot read the pod network record: {source}"))]
     PodNetwork { source: rusqlite::Error },
+    #[snafu(display("cannot read the ID range record: {source}"))]
+    IdRangeRecord { source: rusqlite::Error },
     #[snafu(display("registry lookup failed: {source}"))]
     Registry {
         source: crate::runtime::registry::RegistryError,
@@ -330,6 +338,12 @@ pub(crate) async fn ensure_tmpfs_volume_dir(
 // Actuator
 // ---------------------------------------------------------------------------
 
+/// The desired spec hash of a pod instance whose range holder has no recorded
+/// ID range: not a hash of anything, so no running container matches it and
+/// the container is replaced, onto a range allocated as it starts.
+// spec: ACTU#user-namespaces
+pub const UNALLOCATED_ID_RANGE_HASH: &str = "unallocated-id-range";
+
 pub struct Actuator {
     driver: Arc<System>,
     node_prefix: Ipv6Net,
@@ -456,9 +470,9 @@ impl Actuator {
                     kill_signal,
                     timeout_stop_secs,
                     standing,
-                    |net_name, net_prefix, mounts| {
+                    |net_name, net_prefix, mounts, id_range| {
                         let guard = dep.def.lock();
-                        let spec = deployment_spec(
+                        let mut spec = deployment_spec(
                             &guard,
                             instance,
                             &BTreeMap::new(),
@@ -469,6 +483,7 @@ impl Actuator {
                             &external_vols,
                             &stamp,
                         );
+                        spec.id_range = Some(id_range);
                         podman_args(&spec)
                     },
                 )
@@ -538,9 +553,9 @@ impl Actuator {
                     kill_signal,
                     timeout_stop_secs,
                     standing,
-                    |net_name, net_prefix, mounts| {
+                    |net_name, net_prefix, mounts, id_range| {
                         let guard = job.def.lock();
-                        let spec = job_spec(
+                        let mut spec = job_spec(
                             &guard,
                             instance,
                             &BTreeMap::new(),
@@ -551,6 +566,7 @@ impl Actuator {
                             &external_vols,
                             &stamp,
                         );
+                        spec.id_range = Some(id_range);
                         podman_args(&spec)
                     },
                 )
@@ -830,6 +846,33 @@ impl Actuator {
         }
     }
 
+    /// The first ID of the range `holder`'s containers map onto, allocated,
+    /// recorded and published now if it has none.
+    // spec: ACTU#user-namespaces
+    pub(crate) fn ensure_id_range(
+        &self,
+        holder: crate::runtime::id_ranges::Holder,
+    ) -> Result<u32, ActuateError> {
+        let users = Arc::clone(&self.driver.users);
+        self.db
+            .call(move |db| crate::runtime::id_ranges::ensure(db, &*users, &holder))
+            .map(|range| range.base)
+            .context(IdRangeSnafu)
+    }
+
+    /// Release `holder`'s ID range, once the caller has established that no
+    /// unit and no container of the holder exists.
+    // spec: ACTU#user-namespaces
+    pub(crate) fn release_id_range(
+        &self,
+        holder: crate::runtime::id_ranges::Holder,
+    ) -> Result<(), ActuateError> {
+        let users = Arc::clone(&self.driver.users);
+        self.db
+            .call(move |db| crate::runtime::id_ranges::release(db, &*users, &holder))
+            .context(IdRangeSnafu)
+    }
+
     /// Free the instance's pod network prefix, once its network is gone.
     // spec: INFRA#pod-networks
     pub(crate) fn release_pod_prefix(&self, instance: &ResourceInstance) {
@@ -877,11 +920,22 @@ impl Actuator {
         else {
             return Ok(None);
         };
+        // spec: ACTU#user-namespaces
+        // A container whose holder has no recorded range is unfit, so the
+        // desired hash is one no container's can equal.
+        let holder = crate::runtime::id_ranges::Holder::pod(instance.display_name.clone());
+        let Some(id_range) = self
+            .db
+            .call(move |db| crate::runtime::id_ranges::recorded(db, &holder))
+            .context(spec_hash_error::IdRangeRecordSnafu)?
+        else {
+            return Ok(Some(UNALLOCATED_ID_RANGE_HASH.to_owned()));
+        };
         let external =
             try_resolve_external_volumes(&self.db, &self.driver.volume_store, &instance.app)
                 .context(spec_hash_error::ExternalVolumesSnafu)?;
 
-        let spec = match resource {
+        let mut spec = match resource {
             Resource::Deployment(dep) => {
                 let def = dep.def.lock();
                 let raw_mounts = def.pod.lock().service_mounts.clone();
@@ -934,6 +988,7 @@ impl Actuator {
             }
             _ => return Ok(None),
         };
+        spec.id_range = Some(id_range.base);
 
         Ok(Some(spec_hash(&spec)))
     }

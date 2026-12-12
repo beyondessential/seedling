@@ -6710,6 +6710,45 @@ mod tests {
         assert!(anonymous_volumes_recorded(&oi, &job).is_empty());
     }
 
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn a_pod_holds_a_published_id_range_from_its_start_until_its_stop() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, _dir) = with_stub_containers();
+        let mut reconciler = test_reconciler(&oi);
+        let (job, _) = run_anonymous_job_with_anonymous_volume(&oi, &mut reconciler, "app");
+        let holder = Holder::pod(job.display_name.clone());
+        let lookup = holder.clone();
+        let range = oi
+            .state
+            .db
+            .call(move |db| recorded(db, &lookup))
+            .unwrap()
+            .expect("the started pod's range is recorded");
+        assert!(range.published);
+        assert_eq!(
+            oi.state.driver.users.uid_name(range.base).unwrap(),
+            Some(range.record_name.clone()),
+            "and published"
+        );
+
+        let stand_in = crate::runtime::desired::undeclared_pod(&job).unwrap();
+        hold_in_operation(&oi, "app", &job, stand_in, true);
+        run_pods(&oi, &mut reconciler, 3);
+
+        let lookup = holder.clone();
+        assert!(
+            oi.state
+                .db
+                .call(move |db| recorded(db, &lookup))
+                .unwrap()
+                .is_none(),
+            "the stopped pod's range is released"
+        );
+        assert_eq!(oi.state.driver.users.uid_name(range.base).unwrap(), None);
+    }
+
     // spec: ACTU#deployment-and-job-instances
     // spec: TRD#teardown
     // An uninstall stops a pod an operation left standing from its recorded
@@ -7845,11 +7884,18 @@ mod tests {
         let (apps, _) = reconciler.snapshot_all_apps();
         let app = apps.iter().find(|a| a.name.as_str() == "demo").unwrap();
         // Nothing is started while the gate is unsatisfied, so each workload's
-        // pod network is recorded here, as a start would record it.
+        // pod network and ID range are recorded here, as a start would record
+        // them.
         for resource in &app.desired.resources {
             reconciler
                 .actuator
                 .allocate_pod_prefix(&resource.instance)
+                .unwrap();
+            reconciler
+                .actuator
+                .ensure_id_range(crate::runtime::id_ranges::Holder::pod(
+                    resource.instance.display_name.clone(),
+                ))
                 .unwrap();
         }
 

@@ -18,7 +18,7 @@ use crate::{
         System, pod_bridge_name,
         priority::{UnitStanding, WorkloadStanding},
         startup_cleanup,
-        types::{ActiveState, TransientRestart, TransientUnitSpec},
+        types::{ActiveState, TransientRestart, TransientUnitSpec, UnitState},
     },
 };
 
@@ -365,7 +365,7 @@ impl Actuator {
         kill_signal: Option<String>,
         timeout_stop_secs: Option<u32>,
         standing: WorkloadStanding,
-        build_argv: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)]) -> Vec<String>,
+        build_argv: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)], u32) -> Vec<String>,
     ) -> Result<Option<String>, ActuateError> {
         self.ensure_image_available(image).await?;
 
@@ -420,11 +420,18 @@ impl Actuator {
             .remove_container(&instance.display_name, true)
             .await;
 
+        // spec: ACTU#user-namespaces
+        // Recorded and published before the container is created, and kept
+        // across the supervisor's restarts of it, which reuse this argv.
+        let id_range = self.ensure_id_range(crate::runtime::id_ranges::Holder::pod(
+            instance.display_name.clone(),
+        ))?;
+
         // Resolve service mounts and build the argv.
         let mounts = self
             .resolve_service_mounts(instance, raw_mounts)
             .context(RegistrySnafu)?;
-        let argv = build_argv(net_name, net_prefix, &mounts);
+        let argv = build_argv(net_name, net_prefix, &mounts, id_range);
 
         let resource_kind_str = instance.kind.type_name();
         let unit_for_breadcrumb = unit.clone();
@@ -551,6 +558,28 @@ impl Actuator {
         }
         // The network is gone, so its prefix is free for another.
         self.release_pod_prefix(instance);
+
+        // spec: ACTU#user-namespaces
+        // Only once no unit and no container of the instance is left: a range
+        // released while either remained could be handed to another holder
+        // with this one's container still mapping it.
+        let unit_gone = matches!(
+            self.driver.process.unit_state(&unit).await,
+            Ok(None)
+                | Ok(Some(UnitState {
+                    active: ActiveState::Inactive | ActiveState::Failed,
+                    ..
+                }))
+        );
+        let container_gone = matches!(
+            self.driver.container.inspect(&instance.display_name).await,
+            Ok(None)
+        );
+        if unit_gone && container_gone {
+            self.release_id_range(crate::runtime::id_ranges::Holder::pod(
+                instance.display_name.clone(),
+            ))?;
+        }
 
         Ok(())
     }

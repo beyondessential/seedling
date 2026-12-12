@@ -442,6 +442,7 @@ async fn main() {
             journal,
             storage,
             translator: Arc::new(seedling_linux::tayga::TaygaHost),
+            users: Arc::new(seedling_linux::userdb::HostUserDatabase::default()),
             metadata_sockets: Arc::new(seedling_linux::fd_store::SystemdMetadataSockets),
             inherited_sockets,
         };

@@ -1245,6 +1245,47 @@ impl super::TranslatorHost for StubTranslatorHost {
     }
 }
 
+/// A user database that holds nothing and publishes ranges in memory.
+#[derive(Default)]
+pub struct StubUserDatabase {
+    published: Mutex<BTreeMap<String, u32>>,
+}
+
+impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
+    fn lock(&self) -> std::io::Result<Box<dyn std::any::Any>> {
+        Ok(Box::new(()))
+    }
+
+    fn taken(&self) -> Result<crate::runtime::id_ranges::TakenIds, String> {
+        let mut taken = crate::runtime::id_ranges::TakenIds::new();
+        taken.add(0, 65536);
+        Ok(taken)
+    }
+
+    fn name_resolves(&self, name: &str) -> Result<bool, String> {
+        Ok(self.published.lock().contains_key(name))
+    }
+
+    fn uid_name(&self, uid: u32) -> Result<Option<String>, String> {
+        Ok(self
+            .published
+            .lock()
+            .iter()
+            .find(|&(_, &base)| base == uid)
+            .map(|(name, _)| name.clone()))
+    }
+
+    fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
+        self.published.lock().insert(name.to_owned(), base);
+        Ok(())
+    }
+
+    fn unpublish(&self, name: &str, _base: u32) -> std::io::Result<()> {
+        self.published.lock().remove(name);
+        Ok(())
+    }
+}
+
 /// Stub volume storage: plain directories, none of them snapshottable.
 /// Confinement refuses a path whose `..` or symlinks would leave the root, as
 /// a host's storage does, though it judges the path before writing rather than
