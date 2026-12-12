@@ -693,6 +693,26 @@ fn replaced(started_with: &StartedWith, wanted: u64) -> bool {
     }
 }
 
+/// Answer `not_found` for a restart whose cluster has been deleted since the
+/// restart was recorded.
+///
+/// While the cluster's app is installed nothing more is read. Otherwise a
+/// deletion is under way or done: one that gives up starts the cluster again,
+/// in a container that carries the restart's generation, so the wait goes on
+/// until the record is gone. A record that could not be read is neither gone
+/// nor still there.
+// spec: PGM#requests
+fn still_recorded(
+    state: &OiState,
+    name: &PostgresClusterName,
+    key: &AppName,
+) -> Result<(), OiError> {
+    if phase_of(state, key).is_some_and(|p| *p.lock() == AppPhase::Installed) {
+        return Ok(());
+    }
+    existing(state, name).map(drop)
+}
+
 // spec: PGM#restarting-a-cluster
 // spec: PGCL#settings
 pub(crate) fn restart_cluster(
@@ -728,6 +748,9 @@ pub(crate) fn restart_cluster(
 
     let deadline = Instant::now() + RESTART_WAIT;
     loop {
+        // The cluster's lock is not held across the wait, so a deletion may
+        // land in it, and the wait is for nothing once it has.
+        still_recorded(state, &name, &key)?;
         let started_with = started_with(state, &key);
         if let StartedWith::Unknown(reason) = &started_with {
             tracing::debug!(cluster = %name, %reason, "could not tell whether the cluster's container has been replaced");

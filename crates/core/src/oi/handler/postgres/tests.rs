@@ -651,3 +651,80 @@ fn a_cluster_is_reloaded_as_a_cluster() {
     assert_eq!(reloaded.names(), ["demo"]);
     assert_eq!(reloaded.all_names().len(), 2);
 }
+
+/// Restart the cluster `main` on a thread of its own, once nothing will
+/// answer for it, and hand back its answer when it comes.
+fn restart_in_background(
+    oi: &Arc<TestOi>,
+) -> std::sync::mpsc::Receiver<Result<Value, (String, String)>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let oi = Arc::clone(oi);
+    std::thread::spawn(move || {
+        let _ = tx.send(oi.call("/postgres/clusters/restart", json!({ "name": "main" })));
+    });
+    rx
+}
+
+/// Wait until the restart has been recorded, so that what a test does next
+/// lands in its wait rather than before it.
+fn restart_recorded(oi: &TestOi) {
+    let key = PostgresClusterName::new("main").unwrap().key();
+    for _ in 0..200 {
+        let lookup = key.clone();
+        let recorded = oi.state.db.call(move |db| {
+            crate::runtime::restart_gens::load_restart_gen(db, &lookup, "postgres")
+        });
+        if recorded.is_ok_and(|generation| generation > 0) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the restart was never recorded");
+}
+
+/// The answer a restart gives, well within the five minutes it would wait
+/// on a cluster still there.
+fn answered(
+    rx: &std::sync::mpsc::Receiver<Result<Value, (String, String)>>,
+) -> Result<Value, (String, String)> {
+    rx.recv_timeout(Duration::from_secs(30))
+        .expect("the restart answers once its cluster is gone")
+}
+
+// spec: PGM#requests
+#[test]
+fn a_restart_whose_cluster_is_deleted_meanwhile_is_not_found() {
+    let oi = Arc::new(TestOi::new());
+    created(&oi);
+    let rx = restart_in_background(&oi);
+    restart_recorded(&oi);
+
+    let teardown = tear_down_when_asked(&oi);
+    oi.call("/postgres/clusters/delete", json!({ "name": "main" }))
+        .unwrap();
+    teardown.join().unwrap();
+
+    let (code, _) = answered(&rx).unwrap_err();
+    assert_eq!(code, "not_found");
+}
+
+// spec: PGM#requests
+#[test]
+fn a_restart_waits_out_a_deletion_and_is_not_found_once_it_is_done() {
+    let oi = Arc::new(TestOi::new());
+    created(&oi);
+    let rx = restart_in_background(&oi);
+    restart_recorded(&oi);
+
+    // A deletion waiting for the cluster to stop may yet give up and start it
+    // again, and the restart with it.
+    *oi.state.registry.read().get(KEY).unwrap().phase.lock() = AppPhase::Uninstalling;
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_err());
+
+    let teardown = tear_down_when_asked(&oi);
+    oi.call("/postgres/clusters/delete", json!({ "name": "main" }))
+        .unwrap();
+    teardown.join().unwrap();
+    let (code, _) = answered(&rx).unwrap_err();
+    assert_eq!(code, "not_found");
+}
