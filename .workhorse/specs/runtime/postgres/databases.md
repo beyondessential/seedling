@@ -98,8 +98,8 @@ Removing a mapping MUST hold the database.
 ### Remapping
 
 An operator MAY change a mapping to another cluster only by adoption.
-The runtime MUST reject the change unless the target cluster holds a database and each declared role under the Postgres database's recorded names, none of which the runtime has recorded as another Postgres database's.
-On the change, the runtime MUST adopt them, as [adoption](#adoption-of-placed-databases) specifies, and MUST hold the database on the previous cluster.
+The runtime MUST reject the change unless the target cluster meets [adoption](#adoption-of-placed-databases)'s precondition.
+On the change, the runtime MUST adopt the target's database as adoption specifies, and MUST hold the database on the previous cluster.
 
 > [!NOTE]
 > Moving a database's data between clusters is the operator's to do, by hand or by restoring a backup; the runtime only checks that what it is to take over is there, and takes it.
@@ -107,8 +107,19 @@ On the change, the runtime MUST adopt them, as [adoption](#adoption-of-placed-da
 ### Adoption of placed databases
 
 An operator MAY create a mapping by adoption, where the cluster already holds a database under the Postgres database's recorded name that the runtime has not recorded.
-The runtime MUST reject an adoption where the cluster holds no database under the recorded database name.
-On adoption, the runtime MUST record the database and the roles under the recorded role names as the Postgres database's, make the owner role own the database, create each declared role the cluster lacks, set each role's password to its recorded password, and create each declared extension.
+The runtime MUST reject an adoption unless the cluster holds a database under the recorded database name, and neither that database nor a role under one of the recorded role names is recorded as another Postgres database's.
+
+On adoption, the runtime MUST:
+
+- record the database, and the roles under the recorded role names, as the Postgres database's;
+- create each declared role the cluster lacks;
+- bring each of the Postgres database's roles into line with [roles](#roles), removing any attribute or privilege that rule forbids;
+- make the owner role own the database and every object in it;
+- set each role's password to its recorded password;
+- create each declared extension.
+
+> [!NOTE]
+> A database placed from another host can hold objects owned by roles of that host, and a placed role can carry privileges an app's role never has, so adoption takes them over on the same terms as a database the runtime created.
 
 ## Held databases
 
