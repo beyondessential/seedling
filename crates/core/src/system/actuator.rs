@@ -127,9 +127,11 @@ pub enum ActuateError {
         source: crate::defs::gate::MissingGateKey,
         backtrace: snafu::Backtrace,
     },
-    #[snafu(display("tmpfs volume: {source}"))]
+    /// Told with the app's sensitive values masked, as a declared path can
+    /// carry one.
+    #[snafu(display("tmpfs volume: {message}"))]
     TmpfsWrites {
-        source: Box<crate::system::tmpfs_writes::TmpfsWriteError>,
+        message: String,
         backtrace: snafu::Backtrace,
     },
     // spec: ACTU#ordering-and-workloads
@@ -299,7 +301,15 @@ pub(crate) async fn ensure_named_tmpfs_volume_dir(
         writes,
     )
     .await
-    .map_err(|e| TmpfsWritesSnafu.into_error(Box::new(e)))?;
+    .map_err(|e| {
+        let name = host_path.file_name().unwrap_or_default().to_string_lossy();
+        let target = driver.tmpfs.target(&name);
+        // spec: SEC#withheld-values
+        TmpfsWritesSnafu {
+            message: e.describe(target.as_ref().map(|t| &t.sensitive)),
+        }
+        .build()
+    })?;
     Ok(())
 }
 
@@ -759,7 +769,7 @@ impl Actuator {
             Ok(outcome) => outcome,
             Err(e) => {
                 let delay = tmpfs.failed(name, set, now);
-                let e = target.sensitive.mask(&e.to_string()).into_owned();
+                let e = e.describe(Some(&target.sensitive));
                 tracing::error!(
                     instance = %name,
                     retry_in = ?delay,

@@ -483,6 +483,24 @@ fn unchanged_writes_are_digested_once() {
     assert_ne!(first.set_digest(), two.set_digest());
 }
 
+// spec: SEC#withheld-values
+#[test]
+fn an_error_naming_a_declared_path_masks_or_leaves_out_its_sensitive_values() {
+    let err = TmpfsWriteError::Conflict {
+        path: "keys/hunter2.pem".into(),
+        why: "it lies beneath another declared write",
+    };
+    let mut sensitive = crate::runtime::redact::SensitiveValues::default();
+    sensitive.insert("hunter2");
+
+    let masked = err.describe(Some(&sensitive));
+    assert!(!masked.contains("hunter2"), "{masked}");
+    assert!(masked.contains("keys/"), "{masked}");
+    let unknown = err.describe(None);
+    assert!(!unknown.contains("hunter2"), "{unknown}");
+    assert!(unknown.contains("it lies beneath"), "{unknown}");
+}
+
 #[test]
 fn record_paths_sit_beside_the_volumes_root() {
     assert_eq!(

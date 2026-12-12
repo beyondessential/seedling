@@ -70,6 +70,27 @@ pub enum TmpfsWriteError {
     Conflict { path: String, why: &'static str },
 }
 
+impl TmpfsWriteError {
+    /// The error with `sensitive` masked in it. With no sensitive values to
+    /// mask, a declared path is left out, as it can carry one.
+    // spec: SEC#withheld-values
+    pub fn describe(&self, sensitive: Option<&crate::runtime::redact::SensitiveValues>) -> String {
+        match (sensitive, self) {
+            (Some(sensitive), _) => sensitive.mask(&self.to_string()).into_owned(),
+            (None, Self::BadPath { .. }) => {
+                "a declared write path does not stay beneath the volume".to_owned()
+            }
+            (None, Self::Conflict { why, .. }) => {
+                format!("a declared write cannot be applied: {why}")
+            }
+            (None, Self::Confined { .. }) => {
+                "a declared write could not be applied within the volume".to_owned()
+            }
+            (None, _) => self.to_string(),
+        }
+    }
+}
+
 /// The root the records of the volumes in `volumes_root` are kept in, beside
 /// it rather than in it, so nothing that looks through the volumes root
 /// takes a record for a volume.
