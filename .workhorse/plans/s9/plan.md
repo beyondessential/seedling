@@ -131,7 +131,7 @@ Candidate ids: A = altitude, D = duplication, U = reuse, S = structure (the two 
 | A4b `existing` split into `find` | Leave | The two internal messages differ; keeping both texts gives the saving back. | 0 |
 | A4d / S9 restart's tuple bound twice | Do | Reads as a mistake. | -1 |
 | U4 `name: PostgresClusterName` in params | Leave | Changes the refusal's message text. | 0 |
-| U5 `crash_looping` through `list_active_faults_in_scope` | Leave | An unreadable fault row of another kind would no longer make the state `unknown`: a behaviour change. | 0 |
+| U5 `crash_looping` through `list_active_faults_in_scope` | Leave in round 1, taken later | Judged a behaviour change at the time, because an unreadable fault row of another kind would no longer make the state `unknown`. Taken when Review Hero raised the listing's one query per cluster: the read answers whether the cluster holds a crash-loop fault, and a row of an unrelated kind that cannot be read says nothing about that, while a crash-loop row that cannot be read still makes the state `unknown`. | 0 |
 | U8 shared `requirements_invalid` | Leave | Three lines, and it edits `definition.rs` and `metrics.rs` outside the diff. | 0 |
 | A3a / S8 fold `paths.rs`; merge `state.rs` into `probe.rs` | Leave | About two lines for import churn in five files; connecting and deciding the reported state change for different reasons, and later cards reuse `connect` alone. | 0 |
 | A3b `Undetermined` to `String` | Do | A newtype whose only use is `Display` into one message; `Result` already keeps failure apart. Text unchanged. | -9 |
