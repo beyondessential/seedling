@@ -97,7 +97,19 @@ The runtime MUST remove a range's publication before it releases the range.
 The runtime MUST remove only the publications it recorded making.
 
 A container whose process would run as a user or group outside 0 to 65535 cannot run in its user namespace.
-The runtime MUST NOT start such a container, and MUST file [`start_failed`](faults.md#workload-faults) for its instance, naming the ID.
+The runtime MUST NOT start such a container, and the failure to start it MUST name the ID.
+
+### Failures to start
+
+When this section keeps a range holder's container from starting, other than for a missing or undetermined [facility](#user-namespace-facilities), which is reported against the host alone, the runtime MUST report the failure, naming its reason, as below:
+
+| holder | reported as |
+| --- | --- |
+| a pod instance | [`start_failed`](faults.md#workload-faults) for the instance |
+| the proxy | [`caddy_failed`](faults.md#host-faults) |
+| the resolver | [`resolver_failed`](faults.md#host-faults) |
+| a shell session | the session's own failure, as [shell sessions](../interface/shells.md#session-startup) report it |
+
 
 When the runtime finds a container it runs that is not in a user namespace this section requires, or whose user namespace maps a range other than the one recorded for its holder, it MUST replace the container.
 
