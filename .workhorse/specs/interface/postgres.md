@@ -10,7 +10,7 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods t
 
 The server MUST reject with `requirements_invalid` every cluster, app, Postgres database and role name a method below takes that breaks the [name rules](../language/overview.md#names).
 A held database's identifier is a UUID in its hyphenated text form, and the server MUST reject an identifier that is not with `requirements_invalid`.
-The server MUST reject with `not_found` a request naming a cluster, app, Postgres database or held database that does not exist.
+The server MUST reject with `not_found` a request naming a cluster, app, Postgres database or held database that does not exist, other than the cluster a create names.
 The server MUST reject with `operation_in_progress` a request that the runtime rejects because an [upgrade](../runtime/postgres/clusters.md#major-upgrades) of the cluster is in progress.
 The server MUST reject with `registry_not_allowed` a request the runtime rejects because an image's registry is outside the allowlist.
 Where the runtime rejects a request for any other reason [PGCL](../runtime/postgres/clusters.md) or [PGDA](../runtime/postgres/databases.md) gives, the server MUST answer with `requirements_invalid`, and its `message` MUST give the reason.
@@ -60,6 +60,7 @@ If the server cannot read a cluster's record, it MUST answer with `internal`, an
 
 The server MUST reject a `name` another cluster has with `requirements_invalid`.
 The server MUST reject a request with `requirements_invalid` where `base_image` is absent and the host catalog lists no image for the major version.
+The server MUST answer once the cluster is recorded and its start has begun, without waiting for it to run.
 On success the result is `{ "created": true }`, and the server MUST emit a `PostgresClusterCreated` event.
 
 ### Changing a cluster
@@ -98,7 +99,8 @@ On success the result is `{ "updated": true, "awaiting_restart": <boolean> }`, a
 | --- | --- | --- | --- |
 | `name` | string | yes | the cluster's name |
 
-On success the result is `{ "restarted": true }`, once the cluster is running again, and the server MUST emit a `PostgresClusterRestarted` event.
+The server MUST answer once the cluster is running again, or after 5 minutes with `internal`, its `message` giving the cluster's state, while the restart goes on.
+On success the result is `{ "restarted": true }`, and the server MUST emit a `PostgresClusterRestarted` event.
 
 ### Upgrading a cluster
 
@@ -185,6 +187,8 @@ On success the result is `{ "updated": true }`, and the server MUST emit a `Post
 | `not_ready` | string or null | why it is not ready, otherwise `null` |
 
 No member carries a role's password.
+For a Postgres database the app's definition no longer declares, `extensions`, `min_major` and `roles` are those last [recorded](../runtime/postgres/databases.md#declarations).
+If the server cannot read a Postgres database's record or its mapping, it MUST answer with `internal`, and MUST NOT leave that database out of the result.
 
 ### Mapping a database
 
@@ -240,6 +244,8 @@ On success the result is `{ "unmapped": true, "held_database_id": <string or nul
 | `dbname` | string | the name the held database has on the cluster |
 | `reason` | string | why it was held, for a person to read |
 | `held_at` | string | when it was held, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
+
+If the server cannot read a held database's record, it MUST answer with `internal`, and MUST NOT leave that held database out of the result.
 
 `/postgres/held/drop` confirms the dropping of a held database.
 
