@@ -682,7 +682,15 @@ impl System {
         let caddy_admin_client = caddy_proxy.admin_client_handle();
         let proxy: Arc<dyn NetworkProxy> = caddy_proxy;
 
-        let volume_store = volume_store::VolumeStore::new(data_dir, platform.storage)?;
+        // The host keeps clusters' socket directories under its run
+        // directory, so a socket path fits the platform's limit whatever the
+        // data directory is. Only the host's store does: every other one
+        // keeps them under its own data directory.
+        // spec: PGCL#reaching-a-cluster
+        let volume_store = volume_store::VolumeStore::new(data_dir, platform.storage)?
+            .with_postgres_sockets(std::path::PathBuf::from(
+                crate::runtime::postgres::paths::SOCKET_ROOT,
+            ));
 
         let system = Arc::new(Self {
             container,
@@ -725,8 +733,7 @@ impl System {
         let data_plane_arc: Arc<dyn DataPlane> = Arc::new(stub::StubDataPlane::default());
         let proxy: Arc<dyn NetworkProxy> = Arc::new(stub::StubNetworkProxy);
 
-        let volume_store = volume_store::VolumeStore::new(data_dir, storage)?
-            .with_postgres_sockets(data_dir.join("postgres-run"));
+        let volume_store = volume_store::VolumeStore::new(data_dir, storage)?;
 
         // The caddy_admin_client field on Reconciler holds the live HTTP
         // client used during blue/green Caddy upgrades. Stub mode never
@@ -768,8 +775,7 @@ impl System {
     /// answer, rather than only what it does when the world agrees.
     pub fn setup_unavailable(data_dir: &Path) -> Result<SystemSetup, BoxError> {
         let volume_store =
-            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?
-                .with_postgres_sockets(data_dir.join("postgres-run"));
+            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?;
         let placeholder_client = reqwest::Client::builder()
             .build()
             .expect("default reqwest client builds");
@@ -812,8 +818,7 @@ impl System {
                 data_dir,
                 Arc::new(stub::StubVolumeStorage),
             )
-            .expect("the volume store opens")
-            .with_postgres_sockets(data_dir.join("postgres-run")),
+            .expect("the volume store opens"),
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,

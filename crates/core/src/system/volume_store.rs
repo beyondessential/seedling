@@ -160,6 +160,14 @@ impl Drop for CreationHold<'_> {
 }
 
 impl VolumeStore {
+    /// A store over the data directory `data_dir`, keeping everything it
+    /// makes, Postgres clusters' socket directories included, beneath it.
+    ///
+    /// The host's own store keeps those sockets elsewhere, and says so with
+    /// [`with_postgres_sockets`](Self::with_postgres_sockets). A store that
+    /// does not is confined to its data directory, so one made for a test or
+    /// for a daemon standing on stubs neither writes to the host's run
+    /// directory nor collides with another store's clusters.
     pub fn new(data_dir: &Path, storage: Arc<dyn VolumeStorage>) -> std::io::Result<Self> {
         let volumes_dir = data_dir.join("volumes");
         std::fs::create_dir_all(&volumes_dir)?;
@@ -168,12 +176,12 @@ impl VolumeStore {
             storage,
             site_name_claim: parking_lot::Mutex::new(()),
             creating: parking_lot::Mutex::new(HashMap::new()),
-            postgres_sockets: PathBuf::from(crate::runtime::postgres::paths::SOCKET_ROOT),
+            postgres_sockets: data_dir.join("postgres-run"),
         })
     }
 
-    /// Keep Postgres clusters' socket directories under `root` rather than the
-    /// host's run directory, for a store that is not the host's.
+    /// Keep Postgres clusters' socket directories under `root` rather than
+    /// beneath the data directory, as the host's store does.
     pub fn with_postgres_sockets(mut self, root: PathBuf) -> Self {
         self.postgres_sockets = root;
         self
@@ -756,6 +764,22 @@ mod tests {
         )
         .unwrap();
         (data, store)
+    }
+
+    /// A store that has not been told where the host keeps clusters' sockets
+    /// keeps them to its own data directory, rather than reaching for a
+    /// machine-global path it shares with every other store on the machine.
+    // spec: PGCL#reaching-a-cluster
+    #[test]
+    fn a_store_keeps_cluster_sockets_under_its_data_directory() {
+        let (data, store) = store();
+        let name = seedling_protocol::names::PostgresClusterName::new("main").unwrap();
+
+        assert!(
+            store.postgres_socket_dir(&name).starts_with(data.path()),
+            "cluster sockets went outside the data directory: {}",
+            store.postgres_socket_dir(&name).display()
+        );
     }
 
     /// A volume directory that is really a symlink — storage an operator
