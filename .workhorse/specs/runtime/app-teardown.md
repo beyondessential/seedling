@@ -9,7 +9,8 @@ Applies to the removal of an [app](../overview.md#app)'s resources from a [host]
 ## Deregistration
 
 When it deregisters an app, the runtime MUST discard all state it holds under the app's name.
-That state includes the operator-configured [external service mappings](site-resources.md#external-mappings) and [external volume mappings](site-resources.md#external-mappings) made for the app.
+That state includes the operator-configured [external service mappings](site-resources.md#external-mappings) and [external volume mappings](site-resources.md#external-mappings) made for the app, and its [Postgres databases](postgres/databases.md#allocation)' mappings, recorded names and passwords, other than those a [held database](postgres/databases.md#held-databases) keeps.
+Before it discards them, the runtime MUST hold each of the app's Postgres databases that a cluster still holds, and MUST fail the deregistration where a hold fails.
 If the runtime cannot discard any of that state, it MUST fail the deregistration and leave the app registered.
 
 > [!NOTE]
@@ -39,7 +40,9 @@ If an operator clears that fault, the runtime MUST complete the teardown, leave 
 An uninstall MUST bring every resource instance recorded for the app to [`Unscheduled`](lifecycle.md#lifecycle-states).
 The runtime MUST identify each instance it tears down by its recorded identity, as [uninstall scope](#uninstall-scope) specifies.
 
-Teardown completes when every resource instance recorded for the app is `Unscheduled`.
+An uninstall MUST also hold each of the app's live Postgres databases on its cluster, as [held databases](postgres/databases.md#held-databases) specifies.
+
+Teardown completes when every resource instance recorded for the app is `Unscheduled` and every hold the uninstall needs has succeeded.
 When teardown completes, the runtime MUST move the app to `NotInstalled`, emit an `AppPhaseChanged` [event](../interface/events.md#app-events), and forget the app's recorded instances.
 
 ## Uninstall admission
