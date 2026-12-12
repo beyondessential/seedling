@@ -117,7 +117,7 @@ An app's status is the first of these that applies:
 
 1. `uninstalling`: the app is being torn down after an uninstall.
 2. `operating`: the lifecycle operation running on the host is one of the app's; a queued operation does not count.
-3. `awaiting_params`: the app is not installed, and the latest evaluation of its current definition [awaits a parameter](../language/parameter.md#awaiting-a-parameter).
+3. `awaiting_params`: the app is not installed, and its [latest evaluation](../language/parameter.md#awaiting-a-parameter) [awaits a parameter](../language/parameter.md#awaiting-a-parameter).
 4. `not_installed`: the app is not installed.
 5. `faulted`: at least one active [withholding fault](../runtime/faults.md#withholding-faults) is filed against the app.
 6. `installing`: the app is installed and not yet [set up](../runtime/gates.md#set-up).
