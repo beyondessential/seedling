@@ -23,7 +23,7 @@ use crate::{
             clusters::{self, ClusterRecord},
             definition, image, paths,
             probe::{self, Reach},
-            state::{Observation, state_of},
+            state::{self as cluster_state, Observed},
         },
         priority::{self, AppPriority},
         restart_gens,
@@ -93,24 +93,18 @@ fn crash_looping(state: &OiState, key: &AppName) -> Result<bool, String> {
 }
 
 /// What the runtime can observe of the cluster now.
-fn observe(state: &OiState, record: &ClusterRecord) -> Observation {
+fn observe(state: &OiState, record: &ClusterRecord) -> Observed {
     let key = record.key();
     let phase = state
         .registry
         .read()
         .get(key.as_str())
         .map(|entry| entry.phase.lock().clone());
-    let crash_looping = crash_looping(state, &key);
-    let reach = (phase == Some(AppPhase::Installed) && crash_looping == Ok(false)).then(|| {
+    cluster_state::observe(phase, crash_looping(state, &key), || {
         block_on(probe::reach(
             &state.driver.volume_store.postgres_socket_dir(&record.name),
         ))
-    });
-    Observation {
-        phase,
-        crash_looping,
-        reach,
-    }
+    })
 }
 
 // spec: PGM#listing-clusters
@@ -138,22 +132,18 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             }
             None => AppPriority::default(),
         };
-        let observation = observe(state, &record);
-        let version = match &observation.reach {
-            Some(Reach::Accepting { version, .. }) => Some(version.clone()),
-            _ => None,
-        };
+        let observed = observe(state, &record);
         out.push(json!({
             "name": record.name,
             "key": key,
             "major": record.major,
-            "version": version,
+            "version": observed.version,
             "base_image": record.base_image,
             // The host catalog arrives with its own card; until then no
             // cluster can be judged behind it.
             "behind": Value::Null,
             "behind_known": false,
-            "state": state_of(&observation).as_str(),
+            "state": observed.state.as_str(),
             "budget_weight": record.budget_weight,
             "priority": priority.as_str(),
             "overrides": {},
@@ -546,7 +536,7 @@ pub(crate) fn restart_cluster(
             return Ok(json!({ "restarted": true }));
         }
         if Instant::now() >= deadline {
-            let observed = state_of(&observe(state, &record));
+            let observed = observe(state, &record).state;
             return Err(OiError::internal(format!(
                 "cluster {name} is not running again yet; it is {}, and the restart goes on",
                 observed.as_str()

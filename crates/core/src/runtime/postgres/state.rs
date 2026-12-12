@@ -25,39 +25,42 @@ impl ClusterState {
     }
 }
 
-/// What the runtime observed of a cluster, each part either read or failed.
-pub struct Observation {
-    /// The phase of the cluster's app, `None` where it has no registry entry.
-    pub phase: Option<AppPhase>,
-    /// Whether the cluster's app holds a `crash_loop` fault, or why that could
-    /// not be read.
-    pub crash_looping: Result<bool, String>,
-    /// What connecting to the cluster found; `None` where it was not tried.
-    pub reach: Option<Reach>,
+/// A cluster's state, and its server's version where it answered.
+pub struct Observed {
+    pub state: ClusterState,
+    pub version: Option<String>,
 }
 
-/// The state `observation` puts the cluster in.
+/// The state a cluster with app `phase` (`None` where it has no registry
+/// entry) and `crash_looping` is in, calling `reach` to connect where neither
+/// decides it.
 ///
 /// Any part of the observation that failed makes the state `unknown`: no
 /// earlier observation, and no default, stands in for it.
 // spec: PGCL#cluster-states
-pub fn state_of(observation: &Observation) -> ClusterState {
-    let Some(phase) = &observation.phase else {
-        return ClusterState::Unknown;
+pub fn observe(
+    phase: Option<AppPhase>,
+    crash_looping: Result<bool, String>,
+    reach: impl FnOnce() -> Reach,
+) -> Observed {
+    let state = match (phase, crash_looping) {
+        (None, _) | (Some(AppPhase::Installed), Err(_)) => ClusterState::Unknown,
+        (Some(AppPhase::Uninstalling | AppPhase::NotInstalled), _) => ClusterState::Stopped,
+        (Some(AppPhase::Installed), Ok(true)) => ClusterState::Failed,
+        (Some(AppPhase::Installed), Ok(false)) => match reach() {
+            Reach::Accepting { version, .. } => {
+                return Observed {
+                    state: ClusterState::Running,
+                    version: Some(version),
+                };
+            }
+            Reach::NotAccepting => ClusterState::Starting,
+            Reach::Failed(_) => ClusterState::Unknown,
+        },
     };
-    match phase {
-        AppPhase::Uninstalling | AppPhase::NotInstalled => return ClusterState::Stopped,
-        AppPhase::Installed => {}
-    }
-    match &observation.crash_looping {
-        Err(_) => return ClusterState::Unknown,
-        Ok(true) => return ClusterState::Failed,
-        Ok(false) => {}
-    }
-    match &observation.reach {
-        Some(Reach::Accepting { .. }) => ClusterState::Running,
-        Some(Reach::NotAccepting) => ClusterState::Starting,
-        Some(Reach::Failed(_)) | None => ClusterState::Unknown,
+    Observed {
+        state,
+        version: None,
     }
 }
 
@@ -65,44 +68,37 @@ pub fn state_of(observation: &Observation) -> ClusterState {
 mod tests {
     use super::*;
 
-    fn installed(crash_looping: Result<bool, String>, reach: Option<Reach>) -> Observation {
-        Observation {
-            phase: Some(AppPhase::Installed),
-            crash_looping,
-            reach,
+    fn accepting() -> Reach {
+        Reach::Accepting {
+            version: "18.1".to_owned(),
+            started_at: "2026-12-12 00:00:00+00".to_owned(),
         }
     }
 
-    fn accepting() -> Option<Reach> {
-        Some(Reach::Accepting {
-            version: "18.1".to_owned(),
-            started_at: "2026-12-12 00:00:00+00".to_owned(),
-        })
+    fn unreachable() -> Reach {
+        panic!("no connection is tried once the phase or faults decide the state")
     }
 
     // spec: PGCL#cluster-states
     #[test]
     fn a_cluster_accepting_connections_is_running() {
-        assert_eq!(
-            state_of(&installed(Ok(false), accepting())),
-            ClusterState::Running
-        );
+        let observed = observe(Some(AppPhase::Installed), Ok(false), accepting);
+        assert_eq!(observed.state, ClusterState::Running);
+        assert_eq!(observed.version.as_deref(), Some("18.1"));
     }
 
     // spec: PGCL#cluster-states
     #[test]
     fn a_cluster_not_yet_accepting_is_starting() {
-        assert_eq!(
-            state_of(&installed(Ok(false), Some(Reach::NotAccepting))),
-            ClusterState::Starting
-        );
+        let observed = observe(Some(AppPhase::Installed), Ok(false), || Reach::NotAccepting);
+        assert_eq!(observed.state, ClusterState::Starting);
     }
 
     // spec: PGCL#cluster-states
     #[test]
     fn a_crash_looping_cluster_is_failed_even_while_it_answers() {
         assert_eq!(
-            state_of(&installed(Ok(true), accepting())),
+            observe(Some(AppPhase::Installed), Ok(true), unreachable).state,
             ClusterState::Failed
         );
     }
@@ -110,28 +106,28 @@ mod tests {
     // spec: PGCL#cluster-states
     #[test]
     fn a_cluster_being_deleted_is_stopped() {
-        let observation = Observation {
-            phase: Some(AppPhase::Uninstalling),
-            crash_looping: Ok(false),
-            reach: None,
-        };
-        assert_eq!(state_of(&observation), ClusterState::Stopped);
+        assert_eq!(
+            observe(Some(AppPhase::Uninstalling), Ok(false), unreachable).state,
+            ClusterState::Stopped
+        );
     }
 
     // spec: PGCL#cluster-states
     #[test]
     fn a_failed_observation_is_unknown() {
-        for observation in [
-            Observation {
-                phase: None,
-                crash_looping: Ok(false),
-                reach: accepting(),
-            },
-            installed(Err("unreadable".to_owned()), accepting()),
-            installed(Ok(false), Some(Reach::Failed("timed out".to_owned()))),
-            installed(Ok(false), None),
+        for observed in [
+            observe(None, Ok(false), unreachable),
+            observe(
+                Some(AppPhase::Installed),
+                Err("unreadable".to_owned()),
+                unreachable,
+            ),
+            observe(Some(AppPhase::Installed), Ok(false), || {
+                Reach::Failed("timed out".to_owned())
+            }),
         ] {
-            assert_eq!(state_of(&observation), ClusterState::Unknown);
+            assert_eq!(observed.state, ClusterState::Unknown);
+            assert_eq!(observed.version, None);
         }
     }
 }
