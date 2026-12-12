@@ -102,27 +102,13 @@ pub fn bundle(record: &ClusterRecord) -> Arc<Bundle> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use seedling_protocol::names::PostgresClusterName;
-
     use super::*;
     use crate::defs::resource::Resource;
-
-    fn record() -> ClusterRecord {
-        ClusterRecord {
-            name: PostgresClusterName::new("main").unwrap(),
-            major: 18,
-            base_image: "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie".to_owned(),
-            uid: 26,
-            gid: 26,
-            budget_weight: 1.0,
-            created_at: "2026-12-12T00:00:00Z".to_owned(),
-        }
-    }
 
     // spec: PGCL#cluster-workloads
     #[test]
     fn the_definition_evaluates_to_one_deployment_on_the_base_image() {
-        let record = record();
+        let record = ClusterRecord::for_tests("main");
         let bundle = bundle(&record);
         let (app, error) = crate::runtime::apps::evaluate(
             &record.key(),
@@ -151,7 +137,7 @@ mod tests {
 
     #[test]
     fn a_quote_in_the_image_stays_inside_its_string() {
-        let mut record = record();
+        let mut record = ClusterRecord::for_tests("main");
         record.base_image = r#"x"); app.deployment("evil"#.to_owned();
         assert!(script(&record).contains(r#".image("x\"); app.deployment(\"evil")"#));
     }

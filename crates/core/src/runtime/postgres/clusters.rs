@@ -21,6 +21,19 @@ impl ClusterRecord {
     pub fn key(&self) -> AppName {
         self.name.key()
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(name: &str) -> Self {
+        Self {
+            name: PostgresClusterName::new(name).unwrap(),
+            major: 18,
+            base_image: "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie".to_owned(),
+            uid: 26,
+            gid: 26,
+            budget_weight: 1.0,
+            created_at: "2026-12-12T00:00:00Z".to_owned(),
+        }
+    }
 }
 
 const COLUMNS: &str = "name, major, base_image, uid, gid, budget_weight, created_at";
@@ -107,23 +120,11 @@ pub fn delete(db: &Db, name: &PostgresClusterName) -> rusqlite::Result<bool> {
 mod tests {
     use super::*;
 
-    fn record(name: &str) -> ClusterRecord {
-        ClusterRecord {
-            name: PostgresClusterName::new(name).unwrap(),
-            major: 18,
-            base_image: "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie".to_owned(),
-            uid: 26,
-            gid: 26,
-            budget_weight: 1.0,
-            created_at: "2026-12-12T00:00:00Z".to_owned(),
-        }
-    }
-
     #[test]
     fn a_second_cluster_of_one_name_is_not_recorded() {
         let db = Db::open_in_memory().unwrap();
-        assert!(insert(&db, &record("main")).unwrap());
-        let mut other = record("main");
+        assert!(insert(&db, &ClusterRecord::for_tests("main")).unwrap());
+        let mut other = ClusterRecord::for_tests("main");
         other.major = 19;
         assert!(!insert(&db, &other).unwrap());
         assert_eq!(get(&db, &other.name).unwrap().unwrap().major, 18);
@@ -132,7 +133,7 @@ mod tests {
     #[test]
     fn a_cluster_is_found_by_its_key_and_an_app_name_is_not() {
         let db = Db::open_in_memory().unwrap();
-        insert(&db, &record("main")).unwrap();
+        insert(&db, &ClusterRecord::for_tests("main")).unwrap();
         let key = PostgresClusterName::new("main").unwrap().key();
         assert_eq!(by_key(&db, &key).unwrap().unwrap().name, "main");
         assert!(
@@ -145,8 +146,8 @@ mod tests {
     #[test]
     fn clusters_list_by_name() {
         let db = Db::open_in_memory().unwrap();
-        insert(&db, &record("zeta")).unwrap();
-        insert(&db, &record("alpha")).unwrap();
+        insert(&db, &ClusterRecord::for_tests("zeta")).unwrap();
+        insert(&db, &ClusterRecord::for_tests("alpha")).unwrap();
         let names: Vec<_> = list(&db).unwrap().into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["alpha", "zeta"]);
     }
