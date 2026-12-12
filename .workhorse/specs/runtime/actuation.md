@@ -83,7 +83,7 @@ The runtime MUST create the container's network, mount, IPC, UTS and PID namespa
 > A capability granted to a container acts on the namespaces its user namespace owns, so a network namespace owned elsewhere would leave a granted `NET_ADMIN` or `NET_BIND_SERVICE` with nothing to act on.
 
 The runtime MUST allocate each range holder's ID range, and MUST record the allocation before the holder's first container is created.
-The runtime MUST NOT allocate a range any ID of which another holder's range holds, or which the host's user database holds for any user or group.
+The runtime MUST NOT allocate a range containing an ID that another holder's range holds, or that the host's user database holds for any user or group.
 If no free range remains, the runtime MUST NOT start the holder's container, and the failure to start it MUST name the exhaustion.
 If it cannot establish which IDs the host's user database holds, the runtime MUST NOT allocate a range.
 The runtime MUST treat a user database it cannot read as one of the [user namespace facilities](#user-namespace-facilities) not established.
@@ -212,7 +212,7 @@ The runtime MUST mount every volume into a container so that set-user-ID and set
 > [!NOTE]
 > A file stored as owned by an ID outside 0 to 65535 appears in a container as owned by an unmapped user, and the container's capabilities do not extend to it.
 
-A volume whose storage is on a filesystem that cannot be mounted through an ID mapping MUST NOT be mounted.
+The runtime MUST NOT mount a volume whose storage is on a filesystem that cannot be mounted through an ID mapping.
 The runtime MUST NOT start an instance that mounts such a volume, and MUST file [`volume_not_mappable`](faults.md#workload-faults) for the instance.
 If the runtime cannot establish whether a volume's filesystem can be mounted through an ID mapping, it MUST NOT start an instance that mounts the volume, and MUST neither file nor clear `volume_not_mappable` for that instance on the strength of it.
 A [volume shell](../interface/shells.md#volume-shells) refuses such a volume as that section sets out.
