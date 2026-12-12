@@ -59,6 +59,9 @@ pub enum ScriptError {
     /// was not evaluated.
     // spec: LIM#breakers
     BreakerUnreadable(String),
+    /// The script stopped reading a required parameter that has no value.
+    // spec: PARAM#awaiting-a-parameter
+    Awaiting { param: ParamName, message: String },
 }
 
 impl ScriptError {
@@ -74,14 +77,8 @@ impl ScriptError {
     // spec: BND#script-formation
     // spec: CLI#check-results
     fn raised(script: &seedling_bundle::Script, e: &rhai::EvalAltResult) -> Self {
-        fn innermost(e: &rhai::EvalAltResult) -> rhai::Position {
-            match e {
-                rhai::EvalAltResult::ErrorInFunctionCall(_, _, inner, _)
-                | rhai::EvalAltResult::ErrorInModule(_, inner, _) => innermost(inner),
-                _ => e.position(),
-            }
-        }
-        let at = innermost(e)
+        let at = crate::defs::app::innermost_error(e)
+            .position()
             .line()
             .and_then(|line| script.locate(line))
             .map(|(file, line)| (file.to_owned(), line));
@@ -91,11 +88,28 @@ impl ScriptError {
         }
     }
 
+    /// The failure an evaluation that awaits `param` is reported as.
+    // spec: PARAM#awaiting-a-parameter
+    pub fn awaiting(param: ParamName) -> Self {
+        let message = format!("waiting for a value for the required parameter '{param}'");
+        Self::Awaiting { param, message }
+    }
+
     pub fn message(&self) -> &str {
         match self {
             Self::Failed { message, .. }
             | Self::Runaway(message)
-            | Self::BreakerUnreadable(message) => message,
+            | Self::BreakerUnreadable(message)
+            | Self::Awaiting { message, .. } => message,
+        }
+    }
+
+    /// The parameter the evaluation awaits, where it awaits one.
+    // spec: PARAM#awaiting-a-parameter
+    pub fn awaited(&self) -> Option<&ParamName> {
+        match self {
+            Self::Awaiting { param, .. } => Some(param),
+            _ => None,
         }
     }
 
@@ -103,7 +117,7 @@ impl ScriptError {
     pub fn at(&self) -> Option<&(String, usize)> {
         match self {
             Self::Failed { at, .. } => at.as_ref(),
-            Self::Runaway(_) | Self::BreakerUnreadable(_) => None,
+            Self::Runaway(_) | Self::BreakerUnreadable(_) | Self::Awaiting { .. } => None,
         }
     }
 
@@ -119,6 +133,10 @@ impl ScriptError {
             },
             Self::Runaway(m) => Self::Runaway(f(m)),
             Self::BreakerUnreadable(m) => Self::BreakerUnreadable(f(m)),
+            Self::Awaiting { param, message } => Self::Awaiting {
+                param,
+                message: f(message),
+            },
         }
     }
 }
@@ -1016,7 +1034,7 @@ impl DefinitionRun {
                 }
             }
             Some(ScriptError::BreakerUnreadable(_)) => {}
-            Some(ScriptError::Failed { .. }) => {
+            Some(ScriptError::Failed { .. } | ScriptError::Awaiting { .. }) => {
                 breakers::finished_in_time(db, cipher, name, &thing, run, standing);
             }
             None => {
@@ -1244,7 +1262,11 @@ fn run_seeded_definition(
     // is available to BSL authors for recovery; anything that escapes it
     // becomes a ScriptError and is surfaced as a fault by the caller.
     // spec: BND#script-formation
-    let remap = |e: Box<rhai::EvalAltResult>| ScriptError::raised(script, &e);
+    // spec: PARAM#awaiting-a-parameter
+    let remap = |e: Box<rhai::EvalAltResult>| match app.awaited_by(&e) {
+        Some(param) => ScriptError::awaiting(param),
+        None => ScriptError::raised(script, &e),
+    };
     // spec: LIM#measuring-evaluation-time
     let evaluation = crate::evaluation::Evaluation::start(limits);
     let ran = crate::defs::compile(&engine, script.text())

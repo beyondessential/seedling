@@ -186,6 +186,7 @@ pub(crate) fn sync_fault_state(
     use crate::defs::{container::image_registry, resource::Resource};
     let app_name = entry.name.clone();
     let script_error = entry.script_error.clone();
+    let phase = entry.phase.lock().clone();
     let canopy_applications = entry.app.def.load().canopy_applications();
     let used_registries: std::collections::BTreeSet<String> = {
         let def = entry.app.def.load();
@@ -230,6 +231,7 @@ pub(crate) fn sync_fault_state(
             db,
             &app_name,
             script_error.as_ref().map(|(e, _)| e),
+            &phase,
         );
         crate::runtime::apps::sync_used_registries(db, &app_name, &used_registries);
     });
@@ -1991,7 +1993,7 @@ pub(crate) fn validation_error(rejections: &[crate::runtime::apps::Rejection]) -
 pub(crate) fn evaluation_error(context: &str, e: &crate::runtime::apps::ScriptError) -> OiError {
     use crate::runtime::apps::ScriptError;
     let code = match e {
-        ScriptError::Failed { .. } => ErrorCode::ScriptError,
+        ScriptError::Failed { .. } | ScriptError::Awaiting { .. } => ErrorCode::ScriptError,
         ScriptError::Runaway(_) => ErrorCode::EvaluationRunaway,
         ScriptError::BreakerUnreadable(_) => ErrorCode::Internal,
     };

@@ -96,6 +96,7 @@ fn sync_clears_fault_on_successful_reload() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     assert_eq!(
         crate::runtime::faults::list_active_faults(&db, Some(&app("myapp")))
@@ -109,6 +110,7 @@ fn sync_clears_fault_on_successful_reload() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     assert!(
         crate::runtime::faults::list_active_faults(&db, Some(&app("myapp")))
@@ -128,6 +130,7 @@ fn sync_replaces_fault_when_error_changes() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let faults = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(faults.len(), 1);
@@ -139,6 +142,7 @@ fn sync_replaces_fault_when_error_changes() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let faults = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(
@@ -160,6 +164,7 @@ fn sync_is_idempotent_for_same_error() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let first = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(first.len(), 1);
@@ -169,6 +174,7 @@ fn sync_is_idempotent_for_same_error() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let second = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(second.len(), 1);
@@ -919,6 +925,7 @@ fn a_stored_definition_that_no_longer_evaluates_is_faulted_on_reload() {
         &db,
         &loaded.name,
         loaded.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let faults = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert!(

@@ -42,6 +42,8 @@ impl Param {
     /// The stored value, or the declared default without one.
     // spec: PARAM#values
     fn effective_value(&self) -> Result<String, Box<EvalAltResult>> {
+        // spec: PARAM#schema
+        self.app.reads.lock().read.insert(self.name.clone());
         if let Some(v) = &self.value {
             // spec: SEC#redaction
             if !crate::runtime::barrier::runtime::is_in_action_closure() {
@@ -59,7 +61,19 @@ impl Param {
         {
             return Ok(default);
         }
-        Err(format!("param '{}' is not set", self.name).into())
+        let thrown = format!("param '{}' is not set", self.name);
+        // spec: PARAM#awaiting-a-parameter
+        if self
+            .app
+            .def
+            .load()
+            .params
+            .get(&self.name)
+            .is_some_and(|def| def.required)
+        {
+            self.app.reads.lock().awaiting = Some((self.name.clone(), thrown.clone()));
+        }
+        Err(thrown.into())
     }
 }
 
@@ -188,6 +202,24 @@ impl CustomType for Param {
                 crate::defs::app::ensure_not_in_action_closure("default_value")?;
                 let value = SuppliedValue::take("default_value", value)?;
                 let default = (!value.is_empty()).then_some(value);
+                // spec: PARAM#schema
+                // A read has already been answered from the default as it was.
+                if this.app.reads.lock().read.contains(&this.name) {
+                    let before = this
+                        .app
+                        .def
+                        .load()
+                        .params
+                        .get(&this.name)
+                        .and_then(|def| def.default_text());
+                    if before != default.as_ref().map(SuppliedValue::canonical) {
+                        return Err(format!(
+                            "the default of parameter '{}' cannot change once its value has been read",
+                            this.name
+                        )
+                        .into());
+                    }
+                }
                 let name_clone = this.name.clone();
                 this.app.def.rcu(|d| {
                     let mut d = (**d).clone();

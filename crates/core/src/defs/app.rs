@@ -649,6 +649,16 @@ fn take_gate_selections(evaluation: EvaluationId) -> BTreeMap<GateName, Collecti
     })
 }
 
+/// The error a script raised, looking through the calls and modules it was
+/// raised inside.
+pub(crate) fn innermost_error(e: &EvalAltResult) -> &EvalAltResult {
+    match e {
+        EvalAltResult::ErrorInFunctionCall(_, _, inner, _)
+        | EvalAltResult::ErrorInModule(_, inner, _) => innermost_error(inner),
+        _ => e,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // App — the BSL-facing handle; !Send (Rc inside), stays on the BSL thread
 // ---------------------------------------------------------------------------
@@ -672,6 +682,19 @@ pub struct App {
     /// The evaluation this app is declared by, which holds the selections
     /// its script gives its gates.
     evaluation: EvaluationId,
+    /// What the script has read of its parameters.
+    pub(crate) reads: super::Holder<ParamReads>,
+}
+
+/// What an evaluation's script has read of its parameters.
+#[derive(Debug, Default)]
+pub(crate) struct ParamReads {
+    /// The parameters whose value the script has asked for.
+    pub(crate) read: BTreeSet<ParamName>,
+    /// The required parameter whose read last threw for want of a value, with
+    /// the error it threw.
+    // spec: PARAM#awaiting-a-parameter
+    pub(crate) awaiting: Option<(ParamName, String)>,
 }
 
 impl App {
@@ -682,6 +705,23 @@ impl App {
             bundle,
             seed: None,
             evaluation: EvaluationId::fresh(),
+            reads: Arc::default(),
+        }
+    }
+
+    /// The required parameter the evaluation awaits, where the error that
+    /// ended it is the one a read of that parameter threw.
+    // spec: PARAM#awaiting-a-parameter
+    pub(crate) fn awaited_by(&self, ended_by: &EvalAltResult) -> Option<ParamName> {
+        let reads = self.reads.lock();
+        let (param, thrown) = reads.awaiting.as_ref()?;
+        match innermost_error(ended_by) {
+            EvalAltResult::ErrorRuntime(value, _)
+                if value.clone().into_string().is_ok_and(|v| v == *thrown) =>
+            {
+                Some(param.clone())
+            }
+            _ => None,
         }
     }
 

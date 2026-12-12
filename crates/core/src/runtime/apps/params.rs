@@ -65,16 +65,25 @@ pub fn delete_one_param(
 /// filed for another message, and cleared where it succeeded.
 ///
 /// An evaluation that ran out of time, or that its breaker kept from running,
-/// neither files nor clears it.
+/// neither files nor clears it. One that awaits a parameter of an app in
+/// `phase` `NotInstalled` clears it.
 // spec: FLT#app-faults
 pub fn sync_script_error_fault(
     db: &Db,
     app_name: &AppName,
     script_error: Option<&super::ScriptError>,
+    phase: &super::AppPhase,
 ) {
     use crate::runtime::faults;
     let script_error = match script_error {
-        Some(super::ScriptError::Failed { message: msg, .. }) => Some(msg.as_str()),
+        // spec: PARAM#awaiting-a-parameter
+        Some(super::ScriptError::Awaiting { .. }) if *phase == super::AppPhase::NotInstalled => {
+            None
+        }
+        Some(
+            super::ScriptError::Failed { message: msg, .. }
+            | super::ScriptError::Awaiting { message: msg, .. },
+        ) => Some(msg.as_str()),
         Some(super::ScriptError::Runaway(_) | super::ScriptError::BreakerUnreadable(_)) => return,
         None => None,
     };
