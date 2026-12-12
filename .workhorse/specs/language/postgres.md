@@ -58,7 +58,7 @@ Declaring an extension already declared MUST leave the declaration as it was.
 A Postgres database that never calls it is reached at port 5432.
 
 `db.description(text: string)` is as for every resource, as [descriptions](overview.md#descriptions) specifies.
-A `PostgresDatabase` offers no `canopy_type`: a Postgres database belongs to the Canopy application of the cluster it is mapped to.
+A `PostgresDatabase` offers no `canopy_type`: a Postgres database belongs to its app's own [Canopy application](../runtime/canopy-reporting.md#canopy-applications-of-an-app), and the cluster it is mapped to is an application of its own.
 
 In the action context, every builder method of a `PostgresDatabase` MUST throw, as [static resource immutability](app.md#static-resource-immutability) specifies.
 

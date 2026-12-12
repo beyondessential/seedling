@@ -144,7 +144,7 @@ Each registered app relying on Canopy MUST be reported as each of its [Canopy ap
 
 Several apps MAY declare the same type, and each MUST be reported as an application of its own.
 
-The runtime MUST also report each [Postgres cluster](postgres/clusters.md#canopy) as an application of type `postgres`, keyed by its [cluster key](postgres/clusters.md#cluster-key), with the members below as for an app, its `health/app` check graded from the cluster's own instance as for an app's.
+The runtime MUST also report each [Postgres cluster](postgres/clusters.md#canopy) as an application of type `postgres`, keyed by its [cluster key](postgres/clusters.md#cluster-key), with the members below as for an app.
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -182,6 +182,9 @@ The runtime MUST grade each application's `health/app` check from the applicatio
 The runtime MUST record each `passed`, `warning` or `failed` result durably, so that a restart during an operation does not change the result the operation reports.
 When an app becomes `not_installed`, the runtime MUST discard the recorded results of all its applications.
 When an application stops being one of the app's Canopy applications, the runtime MUST discard its recorded result.
+
+A Postgres cluster's `health/app` check MUST be graded as for an app's own application, from the faults filed against the cluster's key: `running` while the cluster is running with none of them, `degraded` or `faulted` from those faults as an app's status is, and `operating` while an upgrade of it is in progress.
+The runtime MUST discard a cluster's recorded result when the cluster is deleted.
 
 > [!NOTE]
 > A lifecycle operation is neither a failure nor evidence of recovery.

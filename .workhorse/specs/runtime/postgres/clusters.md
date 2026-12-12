@@ -191,7 +191,7 @@ A hold that an uninstall needs on the cluster MUST wait until the upgrade ends.
 
 ## Canopy
 
-While the host is [enrolled](../canopy.md#enrolled), the runtime MUST report each cluster as a Canopy application of type `postgres`, keyed by its cluster key, as [CNR](../canopy-reporting.md#applications) specifies.
+While the host is [enrolled](../canopy.md#enrolled), each cluster is reported to Canopy as an application of its own, as [CNR](../canopy-reporting.md#applications) specifies.
 
 ## Backups
 
