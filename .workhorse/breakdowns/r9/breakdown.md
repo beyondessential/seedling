@@ -4,7 +4,7 @@ R9's specs (PGDB, PGCL, PGDA, PGM and the edits around them) describe the whole 
 
 WAL archiving through Canopy and restoring clusters (from a base backup, to a point in time, or from held data) are not part of R9: they follow as their own cards against main once R9 has landed, each specifying its own behaviour first.
 
-## Run Postgres clusters
+## Run Postgres clusters · S9
 
 The cluster foundation: operator-made clusters as built-in apps under their `_postgres/<name>` key, kept apart from apps. Covers creating, listing, restarting and deleting clusters, their states, their data volume and its hold on deletion, the cluster's service and superuser, and the hardening, logs, container metrics and priority they share with apps. The faults, restarts and logs methods learn to take a cluster key. Cluster creation takes an explicit base image here; the catalog card adds the defaults.
 
