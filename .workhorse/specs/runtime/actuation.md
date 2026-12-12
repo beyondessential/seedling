@@ -199,6 +199,11 @@ The runtime MUST leave every path that neither the record nor the current declar
 > Writing before recording, and deleting before forgetting, leave a pass that stops part way with a record the next pass completes from.
 
 The runtime MUST replace each file so that a reader opening it finds either its previous contents or its declared contents in full.
+
+> [!NOTE]
+> A pass checks a path and then replaces it, so a workload writing the same path in between loses its write.
+> Nothing short of keeping the workload out of the volume closes that window.
+
 The runtime MUST create each file and directory as [storage confinement](#storage-confinement) requires.
 
 ### Ordering and workloads
