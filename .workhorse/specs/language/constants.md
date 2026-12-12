@@ -32,6 +32,7 @@ A later evaluation MAY see a different value.
 | `NAT64_ACTIVE` | boolean | whether the host itself provides NAT64 for its workloads |
 | `HAS_SNAPSHOTS` | boolean | whether the host's volume storage supports copy-on-write snapshots |
 | `NODE_NAME` | string | the name of the host the app runs on |
+| `PROXY_SOURCE_SUBNET` | [`IpSubnet`](ip.md#subnet-values) | the subnet from which the proxy connects to the app's pods |
 | `TIMEZONE` | string | the IANA time zone name of the host's local time zone |
 
 `AVAILABLE_THREADS` and `AVAILABLE_MEMORY` MUST each be greater than zero.
@@ -62,6 +63,13 @@ If the host's routes cannot be read, whether the host has IPv4 egress is undeter
 `NODE_NAME` has no defined format.
 It MAY be empty where the host's identity has no meaning, such as in a [definition check](../interface/client.md#definition-checks).
 If the name of the host is undetermined, the runtime MUST fail the evaluation.
+
+`PROXY_SOURCE_SUBNET` MUST be the IPv6 subnet of the [proxy network](../runtime/proxy.md#proxy-addresses), from within which the proxy opens every connection it makes toward a pod.
+
+> [!NOTE]
+> A script hands `PROXY_SOURCE_SUBNET` to its software's list of trusted proxies, so that the software takes the [forwarding fields](../runtime/proxy.md#forwarding-fields) from the proxy and from nothing else on the host.
+> The subnet converts to the CIDR text such lists take, as [text of a value](ip.md#text-of-a-value) specifies.
+> It holds no IPv4 subnet because pods have no IPv4.
 
 `TIMEZONE` MUST NOT be empty.
 While the runtime cannot determine the host's local time zone, `TIMEZONE` MUST be `UTC`.
