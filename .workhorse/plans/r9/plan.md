@@ -29,8 +29,9 @@ Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (r
 ### Extensions
 
 - PostgreSQL 18's `extension_control_path` and `dynamic_library_path` let the cluster load extensions from read-only mounts. Mount each needed extension image with podman's image mount (`--mount type=image`) at `/extensions/<name>`, and set both paths, as CloudNativePG does.
-- The shipped catalog is a static table in the daemon, keyed `(extension, major)`. Operator entries live in the database and overlay it.
-- Adding an extension to a running cluster changes the built-in app's parameters, so the cluster restarts as a stale instance. That is the restart PGCL requires.
+- The host catalog is CloudNativePG's `image-catalogs-extensions/catalog-minimal-trixie.yaml` (a `ClusterImageCatalog` listing a digest-pinned minimal image per major, each with its extension images). Fetch it daily with back-off, keep the last good copy in the database, and overlay operator entries.
+- An extension image supplies the extensions whose `share/extension/*.control` files it holds; read them from the image to resolve a declared SQL extension name (`vector`) to a catalog entry (`pgvector`).
+- A newly declared extension does not restart the cluster: the image is added to the built-in app's parameters only at the next operator restart. Until then the database is not ready and the cluster reports awaiting restart. Keep every extension image that some database on the cluster still uses (query `pg_extension` in each database, held ones included).
 
 ### Tuning
 
@@ -39,16 +40,25 @@ Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (r
 
 ### Major upgrades
 
+- The upgrade request takes an optional base image; default is the catalog's image for the target major. Persist an upgrade record per step so a restart finishes or rolls back.
 - `pg_upgrade` needs both majors' binaries. Run it in a job using the target base image, with the old base image image-mounted read-only for its binaries, so no combined upgrade image needs building or shipping.
 - Use `--clone` on btrfs (reflinks), falling back to `--copy`. The pre-upgrade snapshot is a btrfs snapshot of the data volume, held as a held volume on success.
 - Run `ANALYZE` (`vacuumdb --all --analyze-in-stages`) after the cluster starts on the new major, before restarting app workloads.
 
 ### Backups and Canopy
 
-- The cluster's backup source is `(postgres, _postgres/<name>)` in Canopy's `sources` registration. Runs reuse the own-type run driver from K8; only the freeze step differs (a btrfs snapshot of the data volume).
+- The cluster's backup source is `(postgres, _postgres/<name>)` in Canopy's `sources` registration. BKP moves from per-type to per-source state (back-off, locks, outcomes, faults).
+- Runs reuse bestool's `postgresql` backup method: a btrfs snapshot where the data volume is snapshottable, a streamed `pg_basebackup` otherwise, with the `pg-*` tags. Reuse the crate code rather than reimplementing it.
 - Canopy reports the cluster as a `postgres` application keyed by the cluster key, with `health/app` from its instance.
 
+### Clusters as workloads
+
+- Logs, container metrics and priority come from the built-in app machinery under the cluster key. Default priority `high`. Container hardening as for apps, plus only what PostgreSQL needs.
+- Faults, restarts and logs methods accept cluster keys where they take an app name.
+
 ### Database shells
+
+- A superuser `psql` session requires the console's `dangerous` mode and `--yes` in the CLI.
 
 - `psql`: run as an exec into a short-lived job on the cluster's image, mounting the cluster's socket.
 - `bestool-psql`: embed the `bestool-psql` crate in the daemon, driving its REPL on the session's PTY streams. Pass the actor where the crate takes the OS user, and point its audit path at `<data dir>/postgres-shell-audit/`. This may need a small API addition in bestool-psql to take an attribution override; raise it there if so.
