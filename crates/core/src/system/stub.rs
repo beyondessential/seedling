@@ -32,6 +32,7 @@ use super::{
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
+    volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome},
 };
 
 /// The image reference in a `podman run` argv.
@@ -1342,6 +1343,155 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         }
         .boxed()
     }
+
+    fn inspect_confined<'a>(
+        &'a self,
+        root: &'a std::path::Path,
+        rel: &'a ConfinedPath,
+        sizes: &'a [u64],
+    ) -> BoxFuture<'a, Result<ConfinedEntry, ConfinedWriteError>> {
+        async move {
+            let path = match stub_parent(root, rel)? {
+                Ok(dir) => dir.join(rel.file_name()),
+                Err(entry) => return Ok(entry),
+            };
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(ConfinedEntry::Absent);
+                }
+                Err(e) => return Err(stub_io(&path, e)),
+            };
+            Ok(if meta.is_dir() {
+                ConfinedEntry::Directory
+            } else if meta.is_file() && !sizes.contains(&meta.len()) {
+                ConfinedEntry::FileOfOtherSize
+            } else if meta.is_file() {
+                ConfinedEntry::File(std::fs::read(&path).map_err(|e| stub_io(&path, e))?)
+            } else {
+                ConfinedEntry::Other
+            })
+        }
+        .boxed()
+    }
+
+    fn replace_confined<'a>(
+        &'a self,
+        root: &'a std::path::Path,
+        rel: &'a ConfinedPath,
+        contents: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        async move {
+            let dir = stub_require_parent(root, rel)?;
+            let staging = dir.join(format!(
+                ".{}.seedling-{:016x}",
+                rel.file_name(),
+                rand::random::<u64>()
+            ));
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staging)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, contents))
+                .map_err(|e| stub_io(&staging, e))?;
+            let path = dir.join(rel.file_name());
+            std::fs::rename(&staging, &path).map_err(|e| stub_io(&path, e))
+        }
+        .boxed()
+    }
+
+    fn mkdir_confined<'a>(
+        &'a self,
+        root: &'a std::path::Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        async move {
+            let path = stub_require_parent(root, rel)?.join(rel.file_name());
+            std::fs::create_dir(&path).map_err(|e| stub_io(&path, e))
+        }
+        .boxed()
+    }
+
+    fn unlink_confined<'a>(
+        &'a self,
+        root: &'a std::path::Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        async move {
+            let path = stub_require_parent(root, rel)?.join(rel.file_name());
+            std::fs::remove_file(&path).map_err(|e| stub_io(&path, e))
+        }
+        .boxed()
+    }
+
+    fn rmdir_confined<'a>(
+        &'a self,
+        root: &'a std::path::Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<RmdirOutcome, ConfinedWriteError>> {
+        async move {
+            let path = match stub_parent(root, rel)? {
+                Ok(dir) => dir.join(rel.file_name()),
+                Err(_) => return Ok(RmdirOutcome::NotADirectory),
+            };
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => return Ok(RmdirOutcome::NotADirectory),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(RmdirOutcome::NotADirectory);
+                }
+                Err(e) => return Err(stub_io(&path, e)),
+            }
+            match std::fs::remove_dir(&path) {
+                Ok(()) => Ok(RmdirOutcome::Removed),
+                Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                    Ok(RmdirOutcome::NotEmpty)
+                }
+                Err(e) => Err(stub_io(&path, e)),
+            }
+        }
+        .boxed()
+    }
+}
+
+fn stub_io(path: &std::path::Path, e: std::io::Error) -> ConfinedWriteError {
+    use snafu::IntoError;
+    super::volume_store::IoSnafu { path }.into_error(e)
+}
+
+/// The directory `rel`'s last name is in, or what stands in the way of it:
+/// nothing, or something that is not a directory. A symlink along the way is
+/// not followed.
+fn stub_parent(
+    root: &std::path::Path,
+    rel: &ConfinedPath,
+) -> Result<Result<std::path::PathBuf, ConfinedEntry>, ConfinedWriteError> {
+    let mut dir = root.to_path_buf();
+    for name in rel.parent_names() {
+        dir.push(name);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(Err(ConfinedEntry::BeneathNonDirectory)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Err(ConfinedEntry::Absent));
+            }
+            Err(e) => return Err(stub_io(&dir, e)),
+        }
+    }
+    Ok(Ok(dir))
+}
+
+fn stub_require_parent(
+    root: &std::path::Path,
+    rel: &ConfinedPath,
+) -> Result<std::path::PathBuf, ConfinedWriteError> {
+    stub_parent(root, rel)?.map_err(|entry| {
+        let kind = match entry {
+            ConfinedEntry::Absent => std::io::ErrorKind::NotFound,
+            _ => std::io::ErrorKind::NotADirectory,
+        };
+        stub_io(&root.join(rel.to_string()), kind.into())
+    })
 }
 
 /// Stub journal source: a journal with nothing in it.

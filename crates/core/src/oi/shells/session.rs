@@ -1165,7 +1165,7 @@ impl AppShellHost {
             &(net_name.clone(), net_prefix),
             &resolved_mounts,
             &state.dns_servers,
-            Some(state.driver.volume_store.volumes_dir()),
+            state.driver.volume_roots(),
             &external_volumes,
             &ConfigStamp::default(),
         );

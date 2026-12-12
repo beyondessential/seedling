@@ -443,6 +443,9 @@ struct AppSnapshot {
     /// Where the app's install stands in the order installs completed.
     // spec: ING#claims-across-apps
     install_seq: Option<i64>,
+    /// The current declared writes of each named tmpfs volume of the app.
+    // spec: ACTU#tmpfs-declared-write-changes
+    tmpfs_targets: Vec<(String, crate::system::tmpfs_writes::Target)>,
 }
 
 /// Single global reconciler that processes all installed apps each tick.
@@ -1225,6 +1228,15 @@ impl Reconciler {
                 .copied()
                 .unwrap_or_default();
             let declarations = desired.declarations(&app_def);
+            // spec: ACTU#tmpfs-declared-write-changes
+            // From the app's own definition as last evaluated, not the
+            // definition an operation in progress places its resources by.
+            let tmpfs_targets = volumes::tmpfs_targets(
+                &name,
+                &app_def,
+                || entry.app.sensitive(),
+                &self.driver.tmpfs,
+            );
             snapshots.push(AppSnapshot {
                 name,
                 desired,
@@ -1238,6 +1250,7 @@ impl Reconciler {
                 gate_keys,
                 gates,
                 install_seq: entry.install_seq,
+                tmpfs_targets,
             });
         }
         (snapshots, skipped)
@@ -1666,6 +1679,7 @@ impl Reconciler {
 
         let (apps, dropped_apps) = self.snapshot_all_apps();
         self.note_teardown_identities_read(&apps);
+        self.publish_tmpfs_targets(&apps);
 
         if apps.is_empty() {
             // spec: RCN#applying-absolute-state — an empty snapshot list
@@ -2816,6 +2830,17 @@ impl Reconciler {
         });
     }
 
+    /// Publish every named tmpfs volume's current writes from `apps`, before
+    /// any phase reads them.
+    // spec: ACTU#tmpfs-declared-write-changes
+    fn publish_tmpfs_targets(&self, apps: &[AppSnapshot]) {
+        self.driver.tmpfs.set_targets(
+            apps.iter()
+                .flat_map(|app| app.tmpfs_targets.iter().cloned())
+                .collect(),
+        );
+    }
+
     fn ingest_volume_results(
         &mut self,
         apps: &[AppSnapshot],
@@ -3860,6 +3885,7 @@ mod tests {
             gate_keys: Default::default(),
             gates: Default::default(),
             install_seq: Some(1),
+            tmpfs_targets: Vec::new(),
         }
     }
 
@@ -3890,6 +3916,7 @@ mod tests {
             gate_keys: Default::default(),
             gates: Default::default(),
             install_seq: Some(1),
+            tmpfs_targets: Vec::new(),
         }
     }
 
@@ -3911,6 +3938,8 @@ mod tests {
             remove_failures: Vec::new(),
             present: Vec::new(),
             removed: Vec::new(),
+            update_failures: Vec::new(),
+            in_line: Vec::new(),
         }
     }
 
@@ -3987,6 +4016,200 @@ mod tests {
         assert!(
             !active_kinds(&oi, "demo").contains(&("volume_remove_failed".into(), data.id.to_hex()))
         );
+    }
+
+    // spec: FLT#volume-faults
+    #[test]
+    fn a_failed_tmpfs_pass_is_filed_until_a_pass_completes_or_the_volume_goes() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let mut reconciler = test_reconciler(&oi);
+        let app = AppName::new("demo").unwrap();
+        let keys = volume_instance("demo", "keys");
+        let cache = volume_instance("demo", "cache");
+        let filed = |instance: &crate::runtime::ResourceInstance| {
+            active_kinds(&oi, "demo")
+                .contains(&("volume_update_failed".into(), instance.id.to_hex()))
+        };
+
+        let mut failing = volume_update();
+        failing.update_failures = vec![
+            (keys.clone(), "no space".into()),
+            (cache.clone(), "no space".into()),
+        ];
+        reconciler.file_volume_actuation_faults(&app, &failing);
+        assert!(filed(&keys) && filed(&cache));
+
+        let mut in_line = volume_update();
+        in_line.in_line = vec![keys.clone()];
+        reconciler.file_volume_actuation_faults(&app, &in_line);
+        assert!(!filed(&keys), "a completed pass clears it");
+        assert!(filed(&cache), "only for the volume it completed on");
+
+        let mut removed = volume_update();
+        removed.removed = vec![cache.clone()];
+        reconciler.file_volume_actuation_faults(&app, &removed);
+        assert!(!filed(&cache), "removing the directory clears it");
+    }
+
+    /// An app with a tmpfs volume carrying writes built from its `key`
+    /// parameter and from its seed, and a plain volume carrying one built from
+    /// the parameter, both mounted by a deployment.
+    const TMPFS_WRITES_SCRIPT: &str = r#"
+        let key = app.param("key");
+        let value = if key.is_set() { key.value() } else { "unset" };
+        let keys = app.volume("keys").tmpfs()
+            .write("/server.key", value)
+            .write("/id", std::uuid_v4("id"));
+        let data = app.volume("data").write("/seed", value);
+        app.deployment("web")
+            .image("docker.io/library/nginx:1.29")
+            .mount("/keys", keys)
+            .mount("/data", data);
+    "#;
+
+    /// `demo` installed from [`TMPFS_WRITES_SCRIPT`] with `key` set to `one`,
+    /// its volumes created and its deployment started.
+    fn started_with_tmpfs_writes() -> (crate::oi::test_support::TestOi, Reconciler) {
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "demo", "script": TMPFS_WRITES_SCRIPT }),
+        )
+        .unwrap();
+        oi.call(
+            "/apps/params/set",
+            serde_json::json!({ "app": "demo", "params": { "key": "one" } }),
+        )
+        .unwrap();
+        oi.install("demo");
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        let mut reconciler = test_reconciler(&oi);
+        let apps = keep_volumes(&oi, &mut reconciler);
+        let pods = oi.block_on(phases::run_pods_phase(
+            &reconciler.observer,
+            &reconciler.actuator,
+            &reconciler.driver,
+            &reconciler.db,
+            &apps,
+            &reconciler.written_obs,
+            &reconciler.started_jobs,
+            &reconciler.completed_jobs,
+            &reconciler.crash_looped,
+        ));
+        reconciler.ingest_pod_results(&apps, pods);
+        let units = oi
+            .block_on(oi.state.driver.process.list_units("seedling-demo"))
+            .unwrap();
+        assert_eq!(units.len(), 1, "the deployment is started");
+        (oi, reconciler)
+    }
+
+    /// The part of an iteration that keeps volumes: the stub resolver never
+    /// answers its health check, so a whole tick stops short of it.
+    fn keep_volumes(
+        oi: &crate::oi::test_support::TestOi,
+        reconciler: &mut Reconciler,
+    ) -> Vec<AppSnapshot> {
+        let (apps, _) = reconciler.snapshot_all_apps();
+        reconciler.publish_tmpfs_targets(&apps);
+        let volumes = oi.block_on(phases::run_volumes_phase(
+            &reconciler.observer,
+            &reconciler.actuator,
+            &reconciler.db,
+            &apps,
+        ));
+        reconciler.ingest_volume_results(&apps, volumes);
+        apps
+    }
+
+    /// The web deployment's instance and the spec hash it is to run with,
+    /// which a restart for drift would be called for by.
+    fn web_spec(reconciler: &Reconciler) -> (String, Option<String>) {
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let app = &apps[0];
+        let web = app
+            .desired
+            .resources
+            .iter()
+            .find(|r| matches!(r.definition, Resource::Deployment(_)))
+            .unwrap();
+        let hash = reconciler
+            .actuator
+            .desired_spec_hash(&web.instance, &web.definition, app.gate_keys.current())
+            .unwrap();
+        (web.instance.display_name.clone(), hash)
+    }
+
+    fn keys_file(oi: &crate::oi::test_support::TestOi, path: &str) -> Option<String> {
+        let dir = oi.state.driver.tmpfs.volume_path("demo-volume-keys");
+        std::fs::read_to_string(dir.join(path)).ok()
+    }
+
+    // spec: ACTU#tmpfs-declared-write-changes
+    // spec: ACTU#ordering-and-workloads
+    // spec: ACTU#volume-creation-and-seeding
+    #[test]
+    fn a_parameter_change_reaches_a_running_apps_tmpfs_volume_and_nothing_else() {
+        let (oi, mut reconciler) = started_with_tmpfs_writes();
+        assert_eq!(keys_file(&oi, "server.key").as_deref(), Some("one"));
+        let data =
+            oi.state
+                .driver
+                .volume_store
+                .path(&crate::runtime::identity::VolumeName::for_app(
+                    "demo", "data",
+                ));
+        assert_eq!(
+            std::fs::read_to_string(data.join("seed")).ok().as_deref(),
+            Some("one")
+        );
+        let web = web_spec(&reconciler);
+        assert!(web.1.is_some());
+        let dir = oi.state.driver.tmpfs.volume_path("demo-volume-keys");
+        std::fs::write(dir.join("upload"), "the app's").unwrap();
+
+        oi.call(
+            "/apps/params/set",
+            serde_json::json!({ "app": "demo", "params": { "key": "two" } }),
+        )
+        .unwrap();
+        keep_volumes(&oi, &mut reconciler);
+
+        assert_eq!(keys_file(&oi, "server.key").as_deref(), Some("two"));
+        assert_eq!(keys_file(&oi, "upload").as_deref(), Some("the app's"));
+        assert_eq!(
+            web_spec(&reconciler),
+            web,
+            "the deployment runs as it was, so nothing calls for a restart"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("seed")).ok().as_deref(),
+            Some("one"),
+            "a plain volume's storage is the app's once seeded"
+        );
+    }
+
+    // spec: ACTU#tmpfs-declared-write-changes
+    #[test]
+    fn a_seed_rotation_reaches_a_tmpfs_write_derived_from_the_seed() {
+        let (oi, mut reconciler) = started_with_tmpfs_writes();
+        let before = keys_file(&oi, "id").expect("seeded");
+        let web = web_spec(&reconciler);
+
+        oi.call("/apps/seed/rotate", serde_json::json!({ "app": "demo" }))
+            .unwrap();
+        keep_volumes(&oi, &mut reconciler);
+
+        let after = keys_file(&oi, "id").expect("still there");
+        assert_ne!(before, after);
+        assert_eq!(keys_file(&oi, "server.key").as_deref(), Some("one"));
+        assert_eq!(web_spec(&reconciler), web);
     }
 
     // spec: FLT#volume-faults

@@ -74,7 +74,7 @@ The runtime MUST tag every journal entry a container produces with the fields be
 | `SEEDLING_RESOURCE` | workload containers and breadcrumbs | the resource's name |
 | `SEEDLING_INSTANCE` | workload containers and breadcrumbs | the instance's display name |
 | `SEEDLING_INFRA` | infrastructure containers, the daemon and the web interface | `proxy`, `resolver`, `nat64`, `daemon` or `web` |
-| `SEEDLING_RT_CALL` | breadcrumbs | the name of the `rt.*` method recorded without its `rt.` prefix, such as `start` or `warm_images`; `sub_action` for an action invocation; `unit_create`; or `replay` |
+| `SEEDLING_RT_CALL` | breadcrumbs | the name of the `rt.*` method recorded without its `rt.` prefix, such as `start` or `warm_images`; `sub_action` for an action invocation; `unit_create`; `replay`; or `volume_write_withheld` |
 | `SEEDLING_SCRIPT_POS` | breadcrumbs | the script position of the call, as `<file>:<line>:<column>` |
 
 Every journal entry the daemon writes MUST carry `SEEDLING_INFRA` as `daemon`, and every entry the [web interface](../web/serving.md) writes MUST carry it as `web`.
@@ -88,7 +88,7 @@ It carries `SEEDLING_SCRIPT_POS` only where the script exposed the call's positi
 
 ## Breadcrumbs
 
-The runtime MUST write a breadcrumb to the system journal, tagged as above, for each `rt.*` call an action closure makes, each action it invokes, each process supervision unit it creates, and each replay pass of a [lifecycle operation](../overview.md#lifecycle-operation).
+The runtime MUST write a breadcrumb to the system journal, tagged as above, for each `rt.*` call an action closure makes, each action it invokes, each process supervision unit it creates, each replay pass of a [lifecycle operation](../overview.md#lifecycle-operation), and each declared path a pass over a tmpfs volume [leaves holding other contents](#bringing-a-directory-in-line).
 A log query at any granularity MUST return breadcrumbs and container output together, in time order.
 
 The runtime MUST write a call's breadcrumb when the call first executes, and MUST NOT write it again when the call is replayed.
@@ -120,10 +120,10 @@ When starting a Volume instance, the runtime MUST create the volume's storage if
 
 Creating a non-tmpfs volume's storage, named or anonymous, and applying its declared writes MUST be one step.
 The part of the runtime that creates the storage MUST apply the declared writes.
-A part of the runtime that finds the storage already present MUST NOT apply them.
+A part of the runtime that finds a non-tmpfs volume's storage already present MUST NOT apply them.
 
 > [!NOTE]
-> An app owns its volume's contents once it has them, so seeding again would overwrite data the app wrote.
+> An app owns its non-tmpfs volume's contents once it has them, so seeding again would overwrite data the app wrote.
 > A volume created without being seeded is never seeded afterwards, so a workload that happened to create the volume before the component responsible for it would start against empty storage.
 
 Several parts of the runtime MAY find the storage absent at the same moment.
@@ -138,6 +138,107 @@ If a declared write fails, the runtime MUST remove storage the same step created
 
 The runtime MUST apply a tmpfs volume's declared writes each time it creates the volume's directory, including after the host restarts.
 A tmpfs volume's directory and contents MUST survive a restart of the runtime while the host stays up.
+
+## Tmpfs declared write changes
+
+While a named tmpfs volume's directory exists, the runtime MUST keep it [in line](#in-line) with the app's current declared file writes for the volume, without recreating the directory.
+The app's current declared writes are those of the app's definition as the runtime last evaluated it, whether or not that evaluation came with a new [generation](../overview.md#generation).
+
+> [!NOTE]
+> A tmpfs volume holds nothing that survives a host restart, so its declared writes are derived from the definition, and a change to them is a change to what the volume should hold.
+> The directory is kept rather than recreated because it may also hold files a workload wrote, such as uploads, which a change to the definition must not take away.
+> An anonymous volume's declared writes come from the action closure that created it, not from the definition, so they do not change while it exists.
+> A [seed rotation](secrets.md#app-seed-rotation) evaluates the definition again without a new generation, and a write built from a value derived from the seed changes with it.
+
+### Applied write record
+
+For each named tmpfs volume's directory, the runtime MUST keep a record holding a digest of the set of declared writes the directory was last brought in line with, and a digest of the contents of each path the runtime last wrote there, or last found holding its declared contents.
+The runtime MUST compute each digest under the host's [secret key](secrets.md#secret-key), and MUST NOT record the contents themselves, nor anything from which they could be recovered without the secret key.
+
+> [!NOTE]
+> A declared write can carry a secret, such as a key built from a parameter.
+
+Creating a named tmpfs volume's directory, applying its declared writes and committing the directory's record MUST be one step, as [volume creation and seeding](#volume-creation-and-seeding) requires of creating and seeding.
+If the record cannot be committed, the runtime MUST remove the directory the step created.
+A directory's record MUST NOT carry anything over from an earlier directory of the same volume.
+The record MUST survive a restart of the runtime for as long as its directory does.
+
+Where the runtime finds a named tmpfs volume's directory with no record, it MUST adopt the directory as it stands, bringing it in line as a pass does from a record that holds nothing.
+
+> [!NOTE]
+> A directory is left with no record by a creation that stopped before committing it, or by losing the record while the directory stayed.
+> Adopting it records each declared path already holding its declared contents as the runtime's, writes each declared path that holds nothing, and leaves everything else as the app's, so it completes an unfinished creation without taking a file a workload wrote.
+> A directory the runtime made on the way to a declared path before the record was lost is not named in the adopted record, and stays once nothing needs it.
+Where the runtime cannot read a directory's record, it MUST leave the directory as it is, MUST NOT count it as in line, and MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
+Where the runtime cannot determine the app's current declared writes, it MUST leave every named tmpfs volume's directory of the app as it is.
+
+### In line
+
+A directory is in line with a set of declared writes once a pass over that set has completed and the record's digest of the set names it.
+The runtime MUST record the set's digest only once the pass has completed.
+The runtime MUST start a pass on the first iteration of the [reconciliation loop](reconciliation.md#reconciliation-loop) after it finds that the app's current declared writes differ from the set the record names.
+While a lifecycle operation of the app is in progress, the runtime MUST NOT start a pass over a volume outside the operation's [desired state](reconciliation.md#desired-state), and MUST start it once the operation names the volume or completes.
+
+### Bringing a directory in line
+
+A pass takes the declared writes in the order the script declared them, and for a path that more than one write names, only the last.
+A path holds nothing when no entry of any kind exists at it.
+
+A pass first deletes dropped paths.
+For each path the record holds a digest for that the current declared writes do not name, the runtime MUST delete the path where it is a regular file holding the contents its digest names, and MUST leave it as it is otherwise.
+The runtime MUST remove a dropped path's entry from the record once it has deleted the path or left it.
+The runtime MUST then remove each directory it created on the way to a declared path where the directory holds nothing and no current declared path lies beneath it.
+The record MUST name each directory the runtime creates on the way to a declared path, and the runtime MUST record a directory before creating it.
+
+A pass then writes.
+The runtime MUST write a declared path's contents where the record holds a digest for the path and the path is a regular file holding the contents that digest names.
+The runtime MUST write a declared path's contents where the record holds no digest for the path and the path holds nothing.
+A path that is a regular file already holding its declared contents MUST be recorded as holding them, whoever wrote them.
+The runtime MUST leave every other declared path as it is, including a path that holds anything other than a regular file and a path beneath an entry that is not a directory, and such a path keeps its entry in the record.
+Before a pass writes any declared path, the record MUST note the digest of the contents the pass is about to write at each, and the runtime MUST record a path's digest as the runtime's write only once it has written it.
+A path found holding the contents the record notes for it MUST be recorded as the runtime's, and the note is then dropped.
+
+Where a pass leaves a current declared path as it is and the path does not hold its declared contents, the runtime MUST write a `volume_write_withheld` [breadcrumb](#breadcrumbs) naming the volume and the path.
+That breadcrumb MUST NOT carry the declared contents nor the contents the path holds.
+
+The runtime MUST leave every path that neither the record nor the current declared writes name as it is.
+
+> [!NOTE]
+> A file a workload wrote at a declared path, or deleted from one, is the app's, and later declared writes leave it as the app left it.
+> A file left by a write the runtime did not get to record holds the contents noted for it, and is the runtime's, so a later change still reaches it even if the declared writes changed again before the next pass.
+> Noting before writing, and deleting before forgetting, leave a pass that stops part way with a record the next pass completes from, while the record is committed only a few times a pass rather than once for each file.
+
+The runtime MUST replace each file so that a reader opening it finds either its previous contents or its declared contents in full.
+
+> [!NOTE]
+> A pass checks a path and then replaces it, so a workload writing the same path in between loses its write.
+> Nothing short of keeping the workload out of the volume closes that window.
+
+The runtime MUST create each file and directory as [storage confinement](#storage-confinement) requires.
+
+### Ordering and workloads
+
+The runtime MUST NOT start an instance that mounts a named tmpfs volume while the volume's directory exists and is not in line with the app's current declared writes.
+That covers every instance the runtime starts, and not a restart the process supervisor performs on its own.
+A gate run waits on the app's tmpfs volumes as [initiating runs](gates.md#initiating-runs) specifies.
+
+The runtime MUST NOT stop, restart or signal a container because a tmpfs volume's declared writes changed.
+
+> [!NOTE]
+> A workload that reads a declared file only when it starts goes on with the contents it read.
+> During a pass, a running instance can see some declared files already replaced and others not yet.
+> An instance of a previous release that is still running, such as one a rolling update has not yet replaced, reads the current declared files whenever it opens them.
+> An app whose workloads have to act on a change declares a [gate](../language/gate.md) keyed on the values the writes are built from.
+> A workload [ordered after](../language/gate.md#start-order) the gate is replaced by its own update strategy once the gate is satisfied; the gate can instead stop it through its [exclusive selection](../language/gate.md#exclusive-selection), or signal it from its body.
+> The ordering above means the gate's run always finds the volume holding the files of the definition that moved its key.
+> Other lifecycle operations run against whatever the volume holds, as an `rt.write` does.
+
+### Failed passes
+
+If a pass fails, the runtime MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
+The runtime MUST space consecutive failed passes over a directory by a delay that grows with each failure, up to a bounded maximum, and MUST go on starting passes at that maximum for as long as the directory is not in line.
+The runtime SHOULD begin that delay at 30 seconds, double it with each consecutive failure, and cap it at ten minutes.
+A pass that completes MUST reset the delay, and a change to the app's current declared writes MUST make the next pass due at once.
 
 ## Exported volumes
 

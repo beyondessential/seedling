@@ -11,8 +11,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use rustix::fs::{self, Mode, OFlags, ResolveFlags, mkdirat};
-use seedling_core::system::volume_store::{ConfinedWriteError, EscapeSnafu, IoSnafu};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags, mkdirat};
+use seedling_core::system::volume_store::{
+    ConfinedEntry, ConfinedPath, ConfinedWriteError, EscapeSnafu, IoSnafu, RmdirOutcome,
+};
 use snafu::IntoError;
 
 /// Default file mode for written files: owner rw, group r (0640).
@@ -172,6 +174,198 @@ pub async fn write_async(
         })
 }
 
+/// The directory a [`ConfinedPath`]'s last name is in, opened beneath the
+/// root without following a symlink at any name along the way.
+enum Parent {
+    Open(OwnedFd),
+    /// A directory above the path does not exist.
+    Absent,
+    /// A name above the path is not a directory, or is a symlink.
+    BeneathNonDirectory,
+}
+
+fn io_error(path: PathBuf, e: rustix::io::Errno) -> ConfinedWriteError {
+    IoSnafu { path }.into_error(std::io::Error::from(e))
+}
+
+fn open_parent(root: &Path, rel: &ConfinedPath) -> Result<Parent, ConfinedWriteError> {
+    let root_fd = fs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| io_error(root.to_path_buf(), e))?;
+    let parent: PathBuf = rel.parent_names().iter().collect();
+    if parent.as_os_str().is_empty() {
+        return Ok(Parent::Open(root_fd));
+    }
+    // spec: ACTU#storage-confinement
+    match fs::openat2(
+        root_fd.as_fd(),
+        &parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    ) {
+        Ok(fd) => Ok(Parent::Open(fd)),
+        Err(rustix::io::Errno::NOENT) => Ok(Parent::Absent),
+        Err(rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP) => Ok(Parent::BeneathNonDirectory),
+        Err(e) => Err(resolve_error(e, root.join(parent))),
+    }
+}
+
+/// The parent of `rel` when it is there to act in, or why it is not.
+fn require_parent(root: &Path, rel: &ConfinedPath) -> Result<OwnedFd, ConfinedWriteError> {
+    let path = root.join(rel.to_string());
+    match open_parent(root, rel)? {
+        Parent::Open(fd) => Ok(fd),
+        Parent::Absent => Err(io_error(path, rustix::io::Errno::NOENT)),
+        Parent::BeneathNonDirectory => Err(io_error(path, rustix::io::Errno::NOTDIR)),
+    }
+}
+
+/// What `rel` beneath `root` holds, without following a symlink at any name
+/// along it. A regular file is read only where its size is one of `sizes`,
+/// so nothing at the path can make the daemon read more than it asked for.
+pub fn inspect(
+    root: &Path,
+    rel: &ConfinedPath,
+    sizes: &[u64],
+) -> Result<ConfinedEntry, ConfinedWriteError> {
+    let path = root.join(rel.to_string());
+    let dir = match open_parent(root, rel)? {
+        Parent::Open(fd) => fd,
+        Parent::Absent => return Ok(ConfinedEntry::Absent),
+        Parent::BeneathNonDirectory => return Ok(ConfinedEntry::BeneathNonDirectory),
+    };
+    let stat = match fs::statat(dir.as_fd(), rel.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(ConfinedEntry::Absent),
+        Err(e) => return Err(io_error(path, e)),
+    };
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => Ok(ConfinedEntry::Directory),
+        FileType::RegularFile => {
+            let fd = match fs::openat(
+                dir.as_fd(),
+                rel.file_name(),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(fd) => fd,
+                // Replaced since the look by something that is no file.
+                Err(rustix::io::Errno::NOENT) => return Ok(ConfinedEntry::Absent),
+                Err(rustix::io::Errno::LOOP) => return Ok(ConfinedEntry::Other),
+                Err(e) => return Err(io_error(path, e)),
+            };
+            let opened = fs::fstat(&fd).map_err(|e| io_error(path.clone(), e))?;
+            if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile {
+                return Ok(ConfinedEntry::Other);
+            }
+            let size = u64::try_from(opened.st_size).unwrap_or(0);
+            if !sizes.contains(&size) {
+                return Ok(ConfinedEntry::FileOfOtherSize);
+            }
+            // Read to the size it had when opened, so a file something keeps
+            // appending to is read once rather than followed.
+            let mut contents = Vec::new();
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(std::fs::File::from(fd), size),
+                &mut contents,
+            )
+            .map_err(|e| IoSnafu { path }.into_error(e))?;
+            Ok(ConfinedEntry::File(contents))
+        }
+        _ => Ok(ConfinedEntry::Other),
+    }
+}
+
+/// Replace the file at `rel` beneath `root` with `contents`, by writing them
+/// to a file beside it and renaming that over it, so a reader finds either
+/// the old contents or the new ones in full.
+pub fn replace(root: &Path, rel: &ConfinedPath, contents: &[u8]) -> Result<(), ConfinedWriteError> {
+    let path = root.join(rel.to_string());
+    let dir = require_parent(root, rel)?;
+    // A name made fresh for each attempt and created exclusively, so staging
+    // never opens a file the app or another declared write put there.
+    let (staging, fd) = loop {
+        let staging = format!(
+            ".{}.seedling-{:016x}",
+            rel.file_name(),
+            rand::random::<u64>()
+        );
+        match fs::openat(
+            dir.as_fd(),
+            &staging,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            FILE_MODE,
+        ) {
+            Ok(fd) => break (staging, fd),
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(io_error(path, e)),
+        }
+    };
+    let written = std::fs::File::from(fd)
+        .write_all(contents)
+        .map_err(|e| IoSnafu { path: path.clone() }.into_error(e))
+        .and_then(|()| {
+            fs::renameat(dir.as_fd(), &staging, dir.as_fd(), rel.file_name())
+                .map_err(|e| io_error(path, e))
+        });
+    if written.is_err() {
+        let _ = fs::unlinkat(dir.as_fd(), &staging, AtFlags::empty());
+    }
+    written
+}
+
+/// Create the directory `rel` beneath `root`.
+pub fn mkdir(root: &Path, rel: &ConfinedPath) -> Result<(), ConfinedWriteError> {
+    let dir = require_parent(root, rel)?;
+    mkdirat(dir.as_fd(), rel.file_name(), DIR_MODE)
+        .map_err(|e| io_error(root.join(rel.to_string()), e))
+}
+
+/// Delete the file at `rel` beneath `root`.
+pub fn unlink(root: &Path, rel: &ConfinedPath) -> Result<(), ConfinedWriteError> {
+    let dir = require_parent(root, rel)?;
+    fs::unlinkat(dir.as_fd(), rel.file_name(), AtFlags::empty())
+        .map_err(|e| io_error(root.join(rel.to_string()), e))
+}
+
+/// Remove the directory at `rel` beneath `root` if it is empty.
+pub fn rmdir(root: &Path, rel: &ConfinedPath) -> Result<RmdirOutcome, ConfinedWriteError> {
+    let dir = match open_parent(root, rel)? {
+        Parent::Open(fd) => fd,
+        Parent::Absent | Parent::BeneathNonDirectory => return Ok(RmdirOutcome::NotADirectory),
+    };
+    match fs::unlinkat(dir.as_fd(), rel.file_name(), AtFlags::REMOVEDIR) {
+        Ok(()) => Ok(RmdirOutcome::Removed),
+        Err(rustix::io::Errno::NOTEMPTY | rustix::io::Errno::EXIST) => Ok(RmdirOutcome::NotEmpty),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => {
+            Ok(RmdirOutcome::NotADirectory)
+        }
+        Err(e) => Err(io_error(root.join(rel.to_string()), e)),
+    }
+}
+
+/// Run one of the blocking confined operations on Tokio's blocking pool.
+pub async fn blocking<T: Send + 'static>(
+    root: &Path,
+    rel: &ConfinedPath,
+    op: impl FnOnce(&Path, &ConfinedPath) -> Result<T, ConfinedWriteError> + Send + 'static,
+) -> Result<T, ConfinedWriteError> {
+    let root = root.to_path_buf();
+    let rel = rel.clone();
+    tokio::task::spawn_blocking(move || op(&root, &rel))
+        .await
+        .unwrap_or_else(|e| {
+            Err(IoSnafu {
+                path: PathBuf::from("<task join error>"),
+            }
+            .into_error(std::io::Error::other(e)))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +477,146 @@ mod tests {
         write(dir.path(), "f.txt", b"second").unwrap();
         let contents = std::fs::read_to_string(dir.path().join("f.txt")).unwrap();
         assert_eq!(contents, "second");
+    }
+
+    fn rel(path: &str) -> ConfinedPath {
+        ConfinedPath::normalise(path).unwrap()
+    }
+
+    // spec: ACTU#storage-confinement
+    #[test]
+    fn inspect_tells_each_kind_of_entry_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        std::os::unix::fs::symlink("f", dir.path().join("l")).unwrap();
+
+        assert_eq!(
+            inspect(dir.path(), &rel("f"), &[1]).unwrap(),
+            ConfinedEntry::File(b"x".to_vec())
+        );
+        assert_eq!(
+            inspect(dir.path(), &rel("f"), &[0, 2]).unwrap(),
+            ConfinedEntry::FileOfOtherSize,
+            "a file of no size asked for is left unread"
+        );
+        assert_eq!(
+            inspect(dir.path(), &rel("d"), &[1]).unwrap(),
+            ConfinedEntry::Directory
+        );
+        assert_eq!(
+            inspect(dir.path(), &rel("l"), &[1]).unwrap(),
+            ConfinedEntry::Other
+        );
+        assert_eq!(
+            inspect(dir.path(), &rel("none"), &[1]).unwrap(),
+            ConfinedEntry::Absent
+        );
+        assert_eq!(
+            inspect(dir.path(), &rel("none/deeper"), &[1]).unwrap(),
+            ConfinedEntry::Absent
+        );
+        assert_eq!(
+            inspect(dir.path(), &rel("f/beneath"), &[1]).unwrap(),
+            ConfinedEntry::BeneathNonDirectory
+        );
+    }
+
+    // spec: ACTU#storage-confinement
+    #[test]
+    fn nothing_resolves_through_a_symlinked_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("f"), b"outside").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+
+        assert_eq!(
+            inspect(dir.path(), &rel("link/f"), &[1]).unwrap(),
+            ConfinedEntry::BeneathNonDirectory
+        );
+        assert!(replace(dir.path(), &rel("link/f"), b"evil").is_err());
+        assert!(unlink(dir.path(), &rel("link/f")).is_err());
+        assert!(mkdir(dir.path(), &rel("link/new")).is_err());
+        assert_eq!(std::fs::read(outside.path().join("f")).unwrap(), b"outside");
+        assert!(!outside.path().join("new").exists());
+    }
+
+    // spec: ACTU#bringing-a-directory-in-line
+    #[test]
+    fn replace_swaps_the_whole_file_and_leaves_nothing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), b"before").unwrap();
+        let reader = std::fs::File::open(dir.path().join("f")).unwrap();
+
+        replace(dir.path(), &rel("f"), b"after").unwrap();
+
+        assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"after");
+        let mut held = String::new();
+        std::io::Read::read_to_string(&mut &reader, &mut held).unwrap();
+        assert_eq!(
+            held, "before",
+            "a reader holding the old file still reads it whole"
+        );
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(names.len(), 1);
+    }
+
+    // spec: ACTU#bringing-a-directory-in-line
+    #[test]
+    fn replace_leaves_a_file_named_like_a_staging_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".f.seedling-new"), b"the app's").unwrap();
+
+        replace(dir.path(), &rel("f"), b"declared").unwrap();
+
+        assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"declared");
+        assert_eq!(
+            std::fs::read(dir.path().join(".f.seedling-new")).unwrap(),
+            b"the app's"
+        );
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn replace_refuses_a_missing_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(replace(dir.path(), &rel("a/f"), b"x").is_err());
+        assert!(!dir.path().join("a").exists());
+    }
+
+    #[test]
+    fn rmdir_removes_only_an_empty_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        mkdir(dir.path(), &rel("empty")).unwrap();
+        mkdir(dir.path(), &rel("full")).unwrap();
+        std::fs::write(dir.path().join("full/f"), b"x").unwrap();
+        std::fs::write(dir.path().join("file"), b"x").unwrap();
+
+        assert_eq!(
+            rmdir(dir.path(), &rel("empty")).unwrap(),
+            RmdirOutcome::Removed
+        );
+        assert_eq!(
+            rmdir(dir.path(), &rel("full")).unwrap(),
+            RmdirOutcome::NotEmpty
+        );
+        assert_eq!(
+            rmdir(dir.path(), &rel("file")).unwrap(),
+            RmdirOutcome::NotADirectory
+        );
+        assert_eq!(
+            rmdir(dir.path(), &rel("gone")).unwrap(),
+            RmdirOutcome::NotADirectory
+        );
+    }
+
+    #[test]
+    fn unlink_refuses_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        mkdir(dir.path(), &rel("d")).unwrap();
+        assert!(unlink(dir.path(), &rel("d")).is_err());
+        assert!(dir.path().join("d").is_dir());
     }
 
     #[tokio::test]

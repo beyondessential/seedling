@@ -79,6 +79,17 @@ impl ConfigStamp {
     }
 }
 
+/// Where the host keeps the storage a container's volumes are bound from.
+#[derive(Debug, Clone, Copy)]
+pub struct VolumeRoots<'a> {
+    /// The directory named volumes are kept in, or none for volumes the
+    /// container runtime manages.
+    pub named: Option<&'a Path>,
+    /// The directory each tmpfs volume's directory is kept in.
+    // spec: ACTU#volume-storage
+    pub tmpfs: &'a Path,
+}
+
 /// Builds a `ContainerSpec` for one instance of a `Deployment`.
 #[expect(
     clippy::too_many_arguments,
@@ -91,7 +102,7 @@ pub fn deployment_spec(
     network: &(String, Ipv6Net),
     mounts: &[(u16, Ipv6Addr, u16)],
     dns_servers: &[Ipv6Addr],
-    volumes_dir: Option<&Path>,
+    roots: VolumeRoots<'_>,
     external_volumes: &HashMap<ExternalVolumeName, ResolvedExternalMount>,
     stamp: &ConfigStamp,
 ) -> ContainerSpec {
@@ -102,7 +113,7 @@ pub fn deployment_spec(
         network,
         mounts,
         dns_servers,
-        volumes_dir,
+        roots,
         external_volumes,
     ))
 }
@@ -119,7 +130,7 @@ pub fn job_spec(
     network: &(String, Ipv6Net),
     mounts: &[(u16, Ipv6Addr, u16)],
     dns_servers: &[Ipv6Addr],
-    volumes_dir: Option<&Path>,
+    roots: VolumeRoots<'_>,
     external_volumes: &HashMap<ExternalVolumeName, ResolvedExternalMount>,
     stamp: &ConfigStamp,
 ) -> ContainerSpec {
@@ -130,7 +141,7 @@ pub fn job_spec(
         network,
         mounts,
         dns_servers,
-        volumes_dir,
+        roots,
         external_volumes,
     ))
 }
@@ -328,7 +339,7 @@ fn spec_from_pod(
     network: &(String, Ipv6Net),
     mounts: &[(u16, Ipv6Addr, u16)],
     dns_servers: &[Ipv6Addr],
-    volumes_dir: Option<&Path>,
+    roots: VolumeRoots<'_>,
     external_volumes: &HashMap<ExternalVolumeName, ResolvedExternalMount>,
 ) -> ContainerSpec {
     let container = pod.container.lock();
@@ -398,8 +409,8 @@ fn spec_from_pod(
                         // Tmpfs volumes (named or anonymous) are bind-mounted
                         // from the tmpfs-backed host directory the actuator
                         // creates and seeds.
-                        MountSource::Bind(crate::system::actuator::tmpfs_volume_path(&name))
-                    } else if is_named && let Some(dir) = volumes_dir {
+                        MountSource::Bind(roots.tmpfs.join(&name))
+                    } else if is_named && let Some(dir) = roots.named {
                         MountSource::Bind(dir.join(&name))
                     } else {
                         MountSource::Volume(name)

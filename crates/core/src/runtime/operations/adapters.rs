@@ -96,8 +96,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
         use crate::{
             runtime::{barrier::VolumeWriteTarget, identity::VolumeName},
             system::actuator::{
-                ensure_named_volume_storage, ensure_tmpfs_volume_dir, safe_volume_write,
-                tmpfs_volume_path,
+                ensure_named_tmpfs_volume_dir, ensure_named_volume_storage, safe_volume_write,
             },
         };
 
@@ -108,6 +107,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
 
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
+                let mut _pass_held = None;
                 let mountpoint: PathBuf = match target {
                     // spec: RT#volume-writes
                     // Storage that does not exist yet is created and seeded
@@ -119,11 +119,16 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                     } => {
                         if tmpfs {
                             // spec: ACTU#volume-storage
-                            let host_path =
-                                tmpfs_volume_path(VolumeName::for_app(&app, &name).as_str());
-                            ensure_tmpfs_volume_dir(&driver.volume_store, &host_path, &writes)
+                            let host_path = driver
+                                .tmpfs
+                                .volume_path(VolumeName::for_app(&app, &name).as_str());
+                            ensure_named_tmpfs_volume_dir(&driver, &host_path, &writes)
                                 .await
                                 .map_err(|e| format!("rt.write: {e}"))?;
+                            // spec: ACTU#bringing-a-directory-in-line
+                            // Held across the write, so a pass over the
+                            // volume cannot replace it unseen.
+                            _pass_held = Some(driver.volume_store.hold_creation(&host_path).await);
                             host_path
                         } else {
                             ensure_named_volume_storage(&driver.volume_store, &app, &name, &writes)
@@ -134,7 +139,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                     VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs } => {
                         if tmpfs {
                             // spec: ACTU#volume-storage
-                            tmpfs_volume_path(&anon_id)
+                            driver.tmpfs.volume_path(&anon_id)
                         } else {
                             driver
                                 .container

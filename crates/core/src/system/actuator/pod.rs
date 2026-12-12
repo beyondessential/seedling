@@ -18,6 +18,7 @@ use crate::{
         System, pod_bridge_name,
         priority::{UnitStanding, WorkloadStanding},
         startup_cleanup,
+        tmpfs_writes::Standing,
         types::{ActiveState, TransientRestart, TransientUnitSpec},
     },
 };
@@ -95,18 +96,6 @@ pub(super) fn anonymous_volumes(volumes: &[ContainerVolume]) -> Vec<AnonymousVol
 // spec: ACTU#volume-storage
 pub const TMPFS_VOLUMES_DIR: &str = "/run/seedling/tmpfs-volumes";
 
-/// Host path backing one tmpfs volume, named or anonymous.
-///
-/// Every part of the runtime that touches a tmpfs volume — the actuator that
-/// creates and removes it, the observer that reports whether it is there, the
-/// translator that builds the container's bind mount, and the `rt.write` path
-/// — must address the same directory, so the join lives here rather than
-/// being repeated beside a comment asking callers to keep it in sync.
-// spec: ACTU#volume-storage
-pub fn tmpfs_volume_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(TMPFS_VOLUMES_DIR).join(name)
-}
-
 /// Collect all volumes declared in the pod's container mounts.
 ///
 /// Anonymous volumes (`v.name.is_none()`) get a deterministic podman name
@@ -116,7 +105,7 @@ pub fn tmpfs_volume_path(name: &str) -> std::path::PathBuf {
 pub(super) fn collect_container_volumes(
     pod_def: &crate::defs::pod::PodDef,
     instance: &ResourceInstance,
-    volumes_dir: Option<&std::path::Path>,
+    roots: crate::system::translate::container::VolumeRoots<'_>,
 ) -> Vec<ContainerVolume> {
     pod_def
         .container
@@ -139,7 +128,7 @@ pub(super) fn collect_container_volumes(
                         // volume driver creates a fresh tmpfs at every mount,
                         // wiping any data we'd written to its host _data path.
                         let host_path = if tmpfs {
-                            Some(tmpfs_volume_path(&vol_name))
+                            Some(roots.tmpfs.join(&vol_name))
                         } else {
                             None
                         };
@@ -149,9 +138,9 @@ pub(super) fn collect_container_volumes(
                         let vol_name = VolumeName::for_app(instance.app.as_str(), n.as_str());
                         let host_path = if tmpfs {
                             // spec: ACTU#volume-storage
-                            Some(tmpfs_volume_path(vol_name.as_str()))
+                            Some(roots.tmpfs.join(vol_name.as_str()))
                         } else {
-                            volumes_dir.map(|dir| dir.join(vol_name.as_str()))
+                            roots.named.map(|dir| dir.join(vol_name.as_str()))
                         };
                         (
                             vol_name.as_str().to_owned(),
@@ -193,8 +182,39 @@ async fn ensure_volumes(driver: &System, volumes: &[ContainerVolume]) -> Result<
                 // gone after a host restart, and an anonymous one after the
                 // instance that used it stopped; whichever start finds it
                 // absent creates and seeds it.
-                super::ensure_tmpfs_volume_dir(&driver.volume_store, host_path, &vol.def.writes)
+                if vol.bind_name.is_some() {
+                    super::ensure_named_tmpfs_volume_dir(driver, host_path, &vol.def.writes)
+                        .await?;
+                    // spec: ACTU#ordering-and-workloads
+                    let target = driver.tmpfs.target(&vol.name);
+                    let standing = crate::system::tmpfs_writes::standing(
+                        host_path,
+                        target.as_ref().map(|t| t.writes.set_digest()),
+                    )
+                    .await;
+                    let why = match standing {
+                        Standing::InLine => None,
+                        Standing::NotInLine => {
+                            Some("its record names other writes, or none".to_owned())
+                        }
+                        Standing::Absent => Some("its directory is gone".to_owned()),
+                        Standing::Unknown(why) => Some(why),
+                    };
+                    if let Some(why) = why {
+                        return super::TmpfsVolumeNotInLineSnafu {
+                            name: vol.name.clone(),
+                            why,
+                        }
+                        .fail();
+                    }
+                } else {
+                    super::ensure_tmpfs_volume_dir(
+                        &driver.volume_store,
+                        host_path,
+                        &vol.def.writes,
+                    )
                     .await?;
+                }
             } else {
                 // spec: ACTU#volume-storage
                 // spec: ACTU#volume-creation-and-seeding
@@ -606,7 +626,7 @@ async fn remove_anonymous_storage(
         // spec: ACTU#volume-storage
         // Bind-mounted from /run: remove the host directory, and the tmpfs
         // backing under /run is reclaimed with it.
-        super::remove_tmpfs_dir(&tmpfs_volume_path(&volume.name)).await
+        super::remove_tmpfs_dir(&driver.tmpfs.volume_path(&volume.name)).await
     } else if driver
         .container
         .volume_exists(&volume.name)
@@ -635,6 +655,7 @@ mod tests {
             data.path(),
             Arc::new(crate::system::stub::StubVolumeStorage),
             Arc::new(crate::system::stub::StubJournal),
+            Arc::new(crate::runtime::secrets::Cipher::for_tests()),
         )
         .unwrap();
         (data, system)
@@ -674,6 +695,80 @@ mod tests {
         std::fs::write(&note, "a container's own").unwrap();
         ensure_anonymous_volume(&system, &vol).await.unwrap();
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "a container's own");
+    }
+
+    fn named_tmpfs(data: &std::path::Path, writes: &[(&str, &str)]) -> ContainerVolume {
+        let name = VolumeName::for_app("app", "keys");
+        ContainerVolume {
+            name: name.as_str().to_owned(),
+            host_path: Some(data.join("tmpfs-volumes").join(name.as_str())),
+            bind_name: Some(name),
+            def: VolumeDef {
+                tmpfs: true,
+                writes: writes
+                    .iter()
+                    .map(|(p, c)| ((*p).to_owned(), bytes::Bytes::from((*c).to_owned())))
+                    .collect(),
+                ..Default::default()
+            },
+            remove_on_stop: false,
+        }
+    }
+
+    fn target(system: &System, vol: &ContainerVolume, writes: &[(&str, &str)]) {
+        let writes: Vec<_> = writes
+            .iter()
+            .map(|(p, c)| ((*p).to_owned(), bytes::Bytes::from((*c).to_owned())))
+            .collect();
+        let writes =
+            crate::system::tmpfs_writes::Writes::new(system.tmpfs.cipher(), &writes).unwrap();
+        system.tmpfs.set_targets(
+            [(
+                vol.name.clone(),
+                crate::system::tmpfs_writes::Target {
+                    writes: Arc::new(writes),
+                    sensitive: Default::default(),
+                },
+            )]
+            .into(),
+        );
+    }
+
+    // spec: ACTU#ordering-and-workloads
+    #[tokio::test]
+    async fn a_start_waits_while_a_named_tmpfs_volume_is_not_in_line() {
+        let (data, system) = system();
+        let vol = named_tmpfs(data.path(), &[("/key", "one")]);
+
+        // Created and seeded by the start, but the app's current writes are
+        // not known yet.
+        let err = ensure_volumes(&system, std::slice::from_ref(&vol))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ActuateError::TmpfsVolumeNotInLine { .. }),
+            "{err}"
+        );
+
+        target(&system, &vol, &[("/key", "one")]);
+        ensure_volumes(&system, std::slice::from_ref(&vol))
+            .await
+            .unwrap();
+
+        target(&system, &vol, &[("/key", "two")]);
+        let err = ensure_volumes(&system, std::slice::from_ref(&vol))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ActuateError::TmpfsVolumeNotInLine { .. }),
+            "{err}"
+        );
+        let key = vol.host_path.as_ref().unwrap().join("key");
+        assert_eq!(
+            std::fs::read_to_string(key).unwrap(),
+            "one",
+            "a start does not bring the volume in line itself"
+        );
     }
 
     // spec: ACTU#volume-creation-and-seeding

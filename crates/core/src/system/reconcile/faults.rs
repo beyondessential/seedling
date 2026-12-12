@@ -492,6 +492,19 @@ impl Reconciler {
             .filter(|i| !failed_removes.contains(&i.id))
             .cloned()
             .collect();
+        // spec: FLT#volume-faults
+        // Cleared once a pass completes or the directory is removed, and never
+        // for an instance whose pass failed this tick.
+        let update_failures: Vec<(ResourceInstance, String)> = update.update_failures.to_vec();
+        let failed_updates: std::collections::HashSet<_> =
+            update_failures.iter().map(|(i, _)| i.id).collect();
+        let settled: Vec<ResourceInstance> = update
+            .in_line
+            .iter()
+            .chain(update.removed.iter())
+            .filter(|i| !failed_updates.contains(&i.id))
+            .cloned()
+            .collect();
         self.db.call(move |db| {
             Self::file_instance_faults(db, &app, &observe_failures, "observe_failed");
             Self::clear_observe_failed(db, &app, &observed);
@@ -499,6 +512,9 @@ impl Reconciler {
             Self::clear_instance_faults(db, &app, "volume_create_failed", &present);
             Self::file_instance_faults(db, &app, &remove_failures, "volume_remove_failed");
             Self::clear_instance_faults(db, &app, "volume_remove_failed", &removed);
+            // spec: FLT#volume-faults
+            Self::file_instance_faults(db, &app, &update_failures, "volume_update_failed");
+            Self::clear_instance_faults(db, &app, "volume_update_failed", &settled);
         });
     }
 
