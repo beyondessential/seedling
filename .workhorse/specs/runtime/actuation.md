@@ -150,13 +150,20 @@ While a named tmpfs volume's directory exists, the runtime MUST bring it in line
 
 ### Applied write record
 
-For each named tmpfs volume's directory, the runtime MUST record a digest of the contents each declared path held once the runtime last applied the declared writes.
+For each named tmpfs volume's directory, the runtime MUST keep a record holding a digest of the contents of each path the runtime last wrote there, or last found holding its declared contents.
 The runtime MUST compute each digest under the host's [secret key](secrets.md#secret-key), and MUST NOT record the contents themselves, nor anything from which they could be recovered without the secret key.
-A directory's record MUST start from the writes that seeded it, and MUST NOT carry anything over from an earlier directory of the same volume.
-The record MUST survive a restart of the runtime for as long as its directory does.
 
 > [!NOTE]
 > A declared write can carry a secret, such as a key built from a parameter.
+
+Creating a named tmpfs volume's directory, applying its declared writes and committing the directory's record MUST be one step, as [volume creation and seeding](#volume-creation-and-seeding) requires of creating and seeding.
+If the record cannot be committed, the runtime MUST remove the directory the step created.
+A directory's record MUST NOT carry anything over from an earlier directory of the same volume.
+The record MUST survive a restart of the runtime for as long as its directory does.
+
+Where the runtime determines that a named tmpfs volume's directory has no record, the step that created the directory did not finish, and the runtime MUST remove the directory and create and seed it again.
+Where the runtime cannot read a directory's record, it MUST leave the directory as it is, MUST NOT count it as in line, and MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
+Where the runtime cannot determine the app's current declared writes, it MUST leave every named tmpfs volume's directory of the app as it is.
 
 ### Bringing a directory in line
 
