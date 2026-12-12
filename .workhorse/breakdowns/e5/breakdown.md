@@ -76,6 +76,12 @@ The operator sets the host's public addresses and turns registration on. Seedlin
 
 Seedling serves a metadata endpoint at a fixed IPv6 address, with the hostname `localmeta` injected into every container, in the manner of a cloud metadata service. It identifies the calling app by the pod the request comes from, its address and the bridge it arrives on, and mints a fresh Canopy identity token over its own connection as that app's application, keyed by the app's name (Canopy card X7). Only a pod whose BSL declares tokens with `pod.canopy_oidc()` gets them, optionally limited to the audiences it lists, beneath Canopy's grants.
 
+## Install and upgrade apps from Canopy
+
+Canopy names a definition for a host to install, or a release for one of its apps to upgrade to, from a published definition artefact or a catalogue of what the host can run. Seedling fetches it by OCI reference as it fetches any definition, under the registry allowlist, and installs or upgrades as an operator's request would. Seedling reports each app's definition reference and digest, so Canopy can offer the next release, which lifts the reporting spec's rule that a report carries no app's version.
+
+Settles how the request reaches Seedling (on the host report's response, as `backup_now` does, or picked by an operator on the host from what Canopy lists), where a fresh install's parameters come from, and whether Canopy's catalogue is per host or per application type. Spans Canopy and Seedling, needing a Canopy card for the catalogue and the request, and follows the enrolment work.
+
 ## Package Seedling as a deb · D8
 
 Build Seedling into a deb published to our apt repository, the way bestool's release workflow builds and publishes its own: the daemon, ctl and web binaries, their systemd units, and the directories they need. The package keeps Seedling and bestool's daemon off the same host. bestool ships its daemon in the same package as its CLI, so a package-level conflict would also keep the CLI off, which the bestool CLI card wants on Seedling hosts. The conflict therefore sits in the units instead: for example, Seedling's unit declaring a systemd conflict with `bestool-alertd.service`, or a start condition that fails while that unit is enabled. Independent of the Canopy work.
