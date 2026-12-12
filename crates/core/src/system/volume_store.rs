@@ -113,10 +113,6 @@ pub enum RmdirOutcome {
     NotADirectory,
 }
 
-/// How the host stores volumes: as snapshottable volumes when the data
-/// directory is on the host's snapshotting volume store, and as plain
-/// directories otherwise.
-// spec: ACTU#volume-storage
 /// Whether a filesystem can be mounted into a container through an ID mapping.
 // spec: ACTU#volume-mounts
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +124,10 @@ pub enum Mappability {
     },
 }
 
+/// How the host stores volumes: as snapshottable volumes when the data
+/// directory is on the host's snapshotting volume store, and as plain
+/// directories otherwise.
+// spec: ACTU#volume-storage
 pub trait VolumeStorage: Send + Sync + 'static {
     /// Whether the data directory is on the snapshotting volume store.
     fn snapshotting(&self) -> bool;
