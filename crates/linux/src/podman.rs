@@ -909,7 +909,9 @@ fn supports_shifting(store: Option<&StoreInfo>) -> Result<bool, PodmanError> {
         Some("true") => Ok(true),
         Some("false") => Ok(false),
         other => Err(ProtocolSnafu {
-            message: format!("podman reports no clear \"Supports shifting\" for its store: {other:?}"),
+            message: format!(
+                "podman reports no clear \"Supports shifting\" for its store: {other:?}"
+            ),
         }
         .build()),
     }
@@ -1248,6 +1250,24 @@ mod storage_root_tests {
             run_root: run_root.map(str::to_owned),
             ..Default::default()
         }
+    }
+
+    // spec: LINUX#user-namespace-facilities
+    #[test]
+    fn shifting_support_is_read_from_the_stores_graph_status() {
+        let with = |value: Option<&str>| StoreInfo {
+            graph_status: value.map(|v| {
+                [("Supports shifting".to_owned(), v.to_owned())]
+                    .into_iter()
+                    .collect()
+            }),
+            ..Default::default()
+        };
+        assert!(supports_shifting(Some(&with(Some("true")))).unwrap());
+        assert!(!supports_shifting(Some(&with(Some("false")))).unwrap());
+        assert!(supports_shifting(Some(&with(Some("maybe")))).is_err());
+        assert!(supports_shifting(Some(&with(None))).is_err());
+        assert!(supports_shifting(None).is_err());
     }
 
     // spec: HOST#inodes
