@@ -52,6 +52,29 @@ pub fn probe_spec(image: &str) -> ContainerSpec {
     }
 }
 
+/// Most bytes of an image's own output to carry into a refusal.
+const MOST_STDERR: usize = 500;
+
+/// What an image wrote, made fit to put in an answer: the request chooses the
+/// image, so its output is neither trusted to be short nor to be printable.
+fn readable(stderr: &[u8]) -> String {
+    let text: String = String::from_utf8_lossy(stderr)
+        .chars()
+        .map(|c| {
+            if c == '\n' || c == '\t' || !c.is_control() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let text = text.trim();
+    match text.char_indices().nth(MOST_STDERR) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
+}
+
 /// Read a probe's output, or say why the image's facts could not be determined.
 // spec: PGCL#images
 pub fn parse_probe(output: &ExecOutput) -> Result<ImageFacts, String> {
@@ -59,7 +82,7 @@ pub fn parse_probe(output: &ExecOutput) -> Result<ImageFacts, String> {
         return Err(format!(
             "the image's PostgreSQL could not be run (exit {}): {}",
             output.exit_code,
-            String::from_utf8_lossy(&output.stderr).trim()
+            readable(&output.stderr)
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -116,6 +139,24 @@ mod tests {
         assert!(spec.hosts.is_empty());
         assert!(spec.dns_servers.is_empty());
         assert_eq!(spec.pids_limit, 64);
+    }
+
+    // spec: PGCL#images
+    #[test]
+    fn an_images_own_output_is_cut_down_and_made_printable() {
+        let noisy = format!("boom\x1b[31m\u{0}{}", "x".repeat(600));
+        let failed = ExecOutput {
+            exit_code: 1,
+            stdout: Vec::new(),
+            stderr: noisy.into_bytes(),
+        };
+
+        let message = parse_probe(&failed).unwrap_err();
+        assert!(message.contains("boom"));
+        assert!(!message.contains('\u{1b}'));
+        assert!(!message.contains('\u{0}'));
+        assert!(message.ends_with('…'));
+        assert!(message.chars().count() < 600, "{}", message.chars().count());
     }
 
     // spec: PGCL#images
