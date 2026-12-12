@@ -120,7 +120,7 @@ The runtime MUST keep this rule in force whenever a container on a pod network i
 ## Mount endpoint addressing
 
 The mount endpoint MUST be the address `<host prefix>:fffe::1`, the same for every pod on the host.
-The runtime MUST resolve the hostname `localmount` to the mount endpoint in every pod that mounts a service, and in the container of every shell session whose [job](../language/job.md) mounts one.
+The runtime MUST resolve the hostname `localmount` to the mount endpoint in every pod that mounts a service or a [Postgres database](../language/postgres.md#mounting), and in the container of every shell session whose [job](../language/job.md) mounts one.
 
 > [!NOTE]
 > The mount endpoint is reached through translation, so no network interface needs to carry the address.
@@ -130,6 +130,10 @@ The translation MUST NOT pass through the service's own address.
 The runtime MUST scope each translation to the mounting pod's network prefix.
 Several pods MAY mount services at the same port, each reaching its own mounted service.
 Where a mounted service has several backends, the runtime MUST distribute new connections across them.
+
+The runtime MUST translate traffic from a pod to the mount endpoint, at the port of a Postgres database it mounts, to the cluster the database is mapped to, scoped to the mounting pod's network prefix.
+The runtime MUST NOT let a pod reach a cluster other than through such a translation.
+In an iteration that cannot read the mappings, or cannot determine a mapped cluster's address, the runtime MUST NOT apply the translations, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
 
 The runtime MUST translate traffic from a shell session's container to the services its job mounts as it does for a pod, scoped to the session's pod network.
 The runtime MUST have those translations in place before the session's container starts, and MUST keep them until the session ends.

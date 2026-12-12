@@ -213,6 +213,7 @@ Whenever an instance's `health` changes, the runtime MUST emit an `InstanceHealt
 | `volume` | `readonly` (boolean), `tmpfs` (boolean), `writes` (object of path to contents, or to `null` for a [redacted](#redacted-values) write), `exported` (boolean), `export_description` (string or null), `description` (string or null) |
 | `external_volume` | `description` (string or null) |
 | `external_service` | `description` (string or null) |
+| `postgres_database` | `min_major` (integer), `port` (integer), `extensions` (array of strings), `roles` (array of strings, the additional roles' declared names), `description` (string or null) |
 
 A `container` object has these members.
 
@@ -235,7 +236,7 @@ A `container` object has these members.
 
 `on_exit` MUST be `"default"` when the definition sets no [exit strategy](../language/container.md#exit-strategy) for the container.
 
-A `pod` object has the members `service_mounts`, each `"<service>:<port>"`; `http_bindings`, each `"<pod port> -> <service> <prefix>"`; and `tcp_bindings` and `udp_bindings`, each `"<pod port> -> <service>:<port>"`.
+A `pod` object has the members `service_mounts`, each `"<service>:<port>"`; `postgres_mounts`, each `"<database>:<port>"`; `http_bindings`, each `"<pod port> -> <service> <prefix>"`; and `tcp_bindings` and `udp_bindings`, each `"<pod port> -> <service>:<port>"`.
 Each is an array of strings in ascending order.
 
 ### Redacted values
