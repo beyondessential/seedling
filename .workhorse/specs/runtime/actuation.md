@@ -175,23 +175,31 @@ The runtime MUST start a pass on the first iteration of the [reconciliation loop
 
 ### Bringing a directory in line
 
-The runtime MUST bring a directory in line by taking the declared writes in the order the script declared them.
-The runtime MUST write a declared path's contents where the record holds a digest for the path and the path holds the contents that digest names.
+A pass takes the declared writes in the order the script declared them, and for a path that more than one write names, only the last.
+A path holds nothing when no entry of any kind exists at it.
+
+A pass first deletes dropped paths.
+For each path the record holds a digest for that the current declared writes do not name, the runtime MUST delete the path where it is a regular file holding the contents its digest names, and MUST leave it as it is otherwise.
+The runtime MUST remove a dropped path's entry from the record once it has deleted the path or left it.
+The runtime MUST then remove each directory it created on the way to a declared path where the directory holds nothing and no current declared path lies beneath it.
+The record MUST name each directory the runtime creates on the way to a declared path, and the runtime MUST record a directory before creating it.
+
+A pass then writes.
+The runtime MUST write a declared path's contents where the record holds a digest for the path and the path is a regular file holding the contents that digest names.
 The runtime MUST write a declared path's contents where the record holds no digest for the path and the path holds nothing.
-The runtime MUST leave every other declared path as it is.
+A path that is a regular file already holding its declared contents MUST be recorded as holding them, whoever wrote them.
+The runtime MUST leave every other declared path as it is, including a path that holds anything other than a regular file and a path beneath an entry that is not a directory, and such a path keeps its entry in the record.
+The runtime MUST write a file before recording its digest.
 
-The runtime MUST then delete each path the record names that the current declared writes do not, where the path holds the contents its digest names, and MUST leave such a path as it is otherwise.
-The runtime MUST leave every path that neither the record nor the declared writes name as it is.
-
-A path that already holds its declared contents MUST be recorded as holding them, whoever wrote them.
-The runtime MUST update the record for each path as it writes or deletes the path, so that bringing a directory in line that stops part way leaves a record that matches the directory.
+The runtime MUST leave every path that neither the record nor the current declared writes name as it is.
 
 > [!NOTE]
 > A file a workload wrote at a declared path, or deleted from one, is the app's, and later declared writes leave it as the app left it.
 > A file left holding its declared contents by a write the runtime did not get to record is the runtime's, so a later change still reaches it.
+> Writing before recording, and deleting before forgetting, leave a pass that stops part way with a record the next pass completes from.
 
 The runtime MUST replace each file so that a reader opening it finds either its previous contents or its declared contents in full.
-The runtime MUST create each file as [storage confinement](#storage-confinement) requires.
+The runtime MUST create each file and directory as [storage confinement](#storage-confinement) requires.
 
 ### Ordering and workloads
 
