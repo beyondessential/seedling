@@ -1117,19 +1117,19 @@ fn reverse_proxy_routes_compress_ahead_of_the_proxy() {
         virtual_hosts: vec![http_vhost("app.example.com", "http://[fd5e::1]:3000")],
         ..Default::default()
     };
-    let json = build_caddy_config(&config);
-    let handle = &json["apps"]["http"]["servers"]["seedling_http_80"]["routes"][0]["handle"];
+    let handle = handle_for(&config);
 
     // encode must wrap the proxy, so it comes first in the chain.
-    assert_eq!(handle[0]["handler"], "encode");
-    assert_eq!(handle[3]["handler"], "reverse_proxy");
+    assert_eq!(chain_names(&handle)[0], "encode");
+    assert_eq!(chain_names(&handle).last(), Some(&"reverse_proxy"));
 
-    assert!(handle[0]["encodings"]["zstd"].is_object());
-    assert!(handle[0]["encodings"]["gzip"].is_object());
-    assert_eq!(handle[0]["prefer"][0], "zstd");
-    assert_eq!(handle[0]["minimum_length"], 512);
+    let encode = handler(&handle, "encode");
+    assert!(encode["encodings"]["zstd"].is_object());
+    assert!(encode["encodings"]["gzip"].is_object());
+    assert_eq!(encode["prefer"][0], "zstd");
+    assert_eq!(encode["minimum_length"], 512);
     // Left out so the proxy applies its own text-like content-type matcher.
-    assert!(handle[0]["match"].is_null());
+    assert!(encode["match"].is_null());
 }
 
 // spec: PRX#balancing
@@ -1220,18 +1220,13 @@ fn compression_can_be_switched_off_for_a_route() {
         }],
         ..Default::default()
     };
-    let json = build_caddy_config(&config);
-    let handle = &json["apps"]["http"]["servers"]["seedling_http_80"]["routes"][0]["handle"];
-
-    assert_eq!(handle[2]["handler"], "reverse_proxy");
+    let handle = handle_for(&config);
+    let proxy = handler(&handle, "reverse_proxy");
     assert_eq!(
-        handle[2]["load_balancing"]["selection_policy"]["policy"],
+        proxy["load_balancing"]["selection_policy"]["policy"],
         "least_conn"
     );
-    assert_eq!(
-        handle[2]["load_balancing"]["try_duration"],
-        10_000_000_000i64
-    );
+    assert_eq!(proxy["load_balancing"]["try_duration"], 10_000_000_000i64);
 }
 
 /// A reverse-proxy route at `prefix` carrying `rate_limit`.
@@ -1287,14 +1282,13 @@ fn a_limited_route_carries_the_rate_limit_handler() {
             }),
         )],
     );
-    let json = build_caddy_config(&config);
-    let handle = &json["apps"]["http"]["servers"]["seedling_http_80"]["routes"][0]["handle"];
+    let handle = handle_for(&config);
 
     // First in the chain, so the excess never reaches the proxy.
-    assert_eq!(handle[0]["handler"], "rate_limit");
-    assert_eq!(handle[3]["handler"], "reverse_proxy");
+    assert_eq!(chain_names(&handle)[0], "rate_limit");
+    assert_eq!(chain_names(&handle).last(), Some(&"reverse_proxy"));
 
-    let zone = &handle[0]["rate_limits"]["demo/web/api"];
+    let zone = &handler(&handle, "rate_limit")["rate_limits"]["demo/web/api"];
     assert_eq!(zone["max_events"], 1000);
     // Caddy durations as nanoseconds: 1s.
     assert_eq!(zone["window"], 1_000_000_000i64);
@@ -1753,7 +1747,7 @@ fn each_operation_is_emitted_in_the_proxys_own_vocabulary() {
     // The upstream `Host` override travels as a request operation on the
     // proxy itself, which is what makes the pods observe the name the route
     // set.
-    let proxy = handle.last().unwrap();
+    let proxy = handler(&handle, "reverse_proxy");
     assert_eq!(proxy["handler"], "reverse_proxy");
     assert_eq!(
         proxy["headers"]["request"]["set"]["Host"],
@@ -1814,7 +1808,7 @@ fn a_direction_with_no_operations_is_left_out_entirely() {
             .collect::<Vec<_>>(),
         ["map", "headers", "reverse_proxy"]
     );
-    let request = &handle[2]["headers"]["request"];
+    let request = &handler(&handle, "reverse_proxy")["headers"]["request"];
     // Only the operation declared is named, so the emitted document says
     // nothing about the two that were not.
     assert_eq!(request["delete"], serde_json::json!(["X-Internal"]));
@@ -1827,7 +1821,7 @@ fn a_direction_with_no_operations_is_left_out_entirely() {
 fn a_route_declaring_no_headers_carries_no_operations_of_its_own() {
     let config = vhost_with("app.example.com", vec![limited_route("/", None)]);
     let handle = handle_for(&config);
-    let proxy = handle.last().unwrap();
+    let proxy = handler(&handle, "reverse_proxy");
     assert_eq!(proxy["handler"], "reverse_proxy");
     assert!(proxy.get("headers").is_none());
     assert!(handle.iter().all(|h| h["response"].is_null()));
@@ -2754,6 +2748,20 @@ fn chain_names(handle: &[serde_json::Value]) -> Vec<&str> {
         .collect()
 }
 
+/// The one handler named `name` in a chain, wherever it sits.
+fn handler<'a>(handle: &'a [serde_json::Value], name: &str) -> &'a serde_json::Value {
+    let mut found = handle.iter().filter(|h| h["handler"] == name);
+    let one = found
+        .next()
+        .unwrap_or_else(|| panic!("no {name} in {:?}", chain_names(handle)));
+    assert!(
+        found.next().is_none(),
+        "several {name} in {:?}",
+        chain_names(handle)
+    );
+    one
+}
+
 // spec: PRX#forwarding-fields
 #[test]
 fn a_proxied_route_sets_the_forwarding_fields_the_proxy_does_not_set_itself() {
@@ -2763,14 +2771,14 @@ fn a_proxied_route_sets_the_forwarding_fields_the_proxy_does_not_set_itself() {
     ));
     assert_eq!(chain_names(&handle), ["map", "headers", "reverse_proxy"]);
 
-    let map = &handle[0];
+    let map = handler(&handle, "map");
     assert_eq!(map["source"], "{http.request.remote.host}");
     assert_eq!(
         map["destinations"],
         serde_json::json!(["{seedling.forwarded.for}"])
     );
 
-    let request = &handle[1]["request"];
+    let request = &handler(&handle, "headers")["request"];
     assert_eq!(
         request["set"]["Forwarded"],
         serde_json::json!([
@@ -2796,7 +2804,8 @@ fn the_forwarded_for_parameter_brackets_an_ipv6_address_only() {
         "app.example.com",
         vec![limited_route("/", None)],
     ));
-    let mapping = &handle[0]["mappings"][0];
+    let map = handler(&handle, "map");
+    let mapping = &map["mappings"][0];
     let regex =
         regex_automata::meta::Regex::new(mapping["input_regexp"].as_str().unwrap()).unwrap();
     assert!(regex.is_match("2001:db8::1"));
@@ -2804,7 +2813,7 @@ fn the_forwarded_for_parameter_brackets_an_ipv6_address_only() {
     assert!(!regex.is_match("192.0.2.1"));
     assert_eq!(mapping["outputs"], serde_json::json!(["\"[${1}]\""]));
     assert_eq!(
-        handle[0]["defaults"],
+        map["defaults"],
         serde_json::json!(["\"{http.request.remote.host}\""])
     );
 }
@@ -2831,7 +2840,7 @@ fn an_apps_request_operation_on_a_forwarding_field_prevails() {
     // The proxy applies its own request operations after setting its
     // forwarding fields, and after every handler ahead of it, so the app's
     // operations go there and are the last word.
-    let proxy = handle.last().unwrap();
+    let proxy = handler(&handle, "reverse_proxy");
     assert_eq!(proxy["handler"], "reverse_proxy");
     assert_eq!(
         proxy["headers"]["request"]["set"]["X-Forwarded-For"],
