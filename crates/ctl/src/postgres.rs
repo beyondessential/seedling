@@ -22,7 +22,7 @@ pub(super) enum ClustersCommand {
     List,
     /// Create a cluster
     Create {
-        name: String,
+        name: PostgresClusterName,
         /// The base image: an image of PostgreSQL 18 or later
         #[arg(long)]
         base_image: Option<String>,
@@ -38,7 +38,7 @@ pub(super) enum ClustersCommand {
     },
     /// Change a cluster's budget weight or app priority
     Update {
-        name: String,
+        name: PostgresClusterName,
         #[arg(long)]
         budget_weight: Option<f64>,
         #[arg(long)]
@@ -46,7 +46,7 @@ pub(super) enum ClustersCommand {
     },
     /// Restart a cluster
     Restart {
-        name: String,
+        name: PostgresClusterName,
         /// Restart; without it, nothing is sent
         #[arg(long)]
         yes: bool,
@@ -66,7 +66,7 @@ pub(super) enum ClustersCommand {
     },
     /// Delete a cluster, holding its data
     Delete {
-        name: String,
+        name: PostgresClusterName,
         /// Delete; without it, nothing is sent
         #[arg(long)]
         yes: bool,
