@@ -33,85 +33,66 @@ pub const RECORD_PREFIX: &str = crate::reserved::ID_RANGE_RECORD_PREFIX;
 /// a fixed-width login name show it whole.
 const RECORD_NAME_MAX: usize = 31;
 
-/// What a range is allocated to.
+/// A range holder: what a range is allocated to.
 // spec: ACTU#range-holder
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HolderKind {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Holder {
     /// A Deployment or Job instance, by its display name.
-    Pod,
+    Pod(String),
     /// A shell session, by its session id.
-    Shell,
+    Shell(String),
     /// The proxy, whichever slot runs it.
     Proxy,
     /// The resolver.
     Resolver,
 }
 
-impl HolderKind {
-    pub fn as_str(self) -> &'static str {
+impl Holder {
+    pub fn pod(display_name: impl Into<String>) -> Self {
+        Self::Pod(display_name.into())
+    }
+
+    pub fn shell(session_id: impl Into<String>) -> Self {
+        Self::Shell(session_id.into())
+    }
+
+    pub fn proxy() -> Self {
+        Self::Proxy
+    }
+
+    pub fn resolver() -> Self {
+        Self::Resolver
+    }
+
+    /// The holder's kind and its identity within the kind, as recorded.
+    fn columns(&self) -> (&'static str, &str) {
         match self {
-            Self::Pod => "pod",
-            Self::Shell => "shell",
-            Self::Proxy => "proxy",
-            Self::Resolver => "resolver",
+            Self::Pod(display_name) => ("pod", display_name),
+            Self::Shell(session_id) => ("shell", session_id),
+            Self::Proxy => ("proxy", ""),
+            Self::Resolver => ("resolver", ""),
         }
     }
 
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "pod" => Self::Pod,
-            "shell" => Self::Shell,
+    /// The holder recorded as `kind` and `id`, or `None` for a kind this build
+    /// does not know.
+    fn from_columns(kind: &str, id: String) -> Option<Self> {
+        Some(match kind {
+            "pod" => Self::Pod(id),
+            "shell" => Self::Shell(id),
             "proxy" => Self::Proxy,
             "resolver" => Self::Resolver,
             _ => return None,
         })
     }
-}
-
-/// A range holder: its kind and its identity within the kind.
-// spec: ACTU#range-holder
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Holder {
-    pub kind: HolderKind,
-    pub id: String,
-}
-
-impl Holder {
-    pub fn pod(display_name: impl Into<String>) -> Self {
-        Self {
-            kind: HolderKind::Pod,
-            id: display_name.into(),
-        }
-    }
-
-    pub fn shell(session_id: impl Into<String>) -> Self {
-        Self {
-            kind: HolderKind::Shell,
-            id: session_id.into(),
-        }
-    }
-
-    pub fn proxy() -> Self {
-        Self {
-            kind: HolderKind::Proxy,
-            id: String::new(),
-        }
-    }
-
-    pub fn resolver() -> Self {
-        Self {
-            kind: HolderKind::Resolver,
-            id: String::new(),
-        }
-    }
 
     /// A short, user-name-safe form of the holder, for its record's name.
     fn short(&self) -> String {
-        let raw = match self.kind {
-            HolderKind::Pod => self.id.as_str(),
-            HolderKind::Shell => return format!("sh-{}", sanitise(&self.id, 8)),
-            HolderKind::Proxy => "proxy",
-            HolderKind::Resolver => "resolver",
+        let raw = match self {
+            Self::Pod(display_name) => display_name.as_str(),
+            Self::Shell(session_id) => return format!("sh-{}", sanitise(session_id, 8)),
+            Self::Proxy => "proxy",
+            Self::Resolver => "resolver",
         };
         sanitise(raw, 15)
     }
@@ -119,10 +100,11 @@ impl Holder {
 
 impl fmt::Display for Holder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.id.is_empty() {
-            f.write_str(self.kind.as_str())
+        let (kind, id) = self.columns();
+        if id.is_empty() {
+            f.write_str(kind)
         } else {
-            write!(f, "{} {}", self.kind.as_str(), self.id)
+            write!(f, "{kind} {id}")
         }
     }
 }
@@ -310,12 +292,12 @@ fn row_to_range(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<IdRange>> {
     let record_name: String = row.get(3)?;
     let published: bool = row.get(4)?;
     let released: bool = row.get(5)?;
-    let (Ok(base), Some(kind)) = (u32::try_from(base), HolderKind::parse(&kind)) else {
+    let (Ok(base), Some(holder)) = (u32::try_from(base), Holder::from_columns(&kind, id)) else {
         return Ok(None);
     };
     Ok(Some(IdRange {
         base,
-        holder: Holder { kind, id },
+        holder,
         record_name,
         published,
         released,
@@ -327,10 +309,11 @@ const COLUMNS: &str = "base, holder_kind, holder_id, record_name, published, rel
 /// The range recorded for `holder`, if it has one.
 // spec: ACTU#user-namespaces
 pub fn recorded(db: &Db, holder: &Holder) -> rusqlite::Result<Option<IdRange>> {
+    let (kind, id) = holder.columns();
     db.conn
         .query_row(
             &format!("SELECT {COLUMNS} FROM id_ranges WHERE holder_kind = ?1 AND holder_id = ?2"),
-            params![holder.kind.as_str(), holder.id],
+            params![kind, id],
             row_to_range,
         )
         .optional()
@@ -361,15 +344,11 @@ pub fn all(db: &Db) -> rusqlite::Result<(Vec<IdRange>, Vec<u32>)> {
 }
 
 fn insert(db: &Db, range: &IdRange) -> rusqlite::Result<()> {
+    let (kind, id) = range.holder.columns();
     db.conn.execute(
         "INSERT INTO id_ranges (base, holder_kind, holder_id, record_name, published) \
          VALUES (?1, ?2, ?3, ?4, 0)",
-        params![
-            i64::from(range.base),
-            range.holder.kind.as_str(),
-            range.holder.id,
-            range.record_name
-        ],
+        params![i64::from(range.base), kind, id, range.record_name],
     )?;
     Ok(())
 }
