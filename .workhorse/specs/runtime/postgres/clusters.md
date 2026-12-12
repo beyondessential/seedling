@@ -14,6 +14,7 @@ Applies to the PostgreSQL servers the [runtime](../../overview.md#runtime) runs 
 | superuser | a PostgreSQL role that bypasses every permission check, as [PostgreSQL](https://www.postgresql.org/docs/18/role-attributes.html) defines |
 | extension image | a container image holding one PostgreSQL extension's files, laid out as CloudNativePG's [image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) define |
 | image catalog | a list of PostgreSQL base images by major version, each with its extension images, in CloudNativePG's [`ClusterImageCatalog`](https://cloudnative-pg.io/docs/current/image_catalog) form |
+| bestool's PostgreSQL tuning | the settings bestool's [`bestool-postgres`](https://github.com/beyondessential/bestool/tree/main/crates/postgres) tuning computes for a PostgreSQL server from its memory, processors and major version |
 | backup source, instance | a backup type with an optional instance that a machine agent registers, as Canopy's [device backups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#capabilities) (BAK) define |
 
 ## Terminology
@@ -124,7 +125,7 @@ When a Postgres database mapped to a running cluster declares an extension the c
 
 ## Settings
 
-The runtime MUST compute each cluster's PostgreSQL settings from its part of the host's memory and processors, giving the values bestool's PostgreSQL tuning gives a server with those resources.
+The runtime MUST compute each cluster's PostgreSQL settings from its part of the host's memory and processors, giving the values bestool's PostgreSQL tuning gives for those resources and the cluster's major version.
 A cluster's part is its budget weight divided by the sum of the weights of every cluster on the host.
 A cluster created without a budget weight has a weight of 1.
 An operator MAY set a cluster's budget weight.
@@ -135,7 +136,9 @@ An operator MAY set a cluster's budget weight.
 
 An operator MAY override a cluster's computed value for a setting, and MAY remove an override.
 The runtime MUST run a cluster with each override in place of the computed value.
-The runtime MUST reject an override of a setting it manages for authentication, connections from pods, WAL archiving or extensions.
+The runtime MUST reject an override of a setting it manages: `listen_addresses`, `port`, `unix_socket_directories`, `data_directory`, `config_file`, `hba_file`, `ident_file`, `password_encryption`, every setting whose name begins `ssl`, `archive_mode`, `archive_command`, `archive_library`, `restore_command`, `extension_control_path` and `dynamic_library_path`.
+The runtime MUST check an override against the running cluster, and MUST reject one that names a setting the cluster's PostgreSQL does not know or gives a value it refuses.
+The runtime MUST reject an override while the cluster is not running.
 
 When a cluster's settings change, the runtime MUST apply them to the running cluster.
 A setting PostgreSQL applies only on a restart takes effect when the cluster next restarts, and until then the runtime MUST report the cluster as awaiting a restart.
