@@ -120,11 +120,14 @@ pub fn write(
         }
     }
 
-    // Open (or create) the target file with RESOLVE_BENEATH.
+    // Open (or create) the target file with RESOLVE_BENEATH. Not truncated
+    // by the open: a file standing there keeps its contents until the owner
+    // is settled, so a chown that fails leaves what was there rather than an
+    // empty file and an error.
     let fd = fs::openat2(
         dir_fd.as_fd(),
         rel,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::CLOEXEC,
         FILE_MODE,
         ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
     )
@@ -135,6 +138,12 @@ pub fn write(
         own(fd.as_fd(), owner, &root.join(rel))?;
     }
     let mut file = std::fs::File::from(fd);
+    file.set_len(0).map_err(|e| {
+        IoSnafu {
+            path: root.join(rel),
+        }
+        .into_error(e)
+    })?;
     file.write_all(contents).map_err(|e| {
         IoSnafu {
             path: root.join(rel),
@@ -840,5 +849,45 @@ mod tests {
         let other = (OTHER.uid, OTHER.gid);
         assert_eq!(owner_of(&dir.path().join("f")), other);
         assert_eq!(owner_of(dir.path()), other);
+    }
+
+    /// Both outcomes reach the `chownat`: with `CAP_CHOWN` over `OTHER` the
+    /// write goes through, and without it the kernel refuses the chown. The
+    /// tests above that assert the owner afterwards need the capability and
+    /// are ignored without it; this one holds either way, so the syscall the
+    /// ownership rests on is exercised wherever the suite runs.
+    // spec: RT#volume-writes
+    #[test]
+    fn a_write_that_cannot_take_the_owner_leaves_the_old_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), b"before").unwrap();
+        match write(dir.path(), "f", b"after", Some(OTHER)) {
+            Ok(()) => {
+                assert_eq!(owner_of(&dir.path().join("f")), (OTHER.uid, OTHER.gid));
+                assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"after");
+            }
+            Err(ConfinedWriteError::Io { source, .. }) => {
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+                assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"before");
+            }
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+
+    /// As above: owning a root the test cannot give away is refused rather
+    /// than passing silently, so the early return in [`own`] is not the only
+    /// path the suite ever takes.
+    // spec: ACTU#volume-ownership
+    #[test]
+    fn owning_a_root_as_another_user_reaches_the_chown() {
+        let dir = tempfile::tempdir().unwrap();
+        match own_root(dir.path(), OTHER) {
+            Ok(()) => assert_eq!(owner_of(dir.path()), (OTHER.uid, OTHER.gid)),
+            Err(ConfinedWriteError::Io { source, .. }) => {
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+                assert_eq!(owner_of(dir.path()), (me().uid, me().gid));
+            }
+            Err(e) => panic!("unexpected error: {e}"),
+        }
     }
 }
