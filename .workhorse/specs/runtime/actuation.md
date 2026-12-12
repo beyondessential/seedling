@@ -208,7 +208,8 @@ The runtime MUST mount every volume into a container so that set-user-ID and set
 > A file container root creates is stored as owned by host root, so a set-user-ID executable or a device file left on a volume keeps that ownership on the host.
 > No container gains from one through its mounts; on the host, managed volume storage sits beneath directories only root can traverse, and a bind site volume's host path is as reachable as the operator makes it.
 
-A file stored as owned by an ID outside 0 to 65535 appears in a container as the overflow user, and the container's capabilities do not extend to it.
+> [!NOTE]
+> A file stored as owned by an ID outside 0 to 65535 appears in a container as owned by an unmapped user, and the container's capabilities do not extend to it.
 
 A volume whose storage is on a filesystem that cannot be mounted through an ID mapping MUST NOT be mounted.
 The runtime MUST NOT start an instance that mounts such a volume, and MUST file [`volume_not_mappable`](faults.md#workload-faults) for the instance.
