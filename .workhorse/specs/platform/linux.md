@@ -224,14 +224,19 @@ A record's name MUST begin with `seedling-`, MUST identify the [range holder](..
 The runtime MUST NOT publish a record under a name the host's user database already resolves.
 The runtime MUST NOT write to `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow`, `/etc/subuid` or `/etc/subgid`.
 
-The host's user database resolves the published ranges when the name service switch consults systemd's user database for users and groups.
-
 > [!NOTE]
 > systemd's own allocators, and other container managers following its conventions, take a block only after finding its first ID unresolved under the password file lock, so a published block is never handed out twice.
 > Published records also give host tools a name for a container's processes and files.
 > Records under `/run/userdb/` are lost when the host restarts, along with the containers that held the ranges; the runtime's own record is the allocation, and publishing only shows it.
 
-A container runtime gives a user-namespaced container its image without copying the image's content when it stores images as overlay layers it can mount through an ID mapping.
+## User namespace facilities
+
+The runtime determines the [user namespace facilities](../runtime/actuation.md#user-namespace-facilities) as follows on Linux.
+
+| facility | present when |
+| --- | --- |
+| images without copying | the container runtime stores images as overlay layers it can mount through an ID mapping |
+| the host's user database | the name service switch consults systemd's user database for users and groups, and a published range's first ID resolves to its record |
 
 ## Packet filter
 
