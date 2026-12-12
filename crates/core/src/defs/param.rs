@@ -71,7 +71,8 @@ impl Param {
             .get(&self.name)
             .is_some_and(|def| def.required)
         {
-            self.app.reads.lock().awaiting = Some((self.name.clone(), thrown.clone()));
+            self.app
+                .hold_awaiting_throw(self.name.clone(), thrown.clone());
         }
         Err(EvalAltResult::ErrorRuntime(thrown.into(), rhai::Position::NONE).into())
     }

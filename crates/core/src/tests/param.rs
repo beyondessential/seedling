@@ -1377,7 +1377,11 @@ fn a_caught_read_does_not_await() {
         throw "param 'version' is not set";
     "#;
     let failure = evaluation_failure(throws_its_like, &[]).expect("fails");
-    assert_eq!(failure.awaited(), None, "an equal message is not the read's");
+    assert_eq!(
+        failure.awaited(),
+        None,
+        "an equal message is not the read's"
+    );
     let rethrows = r#"
         let v = "";
         try { v = app.param("version").required(true).value(); } catch (e) { throw e; }
