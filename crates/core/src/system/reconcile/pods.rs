@@ -1069,11 +1069,6 @@ fn image_ref_for_instance(definition: &Resource) -> Option<String> {
     }
 }
 
-/// The instances of a Deployment whose start waits, because the replace
-/// strategy starts no replacement until every stale instance has fully
-/// stopped. An instance is stale for as long as a container of the old
-/// configuration exists, so this holds until the last of them is gone.
-// spec: UPD#replace-updates
 /// Whether a running instance's container is stale: the desired hash is known
 /// and the observed one differs or is absent (the container predates the
 /// spec-hash label). A Job's container unfit only for
@@ -1113,6 +1108,11 @@ fn unfit_only_for_its_user_namespace(observed: Option<&str>, unmapped: Option<&s
     matches!((observed, unmapped), (Some(observed), Some(unmapped)) if observed == unmapped)
 }
 
+/// The instances of a Deployment whose start waits, because the replace
+/// strategy starts no replacement until every stale instance has fully
+/// stopped. An instance is stale for as long as a container of the old
+/// configuration exists, so this holds until the last of them is gone.
+// spec: UPD#replace-updates
 fn starts_held_by_stale_instances(
     on_update: OnUpdate,
     instances: &[&ObservedInstance<'_>],
