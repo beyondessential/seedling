@@ -2847,10 +2847,18 @@ fn the_forwarded_for_parameter_brackets_an_ipv6_address_only() {
     let mapping = &map["mappings"][0];
     let regex =
         regex_automata::meta::Regex::new(mapping["input_regexp"].as_str().unwrap()).unwrap();
-    assert!(regex.is_match("2001:db8::1"));
-    assert!(regex.is_match("::ffff:192.0.2.1"));
-    assert!(!regex.is_match("192.0.2.1"));
     assert_eq!(mapping["outputs"], serde_json::json!(["\"[${1}]\""]));
+    // Expanded as the proxy expands it: `${1}` is the first capture.
+    let bracketed = |peer: &str| {
+        let mut caps = regex.create_captures();
+        regex.captures(peer, &mut caps);
+        caps.get_group(1)
+            .map(|group| format!("\"[{}]\"", &peer[group.range()]))
+    };
+    for peer in ["2001:db8::1", "::1", "::ffff:192.0.2.1", "fd5e:0:0:ff00::2"] {
+        assert_eq!(bracketed(peer), Some(format!("\"[{peer}]\"")), "{peer}");
+    }
+    assert_eq!(bracketed("192.0.2.1"), None);
     assert_eq!(
         map["defaults"],
         serde_json::json!(["\"{http.request.remote.host}\""])
