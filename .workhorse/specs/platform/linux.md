@@ -227,7 +227,7 @@ The runtime MUST NOT write to `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/
 > [!NOTE]
 > systemd's own allocators, and other container managers following its conventions, take a block only after finding its first ID unresolved under the password file lock, so a published block is never handed out twice.
 > Published records also give host tools a name for a container's processes and files.
-> Records under `/run/userdb/` are lost when the host restarts, along with the containers that held the ranges; the runtime's own record is the allocation, and publishing only shows it.
+> Records under `/run/userdb/` do not survive a host restart; the runtime's own record is the allocation, and it publishes the ranges it holds again when it starts.
 
 ## User namespace facilities
 
