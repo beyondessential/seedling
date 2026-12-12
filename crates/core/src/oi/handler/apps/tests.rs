@@ -3330,6 +3330,37 @@ fn install_waits_for_every_required_parameter() {
 
 // spec: ACI#install
 #[test]
+fn install_refuses_an_unvalued_required_parameter_ahead_of_a_change() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": AWAITING_SCRIPT }),
+    )
+    .unwrap();
+    let demo = seedling_protocol::names::AppName::new("demo").expect("app name");
+    let hold = crate::runtime::scheduler::AppHold::take(&oi.state.scheduler, &demo)
+        .expect("a free app can be held");
+    let (code, _) = oi
+        .call("/apps/install", json!({ "app": "demo" }))
+        .unwrap_err();
+    assert_eq!(code, "validation_failed");
+
+    drop(hold);
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "version": "1.0" } }),
+    )
+    .unwrap();
+    let _hold = crate::runtime::scheduler::AppHold::take(&oi.state.scheduler, &demo)
+        .expect("a free app can be held");
+    let (code, _) = oi
+        .call("/apps/install", json!({ "app": "demo" }))
+        .unwrap_err();
+    assert_eq!(code, "operation_in_progress");
+}
+
+// spec: ACI#install
+#[test]
 fn install_refuses_a_required_parameter_the_definition_does_not_read() {
     let oi = TestOi::new();
     oi.call(

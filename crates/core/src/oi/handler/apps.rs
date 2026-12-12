@@ -1817,6 +1817,36 @@ pub(crate) fn deregister_app(
     Ok(json!({}))
 }
 
+/// Refuse an install of `app` while a required parameter its current
+/// definition declares has no value.
+// spec: ACI#install
+// spec: PARAM#required-parameters
+fn required_refusal(state: &OiState, app: &AppName) -> Result<(), OiError> {
+    let declared = state
+        .registry
+        .read()
+        .get(app.as_str())
+        .map(|entry| entry.app.def.load_full())
+        .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))?;
+    // The values are read as stored now: the definition the registry holds
+    // may have been evaluated with earlier ones.
+    let stored = {
+        let (name, cipher) = (app.clone(), Arc::clone(&state.cipher));
+        state
+            .db
+            .call(move |db| crate::runtime::apps::load_all_params_for_app(db, &cipher, &name))
+            .map_err(|e| OiError::internal(format!("could not read the app's parameters: {e}")))?
+    };
+    let unvalued = crate::runtime::apps::unvalued_required(&declared.params, |name| {
+        stored.get(name).is_some_and(|v| !v.is_empty())
+    });
+    if unvalued.is_empty() {
+        Ok(())
+    } else {
+        Err(validation_error(&unvalued))
+    }
+}
+
 // spec: ACI#install
 pub(crate) fn install_app(state: &OiState, params: AppParams, ctx: &RequestCtx) -> HandlerResult {
     let name = params.app.as_str();
@@ -1833,36 +1863,27 @@ pub(crate) fn install_app(state: &OiState, params: AppParams, ctx: &RequestCtx) 
         Arc::clone(&entry.phase)
     };
 
-    let hold = super::params::hold_for_change(state, &params.app)?;
+    let hold = match super::params::hold_for_change(state, &params.app) {
+        Ok(hold) => hold,
+        // spec: ACI#install
+        // A required parameter with no value is refused ahead of a change
+        // being applied.
+        Err(e) => {
+            required_refusal(state, &params.app)?;
+            return Err(e);
+        }
+    };
     // The phase and the script error were read before the hold, so another
     // install, or a change that failed to evaluate, can have landed in between.
     if !matches!(*phase_arc.lock(), AppPhase::NotInstalled) {
         return Err(already_installed(name));
     }
     // spec: ACI#install
-    let declared = match state.registry.read().get(name) {
-        Some(entry) => {
-            install_refusal(&params.app, &entry.script_error)?;
-            entry.app.def.load_full()
-        }
+    match state.registry.read().get(name) {
+        Some(entry) => install_refusal(&params.app, &entry.script_error)?,
         None => return Err(OiError::not_found(format!("app not found: {name}"))),
-    };
-    // spec: PARAM#required-parameters
-    // The values are read as stored now: the definition the registry holds
-    // may have been evaluated with earlier ones.
-    let stored = {
-        let (name, cipher) = (params.app.clone(), Arc::clone(&state.cipher));
-        state
-            .db
-            .call(move |db| crate::runtime::apps::load_all_params_for_app(db, &cipher, &name))
-            .map_err(|e| OiError::internal(format!("could not read the app's parameters: {e}")))?
-    };
-    let unvalued = crate::runtime::apps::unvalued_required(&declared.params, |name| {
-        stored.get(name).is_some_and(|v| !v.is_empty())
-    });
-    if !unvalued.is_empty() {
-        return Err(validation_error(&unvalued));
     }
+    required_refusal(state, &params.app)?;
 
     // spec: ING#claims-across-apps
     // The install takes its place after every install before it, the app
