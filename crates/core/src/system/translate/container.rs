@@ -135,6 +135,38 @@ pub fn job_spec(
     ))
 }
 
+/// The flags that run a container in a user namespace mapping its user and
+/// group IDs 0 to 65535 onto the ID range starting at `base`.
+// spec: ACTU#user-namespaces
+pub fn id_map_args(base: u32) -> [String; 4] {
+    let map = format!("0:{base}:{}", crate::runtime::id_ranges::RANGE_SIZE);
+    [
+        "--uidmap".to_string(),
+        map.clone(),
+        "--gidmap".to_string(),
+        map,
+    ]
+}
+
+/// A `--volume` value mounting `source` at `target`. In a user-namespaced
+/// container the mount is ID-mapped, so on-disk ID N is container ID N, and
+/// set-user-ID bits and device files on it take no effect.
+// spec: ACTU#volume-mounts
+pub fn volume_arg(source: &str, target: &str, read_only: bool, mapped: bool) -> String {
+    let mut options = Vec::new();
+    if mapped {
+        options.extend(["idmap", "nosuid", "nodev"]);
+    }
+    if read_only {
+        options.push("ro");
+    }
+    if options.is_empty() {
+        format!("{source}:{target}")
+    } else {
+        format!("{source}:{target}:{}", options.join(","))
+    }
+}
+
 /// Produces the `podman run [...]` argv from a `ContainerSpec`.
 ///
 /// This is the `ExecStart` value for the transient systemd unit. The returned
@@ -180,6 +212,10 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
         args.push(user.clone());
     }
 
+    if let Some(base) = spec.id_range {
+        args.extend(id_map_args(base));
+    }
+
     args.push("--name".to_string());
     args.push(spec.name.clone());
 
@@ -198,20 +234,22 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
                 args.push(format!("type=tmpfs,destination={}", mount.target));
             }
             MountSource::Volume(name) => {
-                let mut s = format!("{name}:{}", mount.target);
-                if mount.read_only {
-                    s.push_str(":ro");
-                }
                 args.push("--volume".to_string());
-                args.push(s);
+                args.push(volume_arg(
+                    name,
+                    &mount.target,
+                    mount.read_only,
+                    spec.id_range.is_some(),
+                ));
             }
             MountSource::Bind(path) => {
-                let mut s = format!("{}:{}", path.display(), mount.target);
-                if mount.read_only {
-                    s.push_str(":ro");
-                }
                 args.push("--volume".to_string());
-                args.push(s);
+                args.push(volume_arg(
+                    &path.display().to_string(),
+                    &mount.target,
+                    mount.read_only,
+                    spec.id_range.is_some(),
+                ));
             }
         }
     }
@@ -474,6 +512,7 @@ fn spec_from_pod(
         user: container.user.clone(),
         stop_signal: container.stop_signal.clone(),
         stop_timeout_secs: container.stop_timeout_secs,
+        id_range: None,
     }
 }
 

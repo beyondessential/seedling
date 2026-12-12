@@ -401,6 +401,7 @@ pub(crate) async fn open_volume_shell_session(
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     // spec: SHL#session-startup

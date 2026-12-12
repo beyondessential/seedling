@@ -227,6 +227,13 @@ pub struct ContainerSpec {
     pub user: Option<String>,
     pub stop_signal: Option<String>,
     pub stop_timeout_secs: Option<u32>,
+    /// The first host ID of the range holder's [ID range], onto which the
+    /// container's user namespace maps its IDs 0 to 65535, once allocated.
+    /// A container is only started with one; translation leaves it unset for
+    /// the actuator to fill in.
+    ///
+    /// [ID range]: crate::runtime::id_ranges
+    pub id_range: Option<u32>,
 }
 
 /// What a command run inside a container wrote and how it ended.

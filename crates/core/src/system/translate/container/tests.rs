@@ -26,6 +26,7 @@ fn base_spec() -> ContainerSpec {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     }
 }
 
@@ -56,6 +57,7 @@ fn podman_args_basic_shape() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -104,6 +106,7 @@ fn podman_args_volume_mount() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -136,6 +139,7 @@ fn podman_args_add_host_ipv6() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -168,6 +172,7 @@ fn podman_args_hardening_defaults() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -212,6 +217,7 @@ fn podman_args_hardening_overrides() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -258,6 +264,7 @@ fn podman_args_dns_servers_produce_dns_flags() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -295,6 +302,7 @@ fn podman_args_no_dns_flags_when_unset() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
     let args = podman_args(&spec);
     assert!(!args.iter().any(|a| a == "--dns"));
@@ -324,6 +332,7 @@ fn podman_args_workdir() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
     let args = podman_args(&spec);
     assert!(args.contains(&"--workdir=/app".to_string()));
@@ -351,6 +360,7 @@ fn bare_spec() -> ContainerSpec {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     }
 }
 
@@ -590,6 +600,7 @@ fn podman_args_emit_health_check_flags_when_declared() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -632,6 +643,7 @@ fn podman_args_omit_health_check_flags_when_absent() {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     };
 
     let args = podman_args(&spec);
@@ -1130,4 +1142,68 @@ fn spec_hash_is_unchanged_when_neither_is_set() {
     let digest = Sha256::digest(podman_args(&spec).join("\x00").as_bytes());
     let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(spec_hash(&spec), expected);
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn podman_args_map_the_container_onto_its_id_range() {
+    let spec = ContainerSpec {
+        id_range: Some(589_824),
+        ..base_spec()
+    };
+    let args = podman_args(&spec);
+    let uid = args.iter().position(|a| a == "--uidmap").unwrap();
+    assert_eq!(args[uid + 1], "0:589824:65536");
+    let gid = args.iter().position(|a| a == "--gidmap").unwrap();
+    assert_eq!(args[gid + 1], "0:589824:65536");
+    let image = args.iter().position(|a| a == &spec.image).unwrap();
+    assert!(uid < image && gid < image);
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn podman_args_without_a_range_carry_no_id_maps() {
+    let args = podman_args(&base_spec());
+    assert!(!args.iter().any(|a| a == "--uidmap" || a == "--gidmap"));
+}
+
+// spec: ACTU#volume-mounts
+#[test]
+fn podman_args_mount_volumes_id_mapped_without_suid_or_devices() {
+    let spec = ContainerSpec {
+        id_range: Some(524_288),
+        mounts: vec![
+            Mount {
+                source: MountSource::Bind("/var/lib/seedling/volumes/data".into()),
+                target: "/data".to_string(),
+                read_only: false,
+            },
+            Mount {
+                source: MountSource::Bind("/srv/site".into()),
+                target: "/site".to_string(),
+                read_only: true,
+            },
+            Mount {
+                source: MountSource::Volume("anon-1".to_string()),
+                target: "/cache".to_string(),
+                read_only: false,
+            },
+        ],
+        ..base_spec()
+    };
+    let args = podman_args(&spec);
+    for expected in [
+        "/var/lib/seedling/volumes/data:/data:idmap,nosuid,nodev",
+        "/srv/site:/site:idmap,nosuid,nodev,ro",
+        "anon-1:/cache:idmap,nosuid,nodev",
+    ] {
+        assert!(args.iter().any(|a| a == expected), "{expected}: {args:?}");
+    }
+}
+
+// spec: ACTU#volume-mounts
+#[test]
+fn volume_arg_without_mapping_keeps_the_plain_form() {
+    assert_eq!(volume_arg("/a", "/b", false, false), "/a:/b");
+    assert_eq!(volume_arg("/a", "/b", true, false), "/a:/b:ro");
 }
