@@ -1,5 +1,5 @@
 ---
-status: draft
+status: complete
 ---
 
 # User-namespaced workload containers

@@ -107,9 +107,17 @@ The default is 256.
 
 The runtime starts every container with the restricted privileges [container hardening](../runtime/actuation.md#container-hardening) specifies.
 
-`container.cap_add(capability: string)` grants the container one [capability](#borrowed-terms).
-A `capability` MUST be one of `AUDIT_CONTROL`, `AUDIT_READ`, `AUDIT_WRITE`, `BLOCK_SUSPEND`, `BPF`, `CHECKPOINT_RESTORE`, `CHOWN`, `DAC_OVERRIDE`, `DAC_READ_SEARCH`, `FOWNER`, `FSETID`, `IPC_LOCK`, `IPC_OWNER`, `KILL`, `LEASE`, `LINUX_IMMUTABLE`, `MAC_ADMIN`, `MAC_OVERRIDE`, `MKNOD`, `NET_ADMIN`, `NET_BIND_SERVICE`, `NET_BROADCAST`, `NET_RAW`, `PERFMON`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_ADMIN`, `SYS_BOOT`, `SYS_CHROOT`, `SYS_MODULE`, `SYS_NICE`, `SYS_PACCT`, `SYS_PTRACE`, `SYS_RAWIO`, `SYS_RESOURCE`, `SYS_TIME`, `SYS_TTY_CONFIG`, `SYSLOG` or `WAKE_ALARM`, compared case-insensitively, and any other name MUST throw.
+`container.cap_add(capability: string)` grants the container one [capability](#borrowed-terms), within the container's [user namespace](../runtime/actuation.md#user-namespaces).
+A `capability` MUST be one of `CHECKPOINT_RESTORE`, `CHOWN`, `DAC_OVERRIDE`, `DAC_READ_SEARCH`, `FOWNER`, `FSETID`, `IPC_LOCK`, `IPC_OWNER`, `KILL`, `LEASE`, `NET_ADMIN`, `NET_BIND_SERVICE`, `NET_BROADCAST`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_ADMIN`, `SYS_BOOT`, `SYS_CHROOT`, `SYS_NICE`, `SYS_PTRACE` or `SYS_RESOURCE`, compared case-insensitively, and any other name MUST throw.
 Granting a capability already granted has no further effect.
+
+A granted capability acts on what the container's own namespaces govern, such as its network, its mounts and its processes, and on files whose owner and group fall within the container's IDs 0 to 65535.
+It does not act on the host as a whole.
+
+> [!NOTE]
+> The capabilities left out, such as those for loading kernel modules, setting the clock, raw device access, creating device nodes, reading the kernel log, auditing, BPF and performance monitoring, only ever act on the host as a whole, so a container in a user namespace could hold them to no effect.
+> Refusing them makes a definition that expects one fail when it is loaded, rather than run without what it asked for.
+> Some accepted capabilities, such as `SYS_NICE` and `SYS_RESOURCE`, also have host-wide uses, which do not take effect; their uses within the container's namespaces do.
 
 `container.writable_rootfs()` makes the container's root filesystem writable.
 A container on which it is never called MUST have a read-only root filesystem, with a writable temporary filesystem at `/tmp`.
@@ -117,6 +125,7 @@ A container on which it is never called MUST have a read-only root filesystem, w
 `container.user(spec: string)` sets the user, and optionally the group, the container's process runs as.
 A `spec` is a numeric user id, a `uid:gid` pair, or a name defined in the image.
 A `spec` that is empty or contains whitespace MUST throw.
+A numeric user or group id greater than 65535 MUST throw.
 A container on which `user` is never called runs as the user its image names.
 
 > [!NOTE]

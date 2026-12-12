@@ -32,6 +32,10 @@ A log entry the runtime writes to record one of its own actions on an app.
 
 The preserved data of a volume the runtime would otherwise have deleted, kept until an operator confirms its deletion or restores it.
 
+### ID range
+
+The block of 65536 host user and group IDs onto which a container's user namespace maps the container's own IDs 0 to 65535.
+
 ## Deployment and Job instances
 
 When starting a Deployment or Job instance, the runtime MUST ensure that the instance's pod network exists, ensure that the container image is present on the host, and start the container under process supervision.
@@ -54,12 +58,47 @@ A script MAY change a setting only through the definition method the table names
 | root filesystem | the default [`writable_rootfs`](../language/container.md#privileges) gives | `writable_rootfs` makes it writable, and no tmpfs is mounted at `/tmp` |
 | process limit | the default [`pids_limit`](../language/container.md#resource-limits) gives | `pids_limit` sets another limit |
 | open file limit | 65536, soft and hard | none |
+| user namespace | a [user namespace](#user-namespaces) of its own | none |
 
 A container whose definition [names a user](../language/container.md#privileges) MUST be started as that user.
 
 > [!NOTE]
 > With privilege escalation disabled, a process that starts as root and drops to another user from inside the container cannot be relied on to work.
 > A container that needs to run as a non-root user names that user in its definition.
+
+## User namespaces
+
+The runtime MUST run every workload container, the proxy, the resolver, and the container of every [shell session](../interface/shells.md#shell-session) in a user namespace of its own.
+The user namespace MUST map the container's user and group IDs 0 to 65535 onto the container's [ID range](#id-range), and no other IDs.
+
+> [!NOTE]
+> A process that breaks out of its container lands as a host user that owns no host file and holds no capability on the host, rather than as root.
+> Each container having a range of its own keeps an escape from one pod away from every other pod's processes, in the same app or another.
+
+The runtime MUST allocate each container's ID range, and MUST record the allocation before the container is created.
+The runtime MUST NOT allocate a range any ID of which another container's range holds, or which the host's user database holds for any user or group.
+If it cannot establish which IDs the host's user database holds, the runtime MUST NOT allocate a range, and MUST NOT start the container; for a workload container it MUST file [`start_failed`](faults.md#workload-faults) for the instance.
+The runtime MUST publish each range it holds in the host's user database, from before the container is created until the range is released, and MUST publish them again when it starts.
+The runtime MUST NOT start a container whose range it has not published.
+If publishing a range, or removing the publication of a released one, fails, the runtime MUST file [`id_ranges_unpublished`](faults.md#host-faults), and MUST try again with successive attempts spaced by an increasing delay up to a fixed maximum, for as long as it fails.
+The [Linux platform](../platform/linux.md#container-id-ranges) settles where ranges are drawn from and how they are published.
+
+A container MUST keep its range for as long as it exists.
+The runtime MUST release a range only once it has established that the container holding it no longer exists, and MUST then remove its publication.
+The runtime MUST remove only the publications it recorded making.
+
+A container whose process would run as a user or group outside 0 to 65535 cannot run in its user namespace.
+The runtime MUST NOT start such a container, and MUST file [`start_failed`](faults.md#workload-faults) for its instance, naming the ID.
+
+When the runtime finds a container it runs that is not in a user namespace this section requires, or whose user namespace maps a range other than the one recorded for it, it MUST replace the container.
+
+The runtime MUST NOT start a container this section places in a user namespace while the container runtime cannot give a user-namespaced container its image without copying the image's content, or while the host's user database does not resolve the ranges the runtime publishes.
+While either holds, the runtime MUST file [`user_namespaces_unavailable`](faults.md#host-faults), and MUST check again on each later reconciliation iteration.
+A check that cannot be made MUST NOT be reported as either facility missing.
+
+> [!NOTE]
+> A container runtime that cannot map an image's content into a user namespace copies every layer re-owned for each container's range, which costs disk space and start time out of all proportion.
+> A range published where the host's user database cannot see it can be handed out again by the host's own allocators.
 
 ## Container logs
 
@@ -113,6 +152,24 @@ The runtime MUST NOT stand a container-runtime volume in for a tmpfs volume.
 > [!NOTE]
 > A container runtime's own tmpfs driver creates a fresh tmpfs at every mount, so writes applied to the volume's host directory never reach the container.
 > A lifecycle step acting on a stand-in leaves the directory holding the data untouched, and a later volume of the same name inherits its files.
+
+### Volume mounts
+
+The runtime MUST mount every volume into a container through an ID mapping under which a file the container creates as ID N is stored as owned by ID N, and a file stored as owned by ID N appears in the container as ID N, whatever the container's ID range.
+This applies to every volume a container mounts: its own volumes, tmpfs volumes, external volumes and the site volumes they resolve to, and operation-scoped volumes.
+
+> [!NOTE]
+> Volume content is stored as the container sees it, so a volume moves between apps, through a hold and a restore, and into a volume shell with its ownership intact, and a bind site volume shows an operator's files with their own owners.
+
+A file stored as owned by an ID outside 0 to 65535 appears in a container as the overflow user, and the container's capabilities do not extend to it.
+
+A volume whose storage is on a filesystem that cannot be mounted through an ID mapping MUST NOT be mounted.
+The runtime MUST NOT start an instance that mounts such a volume, and MUST file [`volume_not_mappable`](faults.md#workload-faults) for the instance.
+
+The runtime MUST keep the data directory and the tmpfs location traversable by their owner alone.
+
+> [!NOTE]
+> Stored volume content is owned by low host IDs, which can belong to real host accounts; the directories around it are what keep those accounts out.
 
 ## Volume creation and seeding
 
