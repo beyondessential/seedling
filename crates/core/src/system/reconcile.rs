@@ -2774,6 +2774,7 @@ impl Reconciler {
             self.file_health_check_faults(&app_name, &pod_update);
             // spec: FLT#workload-faults
             self.file_external_volume_faults(&app_name, &pod_update);
+            self.file_volume_mappability_faults(&app_name, &pod_update);
             self.file_instance_registry_faults(&app_name, &pod_update);
             self.file_pod_actuation_faults(&app_name, &pod_update);
             for dep_name in &pod_update.rolling_deployments {

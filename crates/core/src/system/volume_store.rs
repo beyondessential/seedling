@@ -177,6 +177,11 @@ impl VolumeStore {
         })
     }
 
+    /// How the host stores volumes.
+    pub fn storage(&self) -> &dyn VolumeStorage {
+        &*self.storage
+    }
+
     /// Wait for the right to create and seed the storage at `path`, and
     /// hold it until the returned guard drops.
     ///

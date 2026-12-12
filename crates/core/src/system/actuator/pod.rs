@@ -18,13 +18,19 @@ use crate::{
         System, pod_bridge_name,
         priority::{UnitStanding, WorkloadStanding},
         startup_cleanup,
-        types::{ActiveState, TransientRestart, TransientUnitSpec, UnitState},
+        translate::container::podman_args,
+        types::{
+            ActiveState, ContainerSpec, MountSource, TransientRestart, TransientUnitSpec,
+            UnitState,
+        },
+        volume_store::Mappability,
     },
 };
 
 use super::{
     ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, ProcessSnafu,
-    RegistrySnafu, UnfitPodNetworkSnafu,
+    RegistrySnafu, UnfitPodNetworkSnafu, VolumeMappabilityUndeterminedSnafu,
+    VolumeNotMappableSnafu,
 };
 
 pub(crate) fn pod_network_name(instance: &ResourceInstance) -> String {
@@ -365,7 +371,7 @@ impl Actuator {
         kill_signal: Option<String>,
         timeout_stop_secs: Option<u32>,
         standing: WorkloadStanding,
-        build_argv: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)], u32) -> Vec<String>,
+        build_spec: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)]) -> ContainerSpec,
     ) -> Result<Option<String>, ActuateError> {
         self.ensure_image_available(image).await?;
 
@@ -420,18 +426,20 @@ impl Actuator {
             .remove_container(&instance.display_name, true)
             .await;
 
-        // spec: ACTU#user-namespaces
-        // Recorded and published before the container is created, and kept
-        // across the supervisor's restarts of it, which reuse this argv.
-        let id_range = self.ensure_id_range(crate::runtime::id_ranges::Holder::pod(
-            instance.display_name.clone(),
-        ))?;
-
-        // Resolve service mounts and build the argv.
+        // Resolve service mounts and build the container's spec.
         let mounts = self
             .resolve_service_mounts(instance, raw_mounts)
             .context(RegistrySnafu)?;
-        let argv = build_argv(net_name, net_prefix, &mounts, id_range);
+        let mut spec = build_spec(net_name, net_prefix, &mounts);
+        self.check_mounts_mappable(&spec).await?;
+
+        // spec: ACTU#user-namespaces
+        // Recorded and published before the container is created, and kept
+        // across the supervisor's restarts of it, which reuse this argv.
+        spec.id_range = Some(self.ensure_id_range(
+            crate::runtime::id_ranges::Holder::pod(instance.display_name.clone()),
+        )?);
+        let argv = podman_args(&spec);
 
         let resource_kind_str = instance.kind.type_name();
         let unit_for_breadcrumb = unit.clone();
@@ -477,6 +485,38 @@ impl Actuator {
         .emit();
 
         Ok(bridge_name)
+    }
+
+    /// Refuse a container that mounts host storage on a filesystem that cannot
+    /// be ID-mapped, or whose filesystem cannot be probed.
+    // spec: ACTU#volume-mounts
+    pub(crate) async fn check_mounts_mappable(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<(), ActuateError> {
+        for mount in &spec.mounts {
+            let MountSource::Bind(storage) = &mount.source else {
+                continue;
+            };
+            match self.driver.volume_store.storage().id_mappable(storage).await {
+                Ok(Mappability::Mappable) => {}
+                Ok(Mappability::NotMappable { fstype }) => {
+                    return VolumeNotMappableSnafu {
+                        target: mount.target.clone(),
+                        storage: storage.clone(),
+                        fstype,
+                    }
+                    .fail();
+                }
+                Err(source) => {
+                    return Err(source).context(VolumeMappabilityUndeterminedSnafu {
+                        target: mount.target.clone(),
+                        storage: storage.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Create the instance's pod network again where it is missing, on the

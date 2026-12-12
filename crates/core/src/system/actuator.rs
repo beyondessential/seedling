@@ -29,7 +29,7 @@ use crate::{
     system::{
         System,
         priority::WorkloadStanding,
-        translate::container::{ConfigStamp, deployment_spec, job_spec, podman_args, spec_hash},
+        translate::container::{ConfigStamp, deployment_spec, job_spec, spec_hash},
         volume_store::{ConfinedWriteError, VolumeStore, owned_dir_async},
     },
 };
@@ -85,6 +85,28 @@ pub enum ActuateError {
         backtrace: snafu::Backtrace,
     },
     // spec: ACTU#failures-to-start
+    // spec: ACTU#volume-mounts
+    #[snafu(display(
+        "the volume mounted at {target} cannot be ID-mapped: its storage, {}, is on a {fstype} filesystem",
+        storage.display()
+    ))]
+    VolumeNotMappable {
+        target: String,
+        storage: std::path::PathBuf,
+        fstype: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: ACTU#volume-mounts
+    #[snafu(display(
+        "cannot tell whether the volume mounted at {target}, stored at {}, can be ID-mapped: {source}",
+        storage.display()
+    ))]
+    VolumeMappabilityUndetermined {
+        target: String,
+        storage: std::path::PathBuf,
+        source: std::io::Error,
+        backtrace: snafu::Backtrace,
+    },
     #[snafu(display("{source}"))]
     IdRange {
         source: crate::runtime::id_ranges::RangeError,
@@ -470,9 +492,9 @@ impl Actuator {
                     kill_signal,
                     timeout_stop_secs,
                     standing,
-                    |net_name, net_prefix, mounts, id_range| {
+                    |net_name, net_prefix, mounts| {
                         let guard = dep.def.lock();
-                        let mut spec = deployment_spec(
+                        deployment_spec(
                             &guard,
                             instance,
                             &BTreeMap::new(),
@@ -482,9 +504,7 @@ impl Actuator {
                             Some(self.driver.volume_store.volumes_dir()),
                             &external_vols,
                             &stamp,
-                        );
-                        spec.id_range = Some(id_range);
-                        podman_args(&spec)
+                        )
                     },
                 )
                 .await
@@ -553,9 +573,9 @@ impl Actuator {
                     kill_signal,
                     timeout_stop_secs,
                     standing,
-                    |net_name, net_prefix, mounts, id_range| {
+                    |net_name, net_prefix, mounts| {
                         let guard = job.def.lock();
-                        let mut spec = job_spec(
+                        job_spec(
                             &guard,
                             instance,
                             &BTreeMap::new(),
@@ -565,9 +585,7 @@ impl Actuator {
                             Some(self.driver.volume_store.volumes_dir()),
                             &external_vols,
                             &stamp,
-                        );
-                        spec.id_range = Some(id_range);
-                        podman_args(&spec)
+                        )
                     },
                 )
                 .await

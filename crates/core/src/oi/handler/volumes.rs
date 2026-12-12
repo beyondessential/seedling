@@ -311,6 +311,32 @@ pub(crate) fn create_site_volume(
                     "host_path must be an absolute path".to_string(),
                 ));
             }
+            // spec: SITE#site-volumes
+            // spec: VOLM#site-volumes
+            let mappability = super::definition::block_on(
+                state
+                    .driver
+                    .volume_store
+                    .storage()
+                    .id_mappable(std::path::Path::new(&host_path)),
+            );
+            match mappability {
+                Ok(crate::system::volume_store::Mappability::Mappable) => {}
+                Ok(crate::system::volume_store::Mappability::NotMappable { fstype }) => {
+                    return Err(OiError::new(
+                        ErrorCode::RequirementsInvalid,
+                        format!(
+                            "host_path is on a {fstype} filesystem, which cannot be ID-mapped into containers"
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    return Err(OiError::new(
+                        ErrorCode::Internal,
+                        format!("cannot tell whether host_path's filesystem can be ID-mapped: {e}"),
+                    ));
+                }
+            }
             SiteVolumeKind::Bind { host_path }
         }
         other => {

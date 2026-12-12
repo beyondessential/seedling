@@ -58,6 +58,10 @@ pub(super) struct PodActuationUpdate {
     pub registry_failures: Vec<ResourceInstance>,
     /// Instances blocked from starting because a required external volume has no mapping.
     pub external_volume_failures: Vec<(ResourceInstance, String)>,
+    /// Instances refused because a volume they mount cannot be ID-mapped, with
+    /// why.
+    // spec: ACTU#volume-mounts
+    pub volume_not_mappable_failures: Vec<(ResourceInstance, String)>,
     /// Instances whose start failed for reasons other than image pull or registry.
     pub start_failures: Vec<(ResourceInstance, String)>,
     /// Instances whose stop failed.
@@ -131,6 +135,7 @@ struct PodInstanceResult {
     unscheduled: Option<ResourceInstance>,
     registry_failure: Option<ResourceInstance>,
     external_volume_failure: Option<(ResourceInstance, String)>,
+    volume_not_mappable_failure: Option<(ResourceInstance, String)>,
     start_failure: Option<(ResourceInstance, String)>,
     stop_failure: Option<(ResourceInstance, String)>,
     observe_failure: Option<(ResourceInstance, String)>,
@@ -281,6 +286,7 @@ async fn observe_one_pod<'a>(
         unscheduled: None,
         registry_failure: None,
         external_volume_failure: None,
+        volume_not_mappable_failure: None,
         start_failure: None,
         stop_failure: None,
         observe_failure: None,
@@ -909,6 +915,32 @@ async fn actuate_one_pod(
                     }
                     format!("error: image_unavailable {reference}")
                 }
+                // spec: ACTU#volume-mounts
+                // spec: FLT#workload-faults
+                Err(ref e @ crate::system::actuator::ActuateError::VolumeNotMappable { .. }) => {
+                    error!(
+                        instance = %dr.instance.display_name,
+                        error = %e,
+                        "pods: a volume the instance mounts cannot be ID-mapped"
+                    );
+                    result.volume_not_mappable_failure = Some((dr.instance.clone(), e.to_string()));
+                    format!("error: volume_not_mappable {e}")
+                }
+                // spec: ACTU#volume-mounts
+                // Whether the volume can be mapped is not known, so the fault
+                // is neither filed nor cleared.
+                Err(
+                    ref e @ crate::system::actuator::ActuateError::VolumeMappabilityUndetermined {
+                        ..
+                    },
+                ) => {
+                    tracing::warn!(
+                        instance = %dr.instance.display_name,
+                        error = %e,
+                        "pods: start held, as a volume's filesystem cannot be probed"
+                    );
+                    format!("error: volume_mappability_undetermined {e}")
+                }
                 // spec: ACTU#failures-to-start
                 // A user database that cannot be read is a user namespace
                 // facility not established, reported against the host alone.
@@ -1310,6 +1342,7 @@ pub(super) async fn observe_and_actuate(
         unscheduled: Vec::new(),
         registry_failures: Vec::new(),
         external_volume_failures: Vec::new(),
+        volume_not_mappable_failures: Vec::new(),
         start_failures: Vec::new(),
         stop_failures: Vec::new(),
         observe_failures: Vec::new(),
@@ -1361,6 +1394,9 @@ pub(super) async fn observe_and_actuate(
         }
         if let Some(f) = result.external_volume_failure {
             update.external_volume_failures.push(f);
+        }
+        if let Some(f) = result.volume_not_mappable_failure {
+            update.volume_not_mappable_failures.push(f);
         }
         if let Some(f) = result.start_failure {
             update.start_failures.push(f);

@@ -1155,3 +1155,29 @@ fn the_operation_writer_leaves_existing_named_volume_storage_unseeded() {
         b"by the action"
     );
 }
+
+// spec: SITE#site-volumes
+// spec: VOLM#site-volumes
+#[test]
+fn a_bind_site_volume_on_an_unmappable_filesystem_is_refused() {
+    let oi = TestOi::new();
+    let (code, msg) = oi
+        .call(
+            "/volumes/site/create",
+            json!({ "name": "nfs-share", "kind": "bind", "host_path": "/mnt/stub-unmappable/share" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(msg.contains("nfs4"), "{msg}");
+    assert!(!site_volume_names(&oi).contains(&"nfs-share".to_owned()));
+
+    let (code, msg) = oi
+        .call(
+            "/volumes/site/create",
+            json!({ "name": "unknown", "kind": "bind", "host_path": "/mnt/stub-unprobeable/share" }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "internal");
+    assert!(msg.contains("cannot tell"), "{msg}");
+    assert!(!site_volume_names(&oi).contains(&"unknown".to_owned()));
+}

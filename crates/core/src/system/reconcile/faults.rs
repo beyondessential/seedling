@@ -275,53 +275,82 @@ impl Reconciler {
         app: &AppName,
         update: &pods::PodActuationUpdate,
     ) {
-        let app = app.clone();
-        let external_volume_failures: Vec<(ResourceInstance, String)> = update
+        let failures = update
             .external_volume_failures
             .iter()
-            .map(|(inst, name)| (inst.clone(), name.clone()))
+            .map(|(inst, vol_name)| {
+                (
+                    inst.clone(),
+                    format!("external volume '{vol_name}' is not mapped for app '{app}'"),
+                )
+            })
             .collect();
-        let unit_healthy: Vec<ResourceInstance> = update.unit_healthy.to_vec();
+        self.file_withholding_instance_faults(
+            app,
+            "external_volume_not_mapped",
+            failures,
+            update.unit_healthy.to_vec(),
+        );
+    }
+
+    // spec: FLT#workload-faults
+    // spec: ACTU#volume-mounts
+    pub(super) fn file_volume_mappability_faults(
+        &self,
+        app: &AppName,
+        update: &pods::PodActuationUpdate,
+    ) {
+        self.file_withholding_instance_faults(
+            app,
+            "volume_not_mappable",
+            update.volume_not_mappable_failures.clone(),
+            update.unit_healthy.to_vec(),
+        );
+    }
+
+    /// File `kind` for each of `failures` not already holding it, with its
+    /// description, and clear it for each of `healthy`, which has started.
+    // spec: FLT#workload-faults
+    fn file_withholding_instance_faults(
+        &self,
+        app: &AppName,
+        kind: &'static str,
+        failures: Vec<(ResourceInstance, String)>,
+        healthy: Vec<ResourceInstance>,
+    ) {
+        let app = app.clone();
         self.db.call(move |db| {
-            for (instance, vol_name) in &external_volume_failures {
+            for (instance, desc) in &failures {
                 let inst_hex = instance.id.to_hex();
                 let kind_str = instance.kind.type_name().to_owned();
                 let already_filed = faults::list_active_faults(db, Some(&app))
                     .unwrap_or_default()
                     .iter()
-                    .any(|f| {
-                        f.kind == "external_volume_not_mapped"
-                            && f.instance_id.as_deref() == Some(&inst_hex)
-                    });
-                if !already_filed {
-                    let desc =
-                        format!("external volume '{vol_name}' is not mapped for app '{app}'");
-                    if let Err(e) = faults::file_fault(
+                    .any(|f| f.kind == kind && f.instance_id.as_deref() == Some(&inst_hex));
+                if !already_filed
+                    && let Err(e) = faults::file_fault(
                         db,
                         &app,
                         Some(&kind_str),
                         instance.name.as_deref(),
                         Some(&inst_hex),
-                        "external_volume_not_mapped",
-                        &desc,
-                    ) {
-                        tracing::warn!(app = %app, instance = %inst_hex, "failed to file external-volume-not-mapped fault: {e}");
-                    }
+                        kind,
+                        desc,
+                    )
+                {
+                    tracing::warn!(app = %app, instance = %inst_hex, "failed to file {kind}: {e}");
                 }
             }
-            for instance in &unit_healthy {
+            for instance in &healthy {
                 let inst_hex = instance.id.to_hex();
                 let cleared: Vec<_> = faults::list_active_faults(db, Some(&app))
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|f| {
-                        f.kind == "external_volume_not_mapped"
-                            && f.instance_id.as_deref() == Some(&inst_hex)
-                    })
+                    .filter(|f| f.kind == kind && f.instance_id.as_deref() == Some(&inst_hex))
                     .collect();
                 for f in cleared {
                     if let Err(e) = faults::clear_fault(db, &f.id, &app) {
-                        tracing::warn!(app = %app, fault_id = %f.id, "failed to clear external-volume-not-mapped fault: {e}");
+                        tracing::warn!(app = %app, fault_id = %f.id, "failed to clear {kind}: {e}");
                     }
                 }
             }

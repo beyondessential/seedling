@@ -596,8 +596,9 @@ pub fn record_logs_culled(db: &crate::runtime::db::Db, loss: &str) {
 /// The kinds of fault under which the runtime stops acting on the fault's
 /// subject until it clears.
 // spec: FLT#withholding-faults
-pub const WITHHOLDING_KINDS: [&str; 6] = [
+pub const WITHHOLDING_KINDS: [&str; 7] = [
     "external_volume_not_mapped",
+    "volume_not_mappable",
     "crash_loop",
     "health_check_replace_failed",
     "gate_failed",
