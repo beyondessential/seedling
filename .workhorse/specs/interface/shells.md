@@ -73,7 +73,7 @@ A session stopped before its job runs MUST end without the job having started, a
 A session stopped while the shell's script runs MUST end only once the script has stopped, so that the script creates nothing after the session has ended.
 
 A session that fails after its handshake response MUST end with an `exit_code` of `-1`.
-Such a failure includes the shell's script failing, before or after its attachment ends, the script calling `shell.error`, the image failing to pull, the session's [ID range](../runtime/actuation.md#id-range) failing to be allocated or published, and the job failing to start.
+Such a failure includes the shell's script failing, before or after its attachment ends, the script calling `shell.error`, the image failing to pull, the session's [ID range](../runtime/actuation.md#id-range) failing to be allocated or published, a [user namespace facility](../runtime/actuation.md#user-namespace-facilities) being missing or not established, and the job failing to start.
 The server MUST write the reason for such a failure to the stderr stream before closing it.
 
 ## Session end
@@ -173,6 +173,7 @@ The server MUST reject a request referencing a volume that does not exist, or wh
 The server MUST reject a request referencing a volume whose storage cannot be [mounted through an ID mapping](../runtime/actuation.md#volume-mounts) with `requirements_invalid`, naming the volume and the type of filesystem its storage is on.
 If the server cannot establish whether a volume's storage can be mounted that way, it MUST answer with `internal` in place of the handshake response, saying so.
 If the server cannot prepare the volume shell's image, network or [ID range](../runtime/actuation.md#id-range), it MUST answer with `internal` in place of the handshake response.
+While a [user namespace facility](../runtime/actuation.md#user-namespace-facilities) is missing or cannot be established, the server MUST answer with `internal` in place of the handshake response, naming the facility and whether it is missing or could not be established.
 
 The server MUST mount each volume at `/mnt/<display name>`.
 A site volume's display name is its `name`.

@@ -518,6 +518,37 @@ impl System {
         self.metadata.reassert(&*self.data_plane).await
     }
 
+    /// Determine whether each user namespace facility is present, as a range
+    /// holder's container needs.
+    // spec: ACTU#user-namespace-facilities
+    pub async fn user_namespace_facilities(
+        &self,
+        db: &crate::runtime::db::DbHandle,
+    ) -> UserNamespaceFacilities {
+        const IMAGES: &str = "the container runtime giving user-namespaced containers their \
+                              images without copying them";
+        const USERS: &str = "the host's user database resolving the published ID ranges";
+
+        let images = self
+            .container
+            .maps_images_without_copying()
+            .await
+            .map_err(|e| e.to_string());
+        let users = Arc::clone(&self.users);
+        let resolves =
+            db.call(move |db| crate::runtime::id_ranges::user_database_resolves(db, &*users));
+
+        let mut found = UserNamespaceFacilities::default();
+        for (facility, present) in [(IMAGES, images), (USERS, resolves)] {
+            match present {
+                Ok(true) => {}
+                Ok(false) => found.missing.push(facility),
+                Err(e) => found.undetermined.push(format!("{facility} ({e})")),
+            }
+        }
+        found
+    }
+
     /// The reason the daemon is running in degraded mode, if it is.
     pub fn degraded_reason(&self) -> Option<String> {
         self.backends.unavailable_reason()
@@ -527,6 +558,37 @@ impl System {
     /// has passed, and say why one is still unavailable.
     pub async fn probe_backends(&self) -> Option<String> {
         self.backends.probe_unavailable().await
+    }
+}
+
+/// What one determination of the user namespace facilities found. A facility
+/// in neither list was established present.
+#[derive(Debug, Default)]
+pub struct UserNamespaceFacilities {
+    /// The facilities established missing.
+    pub missing: Vec<&'static str>,
+    /// The facilities that could not be established, each with why.
+    pub undetermined: Vec<String>,
+}
+
+impl UserNamespaceFacilities {
+    /// Why no range holder's container may start, or `None` when both
+    /// facilities were established present.
+    // spec: ACTU#user-namespace-facilities
+    pub fn withheld(&self) -> Option<String> {
+        if !self.missing.is_empty() {
+            Some(format!(
+                "user namespace facilities missing: {}",
+                self.missing.join("; ")
+            ))
+        } else if !self.undetermined.is_empty() {
+            Some(format!(
+                "user namespace facilities could not be established: {}",
+                self.undetermined.join("; ")
+            ))
+        } else {
+            None
+        }
     }
 }
 

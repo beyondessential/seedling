@@ -1201,7 +1201,7 @@ impl AppShellHost {
         }
         // spec: ACTU#user-namespaces
         // spec: SHL#session-startup
-        container_spec.id_range = match super::ensure_session_range(state, &self.session_id) {
+        container_spec.id_range = match super::ensure_session_range(state, &self.session_id).await {
             Ok(base) => Some(base),
             Err(e) => {
                 tracing::warn!(app = %app_name, shell = %shell_name, "{e}");

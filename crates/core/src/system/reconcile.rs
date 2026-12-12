@@ -2496,33 +2496,10 @@ impl Reconciler {
     // spec: ACTU#user-namespace-facilities
     // spec: FLT#host-faults
     async fn user_namespace_facilities_present(&self) -> bool {
-        const IMAGES: &str = "the container runtime giving user-namespaced containers their \
-                              images without copying them";
-        const USERS: &str = "the host's user database resolving the published ID ranges";
-
-        let images = self
-            .driver
-            .container
-            .maps_images_without_copying()
-            .await
-            .map_err(|e| e.to_string());
-        let users = Arc::clone(&self.driver.users);
-        let resolves = self
-            .db
-            .call(move |db| crate::runtime::id_ranges::user_database_resolves(db, &*users));
-
-        let mut missing = Vec::new();
-        let mut undetermined = Vec::new();
-        for (facility, present) in [(IMAGES, images), (USERS, resolves)] {
-            match present {
-                Ok(true) => {}
-                Ok(false) => missing.push(facility.to_owned()),
-                Err(e) => undetermined.push(format!("{facility} ({e})")),
-            }
-        }
+        let found = self.driver.user_namespace_facilities(&self.db).await;
         const HELD: &str = "no workloads, shell sessions, proxy or resolver will start until both are established present";
-        if !missing.is_empty() {
-            let what = missing.join("; ");
+        if !found.missing.is_empty() {
+            let what = found.missing.join("; ");
             error!("user namespace facilities missing: {what}");
             self.file_system_fault(
                 "user_namespaces_unavailable",
@@ -2530,8 +2507,8 @@ impl Reconciler {
             );
             self.clear_system_fault("user_namespaces_undetermined");
             false
-        } else if !undetermined.is_empty() {
-            let what = undetermined.join("; ");
+        } else if !found.undetermined.is_empty() {
+            let what = found.undetermined.join("; ");
             warn!("user namespace facilities could not be established: {what}");
             self.file_system_fault(
                 "user_namespaces_undetermined",

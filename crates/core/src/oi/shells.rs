@@ -30,12 +30,24 @@ pub(super) fn allocate_session_prefix(
 }
 
 /// The first ID of the range the session's container maps onto, allocated,
-/// recorded and published now if the session has none.
+/// recorded and published now if the session has none. Refused while a user
+/// namespace facility is missing or cannot be established.
 // spec: ACTU#user-namespaces
-pub(super) fn ensure_session_range(
+pub(super) async fn ensure_session_range(
     state: &crate::oi::state::OiState,
     session_id: &seedling_protocol::names::SessionId,
 ) -> Result<u32, String> {
+    // spec: ACTU#user-namespace-facilities
+    // spec: SHL#session-startup
+    // spec: SHL#volume-shells
+    if let Some(why) = state
+        .driver
+        .user_namespace_facilities(&state.db)
+        .await
+        .withheld()
+    {
+        return Err(why);
+    }
     let users = std::sync::Arc::clone(&state.driver.users);
     let holder = crate::runtime::id_ranges::Holder::shell(session_id.to_string());
     state
