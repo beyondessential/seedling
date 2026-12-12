@@ -4,7 +4,7 @@ base: default
 
 # Integrate Canopy
 
-Seedling becomes its host's Canopy agent, enrolling itself and reusing bestool's library crates, with bestool's daemon kept off its hosts. It adopts Canopy for host reporting, certificates, backups, DNS names and workload identity tokens, and keeps metrics of its own in place of Munin, which Canopy links to. Application reporting and certificates landed over the relay; the enrolment card moves them onto Seedling's own connection and comes before every other Canopy card. After it, the strands are independent of each other except where an entry says otherwise. This card is for tracking and never merges: its working doc, `.workhorse/working-docs/e5/working-doc.md` on the `workhorse/e5` branch, holds the decisions and their reasons, and each card specs its own part.
+Seedling becomes its host's Canopy agent, enrolling itself and reusing bestool's library crates, with bestool's daemon kept off its hosts. It adopts Canopy for host reporting, certificates, backups, DNS names and workload identity tokens, and keeps metrics of its own in place of Munin, which Canopy links to. Postgres, with its WAL archiving, point-in-time restore and graphs, is card R9's, on clusters Seedling manages. Application reporting and certificates landed over the relay; the enrolment card moves them onto Seedling's own connection and comes before every other Canopy card. After it, the strands are independent of each other except where an entry says otherwise. This card is for tracking and never merges: its working doc, `.workhorse/working-docs/e5/working-doc.md` on the `workhorse/e5` branch, holds the decisions and their reasons, and each card specs its own part.
 
 ## Report apps to Canopy as applications · H5
 
@@ -42,10 +42,6 @@ The operator interface answers range queries with a CLI command to match, and th
 
 Canopy links a machine to where its metrics are viewed, as it links to Munin today. The machine reports the address with its host facts, from Seedling its console's address on the tailnet, and Canopy holds it as one of the machine's reported figures like the Munin flag, offering the link in the machine's detail view beside Munin's for hosts that still run Munin. A Canopy card, moved to that workspace when created; pairs with the metrics card.
 
-## Graph Postgres clusters
-
-For each Postgres cluster a backup declaration names, Seedling samples connections, database sizes, transactions, cache hit ratio, locks, WAL written and archiving lag, and the console graphs them on the app's page. Follows the metrics and WAL archiving cards.
-
 ## Send metrics to Canopy
 
 Seedling sends the metrics it keeps to Canopy, from its own store, so a host that was offline sends what it kept once it reconnects. Waits on Canopy accepting metrics, which nothing in Canopy does yet. Follows the metrics card. We could then also consider pulling metrics or graphs from canopy where the local data has been deleted from disk pressure or retention.
@@ -64,23 +60,13 @@ An app declares its backups in BSL: each names a Canopy backup type, the volumes
 
 Seedling backs up the logs it and its apps write to the host's journal, exporting each one's entries by the journal fields Seedling attaches to its units. Settles how far back each run reaches and how much it carries, and whether apps' logs share one backup type or get one each. Follows the state backups card.
 
-## Archive Postgres WAL through Canopy
-
-A backup declaration can mark its data as a Postgres cluster by naming the volume and path of its data directory, and Seedling then archives the cluster's WAL continuously beside its base backups, as bestool card L4 designs for bestool's hosts. The app's Postgres hands each completed segment to Seedling at the metadata endpoint that also serves identity tokens, and Seedling uploads it in barman's layout through `bestool-kopia`'s `barman` feature, answering only once it is offsite. Segments are accepted without upload while Canopy does not name the cluster, so an app ships with archiving always configured.
-
-Seedling reports each archivable cluster on its status push, records the timeline, WAL position and segment size in each base backup's tags, and faults the app when a segment cannot be archived or conflicts with one already there. A second app on the host presenting a system identifier another already archives is not archived and holds a fault. Needs the app backups card, Canopy card M7, whose cluster list, archive naming and `archive` credentials reach the `alertd` source Seedling's host report is, and bestool card S4's `barman` feature; builds the token endpoint if the identity tokens card has not.
-
 ## Restore apps from Canopy backups
 
 An operator restores an app's backup type from a chosen snapshot through ctl, the OI or the web interface, within the restore window opened in Canopy. Seedling stops the app, swaps the data in and keeps the previous data aside. Follows the backups card.
 
-## Restore Postgres to a point in time
-
-A restore of a Postgres backup declaration takes an optional target time. Seedling picks the newest base backup frozen before it, refuses a time no base backup reaches, and writes the recovery settings into the restored data directory so the cluster replays WAL fetched through the endpoint from the archive Canopy names, which may be another machine's. A restored cluster always starts a new timeline, recovering to the snapshot's own end where there is no WAL to replay, so it never archives onto the original's keys. Follows the restore and WAL archiving cards.
-
 ## Recover a host from its backups
 
-An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives, and registers each with its backed-up seed, so values derived from it match the restored data. The operator picks the configuration snapshot from the time of the workload snapshots, or the target time where Postgres apps are restored to a point in time, so each app's definition and parameters match its data. Being the same machine, the host carries on each cluster's WAL archive on the new timeline its restore starts. Follows the restore card, and the state backups card for the configuration snapshot.
+An operator rebuilds a lost host by installing a blank OS and Seedling, enrolling it as the same Canopy machine with a fresh ticket, restoring a configuration snapshot, then each app's workload backups, then starting the apps. Restoring configuration registers its apps without installing or starting them, so no app runs on empty volumes before its data arrives, and registers each with its backed-up seed, so values derived from it match the restored data. The operator picks the configuration snapshot from the time of the workload snapshots, or the target time where managed Postgres clusters are restored to a point in time, so each app's definition and parameters match its data. Being the same machine, the host carries on each managed cluster's WAL archive on the new timeline its restore starts. Follows the restore card, and the state backups card for the configuration snapshot.
 
 ## Publish DNS names through Canopy · V8
 
