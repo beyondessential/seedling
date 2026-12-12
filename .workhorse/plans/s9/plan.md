@@ -226,3 +226,15 @@ Measured against `origin/workhorse/r9`, `.workhorse/` and `Cargo.lock` excluded:
 The adversarial review found no behaviour change in any production path, three suggestions and four nits. Fixed: the delete path's comment restored, a state test renamed to what it now asserts, and a note on the template's substitution order. Left: the podman PTY path taking its program name from argv[0] while the two other sites use a literal (outside the card's diff), and the faults noun chosen by a second prefix check (the text is pinned by a test).
 
 Lesson for round 2: an extraction only pays when the shared body is long against its signature. Count the signature and both call sites before proposing one.
+
+### Round 2
+
+Three fresh surveys (altitude; duplication and reuse; structure and dead weight) over the code as round 1 left it. All three put the branch at or near its natural size: 15 candidates between them, worth about 50 lines of 2,150, with no area showing a design-level gap. The altitude survey put a from-scratch implementation about 35 lines smaller.
+
+Done, as nine commits: the cluster's registry entry is now written through the borrow `insert_registered` returns, rather than patched through a `get_mut` branch that could not be `None` and would have left a cluster registered as an operator app if it ever were; `set_budget_weight` and `delete` return `()` rather than a bool nobody read; one tuple-valued match in the cluster-state decision; imports in place of full paths in the handler; two paths bound before the actuator's loop; unused derives dropped; an `ExecOutput::ok` constructor at four sites; and `Reach::Failed`'s message, which nothing read, is now logged at debug where the state is decided.
+
+Left: `name_component` returning `String` (it would allocate on a naming path the runtime walks per unit), dropping `#[serde(default)]` from the optional params (a member becoming required is not worth six lines), lifting the image work out of create (costs lines), and `VolumeStore::hold` delegating to `hold_as` (a tie). One entry was reverted during the work: deciding cluster-or-app once in `requested_app` costs two lines rather than saving one, since neither arm fits on a line.
+
+Refactor net under `crates/`: +64 / -103, so 39 lines fewer.
+
+The branch's totals moved the other way over the same stretch, because Review Hero's round landed in between: prod 2149 → 2221 net and tests 408 → 479 net. That is ten issues fixed, two of them critical (clusters' containers swept at every daemon start; a restart answered before the container was replaced), each with the test that pins it. Fix work, not refactor work.
