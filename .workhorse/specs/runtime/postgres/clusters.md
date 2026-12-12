@@ -194,7 +194,7 @@ A run of a cluster's backup source is a base backup of the cluster, taken as bes
 
 A run MUST NOT copy the live data directory.
 Each base backup MUST carry the tags `pg-system-identifier`, `pg-timeline`, `pg-wal-start` and `pg-wal-segment-size`, as that method defines them.
-The runtime MUST start, run and report a cluster's runs, and file and clear `backup_failed` for them, as [BKP](../backups.md#starting-a-run) specifies for a backup source.
+The runtime MUST start, run and report a cluster's runs, and file and clear `backup_failed` for them, as [BKP](../backups.md#starting-a-run) specifies for every backup source.
 
 > [!NOTE]
 > Taking base backups as bestool does lets Canopy treat a Seedling cluster's backups as it treats any other host's, including placing them in a WAL archive.
