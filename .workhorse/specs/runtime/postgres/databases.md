@@ -22,10 +22,11 @@ The runtime taking over, as an app's Postgres database, a database and roles an 
 
 ## Allocation
 
-The runtime MUST allocate a Postgres database's recorded names, and generate its roles' passwords, when the app's definition first declares the database or the role.
-An evaluation of a definition that declares a Postgres database or role with no recorded names MUST give it the names and password the runtime will record for it.
-The runtime MUST record them durably in the same commit as the first [generation](../generation.md#generation-numbers) whose definition declares them.
-Where names an evaluation gave were taken before that commit, the runtime MUST reject the change that evaluation was for, and leave the app's generation as it was.
+The runtime MUST allocate a Postgres database's recorded names, and generate its roles' passwords, in the same commit as the first [generation](../generation.md#generation-numbers) whose definition declares the database or the role.
+An evaluation of a definition that declares a Postgres database or role with no recorded names MUST give it proposed names and a proposed password, which become its recorded names and password only when the runtime records them with a generation.
+An evaluation that records no generation, such as one that plans a change, MUST discard its proposals.
+At that commit, checking that each proposed name is free and taking it MUST be one indivisible step.
+Where a proposed name was taken meanwhile, the runtime MUST reject the change with `requirements_invalid`, naming it, and leave the app's generation as it was.
 
 The runtime MUST keep a Postgres database's recorded names and passwords for as long as the app is registered, whether or not its definition still declares the database or the role.
 The runtime MUST discard them when it [deregisters](../app-teardown.md#deregistration) the app, other than those a held database keeps.
@@ -34,7 +35,6 @@ A recorded name MUST be built from the app's name, the Postgres database's name 
 Where the name so built is taken, the runtime MUST add a suffix that makes it free.
 A database name is taken when it is a recorded database name, held databases' included, and a role name when it is a recorded role name.
 The runtime MUST NOT allocate a [reserved](../identity.md#reserved-names) Postgres role or database name.
-Checking that a name is free and taking it MUST be one indivisible step.
 
 A role's password MUST hold at least 128 bits drawn from a cryptographically secure random number generator, in characters that need no encoding in a connection URI.
 The runtime MUST protect a password at rest as it protects [stored secret parameters](../secrets.md#storage).

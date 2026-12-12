@@ -90,8 +90,9 @@ The app grants it whatever else it needs, as the owner role.
 
 `role.url()` MUST percent-encode each component that the connection URI syntax requires to be encoded.
 
-Each method in the table MUST return the same value in the static, validator and action contexts of every evaluation, for as long as the app declares the Postgres database or role, whether or not the database is mapped, and to whichever cluster.
-The runtime allocates the recorded names and generates the password as [PGDA](../runtime/postgres/databases.md#allocation) specifies.
+Once the runtime has recorded a Postgres database's names and its roles' passwords, as [PGDA](../runtime/postgres/databases.md#allocation) specifies, each method in the table MUST return the same value in the static, validator and action contexts of every evaluation, whether or not the database is mapped, and to whichever cluster.
+Before they are recorded, an evaluation gives proposed values, which can differ from those the runtime records.
+An evaluation with no host to allocate from, such as a client checking a definition, MUST give placeholder values of the same form.
 
 A role's password is a [sensitive value](../runtime/secrets.md#sensitive-value), and a connection URI holding one is withheld wherever the password is, as [redaction](../runtime/secrets.md#redaction) specifies.
 
