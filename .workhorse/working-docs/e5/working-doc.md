@@ -147,6 +147,7 @@ Each has an entry in the card's breakdown.
 - Tamanu-specific health (the daemon's sync, FHIR, reporting and Postgres tuning checks) for Tamanu running on Seedling, settled on a Tamanu integration card.
 - bestool's CLI acting on a Seedling host through Seedling's operator interface, or Seedling exposing some of the daemon's API to it.
 - Sending metrics to Canopy, from the store Seedling keeps, once Canopy accepts them.
+- Installing and upgrading apps from Canopy: Canopy names a definition artefact or catalogue entry, Seedling fetches it by OCI reference as it does any definition, and reports each app's definition reference and digest so Canopy can offer the next release. How the request reaches Seedling, where a fresh install's parameters come from, and the catalogue's shape are that card's to settle.
 
 ## Open questions
 
