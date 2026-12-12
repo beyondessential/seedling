@@ -131,8 +131,11 @@ let state = app.volume("state").description(if HAS_SNAPSHOTS {
 // Named tmpfs volume: held in memory, so its contents do not survive a host
 // restart, and its declared writes are applied again each time the runtime
 // creates its directory, which a restart of the runtime alone does not do.
+// Owned by uid and gid 65534, so a workload running as `nobody` can read the
+// declared files; the inspector's listing of /cache shows the owner.
 let cache = app.volume("cache")
     .tmpfs()
+    .owner(65534)
     .write("/seeded.txt", "Seeded into memory-backed storage.\n");
 
 // The inspector writes this into its own /tmp when it starts, so the report

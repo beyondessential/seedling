@@ -51,9 +51,9 @@ Specs: [Volumes](../../specs/language/volume.md#ownership) (VOL), [Actuation](..
 
 ### Surfaces and docs
 
-- [ ] `crates/web/frontend/src/routes/AppDetail.tsx`: show a non-default owner as a `uid:gid` chip beside readonly/tmpfs, and update the frontend's def type
-- [ ] `docs/bsl-scripting.md`: document `.owner(uid[, gid])` in the volume section, with the non-root reader example
-- [ ] `demos/`: add `.owner(...)` on a read-only tmpfs volume read by a non-root container in the tour that already shows volumes, so `check-definitions.sh` covers it
+- [x] `crates/web/frontend/src/routes/AppDetail.tsx`: show a non-default owner as a `uid:gid` chip beside readonly/tmpfs, and update the frontend's def type
+- [x] `docs/bsl-scripting.md`: document `.owner(uid[, gid])` in the volume section, with the non-root reader example
+- [ ] `demos/`: add `.owner(65534)` to the workloads tour's tmpfs `cache` volume, whose listing the inspector shows, so `check-definitions.sh` covers it
 
 ### Finish
 
