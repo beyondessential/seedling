@@ -82,7 +82,8 @@ The user namespace MUST map the container's user and group IDs 0 to 65535 onto i
 The runtime MUST allocate each range holder's ID range, and MUST record the allocation before the holder's first container is created.
 The runtime MUST NOT allocate a range any ID of which another holder's range holds, or which the host's user database holds for any user or group.
 If no free range remains, the runtime MUST NOT start the holder's container, and the failure to start it MUST name the exhaustion.
-If it cannot establish which IDs the host's user database holds, the runtime MUST NOT allocate a range, and MUST NOT start the container; for a workload container it MUST file [`start_failed`](faults.md#workload-faults) for the instance.
+If it cannot establish which IDs the host's user database holds, the runtime MUST NOT allocate a range.
+The runtime MUST treat a user database it cannot read as one of the [user namespace facilities](#user-namespace-facilities) not established.
 The runtime MUST publish each range it holds in the host's user database, from before its holder's first container is created until the range is released.
 The runtime MUST record each publication before making it.
 When it starts, the runtime MUST publish again every range it holds, and MUST remove every publication it recorded for a range it no longer holds.
@@ -100,9 +101,19 @@ The runtime MUST NOT start such a container, and MUST file [`start_failed`](faul
 
 When the runtime finds a container it runs that is not in a user namespace this section requires, or whose user namespace maps a range other than the one recorded for its holder, it MUST replace the container.
 
-The runtime MUST NOT start a container this section places in a user namespace while the container runtime cannot give a user-namespaced container its image without copying the image's content, or while the host's user database does not resolve the ranges the runtime publishes.
-While either holds, the runtime MUST file [`user_namespaces_unavailable`](faults.md#host-faults), and MUST check again on each later reconciliation iteration.
-A check that cannot be made MUST NOT be reported as either facility missing.
+### User namespace facilities
+
+Range holders' containers depend on two facilities of the host:
+
+- the container runtime giving a user-namespaced container its image without copying the image's content;
+- the host's user database being readable and resolving the ranges the runtime publishes.
+
+The runtime MUST determine whether each facility is present when it starts and on each reconciliation iteration.
+While the container runtime is [unavailable](infrastructure.md#unavailable-backends), the runtime MUST NOT make this determination, and MUST neither file nor clear the faults below.
+The runtime MUST NOT start a range holder's container while either facility is missing or cannot be established.
+While either facility is missing, the runtime MUST file [`user_namespaces_unavailable`](faults.md#host-faults).
+While neither facility is missing and either cannot be established, the runtime MUST file [`user_namespaces_undetermined`](faults.md#host-faults).
+The runtime MUST NOT report a facility it could not establish as missing.
 
 > [!NOTE]
 > A container runtime that cannot map an image's content into a user namespace copies every layer re-owned for each container's range, which costs disk space and start time out of all proportion.

@@ -199,7 +199,8 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | kind | filed when | clears when | shape |
 | --- | --- | --- | --- |
 | `container_runtime_unavailable` | the runtime is running without a working container runtime or process supervisor | a [probe](infrastructure.md#unavailable-backends) finds both reachable | condition |
-| `user_namespaces_unavailable` | the container runtime cannot give a user-namespaced container its image without copying it, the host's user database does not resolve the ranges the runtime publishes, or either cannot be established, as [user namespaces](actuation.md#user-namespaces) sets out | a check finds both facilities present | condition |
+| `user_namespaces_unavailable` | a [user namespace facility](actuation.md#user-namespace-facilities) is found missing | a determination finds neither facility missing | condition |
+| `user_namespaces_undetermined` | neither user namespace facility is found missing, and either cannot be established | a determination establishes both | condition |
 | `id_ranges_unpublished` | the runtime cannot publish an [ID range](actuation.md#id-range) it holds, or cannot remove the publication of one it has released | every range it holds is published, and no publication it made remains for a released range | condition |
 | `app_priorities_unreadable` | the runtime cannot read the stored [app priorities](priority.md#unreadable-priorities), or any one app's stored priority | the runtime next reads every stored priority | condition |
 | `scaling_decisions_unreadable` | the runtime cannot read the stored operator scaling decisions | the runtime next reads them | condition |
@@ -240,7 +241,8 @@ When following changes to the host's IPv4 addresses into the redirection of [pod
 When writing the translations of [shell sessions' mounts](infrastructure.md#mount-endpoint-addressing) fails other than while a session starts, the runtime MUST file `packet_filter_failed` with the subject `sessions`, and MUST clear it once the translations it holds are those the live sessions need.
 A `metadata_endpoint_failed` fault MUST name the failure, and MUST state that no workloads or shell sessions will start until the endpoint is served.
 A `container_runtime_unavailable` fault MUST name the unavailable backend and state that no workloads will be actuated until it is reachable.
-A `user_namespaces_unavailable` fault MUST name each facility that is missing or could not be established, saying which, and MUST state that no workloads, shell sessions, proxy or resolver will start until both are present.
+A `user_namespaces_unavailable` fault MUST name each missing facility, and a `user_namespaces_undetermined` fault each facility that could not be established and why.
+Either MUST state that no workloads, shell sessions, proxy or resolver will start until both facilities are established present.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
 
