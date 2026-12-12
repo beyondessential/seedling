@@ -619,6 +619,11 @@ fn proxy_routes_for_vhost(vh: &VirtualHost) -> Vec<Value> {
                         chain.push(encode_handler(compress));
                     }
                     chain.extend(forwarding_handlers());
+                    // spec: PRX#forwarding-fields
+                    // No `trusted_proxies`, here or on the server: Caddy then
+                    // trusts no peer, so it overwrites every forwarding field a
+                    // client sent and the client address is the peer's.
+                    // `private_ranges` is an opt-in shorthand, not the default.
                     let mut reverse_proxy = json!({
                         "handler": "reverse_proxy",
                         "upstreams": upstreams,
