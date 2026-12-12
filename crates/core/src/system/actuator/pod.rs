@@ -381,13 +381,17 @@ impl Actuator {
                 .context(AnonymousVolumeRecordSnafu)?;
         }
 
-        // Set up volumes and network concurrently — neither depends on the other.
         let net_name = pod_network_name(instance);
         let net_prefix = self.allocate_pod_prefix(instance)?;
 
-        let ((), bridge_name) = tokio::try_join!(
+        // Set up volumes and network concurrently with the socket directory
+        // of the cluster this app keys, if it keys one: none depends on the
+        // others, and all three stand before the container starts.
+        let ((), bridge_name, ()) = tokio::try_join!(
             ensure_volumes(&self.driver, volumes),
             ensure_network(&self.driver, &net_name, net_prefix),
+            // spec: PGCL#reaching-a-cluster
+            super::ensure_cluster_socket_dir(&self.db, &self.driver.volume_store, &instance.app),
         )?;
 
         // Handle any pre-existing unit or orphaned container with this name.

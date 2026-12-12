@@ -308,8 +308,10 @@ fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiErro
         store
             .give_to(&store.path(&data), record.uid, record.gid)
             .await?;
-        tokio::fs::create_dir_all(&socket).await?;
-        store.give_to(&socket, record.uid, record.gid).await
+        // spec: PGCL#reaching-a-cluster — the same step each start of a
+        // container that mounts the directory takes, so the create makes it
+        // no differently from the start that finds it gone after a restart.
+        store.ensure_given_to(&socket, record.uid, record.gid).await
     });
     if let Err(e) = prepared {
         discard_storage(state, record);

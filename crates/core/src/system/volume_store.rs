@@ -107,6 +107,22 @@ pub fn owned_dir(path: &Path) -> std::io::Result<bool> {
     )))
 }
 
+/// Whether what `meta` describes is already given to `uid` and `gid` with
+/// access for that user alone, as [`VolumeStorage::give_to`] leaves it.
+#[cfg(unix)]
+fn given_to(meta: &std::fs::Metadata, uid: u32, gid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.uid() == uid && meta.gid() == gid && meta.mode() & 0o7777 == 0o700
+}
+
+/// A directory is given away by Unix ownership and mode, so off Unix there is
+/// nothing to read back: no directory counts as already given, and the giving
+/// itself reports what it cannot do.
+#[cfg(not(unix))]
+fn given_to(_meta: &std::fs::Metadata, _uid: u32, _gid: u32) -> bool {
+    false
+}
+
 /// Async wrapper around [`owned_dir`].
 pub async fn owned_dir_async(path: &Path) -> std::io::Result<bool> {
     let path = path.to_path_buf();
@@ -197,6 +213,27 @@ impl VolumeStore {
     }
 
     pub async fn give_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        self.storage.give_to(path, uid, gid).await
+    }
+
+    /// Make the directory at `path` stand, given to the user `uid` and the
+    /// group `gid` with access for that user alone: created where nothing is
+    /// there, given away again where it is somebody else's or open to
+    /// somebody else, and left alone where it is already as it should be.
+    ///
+    /// The directory is read before anything is written, so a caller on a
+    /// path that is already right pays for a look and nothing more, however
+    /// often it calls.
+    pub async fn ensure_given_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        // spec: ACTU#storage-confinement — a symlink or a file wearing the
+        // name is refused rather than handed to somebody.
+        if owned_dir_async(path).await? {
+            if given_to(&tokio::fs::metadata(path).await?, uid, gid) {
+                return Ok(());
+            }
+        } else {
+            tokio::fs::create_dir_all(path).await?;
+        }
         self.storage.give_to(path, uid, gid).await
     }
 

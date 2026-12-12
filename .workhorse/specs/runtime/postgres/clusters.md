@@ -82,6 +82,14 @@ The runtime MUST let a pod reach a cluster only through the mount of a Postgres 
 The runtime MUST NOT make a cluster reachable from outside the host.
 The runtime MUST NOT give a cluster's superuser credentials to any app.
 
+A cluster's socket stands in a directory on the host that the runtime keeps for that cluster alone.
+Before each start of a container that mounts it, the runtime MUST bring that directory into being, owned by the user and group the cluster's base image runs PostgreSQL as and open to that user alone, whatever stands there at the time.
+The runtime MUST NOT start the container where it cannot, and MUST report the failure instead.
+
+> [!NOTE]
+> The directory does not necessarily outlive a host restart, so the first start after one finds it gone, and a directory made by whatever mounts it is owned by neither the cluster's user nor anyone who may hand it over.
+> A server that cannot create its socket never accepts a connection, and the cluster's local trust of its superuser rests on nobody else being able to enter the directory.
+
 ### Cluster deletion
 
 The runtime MUST reject the deletion of a cluster while any [mapping](databases.md#mappings) names it, whether or not its Postgres database is live.
