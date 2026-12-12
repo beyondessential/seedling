@@ -70,11 +70,23 @@ Hosts run the BES linux-images CIS Ubuntu 26.04 Level 1 Server baseline. None of
 - nothing writes to `/etc/passwd`, `/etc/group` or the subordinate ID files;
 - no sysctl or kernel module is involved.
 
+### Verification VM
+
+The kernel-level checks run on a qemu VM booted from the latest BES Linux images build's cloud image (for 2026.12.10, `ubuntu-26.04-bes-cloud-amd64-20261210.qcow2` from `https://tools.ops.tamanu.io/linux-images/2026.12.10/`), not on a real host:
+
+- boot it on a copy-on-write overlay (`qemu-img create -b ... -F qcow2`) so the download stays pristine, with KVM;
+- seed it through cloud-init NoCloud (a `cidata` ISO made with `xorriso`: an SSH key for `ubuntu`, packages podman and btrfs-progs if the image lacks them);
+- put the data directory on a BTRFS disk attached as a second drive, and an NFS or FUSE mount for the unmappable-volume cases;
+- run the daemon built from this branch inside it, and the CIS scan with the image's own tailoring file.
+
+The VM carries the image's sysctls, AppArmor and lockdown settings, so what passes there passes on a deployed host.
+
 ## Checklist
 
-- [ ] Verify the userdb drop-in record shape and file naming, and that `ps`, `top` and the journal resolve a published block by name on a BES host
+- [ ] Stand up the verification VM
+- [ ] Verify the userdb drop-in record shape and file naming, and that `ps`, `top` and the journal resolve a published block by name, in the VM
 - [ ] Verify rootful podman with explicit ID maps creates the container's network, mount, IPC, UTS and PID namespaces owned by its user namespace (a granted `NET_BIND_SERVICE` binds port 80, `NET_ADMIN` configures the pod network); if not, create the network namespace from inside the user namespace
-- [ ] Verify ID-mapped overlay layers with explicit maps on the BES kernel, and settle the image-mapping probe
+- [ ] Verify ID-mapped overlay layers with explicit maps on the VM's kernel, and settle the image-mapping probe
 - [ ] Verify a granted `SYS_PTRACE` works within a container's user namespace under `kernel.yama.ptrace_scope = 2`, and record the result in the CTR note if it doesn't
 - [ ] Check whether the NAT64 translator can run namespaced with a daemon-owned TUN device; if so, add it to the ACTU list
 - [ ] Range table migration and allocator, with the undetermined variant split from "free"
@@ -92,7 +104,7 @@ Hosts run the BES linux-images CIS Ubuntu 26.04 Level 1 Server baseline. None of
 - [ ] Data directory and tmpfs location at `0700`
 - [ ] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
 - [ ] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults
-- [ ] Run the CIS compliance scan on a BES host with workloads running
+- [ ] Run the CIS compliance scan in the VM with workloads running
 
 ## Later (krun)
 
