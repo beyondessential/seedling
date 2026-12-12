@@ -259,3 +259,14 @@ Eight suggestions, seven taken. The one of substance was mine: confirming a rest
 Also taken: the cluster lock is per cluster (above); the restart's baseline probe is gone, so nothing that waits on a cluster runs under its lock; the listing probes concurrently, behind one decision function that `observe` is itself defined in terms of, so the filter and the decision cannot disagree; `by_key` strips the prefix to a candidate name and matches that exactly against the name index; the definition owns its deployment's name, which the handler now reads from it; and the probe container's isolation is pinned by a test.
 
 Skipped: reading crash-loop faults in SQL. The ledger had recorded the opposite decision, and the ledger was what needed correcting (see round 1's U5).
+
+### Review Hero round 3
+
+Nine findings, one critical. Fixed: a cluster's socket directory sits where a host restart clears it and was made only at creation, so after a reboot the container runtime made it root-owned and the cluster crash-looped; every pod start now brings it into being as the cluster's own. Also fixed: the socket root defaults under the store's data directory, the image reference is filled into the definition last, an image's own output is cut down before going into a refusal, the probe no longer asks for a start time nothing reads, and every CLI cluster command validates the name.
+
+Not fixed here:
+- The superuser's trust over the socket rests on a uid the base image chooses, and a host account sharing it (the Debian image's 999 is a realistic case) gets superuser. Filed on R9 at the user's decision, since how the superuser authenticates is R9's spec area; S9 ships with trust as built.
+- The built-in template is recorded as pushed by the operator who created the cluster. Recorded as wanting a card: putting it right is a new definition-source kind in DEFN.
+- Skipped as mistaken: that long waits pin a runtime worker. Dispatch runs under `block_in_place`, which starts a replacement worker.
+
+A socket-directory requirement was drafted into PGCL during the fix and reverted, since PGCL is R9's; the wording is filed on R9.
