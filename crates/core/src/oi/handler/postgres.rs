@@ -124,7 +124,16 @@ fn phase_of(state: &OiState, key: &AppName) -> Option<Arc<Mutex<AppPhase>>> {
         .map(|entry| Arc::clone(&entry.phase))
 }
 
-/// What the runtime can observe of the cluster now, given which apps
+/// Whether the cluster accepts connections, as one connection attempt found.
+async fn reach_of(state: &OiState, name: &PostgresClusterName) -> Reach {
+    let reach = probe::reach(&state.driver.volume_store.postgres_socket_dir(name)).await;
+    if let Reach::Failed(reason) = &reach {
+        tracing::debug!(cluster = %name, %reason, "could not tell whether the cluster accepts connections");
+    }
+    reach
+}
+
+/// What the runtime can observe of one cluster now, given which apps
 /// `crash_looping_apps` found crash looping.
 fn observe(
     state: &OiState,
@@ -134,14 +143,63 @@ fn observe(
     let key = record.key();
     let phase = phase_of(state, &key).map(|phase| phase.lock().clone());
     cluster_state::observe(phase, crash_looping(crash_looping_apps, &key), || {
-        let reach = block_on(probe::reach(
-            &state.driver.volume_store.postgres_socket_dir(&record.name),
-        ));
-        if let probe::Reach::Failed(reason) = &reach {
-            tracing::debug!(cluster = %record.name, %reason, "could not tell whether the cluster accepts connections");
-        }
-        reach
+        block_on(reach_of(state, &record.name))
     })
+}
+
+/// What a cluster's observation rests on besides the connection: its key, its
+/// app's phase, and whether it is crash looping.
+struct Standing {
+    key: AppName,
+    phase: Option<AppPhase>,
+    crash_looping: Result<bool, String>,
+}
+
+/// What each record stands at, read before any connection is attempted so
+/// that the clusters connected to and the clusters the answers are given to
+/// are decided from the same reading.
+fn standings(
+    state: &OiState,
+    records: &[ClusterRecord],
+    crash_looping_apps: &Result<BTreeSet<AppName>, String>,
+) -> Vec<Standing> {
+    records
+        .iter()
+        .map(|record| {
+            let key = record.key();
+            let phase = phase_of(state, &key).map(|phase| phase.lock().clone());
+            let crash_looping = crash_looping(crash_looping_apps, &key);
+            Standing {
+                key,
+                phase,
+                crash_looping,
+            }
+        })
+        .collect()
+}
+
+/// Connect to every cluster whose state no reading settles, all at once, and
+/// return what each attempt found by the record's position.
+///
+/// Which clusters those are is `cluster_state::warrants_connection`'s to say,
+/// the same decision `cluster_state::observe` makes of each answer below.
+fn reach_all(
+    state: &OiState,
+    records: &[ClusterRecord],
+    standings: &[Standing],
+) -> BTreeMap<usize, Reach> {
+    let wanted: Vec<usize> = standings
+        .iter()
+        .enumerate()
+        .filter(|(_, standing)| {
+            cluster_state::warrants_connection(standing.phase.clone(), &standing.crash_looping)
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let reaches = block_on(futures_util::future::join_all(
+        wanted.iter().map(|&at| reach_of(state, &records[at].name)),
+    ));
+    wanted.into_iter().zip(reaches).collect()
 }
 
 // spec: PGM#listing-clusters
@@ -154,9 +212,14 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
         .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
 
     let crash_loops = crash_looping_apps(state);
+    let standings = standings(state, &records, &crash_loops);
+    // spec: PGM#listing-clusters
+    // One connection window for the listing rather than one per cluster: a
+    // cluster whose server never answers holds up only itself.
+    let mut reaches = reach_all(state, &records, &standings);
     let mut out = Vec::with_capacity(records.len());
-    for record in records {
-        let key = record.key();
+    for (at, (record, standing)) in records.iter().zip(standings).enumerate() {
+        let key = standing.key;
         // spec: PRIO#unreadable-priorities
         // A cluster without a stored priority stands at the default every app
         // does, which is what the reconciler applies to it.
@@ -170,7 +233,14 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             }
             None => AppPriority::default(),
         };
-        let observed = observe(state, &record, &crash_loops);
+        let observed = cluster_state::observe(standing.phase, standing.crash_looping, || {
+            // Only a cluster `reach_all` connected to reaches here, and it
+            // connected to every cluster this decision asks about. A missing
+            // answer is no answer, never a definite one.
+            reaches.remove(&at).unwrap_or_else(|| {
+                Reach::Failed("the cluster was not among those connected to".to_owned())
+            })
+        });
         out.push(json!({
             "name": record.name,
             "key": key,

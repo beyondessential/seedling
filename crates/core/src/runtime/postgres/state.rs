@@ -31,6 +31,40 @@ pub struct Observed {
     pub version: Option<String>,
 }
 
+/// What a cluster's app phase and crash-loop answer settle on their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// The state stands without connecting to the cluster.
+    Settled(ClusterState),
+    /// Only connecting to the cluster can tell its state.
+    Connect,
+}
+
+/// What a cluster with app `phase` (`None` where it has no registry entry)
+/// and `crash_looping` is in before any connection is tried.
+///
+/// This is the one decision of which clusters are connected to: [`observe`]
+/// is defined in terms of it, and a caller gathering connections ahead of
+/// time asks it through [`warrants_connection`], so the two cannot disagree.
+// spec: PGCL#cluster-states
+pub fn decide(phase: Option<AppPhase>, crash_looping: &Result<bool, String>) -> Decision {
+    match (phase, crash_looping) {
+        (None, _) | (Some(AppPhase::Installed), Err(_)) => Decision::Settled(ClusterState::Unknown),
+        (Some(AppPhase::Uninstalling | AppPhase::NotInstalled), _) => {
+            Decision::Settled(ClusterState::Stopped)
+        }
+        (Some(AppPhase::Installed), Ok(true)) => Decision::Settled(ClusterState::Failed),
+        (Some(AppPhase::Installed), Ok(false)) => Decision::Connect,
+    }
+}
+
+/// Whether a cluster in this phase, with this crash-loop answer, is one
+/// [`observe`] would connect to.
+// spec: PGCL#cluster-states
+pub fn warrants_connection(phase: Option<AppPhase>, crash_looping: &Result<bool, String>) -> bool {
+    decide(phase, crash_looping) == Decision::Connect
+}
+
 /// The state a cluster with app `phase` (`None` where it has no registry
 /// entry) and `crash_looping` is in, calling `reach` to connect where neither
 /// decides it.
@@ -43,11 +77,9 @@ pub fn observe(
     crash_looping: Result<bool, String>,
     reach: impl FnOnce() -> Reach,
 ) -> Observed {
-    let (state, version) = match (phase, crash_looping) {
-        (None, _) | (Some(AppPhase::Installed), Err(_)) => (ClusterState::Unknown, None),
-        (Some(AppPhase::Uninstalling | AppPhase::NotInstalled), _) => (ClusterState::Stopped, None),
-        (Some(AppPhase::Installed), Ok(true)) => (ClusterState::Failed, None),
-        (Some(AppPhase::Installed), Ok(false)) => match reach() {
+    let (state, version) = match decide(phase, &crash_looping) {
+        Decision::Settled(state) => (state, None),
+        Decision::Connect => match reach() {
             Reach::Accepting { version, .. } => (ClusterState::Running, Some(version)),
             Reach::NotAccepting => (ClusterState::Starting, None),
             Reach::Failed(_) => (ClusterState::Unknown, None),
@@ -102,6 +134,63 @@ mod tests {
             observe(Some(AppPhase::Uninstalling), Ok(false), unreachable).state,
             ClusterState::Stopped
         );
+    }
+
+    /// Every phase and crash-loop answer a cluster can be observed under.
+    fn every_input() -> Vec<(Option<AppPhase>, Result<bool, String>)> {
+        let mut inputs = vec![(None, Ok(false)), (None, Err("unreadable".to_owned()))];
+        for phase in [
+            AppPhase::Installed,
+            AppPhase::Uninstalling,
+            AppPhase::NotInstalled,
+        ] {
+            for crash_looping in [Ok(false), Ok(true), Err("unreadable".to_owned())] {
+                inputs.push((Some(phase.clone()), crash_looping));
+            }
+        }
+        inputs
+    }
+
+    // spec: PGCL#cluster-states
+    #[test]
+    fn only_an_installed_cluster_with_no_crash_loop_is_connected_to() {
+        for (phase, crash_looping) in every_input() {
+            let expected = matches!(
+                (&phase, &crash_looping),
+                (Some(AppPhase::Installed), Ok(false))
+            );
+            assert_eq!(
+                warrants_connection(phase.clone(), &crash_looping),
+                expected,
+                "{phase:?} {crash_looping:?}"
+            );
+        }
+    }
+
+    /// The predicate the caller asks and the decision `observe` makes are the
+    /// one decision: nothing `warrants_connection` refuses is connected to,
+    /// and nothing it admits is settled without a connection.
+    // spec: PGCL#cluster-states
+    #[test]
+    fn the_connection_predicate_and_observe_agree() {
+        for (phase, crash_looping) in every_input() {
+            let mut connected = false;
+            let observed = observe(phase.clone(), crash_looping.clone(), || {
+                connected = true;
+                Reach::NotAccepting
+            });
+            assert_eq!(
+                connected,
+                warrants_connection(phase.clone(), &crash_looping),
+                "{phase:?} {crash_looping:?}"
+            );
+            if !connected {
+                assert_eq!(
+                    Decision::Settled(observed.state),
+                    decide(phase, &crash_looping)
+                );
+            }
+        }
     }
 
     // spec: PGCL#cluster-states

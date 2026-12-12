@@ -139,6 +139,111 @@ fn only_a_cluster_whose_key_holds_a_crash_loop_is_listed_failed() {
     );
 }
 
+/// A server on the cluster's socket that accepts connections and then says
+/// nothing, as [`probe`](crate::runtime::postgres::probe)'s own test models:
+/// every connection to it runs out the probe's whole window.
+#[cfg(unix)]
+struct SilentServer {
+    _listener: Arc<std::os::unix::net::UnixListener>,
+}
+
+#[cfg(unix)]
+impl SilentServer {
+    fn on(oi: &TestOi, cluster: &str) -> Self {
+        let name = PostgresClusterName::new(cluster).unwrap();
+        let socket = oi
+            .state
+            .driver
+            .volume_store
+            .postgres_socket_dir(&name)
+            .join(format!(
+                ".s.PGSQL.{}",
+                crate::runtime::postgres::paths::PORT
+            ));
+        let listener = Arc::new(std::os::unix::net::UnixListener::bind(socket).unwrap());
+        let accepting = Arc::clone(&listener);
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = accepting.accept() {
+                held.push(stream);
+            }
+        });
+        Self {
+            _listener: listener,
+        }
+    }
+}
+
+/// A cluster whose state its phase and faults settle is never connected to,
+/// so a server of its own that never answers costs the listing nothing.
+// spec: PGCL#cluster-states
+// spec: PGM#listing-clusters
+#[cfg(unix)]
+#[test]
+fn the_listing_connects_only_to_the_clusters_whose_state_is_unsettled() {
+    let oi = TestOi::new();
+    for name in ["looping", "running", "stopping"] {
+        create(&oi, json!({ "name": name, "base_image": IMAGE })).unwrap();
+    }
+    oi.state.db.call(|db| {
+        let key = PostgresClusterName::new("looping").unwrap().key();
+        crate::runtime::faults::file_fault(db, &key, None, None, None, "crash_loop", "test")
+            .unwrap();
+    });
+    *oi.state
+        .registry
+        .read()
+        .get("_postgres/stopping")
+        .unwrap()
+        .phase
+        .lock() = AppPhase::Uninstalling;
+
+    // Only `running` is connected to, and nothing listens on its socket.
+    let _silent = ["looping", "stopping"].map(|name| SilentServer::on(&oi, name));
+    let started = std::time::Instant::now();
+    assert_eq!(
+        states(&oi),
+        [
+            ("looping".to_owned(), "failed".to_owned()),
+            ("running".to_owned(), "starting".to_owned()),
+            ("stopping".to_owned(), "stopped".to_owned()),
+        ]
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "a settled cluster was connected to: the listing took {:?}",
+        started.elapsed()
+    );
+}
+
+/// Two clusters that accept connections and never answer cost the listing one
+/// probe window between them, not one each.
+// spec: PGM#listing-clusters
+#[cfg(unix)]
+#[test]
+fn clusters_that_never_answer_are_connected_to_at_once() {
+    let oi = TestOi::new();
+    for name in ["one", "two"] {
+        create(&oi, json!({ "name": name, "base_image": IMAGE })).unwrap();
+    }
+    let _silent = ["one", "two"].map(|name| SilentServer::on(&oi, name));
+
+    let started = std::time::Instant::now();
+    assert_eq!(
+        states(&oi),
+        [
+            ("one".to_owned(), "unknown".to_owned()),
+            ("two".to_owned(), "unknown".to_owned()),
+        ]
+    );
+    // One window is ten seconds, two in turn would be twenty.
+    assert!(
+        started.elapsed() < Duration::from_secs(16),
+        "the clusters were connected to in turn: the listing took {:?}",
+        started.elapsed()
+    );
+}
+
 // spec: PGCL#cluster-states
 #[test]
 fn faults_that_cannot_be_read_leave_every_listed_cluster_unknown() {
