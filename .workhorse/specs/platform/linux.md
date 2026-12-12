@@ -208,7 +208,8 @@ The runtime MUST seal the secret key under the TPM's storage hierarchy, with no 
 
 The runtime MUST draw each [ID range](../runtime/actuation.md#id-range) from the container ID range, as a block whose first ID is a multiple of 65536.
 The runtime MUST NOT draw a block that overlaps a subordinate ID range listed in `/etc/subuid` or `/etc/subgid`.
-The runtime MUST hold the host's password file lock while it checks that a block is free and records it as allocated.
+The runtime MUST hold the host's password file lock from checking that a block is free until the block is published, or until it abandons the allocation.
+If publishing a newly allocated block fails, the runtime MUST abandon the allocation before it releases the lock.
 
 The runtime MUST publish each range it holds as a user record and a group record, both of disposition `container`, whose IDs are the block's first ID, in a drop-in file in `/run/userdb/`.
 A record's name MUST begin with `seedling-` and MUST identify the pod instance or shell session the range is allocated to.
