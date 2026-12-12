@@ -196,7 +196,7 @@ export type ResourceDef =
   | { kind: "ingress"; service: string; hostname: string; port: number; tls: boolean; dtls: boolean; http_terminate: "http1" | "http2" | null; redirect: { port: number; code: number } | null; description?: string | null }
   | { kind: "deployment"; container: ContainerSummary; pod: PodSummary; scale: { low: number; high: number }; on_update: string; on_terminate: string; description?: string | null }
   | { kind: "job"; container: ContainerSummary; pod: PodSummary; deadline: number | null; description?: string | null }
-  | { kind: "volume"; readonly: boolean; tmpfs: boolean; writes: Record<string, string>; exported: boolean; export_description: string | null; description?: string | null }
+  | { kind: "volume"; readonly: boolean; tmpfs: boolean; owner: { uid: number; gid: number }; writes: Record<string, string>; exported: boolean; export_description: string | null; description?: string | null }
   | { kind: "external_volume"; description?: string | null }
   | { kind: "external_service"; description?: string | null };
 
