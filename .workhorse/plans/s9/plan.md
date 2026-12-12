@@ -91,10 +91,10 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters, Cluster states, Cl
 - [x] Events `PostgresClusterCreated`, `PostgresClusterUpdated`, `PostgresClusterRestarted`, `PostgresClusterDeleted`; audit entries follow from the events.
 - [x] `/faults/list`, `/faults/clear` and `/restarts/list` accept a cluster key; `/logs/stream` already does through the registry.
 - [x] CLI `postgres clusters list|create|update|restart|delete|logs`; `restart` and `delete` send only with `--yes`.
-- [ ] Handler tests pass (`oi/handler/postgres/tests.rs`), and the config export test.
+- [x] Handler tests pass (`oi/handler/postgres/tests.rs`), and the config export test.
 
 ### Finish
 
 - [ ] Run the daemon on a btrfs dev host: create a cluster from a PostgreSQL 18 image, connect as superuser, restart, kill the postmaster to see crash-loop handling, read its logs, faults, restarts and metrics by key, delete and find the held volume.
 - [x] `docs/`: operator guide for clusters and the runtime overview's section.
-- [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.
+- [x] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.
