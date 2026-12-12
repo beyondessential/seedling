@@ -100,7 +100,7 @@ The server MUST attach the actor of a request to every [event](events.md#event-t
 
 ## Resource type names
 
-Wherever a message names a [resource type](../language/overview.md#resource-type), it MUST use one of `deployment`, `job`, `service`, `ingress`, `volume`, `external_volume` and `external_service`.
+Wherever a message names a [resource type](../language/overview.md#resource-type), it MUST use one of `deployment`, `job`, `service`, `ingress`, `volume`, `external_volume`, `external_service` and `postgres_database`.
 
 ## Error codes
 
@@ -109,7 +109,7 @@ Wherever a message names a [resource type](../language/overview.md#resource-type
 | `not_found` | the method, or the app, resource, action, generation, shell session, port forward or other object the request names, does not exist |
 | `not_installed` | the request needs the app installed, and it is not |
 | `already_installed` | an install was requested for an app that is installed or uninstalling |
-| `operation_in_progress` | the request conflicts with a lifecycle operation running or queued for the app, with a change to the app being applied, with an issuance running for the hostname, or with a [backup run](backups.md#running-a-backup) of the type in progress; `message` names which |
+| `operation_in_progress` | the request conflicts with a lifecycle operation running or queued for the app, with a change to the app being applied, with an issuance running for the hostname, with a [backup run](backups.md#running-a-backup) of the type in progress, or with an [upgrade](../runtime/postgres/clusters.md#major-upgrades) of the cluster in progress; `message` names which |
 | `already_queued` | a lifecycle operation is already queued for the app |
 | `requirements_invalid` | the request cannot be parsed, or its actor or parameters are missing, malformed or out of range; `message` names each offending field |
 | `script_error` | a definition failed to parse or evaluate; `message` gives the error |
@@ -147,7 +147,7 @@ After a successful `/logs/stream`, the server MUST open one unidirectional strea
 
 ## Session requests
 
-`/shells/start`, `/volumes/shell` and `/forwards/start` are session requests.
+`/shells/start`, `/volumes/shell`, `/postgres/shell` and `/forwards/start` are session requests.
 
 The server MUST write the response to a session request as one JSON object followed by a line feed, and MUST keep the stream open after a successful response.
 Every later frame the server writes on the stream MUST be a JSON object followed by a line feed, as the method defines it.

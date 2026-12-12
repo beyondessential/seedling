@@ -144,6 +144,8 @@ Each registered app relying on Canopy MUST be reported as each of its [Canopy ap
 
 Several apps MAY declare the same type, and each MUST be reported as an application of its own.
 
+The runtime MUST also report each [Postgres cluster](postgres/clusters.md#canopy) as an application of type `postgres`, keyed by its [cluster key](postgres/clusters.md#cluster-key), with the members below as for an app, its `health/app` check graded from the cluster's own instance as for an app's.
+
 | member | type | meaning |
 | --- | --- | --- |
 | `type` | string | the application's type |

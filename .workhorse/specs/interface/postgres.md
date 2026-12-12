@@ -1,0 +1,247 @@
+---
+id: PGM
+---
+
+# Postgres methods
+
+Applies to the [Operator Interface](../overview.md#operator-interface) methods through which an operator manages a [host](../overview.md#host)'s [Postgres clusters](../overview.md#postgres-cluster), its extension catalog, apps' [Postgres databases](../overview.md#postgres-database) and their mappings, held databases, and database shells.
+
+## Requests
+
+The server MUST reject with `requirements_invalid` every cluster, app, Postgres database and role name a method below takes that breaks the [name rules](../language/overview.md#names).
+A held database's identifier is a UUID in its hyphenated text form, and the server MUST reject an identifier that is not with `requirements_invalid`.
+The server MUST reject with `not_found` a request naming a cluster, app, Postgres database or held database that does not exist.
+The server MUST reject with `operation_in_progress` a request that the runtime rejects because an [upgrade](../runtime/postgres/clusters.md#major-upgrades) of the cluster is in progress.
+Where the runtime rejects a request for any other reason [PGCL](../runtime/postgres/clusters.md) or [PGDA](../runtime/postgres/databases.md) gives, the server MUST answer with `requirements_invalid`, and its `message` MUST give the reason.
+
+A request the server answers with an error MUST leave the host's clusters, extension catalog, mappings and held databases, their records and their data, as they were before the request.
+
+Every event a method below emits carries the request's [actor](wire.md#actor-attribution), and the runtime records it in the [audit log](../runtime/audit-log.md#entries).
+
+## Clusters
+
+### Listing clusters
+
+`/postgres/clusters/list` takes no parameters, and its result is an array with one record for each cluster, ordered by `name` in ascending byte order.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `name` | string | the cluster's name |
+| `key` | string | the cluster's [key](../runtime/postgres/clusters.md#cluster-key) |
+| `major` | integer | the cluster's major version |
+| `version` | string or null | the PostgreSQL version the cluster runs, `null` until the runtime has observed it |
+| `base_image` | string | the base image the operator set, or the shipped image for the major version |
+| `behind` | string or null | the shipped image's minor version where the cluster is [behind](../runtime/postgres/clusters.md#images) it, otherwise `null` |
+| `state` | string | `running`, `stopped`, `starting`, `upgrading` or `failed` |
+| `budget_weight` | number | the cluster's [budget weight](../runtime/postgres/clusters.md#budget-weight) |
+| `overrides` | object | the operator's setting overrides, keyed by setting name |
+| `awaiting_restart` | boolean | whether a changed setting waits for the cluster to [restart](../runtime/postgres/clusters.md#settings) |
+| `extensions` | array of string | the extension images the cluster runs, by extension name |
+| `databases` | integer | how many apps' Postgres databases are mapped to the cluster |
+| `held_databases` | integer | how many held databases the cluster holds |
+| `backup` | object | the cluster's backup runs, with the members `running`, `last_run`, `last_success` and `retry_after` that [backup status](backups.md#status) gives a type |
+
+If the server cannot read a cluster's record, it MUST answer with `internal`, and MUST NOT leave that cluster out of the result.
+
+### Creating a cluster
+
+`/postgres/clusters/create` creates a cluster, as [PGCL](../runtime/postgres/clusters.md#clusters) specifies.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the cluster's name |
+| `major` | integer | yes | the major version, 18 or later |
+| `base_image` | string | no, default the shipped image for `major` | the base image |
+| `budget_weight` | number | no, default 1 | the budget weight, greater than 0 |
+
+The server MUST reject a `name` another cluster has with `requirements_invalid`.
+The server MUST reject a `major` for which the runtime ships no base image with `requirements_invalid`.
+On success the result is `{ "created": true }`, and the server MUST emit a `PostgresClusterCreated` event.
+
+### Changing a cluster
+
+`/postgres/clusters/update` changes a cluster's base image and budget weight.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the cluster's name |
+| `base_image` | string or null | no | the new base image, or `null` for the shipped image for the cluster's major version |
+| `budget_weight` | number | no | the new budget weight, greater than 0 |
+
+A member left out leaves its value as it was.
+On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresClusterUpdated` event.
+
+### Overriding settings
+
+`/postgres/clusters/settings` sets and removes a cluster's setting overrides, as [settings](../runtime/postgres/clusters.md#settings) specifies.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the cluster's name |
+| `set` | object | no | overrides to set, keyed by setting name, each a string |
+| `unset` | array of string | no | setting names whose overrides to remove |
+
+The server MUST reject a request naming one setting in both `set` and `unset` with `requirements_invalid`.
+The server MUST reject an override of a setting the runtime manages with `requirements_invalid`, naming the setting.
+On success the result is `{ "updated": true, "awaiting_restart": <boolean> }`, and the server MUST emit a `PostgresClusterUpdated` event.
+
+### Restarting a cluster
+
+`/postgres/clusters/restart` restarts a cluster.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the cluster's name |
+
+On success the result is `{ "restarted": true }`, once the cluster is running again, and the server MUST emit a `PostgresClusterRestarted` event.
+
+### Upgrading a cluster
+
+`/postgres/clusters/upgrade` upgrades a cluster to a later major version, as [major upgrades](../runtime/postgres/clusters.md#major-upgrades) specifies.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the cluster's name |
+| `major` | integer | yes | the target major version |
+
+The server MUST reject a `major` that is not later than the cluster's with `requirements_invalid`.
+The server MUST answer once the upgrade has succeeded or been rolled back.
+On success the result is `{ "upgraded": true, "held_id": <string> }`, giving the held volume holding the pre-upgrade snapshot.
+An upgrade rolled back MUST be answered with `internal`, its `message` giving the failure.
+The server MUST emit a `PostgresClusterUpgraded` event on success, and a `PostgresClusterUpgradeFailed` event on a rollback.
+
+### Backing up a cluster
+
+`/postgres/clusters/backup` starts a run of a cluster's [backup source](../runtime/postgres/clusters.md#backups), whatever back-off is in force for it, as [running a backup](backups.md#running-a-backup) does for an own backup type.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the cluster's name |
+
+The server MUST reject the request with `not_enrolled` while the host is not enrolled, and with `operation_in_progress` while a run of the cluster's backup source is in progress.
+The result is `{ "run_id": <string> }`, once the run has started, and the server MUST emit a `BackupStarted` [event](events.md#server-events).
+
+### Deleting a cluster
+
+`/postgres/clusters/delete` deletes a cluster, as [cluster deletion](../runtime/postgres/clusters.md#cluster-deletion) specifies.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the cluster's name |
+
+The server MUST reject the request with `requirements_invalid` while a Postgres database is mapped to the cluster, and its `message` MUST name each such database's app and name.
+If the cluster's data cannot be held, the server MUST answer with `internal`.
+On success the result is `{ "deleted": true, "held_id": <string> }`, giving the held volume holding the cluster's data, and the server MUST emit a `PostgresClusterDeleted` event.
+
+## Extension catalog
+
+`/postgres/extensions/list` takes no parameters, and its result is an array with one record for each entry of the [extension catalog](../runtime/postgres/clusters.md#extension-catalog), ordered by `name`, then `major`.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `name` | string | the extension's name |
+| `major` | integer | the major version the image is for |
+| `image` | string | the extension image |
+| `source` | string | `shipped`, or `operator` for an entry an operator added |
+| `replaces` | string or null | for an operator's entry, the image of the shipped entry it replaces, otherwise `null` |
+
+`/postgres/extensions/add` adds an entry, replacing any operator's entry of the same `name` and `major`, and `/postgres/extensions/remove` removes an operator's entry.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the extension's name |
+| `major` | integer | yes | the major version |
+| `image` | string | for `add` | the extension image |
+
+The server MUST reject an extension name that breaks the [extension name rules](../language/postgres.md#builder-methods) with `requirements_invalid`.
+The server MUST reject a removal naming no operator's entry with `not_found`.
+On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresExtensionsChanged` event.
+
+## Databases
+
+### Listing databases
+
+`/postgres/databases/list` takes no parameters, and its result is an array with one record for each Postgres database a registered app's current definition declares, or has a mapping for, ordered by `app`, then `database`.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `app` | string | the app |
+| `database` | string | the Postgres database's name in the app's definition |
+| `declared` | boolean | whether the app's current definition declares it |
+| `cluster` | string or null | the cluster it is mapped to, or `null` |
+| `dbname` | string | its recorded database name |
+| `roles` | array of object | each role, with `role`, the declared role name or `null` for the owner role, and `name`, its recorded name |
+| `extensions` | array of string | the extensions it declares |
+| `min_major` | integer | its minimum major version |
+| `ready` | boolean | whether it is [ready](../runtime/postgres/databases.md#readiness) |
+| `not_ready` | string or null | why it is not ready, otherwise `null` |
+
+No member carries a role's password.
+
+### Mapping a database
+
+`/postgres/databases/map` maps a Postgres database to a cluster, as [mappings](../runtime/postgres/databases.md#mappings) specifies.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `app` | string | yes | the app |
+| `database` | string | yes | the Postgres database's name |
+| `cluster` | string | yes | the cluster |
+| `adopt` | boolean | no, default `false` | when `true`, the mapping [adopts](../runtime/postgres/databases.md#adoption-of-placed-databases) the database the cluster holds under the recorded name |
+| `held_id` | string | no | a held database on `cluster` to [restore](../runtime/postgres/databases.md#held-databases) |
+
+The server MUST reject a request carrying both `adopt` `true` and `held_id` with `requirements_invalid`.
+The server MUST reject the request with `requirements_invalid` if the Postgres database already has a mapping.
+On success the result is `{ "mapped": true }`, and the server MUST emit a `PostgresDatabaseMapped` event.
+
+### Remapping a database
+
+`/postgres/databases/remap` changes a Postgres database's mapping to another cluster by adoption, as [remapping](../runtime/postgres/databases.md#remapping) specifies.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `app` | string | yes | the app |
+| `database` | string | yes | the Postgres database's name |
+| `cluster` | string | yes | the target cluster |
+
+The server MUST reject the request with `not_found` if the Postgres database has no mapping.
+On success the result is `{ "remapped": true, "held_id": <string> }`, giving the held database left on the previous cluster, and the server MUST emit a `PostgresDatabaseRemapped` event.
+
+### Unmapping a database
+
+`/postgres/databases/unmap` removes a Postgres database's mapping, as [removing a mapping](../runtime/postgres/databases.md#removing-a-mapping) specifies.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `app` | string | yes | the app |
+| `database` | string | yes | the Postgres database's name |
+
+The server MUST reject the request with `not_found` if the Postgres database has no mapping.
+On success the result is `{ "unmapped": true, "held_id": <string or null> }`, giving the held database made, or `null` where there was no database to hold, and the server MUST emit a `PostgresDatabaseUnmapped` event.
+
+## Held databases
+
+`/postgres/held/list` takes no parameters, and its result is an array with one record for each held database, ordered by `cluster`, then `app`, then `database`, then `id`.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `id` | string | the held database's identifier |
+| `cluster` | string | the cluster holding it |
+| `app` | string | the app it was held from |
+| `database` | string | the Postgres database's name in that app's definition |
+| `dbname` | string | the name the held database has on the cluster |
+| `reason` | string | why it was held, for a person to read |
+| `held_at` | string | when it was held, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
+
+`/postgres/held/drop` confirms the dropping of a held database.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `id` | string | yes | the held database's identifier |
+
+If the held database cannot be dropped, the server MUST answer with `internal`.
+On success the result is `{ "dropped": true }`, and the server MUST emit a `PostgresHeldDatabaseDropped` event.
+
+## Database shells
+
+`/postgres/shell` opens a [shell session](shells.md#shell-session) on a cluster, on a new session stream framed as for [`/shells/start`](shells.md#opening-an-app-shell), as [database shells](shells.md#database-shells) specifies.

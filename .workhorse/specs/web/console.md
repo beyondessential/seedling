@@ -295,6 +295,26 @@ When the oldest staged journal entry of `seedling-logs` is a day old or more, th
 While the host is enrolled, the console MUST let the operator [back up](../interface/backups.md#running-a-backup) each type now, in the `write` [safety mode](#guarded-controls), unless a run of that type is in progress.
 While the host is not enrolled, the view MUST say so and link to the [Canopy view](#canopy).
 
+## Postgres
+
+The console MUST offer a Postgres view at the path `/postgres`, reached from its navigation, apart from the apps.
+It MUST list each [Postgres cluster](../overview.md#postgres-cluster) with what [`/postgres/clusters/list`](../interface/postgres.md#listing-clusters) reports of it: its name, major version and running version, its state, its budget weight, its last backup, and, where they apply, that it is behind the shipped minor version and that it awaits a restart.
+Under each cluster it MUST list the Postgres databases mapped to it, each with its app, its recorded database name and whether it is ready, with the reason where it is not, and the cluster's held databases.
+It MUST list apart the Postgres databases that are not mapped.
+
+The console MUST let the operator create, update, restart, upgrade, back up and delete clusters, override and remove a cluster's settings, add and remove extension catalog entries, map, remap and unmap Postgres databases, and drop held databases, in the `write` [safety mode](#guarded-controls).
+It MUST let the operator open a [database shell](../interface/shells.md#database-shells) on a cluster, as for an app's [shells](#shells).
+
+Before the console deletes a cluster, upgrades one, unmaps or remaps a Postgres database, or drops a held database, it MUST ask the operator to confirm, stating the consequence:
+
+| action | consequence |
+| --- | --- |
+| deleting a cluster | the cluster stops, and its data is held, awaiting the operator's confirmation |
+| upgrading a cluster | every workload using a database on the cluster stops until the upgrade ends |
+| unmapping a Postgres database | its database is held on the cluster, and its app's workloads using it cannot start |
+| remapping a Postgres database | its database on the previous cluster is held, and its app uses the one placed on the target |
+| dropping a held database | its data is removed permanently |
+
 ## Connected clients
 
 The console MUST show the open web sessions, shell sessions and port forwards, and the recently active actors, that [`/connected-clients/list`](serving.md#connected-clients) reports.

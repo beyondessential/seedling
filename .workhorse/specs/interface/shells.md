@@ -4,7 +4,7 @@ id: SHL
 
 # Shell sessions
 
-Applies to interactive terminal sessions that operators open through the [Operator Interface](../overview.md#operator-interface), on an [app](../overview.md#app)'s shells and on volumes.
+Applies to interactive terminal sessions that operators open through the [Operator Interface](../overview.md#operator-interface), on an [app](../overview.md#app)'s shells, on volumes and on Postgres clusters.
 
 ## Borrowed terms
 
@@ -200,3 +200,38 @@ On a volume mounted read-write, the root user MUST also be able to modify every 
 
 The volume shell's image MUST provide an interactive shell, terminal text editors, file-transfer and archive utilities, and a pager.
 The server MAY build the image on the host when it is first needed rather than pull it from a registry.
+
+## Database shells
+
+`/postgres/shell` opens a shell session running a PostgreSQL client connected to a [Postgres cluster](../overview.md#postgres-cluster), on a new session stream framed as for `/shells/start`.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `cluster` | string | yes | the cluster's name |
+| `app` | string | no | with `database`, the app whose Postgres database to connect to |
+| `database` | string | no | with `app`, the Postgres database to connect to |
+| `role` | string | yes | `superuser`, or `owner` for the Postgres database's owner role |
+| `client` | string | no, default `bestool-psql` | `bestool-psql` or `psql` |
+| `rows` | integer, 0 to 65535 | yes | the terminal's initial height in rows |
+| `cols` | integer, 0 to 65535 | yes | the terminal's initial width in columns |
+
+The server MUST reject a request carrying only one of `app` and `database`, or carrying `role` `owner` without them, with `requirements_invalid`.
+The server MUST reject a request naming a Postgres database that is not mapped to `cluster` with `requirements_invalid`.
+The server MUST reject a request with `requirements_invalid` while the cluster is not running.
+
+The session MUST connect to the named Postgres database's database, or, where none is named, to the cluster's default database, as the chosen role.
+
+A `psql` session MUST run PostgreSQL's own interactive client in a container on the cluster.
+A `bestool-psql` session MUST run bestool's PostgreSQL client within the runtime itself, with no container.
+A `bestool-psql` session MUST start read-only, and MUST let the operator turn on write mode only on naming an over-the-shoulder supervisor, as bestool's client does.
+
+### Database shell audit
+
+A `bestool-psql` session MUST record every statement it runs into the runtime's database shell audit, a directory in the [data directory](../runtime/actuation.md#data-directory) in the format of bestool's PostgreSQL client audit log, readable by the runtime's user alone.
+Each record MUST name the [actor](wire.md#actor-attribution) who opened the session where bestool's format names the operating-system user, and the role the session connects as.
+The runtime MUST back up the database shell audit as [BKP](../runtime/backups.md#database-shell-audit) specifies.
+
+### Database shell sessions
+
+A database shell is a shell session in every other respect: its handshake response, streams, startup, end, `ShellStarted` and `ShellExited` events, listing, resizing and stopping are as for an app shell.
+The server MUST register a database shell under the app name that is the cluster's [key](../runtime/postgres/clusters.md#cluster-key), with the client, the role and the database name joined as `<client> <role>@<database name>` as its name.

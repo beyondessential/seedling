@@ -43,6 +43,7 @@ A fault about an [app](../overview.md#app) as a whole has an empty subject.
 
 The runtime MUST file a fault about the host rather than an app against the app name `_system`.
 The runtime MUST file a fault about its own reporting to other systems against the app name `seedling`.
+The runtime MUST file a fault about a [Postgres cluster](postgres/clusters.md#postgres-cluster), its workloads included, against the app name that is its [cluster key](postgres/clusters.md#cluster-key), other than a reporting fault.
 
 The runtime MUST NOT pass a fault to a BSL script to handle.
 
@@ -80,6 +81,7 @@ The runtime MUST file and clear the faults below against the app the instance be
 | `stop_failed` | the instance | stopping the instance fails | a later stop of the instance succeeds, or the instance is observed running | event |
 | `observe_failed` | the instance | observing the instance fails on 3 consecutive iterations of the reconciliation loop | an observation of the instance succeeds | condition |
 | `instance_identity_unreadable` | the instance | the runtime cannot read the instance's recorded [identity](identity.md) when starting it | the instance starts | event |
+| `postgres_database_unavailable` | the instance | the instance mounts a [Postgres database](../language/postgres.md#mounting) that is not mapped, or not [ready](postgres/databases.md#readiness) | the instance starts | condition |
 | `external_volume_not_mapped` | the instance | the instance mounts an external volume that has no mapping, or whose mapping's target does not exist | the instance starts | condition |
 | `crash_loop` | the instance | the instance's restart rate reaches the [configured threshold](autonomous.md#crash-loop-detection), or its supervisor has [given up restarting it](autonomous.md#restart-pacing) | the instance has stayed running, with no recovery restart, for the [restart window](autonomous.md#crash-loop-detection), or an operator clears it | latched |
 | `health_check_failed` | the instance | the instance has a [healthcheck](../language/deployment.md#health-checks) and has been unhealthy without a break for longer than `start_period` plus `retries` × `interval` | the instance is observed healthy, or is unscheduled | condition |
@@ -129,6 +131,8 @@ The runtime MUST file and clear the faults below against the app, with an empty 
 | `definition_recheck_failed` | none | 5 consecutive [re-checks](definition-recheck.md#back-off) of the app's definition fail | a re-check succeeds, or the app's definition is replaced | condition |
 | `schedule_params_invalid` | the action | a schedule of the action comes due and its run [fails param validation](../language/action.md#scheduled-actions) | a later scheduled run of the action passes validation, or the definition no longer schedules the action | event |
 | `schedule_unreadable` | the action | the runtime cannot read the [record](scheduled-actions.md#schedule-records) of a schedule of the action, or cannot parse its last fire time | the runtime reads the record and parses its last fire time, or the definition no longer schedules the action | condition |
+| `postgres_database_not_ready` | the Postgres database | a mapped Postgres database the app's definition declares is not [ready](postgres/databases.md#readiness); the description names why | the database is ready, is no longer mapped, or is no longer declared | condition |
+| `postgres_upgrade_failed` | none | filed against a cluster's key: a [major upgrade](postgres/clusters.md#major-upgrades) of the cluster is rolled back | a later upgrade of the cluster succeeds, or an operator clears it | event |
 | `canopy_not_enrolled` | none | the app [relies on Canopy](canopy-reporting.md#relying-on-canopy) and the host is [not enrolled](canopy.md#not-enrolled-fault) in Canopy | the host is enrolled, or the app stops relying on Canopy | condition |
 | `evaluation_runaway` | the action, shell or gate whose closure the breaker is for, or none for the definition | an evaluation trips its [breaker](engine-limits.md#breakers) | the breaker resets, the definition no longer declares the closure, or an operator clears it | latched |
 | `breaker_state_unreadable` | the action, shell or gate whose closure the breaker is for, or none for the definition | the runtime cannot read whether the [breaker](engine-limits.md#breakers) is tripped | the runtime next reads it, or the definition no longer declares the closure | condition |
@@ -248,7 +252,7 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 | `check_reports_unreadable` | the runtime cannot read the [reported checks](canopy-reporting.md#reported-checks) while putting together a report | the runtime next reads them, or a [deregistration](canopy.md#deregistration) | condition |
 | `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable-fault) specifies | the runtime makes contact with Canopy, or a [deregistration](canopy.md#deregistration) | latched |
 | `canopy_registration_unreadable` | the runtime cannot read the [Canopy registration](canopy.md#unreadable-registration) or decrypt its device key | the runtime next reads it, or an enrolment, import or unenrolment replaces or discards it | condition |
-| `backup_failed` | a [backup run](backups.md#failure-fault) fails | a run of the same type succeeds, or a [deregistration](canopy.md#deregistration) | condition |
+| `backup_failed` | a [backup run](backups.md#failure-fault) fails | a run of the same type, or of the same backup source, succeeds, or a [deregistration](canopy.md#deregistration) | condition |
 | `log_staging_failed` | the runtime cannot read the system journal or write the staging directory of [journal log files](backups.md#journal-log-files) | a later attempt to stage succeeds, finding entries or not | condition |
 | `logs_culled` | journal log entries are lost before a backup holds them: disk pressure [removes staged entries](backups.md#staging-retention) no successful run's snapshot holds, or the journal [no longer holds](backups.md#journal-log-files) entries not yet staged | an operator clears it | event |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
@@ -258,7 +262,7 @@ The runtime MUST file `canopy_report_failed` with the subject `seedling` for the
 A `canopy_report_failed` fault MUST carry the latest failure.
 A `check_reports_unreadable` fault MUST carry the failure.
 A `canopy_registration_unreadable` fault MUST carry the failure.
-The runtime MUST file `backup_failed` with the backup type as its subject, and the fault MUST carry the latest failure of that type.
+The runtime MUST file `backup_failed` with the backup type as its subject, or for a [Postgres cluster](postgres/clusters.md#backups)'s backup source with the source's instance, and the fault MUST carry the latest failure of that type or source.
 A `canopy_unreachable` fault MUST say what [unreachable](canopy.md#unreachable-fault) requires.
 An `audit_lag` fault MUST state how many events were dropped.
 A `log_staging_failed` fault MUST carry the latest failure.

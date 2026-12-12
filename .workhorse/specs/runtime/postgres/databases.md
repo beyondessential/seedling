@@ -1,0 +1,115 @@
+---
+id: PGDA
+---
+
+# Postgres databases on clusters
+
+Applies to how the [runtime](../../overview.md#runtime) allocates the names and passwords of apps' [Postgres databases](../../language/postgres.md#postgres-database), maps them to [Postgres clusters](clusters.md#postgres-cluster), creates and keeps them there, and holds and adopts them.
+
+## Terminology
+
+### Database mapping
+
+The binding of one app's Postgres database to the cluster on which it lives.
+
+### Held database
+
+A database the runtime keeps on a cluster, set aside under names of its own with its roles unable to log in, after its app stopped using it.
+
+### Adoption
+
+The runtime taking over, as an app's Postgres database, a database and roles an operator placed on a cluster under that Postgres database's [recorded names](../../language/postgres.md#recorded-names).
+
+## Allocation
+
+The runtime MUST allocate a Postgres database's recorded names, and generate its roles' passwords, when the app's definition first declares the database or the role.
+An evaluation of a definition that declares a Postgres database or role with no recorded names MUST give it the names and password the runtime will record for it.
+The runtime MUST record them durably in the same commit as the first [generation](../generation.md#generation-numbers) whose definition declares them.
+Where names an evaluation gave were taken before that commit, the runtime MUST reject the change that evaluation was for, and leave the app's generation as it was.
+
+The runtime MUST keep a Postgres database's recorded names and passwords for as long as the app is registered, whether or not its definition still declares the database or the role.
+The runtime MUST discard them when it [deregisters](../app-teardown.md#deregistration) the app, other than those a held database keeps.
+
+A recorded name MUST be built from the app's name, the Postgres database's name and, for an additional role, the role's name, lowercased, with each character other than a lowercase ASCII letter, ASCII digit or `_` replaced by `_`, and shortened to fit PostgreSQL's identifier limit.
+Where the name so built is taken, the runtime MUST add a suffix that makes it free.
+A database name is taken when it is a recorded database name, held databases' included, and a role name when it is a recorded role name.
+The runtime MUST NOT allocate a name PostgreSQL reserves, such as `postgres`, `template0` and `template1`, or one beginning `pg_`, nor the name of a role it keeps for itself.
+Checking that a name is free and taking it MUST be one indivisible step.
+
+A role's password MUST hold at least 128 bits drawn from a cryptographically secure random number generator, in characters that need no encoding in a connection URI.
+The runtime MUST protect a password at rest as it protects [stored secret parameters](../secrets.md#storage).
+
+> [!NOTE]
+> Database and role names are shared by every app on a cluster, and an app's name and a database's name together can be longer than PostgreSQL allows, so a name built from them alone could meet another.
+> Allocating the names before any mapping means a workload's connection details never wait on an operator, and do not change when the database moves.
+
+## Mappings
+
+An operator maps an app's Postgres database to a cluster.
+A Postgres database has at most one mapping.
+The runtime MUST reject a mapping to a cluster whose major version is older than the Postgres database's [minimum](../../language/postgres.md#builder-methods).
+The runtime MUST keep a mapping whose Postgres database the app's definition no longer declares, as it keeps an [external mapping](../site-resources.md#external-mappings) whose target stops existing, and MUST treat the database as unmapped meanwhile.
+
+When it maps a Postgres database, the runtime MUST create it on the cluster unless the mapping adopts or restores one:
+
+- a database under the recorded database name, owned by the owner role;
+- the owner role and each additional role, under their recorded names, each able to log in with its password;
+- each extension the definition declares, in that database, created by a superuser.
+
+The runtime MUST NOT create a database or role under a recorded name that the cluster already holds and the runtime has not recorded as that Postgres database's.
+Instead, it MUST leave the database not ready, holding the [`postgres_database_not_ready`](../faults.md#app-faults) fault, until an operator adopts it or removes the object.
+
+After each mapping is created, removed or changed, the runtime SHOULD begin a [reconciliation loop](../reconciliation.md#reconciliation-loop) iteration without waiting for the next one to fall due.
+The runtime MUST emit an [event](../../interface/events.md#postgres-events) and record an [audit log](../audit-log.md#entries) entry when a mapping is created, removed or changed, and when a held database is created, dropped or restored.
+
+### Readiness
+
+A mapped Postgres database is ready when its database and every role its app's definition declares exist on its cluster under their recorded names, each role logs in with its recorded password, every extension the definition declares is created in the database, and the cluster is running.
+The runtime MUST keep each mapped Postgres database ready, creating what its definition declares as the definition changes.
+While a mapped Postgres database is not ready, the runtime MUST hold the `postgres_database_not_ready` fault for it, naming why.
+
+When the definition no longer declares an additional role, the runtime MUST stop the role from logging in and keep it, and MUST let it log in again if the definition declares it again.
+When the definition no longer declares an extension, the runtime MUST leave the extension in the database.
+
+> [!NOTE]
+> A role can own objects and an extension can have objects that depend on it, so dropping either could take app data with it.
+
+### Roles
+
+The owner role MUST own the database and MUST NOT be a superuser.
+A role of an app's Postgres database MUST NOT be able to create roles or databases, nor connect to any database on the cluster other than its own.
+
+### Removing a mapping
+
+The runtime MUST reject the removal of a mapping while any instance of a pod that mounts the Postgres database is running.
+Removing a mapping MUST hold the database.
+
+### Remapping
+
+An operator MAY change a mapping to another cluster only by adoption.
+The runtime MUST reject the change unless the target cluster holds a database and each declared role under the Postgres database's recorded names, none of which the runtime has recorded as another Postgres database's.
+On the change, the runtime MUST adopt them, as [adoption](#adoption-of-placed-databases) specifies, and MUST hold the database on the previous cluster.
+
+> [!NOTE]
+> Moving a database's data between clusters is the operator's to do, by hand or by restoring a backup; the runtime only checks that what it is to take over is there, and takes it.
+
+### Adoption of placed databases
+
+An operator MAY create a mapping by adoption, where the cluster already holds a database under the Postgres database's recorded name that the runtime has not recorded.
+The runtime MUST reject an adoption where the cluster holds no database under the recorded database name.
+On adoption, the runtime MUST record the database and the roles under the recorded role names as the Postgres database's, make the owner role own the database, create each declared role the cluster lacks, set each role's password to its recorded password, and create each declared extension.
+
+## Held databases
+
+The runtime MUST hold a mapped Postgres database's database when its app is [uninstalled](../app-teardown.md), when an operator removes or changes its mapping, and when the app is deregistered.
+The runtime MUST NOT hold it when the app's definition merely stops declaring it, but MUST stop each of its roles from logging in until the definition declares it again.
+
+To hold a database, the runtime MUST stop each of its roles from logging in, MUST rename the database and each role to names allocated for the held database, and MUST record the held database with the app, the Postgres database's name and the cluster it came from.
+Should the app declare the Postgres database again, or be installed again, it gets a new database under its unchanged recorded names.
+The runtime MUST NOT drop a held database until an operator confirms it.
+
+An operator MAY restore a held database into a Postgres database of the same app and name that is not mapped, by mapping that Postgres database to the held database's cluster with the held database named.
+On a restore, the runtime MUST rename the held database and each of its roles that the definition declares back to their recorded names, adopt them as [adoption](#adoption-of-placed-databases) specifies, and discard the held database's record.
+
+> [!NOTE]
+> A held database keeps its data on its cluster, as a held volume keeps an app volume's, so an uninstall or a mistaken unmapping loses nothing until an operator confirms it.

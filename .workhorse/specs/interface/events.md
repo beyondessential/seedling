@@ -49,6 +49,9 @@ Each member in the table below has the same type and meaning in every event type
 | `forward_id` | string | a [port forward](port-forwards.md#port-forward)'s identifier |
 | `server_id` | string | a Canopy [registration](../runtime/canopy.md#registration)'s server identifier |
 | `held_id` | string | a [held volume](../runtime/actuation.md#held-volume)'s identifier |
+| `held_database_id` | string | a [held database](../runtime/postgres/databases.md#held-database)'s identifier |
+| `cluster` | string | a [Postgres cluster](../overview.md#postgres-cluster)'s name |
+| `database` | string | the name of a [Postgres database](../overview.md#postgres-database) in its app's definition |
 | `name` | string | the name of the thing the event is about |
 | `external_name` | string | the name of an app's external volume or external service slot |
 | `deployment` | string | a deployment's name |
@@ -165,6 +168,26 @@ In the attachment events, `target_kind` is `"forward"` or `"redirect"`.
 A forward attachment's event carries `target_app` and `target_service`, and a redirect attachment's event carries `redirect_url`, `redirect_code` and `redirect_preserve_path`.
 `redirect_preserve_path` is whether the redirect target keeps the request's path and query, as [attachments](../runtime/site-resources.md#attachments) specifies.
 
+### Postgres events
+
+| `type` | members | emitted |
+| --- | --- | --- |
+| `PostgresClusterCreated` | `cluster`, `major` (integer), `base_image` (string) | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
+| `PostgresClusterUpdated` | `cluster` | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
+| `PostgresClusterRestarted` | `cluster` | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
+| `PostgresClusterUpgraded` | `cluster`, `major` (integer), `previous_major` (integer), `held_id` | as [major upgrades](../runtime/postgres/clusters.md#major-upgrades) specifies |
+| `PostgresClusterUpgradeFailed` | `cluster`, `major` (integer), `description` | as [major upgrades](../runtime/postgres/clusters.md#major-upgrades) specifies |
+| `PostgresClusterDeleted` | `cluster`, `held_id` | as [cluster deletion](../runtime/postgres/clusters.md#cluster-deletion) specifies |
+| `PostgresExtensionsChanged` | `name`, `major` (integer), `image` (string, optional) | as [extensions](../runtime/postgres/clusters.md#extensions) specifies |
+| `PostgresDatabaseMapped` | `app`, `database`, `cluster`, `adopted` (boolean), `restored` (string, optional) | as [mappings](../runtime/postgres/databases.md#mappings) specifies |
+| `PostgresDatabaseRemapped` | `app`, `database`, `cluster`, `previous_cluster` (string), `held_database_id` | as [mappings](../runtime/postgres/databases.md#mappings) specifies |
+| `PostgresDatabaseUnmapped` | `app`, `database`, `cluster`, `held_database_id` (optional) | as [mappings](../runtime/postgres/databases.md#mappings) specifies |
+| `PostgresDatabaseHeld` | `held_database_id`, `app`, `database`, `cluster`, `description` | as [held databases](../runtime/postgres/databases.md#held-databases) specifies |
+| `PostgresHeldDatabaseDropped` | `held_database_id` | as [held databases](../runtime/postgres/databases.md#held-databases) specifies |
+
+In `PostgresExtensionsChanged`, `image` is present where an entry was added, and absent where one was removed.
+In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a held database, giving that held database's identifier.
+
 ### Server events
 
 | `type` | members | emitted |
@@ -175,13 +198,14 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 | `CanopyUnenrolled` | `server_id` | as [unenrolling](canopy.md#unenrolling) specifies |
 | `CanopyExported` | `server_id` | as [exporting](canopy.md#exporting) specifies |
 | `CanopyDnsChanged` | `enabled` (boolean), `addresses` (array of string) | as [changing DNS settings](canopy.md#changing-dns-settings) specifies |
-| `BackupStarted` | `backup_type`, `run_id`, `trigger` (strings) | as [run events](backups.md#run-events) specifies |
-| `BackupEnded` | `backup_type`, `run_id`, `outcome` (strings) | as [run events](backups.md#run-events) specifies |
+| `BackupStarted` | `backup_type`, `run_id`, `trigger` (strings), `instance` (string, optional) | as [run events](backups.md#run-events) specifies |
+| `BackupEnded` | `backup_type`, `run_id`, `outcome` (strings), `instance` (string, optional) | as [run events](backups.md#run-events) specifies |
 
 `reason` in `ServerBusy` is `"stream concurrency limit reached"`.
 `via` in `CanopyEnrolled` is `"enrol"` or `"import"`, naming how the registration was made.
 `server_id` in `CanopyUnenrolled` is that of the registration discarded.
 `enabled` and `addresses` in `CanopyDnsChanged` are DNS publishing and the DNS addresses after the change.
+`instance` is present for a run of a [Postgres cluster](../runtime/postgres/clusters.md#backups)'s backup source, giving the source's instance.
 `trigger` in `BackupStarted` is as `running` carries it in the [backup status](backups.md#status), and `outcome` in `BackupEnded` is `"success"`, `"failure"`, `"skipped"` or `"cancelled"`.
 
 ## Ordering

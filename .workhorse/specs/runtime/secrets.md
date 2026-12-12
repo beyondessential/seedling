@@ -34,7 +34,7 @@ A facility of the [host](../overview.md#host) that seals data so that only that 
 
 ### Sensitive value
 
-A non-empty value that is the stored or default value of a secret parameter, a value the [generation history](#generation-history) records for a parameter that is secret now or records protected, the value of an action or shell param whose [`secret`](../language/action.md#param-schemas) is `true`, whether supplied or defaulted, or a derived value, including a helper result the runtime withholds as one.
+A non-empty value that is the stored or default value of a secret parameter, a value the [generation history](#generation-history) records for a parameter that is secret now or records protected, the value of an action or shell param whose [`secret`](../language/action.md#param-schemas) is `true`, whether supplied or defaulted, a derived value, including a helper result the runtime withholds as one, or the password of a [Postgres database](../language/postgres.md#connection-details)'s role.
 
 ## Secret key
 

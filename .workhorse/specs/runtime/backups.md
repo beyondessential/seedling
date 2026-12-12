@@ -26,6 +26,7 @@ A backup type the runtime registers for its own state, which no app declares.
 | --- | --- | --- |
 | `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), Canopy, or an operator |
 | `seedling-logs` | the [audit log](audit-log.md) and the [journal logs](#journal-logs) | Canopy, or an operator |
+| `bestool-sql-audit-logs` | the [database shell audit](#database-shell-audit) | Canopy, or an operator |
 
 ### Configuration
 
@@ -54,7 +55,10 @@ It MUST also hold, for the host:
 - its allowed image registries;
 - its authorised and revoked [keys](../interface/keys.md);
 - its [crash-loop settings](../interface/faults.md#crash-loop-settings);
-- its [Canopy DNS settings](canopy-dns.md#settings).
+- its [Canopy DNS settings](canopy-dns.md#settings);
+- its [Postgres clusters](postgres/clusters.md#clusters), each with its major version, base image, budget weight and setting overrides, and the entries an operator added to its [extension catalog](postgres/clusters.md#extension-catalog).
+
+For each registered app, it MUST also hold each of its [Postgres databases](../language/postgres.md#postgres-database)' recorded names, its roles' passwords and its mapping.
 
 A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records of DNS names](canopy-dns.md#records), the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
 
@@ -63,7 +67,7 @@ A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records
 
 ### Configuration secrets
 
-A snapshot MUST hold secret parameter values, seeds, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
+A snapshot MUST hold secret parameter values, seeds, Postgres role passwords, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
 The runtime MUST NOT put the [secret key](secrets.md#secret-key) in a snapshot, or anything protected under it.
 Where the runtime stages a `seedling-config` snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
 
@@ -169,6 +173,13 @@ A removal MUST NOT fail a run in progress, nor change what its snapshot holds.
 >
 > Each snapshot holds only the entries staged since the previous successful run, so one day's entries are spread over several snapshots, and an entry leaves the repository with the snapshot holding it.
 > A retention policy for `seedling-logs` that thins out snapshots within its window loses entries; one that keeps every snapshot until it expires does not.
+
+## Database shell audit
+
+A `bestool-sql-audit-logs` snapshot MUST hold the [database shell audit](../interface/shells.md#database-shell-audit) directory whole, as it stands at the snapshot moment, mapped to its absolute path, as bestool backs up its own client's audit directories under that type.
+
+> [!NOTE]
+> Sharing bestool's type and shape lets Canopy and bestool's audit tools read a Seedling host's database shell audit as they read any other host's.
 
 ## Registration
 

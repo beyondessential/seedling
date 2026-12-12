@@ -1,5 +1,5 @@
 ---
-status: draft
+status: complete
 ---
 
 # Seedling-managed Postgres
@@ -35,22 +35,23 @@ R9 is the tracking card for managed Postgres. It absorbs E5's Postgres entries (
 - An operator maps the need to a cluster. Seedling then creates the database and the app's roles on that cluster. Until it is mapped, the need is unmapped, as for an unmapped external volume.
 - The app reaches its database through the cluster's service. A pod that talks to the database mounts it explicitly, as for any service; a pod without the mount cannot reach it, whatever credentials it holds.
 - A declaration can state a minimum major. Mapping it to a cluster of an older major is refused.
+- Each database mounts at `localmount` on 5432 by default; a declaration can pick another port so one pod can mount two databases.
 
 ### Roles and privileges
 
 - Each database has an owner role. The owner owns the database and everything in it, and is not a superuser: no access to other apps' databases or to cluster settings.
 - Extensions the app declares are created by Seedling, as superuser, in the app's database.
 - An app can declare additional login roles by name, such as a read-only role for reporting. Seedling creates them; the app grants them privileges itself, as the owner, in its own migrations.
-- Each role authenticates with a password Seedling generates and keeps as a secret. Postgres checks it with SCRAM. BSL hands the app its connection details (a connection URL or its parts, password included), usable in env vars and files.
+- Each role authenticates with a random password Seedling generates when the role is first declared and keeps as a secret (not derived from the app seed, so seed rotation leaves it alone). Postgres checks it with SCRAM. BSL hands the app its connection details (a connection URL or its parts, password included), usable in env vars and files.
 
 ### Names on the cluster
 
-- Database and role names are cluster-wide, so Seedling allocates them when a need is mapped: readable (from the app and declared names), made unique on collision, and recorded. Seedling never derives them again from the app's name.
+- Database and role names are cluster-wide, so Seedling allocates them when a definition first declares the database or role (recorded with that generation, not at mapping, since evaluation needs them before any mapping can exist): readable (from the app and declared names), made unique on collision, and recorded. Seedling never derives them again from the app's name.
 - BSL hands the app its allocated database and role names, which its migrations use in statements such as grants.
 
 ### Database lifecycle
 
-- When its app is uninstalled, a database is held: Seedling detaches it and its roles (logins disabled) and keeps them, as for a held volume. An operator maps a held database to an app again, or drops it.
+- When its app is uninstalled, a database is held (decided at the split: holding renames the database and roles aside, so the app gets a fresh database under its unchanged names, as a volume does; an operator restores a held one by mapping with it named): Seedling detaches it and its roles (logins disabled) and keeps them, as for a held volume. An operator maps a held database to an app again, or drops it.
 - An operator can remap a database need to another cluster only when the target cluster already holds a database and roles under the need's recorded names, put there by the operator (for instance by moving the data by hand). Seedling adopts them, resets the roles' passwords to its own, and holds the database on the old cluster.
 
 ### Versions
@@ -121,7 +122,7 @@ Method names are placeholders until the split.
 - [x] Tuning budget across several clusters. Even split, operator-overridable share.
 - [x] Which role a database shell connects as. The operator chooses, superuser or one database's owner.
 - [x] Where bestool-psql's query audit goes. Seedling's data directory, bestool's format.
-- [ ] (Tech design) Which shape bestool uses to back up bestool-psql's audit data, and which backup type Seedling files it under.
+- [x] (Tech design) Which shape bestool uses to back up bestool-psql's audit data. Each audit directory whole, as the `bestool-sql-audit-logs` type; Seedling registers that type as one of its own.
 - [x] Backups. Whole cluster, base backups plus WAL, under the cluster's own Canopy application.
 - [x] Restore of one database. Restore the cluster as a new cluster, then remap by adoption.
 - [x] How clusters appear in the console. A top-level section, listing databases and mapped apps.
@@ -131,6 +132,7 @@ Method names are placeholders until the split.
 ## Follow-on work
 
 - Client certificate authentication for database roles, from Seedling's internal CA.
+- Seedling rotating role passwords on its own.
 
 ## Trade-offs
 

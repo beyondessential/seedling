@@ -38,6 +38,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [OCI Distribution Specification](https://github.com/opencontainers/distribution-spec) | registries and fetching definitions, under [DEFN](interface/definitions.md), [IMGM](interface/images.md) |
 | [capabilities(7)](https://man7.org/linux/man-pages/man7/capabilities.7.html) | container capabilities, under [CTR](language/container.md) |
 | [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html) | stop signals, under [CTR](language/container.md) |
+| [PostgreSQL 18](https://www.postgresql.org/docs/18/) | Postgres clusters, databases, roles, extensions and connection URIs, under [PGDB](language/postgres.md), [PGCL](runtime/postgres/clusters.md), [PGDA](runtime/postgres/databases.md) |
+| [CloudNativePG image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) | the layout of extension images, under [PGCL](runtime/postgres/clusters.md) |
 | [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) | QUIC, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [SHL](interface/shells.md), [FWD](interface/port-forwards.md), [PRX](runtime/proxy.md) |
 | [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md) |
 | [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md) |
@@ -254,6 +256,16 @@ Defined in [SITE](runtime/site-resources.md#site-service).
 
 A hostname an operator or a discovery provider manages independently of any app.
 Defined in [SITE](runtime/site-resources.md#site-ingress).
+
+### Postgres cluster
+
+A PostgreSQL server the runtime runs on a host under a name an operator gives it, holding the Postgres databases mapped to it.
+Defined in [PGCL](runtime/postgres/clusters.md#postgres-cluster).
+
+### Postgres database
+
+A database an app declares by name, which the runtime creates on the Postgres cluster an operator maps it to.
+Defined in [PGDB](language/postgres.md#postgres-database).
 
 ### Generation
 

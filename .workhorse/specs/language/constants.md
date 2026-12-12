@@ -112,7 +112,7 @@ Under `OnExit.RestartOnFailure`, the runtime MUST restart the container when its
 
 ## ResourceType
 
-`ResourceType` is an enum whose variants are `Parameter`, `Service`, `Ingress`, `Deployment`, `Job`, `Volume`, `ExternalVolume`, `ExternalService` and `Action`.
+`ResourceType` is an enum whose variants are `Parameter`, `Service`, `Ingress`, `Deployment`, `Job`, `Volume`, `ExternalVolume`, `ExternalService`, `PostgresDatabase` and `Action`.
 
 No resource matches `ResourceType.Parameter` or `ResourceType.Action` in a [selection](collection.md#selection)'s `types`.
 
