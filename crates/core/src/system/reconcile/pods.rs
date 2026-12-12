@@ -909,6 +909,22 @@ async fn actuate_one_pod(
                     }
                     format!("error: image_unavailable {reference}")
                 }
+                // spec: ACTU#failures-to-start
+                // A user database that cannot be read is a user namespace
+                // facility not established, reported against the host alone.
+                Err(
+                    ref e @ crate::system::actuator::ActuateError::IdRange {
+                        source: crate::runtime::id_ranges::RangeError::Undetermined(_),
+                        ..
+                    },
+                ) => {
+                    tracing::warn!(
+                        instance = %dr.instance.display_name,
+                        error = %e,
+                        "pods: start held, as the host's user database cannot be read"
+                    );
+                    format!("error: user_database_undetermined {e}")
+                }
                 Err(ref e @ crate::system::actuator::ActuateError::Registry { .. }) => {
                     error!(
                         instance = %dr.instance.display_name,
