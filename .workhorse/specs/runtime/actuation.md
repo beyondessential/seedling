@@ -211,14 +211,16 @@ The runtime MUST create each file and directory as [storage confinement](#storag
 
 ### Ordering and workloads
 
-The runtime MUST NOT start a container of a generation that mounts a tmpfs volume, nor run a [lifecycle operation](../overview.md#lifecycle-operation) of the app against a generation, until each tmpfs volume of the app whose directory exists is in line with the declared writes of that generation or a later one.
+The runtime MUST NOT start an instance that mounts a named tmpfs volume while the volume's directory exists and is not in line with the app's current declared writes.
+A gate run waits on the app's tmpfs volumes as [initiating runs](gates.md#initiating-runs) specifies.
 
 The runtime MUST NOT stop, restart or signal a container because a tmpfs volume's declared writes changed.
 
 > [!NOTE]
 > A workload that reads a declared file only when it starts goes on with the contents it read.
 > An app whose workloads have to act on a change declares a [gate](../language/gate.md) keyed on the values the writes are built from, which restarts them through its [exclusive selection](../language/gate.md#exclusive-selection) or signals them from its body.
-> The ordering above means the gate's run always finds the volume holding its generation's files.
+> The ordering above means the gate's run always finds the volume holding the files of the definition that moved its key.
+> Other lifecycle operations run against whatever the volume holds, as an `rt.write` does.
 
 If a pass fails, the runtime MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
 The runtime MUST space consecutive failed passes over a directory by a delay that grows with each failure, up to a bounded maximum, and MUST go on starting passes at that maximum for as long as the directory is not in line.
