@@ -55,7 +55,8 @@ A failed or withheld evaluation MUST NOT stop a role from logging in, hold a dat
 ## Mappings
 
 An operator maps an app's Postgres database to a cluster.
-A Postgres database has at most one mapping.
+A Postgres database has at most one mapping, whether or not it is live.
+Checking that a Postgres database has no mapping and mapping it MUST be one indivisible step, as MUST checking that no mounting instance runs and removing or changing a mapping.
 The runtime MUST reject a mapping to a cluster whose major version is older than the Postgres database's [minimum](../../language/postgres.md#builder-methods).
 A definition that raises the minimum above its mapped cluster's major version leaves the database not ready, as [readiness](#readiness) specifies, until it is remapped or the cluster upgraded.
 The runtime MUST keep a mapping whose Postgres database the app's definition no longer declares, as it keeps an [external mapping](../site-resources.md#external-mappings) whose target stops existing, and MUST treat the database as unmapped meanwhile.

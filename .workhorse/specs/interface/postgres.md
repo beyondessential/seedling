@@ -199,7 +199,7 @@ No member carries a role's password.
 | `held_id` | string | no | a held database on `cluster` to [restore](../runtime/postgres/databases.md#held-databases) |
 
 The server MUST reject a request carrying both `adopt` `true` and `held_id` with `requirements_invalid`.
-The server MUST reject the request with `requirements_invalid` if the Postgres database already has a mapping.
+The server MUST reject the request with `requirements_invalid` if the Postgres database already has a mapping, live or not.
 On success the result is `{ "mapped": true }`, and the server MUST emit a `PostgresDatabaseMapped` event.
 
 ### Remapping a database
