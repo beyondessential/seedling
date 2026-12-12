@@ -172,6 +172,7 @@ Where the runtime cannot determine the app's current declared writes, it MUST le
 A directory is in line with a set of declared writes once a pass over that set has completed and the record's digest of the set names it.
 The runtime MUST record the set's digest only once the pass has completed.
 The runtime MUST start a pass on the first iteration of the [reconciliation loop](reconciliation.md#reconciliation-loop) after it finds that the app's current declared writes differ from the set the record names.
+While a lifecycle operation of the app is in progress, the runtime MUST NOT start a pass over a volume outside the operation's [desired state](reconciliation.md#desired-state), and MUST start it once the operation names the volume or completes.
 
 ### Bringing a directory in line
 
