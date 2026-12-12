@@ -205,6 +205,8 @@ A file stored as owned by an ID outside 0 to 65535 appears in a container as the
 
 A volume whose storage is on a filesystem that cannot be mounted through an ID mapping MUST NOT be mounted.
 The runtime MUST NOT start an instance that mounts such a volume, and MUST file [`volume_not_mappable`](faults.md#workload-faults) for the instance.
+If the runtime cannot establish whether a volume's filesystem can be mounted through an ID mapping, it MUST NOT start an instance that mounts the volume, and MUST neither file nor clear `volume_not_mappable` for that instance on the strength of it.
+A [volume shell](../interface/shells.md#volume-shells) refuses such a volume as that section sets out.
 
 The runtime MUST keep the data directory and the tmpfs location traversable by their owner alone.
 
