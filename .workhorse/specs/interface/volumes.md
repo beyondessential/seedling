@@ -43,7 +43,7 @@ Every event a method below emits carries the request's [actor](wire.md#actor-att
 | member | type | meaning |
 | --- | --- | --- |
 | `id` | string | the held volume's identifier |
-| `app` | string | the app the volume was held from, or `_site` for a site volume |
+| `app` | string | the app the volume was held from, `_site` for a site volume, or a Postgres cluster's [key](../runtime/postgres/clusters.md#cluster-key) for a cluster's data |
 | `volume_name` | string | the name the volume was held under |
 | `display_name` | string | a name for the held volume, for a person to read |
 | `reason` | string | why the volume was held, for a person to read |

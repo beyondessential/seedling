@@ -79,8 +79,8 @@ The runtime MUST NOT give a cluster's superuser credentials to any app.
 ### Cluster deletion
 
 The runtime MUST reject the deletion of a cluster while any app's Postgres database is [mapped](databases.md#mappings) to it.
-When it deletes a cluster, the runtime MUST stop it and [hold](../actuation.md#held-volumes) its data as a held volume, with the app name that is its cluster key.
-The cluster's [held databases](databases.md#held-databases) go with that data, and the runtime MUST discard their records.
+When it deletes a cluster, the runtime MUST stop it and [hold](../actuation.md#held-volumes) its data as a held volume, with the app name that is its cluster key and the volume name `data`.
+The cluster's [held databases](databases.md#held-databases) go with that data: the held volume's reason MUST name each of them, with its app and Postgres database, and the runtime MUST then discard their records.
 
 ## Images
 
@@ -172,13 +172,14 @@ When the runtime starts and finds an upgrade recorded as unfinished, it MUST fin
 When a rollback fails, the runtime MUST leave the cluster stopped, its data and the snapshot as they are, and the stopped instances stopped, MUST report the cluster's state as `failed`, and MUST hold the `postgres_upgrade_rollback_failed` fault.
 Once an operator restarts the cluster and it runs, the runtime MUST start again the instances the upgrade stopped.
 
-After a successful upgrade, the runtime MUST hold the snapshot as a [held volume](../actuation.md#held-volumes), with the app name that is its cluster key, and MUST emit a `PostgresClusterUpgraded` event.
+After a successful upgrade, the runtime MUST hold the snapshot as a [held volume](../actuation.md#held-volumes), with the app name that is its cluster key and the volume name `pre-upgrade-` followed by the previous major version, and MUST emit a `PostgresClusterUpgraded` event.
 
 While an upgrade of a cluster is in progress or awaits an operator after a failed rollback, the runtime MUST reject another upgrade of it, its deletion, a restart other than the one after a failed rollback, a change to its base image, budget weight or settings, a run of its backup source, a new database shell on it, and every [mapping](databases.md#mappings) change that names it.
 A hold that an uninstall needs on the cluster MUST wait until the upgrade ends.
 
 > [!NOTE]
 > The held snapshot keeps the pre-upgrade data until an operator confirms its deletion.
+> Bringing held data or a backup back as a cluster is a restore, which is outside this spec.
 
 ## Canopy
 

@@ -157,7 +157,7 @@ If the app still declares a volume under the same name, the runtime MUST create 
 The runtime MUST hold a managed [site volume](site-resources.md#site-volumes)'s data when an operator deletes it.
 Deleting a snapshot site volume deletes its storage, as [SITE](site-resources.md#site-volumes) specifies.
 
-A held volume MUST record the context it came from: an app volume its app, and a site volume the app name `_site`.
+A held volume MUST record the context it came from: an app volume its app, a site volume the app name `_site`, and a [Postgres cluster](postgres/clusters.md#cluster-deletion)'s data the cluster's key.
 
 If the volume has no storage, holding it MUST succeed without recording a held volume, and the removal that required the hold MUST proceed.
 The runtime MUST commit the held volume's record before it moves the volume's data.
