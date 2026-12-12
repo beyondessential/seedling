@@ -195,6 +195,8 @@ const SQL_V91: &str = include_str!("db/migrations/v91.sql");
 const SQL_V92: &str = include_str!("db/migrations/v92.sql");
 const SQL_V93: &str = include_str!("db/migrations/v93.sql");
 const SQL_V94: &str = include_str!("db/migrations/v94.sql");
+// spec: ACTU#user-namespaces
+const SQL_V95: &str = include_str!("db/migrations/v95.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -661,6 +663,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 94,
         sql: SQL_V94,
+        custom_run: None,
+    },
+    Migration {
+        version: 95,
+        sql: SQL_V95,
         custom_run: None,
     },
 ];
