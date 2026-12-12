@@ -1128,9 +1128,7 @@ mod connection_tests {
         use crate::system::{
             System,
             backends::Backends,
-            stub::{
-                StubContainerRuntime, StubNetworkProxy, StubProcessManager, StubUserDatabase,
-            },
+            stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager, StubUserDatabase},
         };
 
         let dir = tempfile::tempdir().unwrap();
