@@ -31,6 +31,12 @@ pub const APP_LABEL: &str = "seedling.app";
 /// network while a live session uses it.
 pub const SESSION_LABEL: &str = "seedling.session";
 
+/// The label carrying a shell session's id on its container, by which a sweep
+/// tells whether an ended session's container is gone before releasing its
+/// ID range.
+// spec: ACTU#user-namespaces
+pub const SESSION_ID_LABEL: &str = "seedling.session-id";
+
 #[derive(Debug, Clone)]
 pub struct ContainerState {
     pub status: ContainerStatus,
