@@ -117,8 +117,8 @@ states. Then `seedling-ctl apps show <app>` for the detailed view. Note:
   `awaiting_params` while it is not installed and its definition stops at a
   required parameter with no value; `apps show` names it in `awaiting_param`.
   An app is `faulted` only while a
-  withholding fault (`external_volume_not_mapped`, `crash_loop` or
-  `health_check_replace_failed`) is active; any other active fault, or a
+  withholding fault (one of `WITHHOLDING_KINDS` in
+  `src/runtime/faults.rs`) is active; any other active fault, or a
   resource away from its desired state, makes it `degraded`.
 - **Lifecycle states** (per instance): `Pending`, `Scheduled`, `Running`,
   `Ready`, `Terminating`, `Terminated`, `Unscheduled`
@@ -147,6 +147,13 @@ exactly what happened:
   `stop_sent` → `ingress_removed` → `ingress_cleaned_up`.
 - **Volumes**: `volume_created` → `volume_ready` → (ready). Teardown:
   `stop_sent` → `volume_removed` → `volume_cleaned_up`.
+  A named tmpfs volume is also kept in line with its declared writes. Its
+  record of what the runtime wrote is at
+  `/run/seedling/tmpfs-records/<volume>`. While it is not in line, a start
+  that mounts it waits (the autonomous operation's outcome reads
+  `waiting: tmpfs_volume_not_in_line`) and so do the app's gate runs. A
+  failed pass files `volume_update_failed`, and a declared path the app
+  changed is left as it is with a `volume_write_withheld` breadcrumb.
 - **External volumes**: no observations. The lifecycle state is the desired
   state (`Ready` or `Unscheduled`), held by the reconciler each iteration.
 
