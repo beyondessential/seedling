@@ -188,7 +188,6 @@ impl VolumeStore {
         self.postgres_sockets.join(name.as_str())
     }
 
-    /// Give the directory at `path` to `uid` and `gid` alone.
     pub async fn give_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
         self.storage.give_to(path, uid, gid).await
     }

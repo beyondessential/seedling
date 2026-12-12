@@ -445,7 +445,7 @@ pub enum OiEvent {
     PostgresClusterUpdated {
         timestamp: Timestamp,
         cluster: PostgresClusterName,
-        /// Each member the change set, keyed as the request names it, with
+        /// Each member of the change set, keyed as the request names it, with
         /// its new value.
         changes: serde_json::Map<String, serde_json::Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
