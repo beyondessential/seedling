@@ -1,0 +1,84 @@
+use std::os::unix::fs::PermissionsExt as _;
+
+use super::*;
+
+fn db(dir: &tempfile::TempDir) -> HostUserDatabase {
+    HostUserDatabase::at(
+        dir.path().join("userdb"),
+        dir.path().join("subuid"),
+        dir.path().join("subgid"),
+    )
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn parses_subordinate_id_files() {
+    let ranges = parse_subordinate_ids(
+        "# comment\nubuntu:100000:65536\n\nbroken line\nother:200000:not-a-number\n1001:300000:1000\n",
+    );
+    assert_eq!(ranges, vec![(100_000, 65_536), (300_000, 1_000)]);
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn publishes_records_as_nss_systemd_reads_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let users = db(&dir);
+    users.publish("seedling-web-8", 524_288).unwrap();
+    let root = dir.path().join("userdb");
+
+    let user: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("seedling-web-8.user")).unwrap())
+            .unwrap();
+    assert_eq!(user["userName"], "seedling-web-8");
+    assert_eq!(user["uid"], 524_288);
+    assert_eq!(user["gid"], 524_288);
+    assert_eq!(user["disposition"], "container");
+    let group: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("seedling-web-8.group")).unwrap())
+            .unwrap();
+    assert_eq!(group["groupName"], "seedling-web-8");
+    assert_eq!(group["gid"], 524_288);
+
+    assert_eq!(
+        fs::read_link(root.join("524288.user")).unwrap(),
+        Path::new("seedling-web-8.user")
+    );
+    assert_eq!(
+        fs::read_link(root.join("524288.group")).unwrap(),
+        Path::new("seedling-web-8.group")
+    );
+    assert!(
+        root.join("seedling-web-8:seedling-web-8.membership")
+            .exists()
+    );
+    for file in ["seedling-web-8.user", "seedling-web-8.group"] {
+        let mode = fs::metadata(root.join(file)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "{file}");
+    }
+
+    users.publish("seedling-web-8", 524_288).unwrap();
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn unpublish_removes_every_file_and_tolerates_absence() {
+    let dir = tempfile::tempdir().unwrap();
+    let users = db(&dir);
+    users.publish("seedling-proxy-9", 589_824).unwrap();
+    users.unpublish("seedling-proxy-9", 589_824).unwrap();
+    let left: Vec<_> = fs::read_dir(dir.path().join("userdb")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+    users.unpublish("seedling-proxy-9", 589_824).unwrap();
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn taken_includes_subordinate_ranges_and_existing_users() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("subuid"), "ubuntu:600000:65536\n").unwrap();
+    let users = db(&dir);
+    let taken = users.taken().unwrap();
+    assert!(taken.overlaps(600_000, 1));
+    assert!(taken.overlaps(0, 1), "root is always enumerated");
+}

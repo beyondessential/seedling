@@ -14,4 +14,5 @@ pub mod podman;
 pub mod systemd;
 pub mod tayga;
 pub mod tpm;
+pub mod userdb;
 pub mod volume_storage;
