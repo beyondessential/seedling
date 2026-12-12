@@ -122,3 +122,18 @@ The VM carries the image's sysctls, AppArmor and lockdown settings, so what pass
 krun fits on top unchanged: its VMM runs in the container's namespace, and networking and metadata attribution keep working. When it comes:
 - `/dev/kvm` is `kvm`-group only on Ubuntu, and an unmapped user can't be in that group, so opening it up is a hardening-register decision;
 - check the containers' AppArmor profile, and virtio-fs over ID-mapped mounts.
+
+## Refactor ledger
+
+Run at Strong rigour (cap 4 rounds, clean = no critical and at most three suggestions). Base `e9ecbc0a`. Counts are `crates/` only; tests include inline `#[cfg(test)]` modules in product files.
+
+### Baseline
+
+- Product code: +2159 / −134
+- Tests: +1056 / −2
+- New files: `runtime/id_ranges.rs` (550), `runtime/id_ranges/tests.rs` (354), `linux/userdb.rs` (295), `linux/userdb/tests.rs` (114), `linux/idmap_probe.rs` (148), migration `v94.sql`
+- Largest growth: `system/reconcile.rs` (+260 product, +270 tests), `system/stub.rs` (+123), `system/actuator.rs` (+110), `system/actuator/pod.rs` (+79), `system/reconcile/pods.rs` (+72), `system/reconcile/faults.rs` (+53 −24)
+
+### Log
+
+- Round 1: survey in flight (duplication, reuse, structure, altitude)
