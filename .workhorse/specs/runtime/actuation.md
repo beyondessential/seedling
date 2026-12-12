@@ -227,6 +227,8 @@ The runtime MUST NOT stop, restart or signal a container because a tmpfs volume'
 > The ordering above means the gate's run always finds the volume holding the files of the definition that moved its key.
 > Other lifecycle operations run against whatever the volume holds, as an `rt.write` does.
 
+### Failed passes
+
 If a pass fails, the runtime MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
 The runtime MUST space consecutive failed passes over a directory by a delay that grows with each failure, up to a bounded maximum, and MUST go on starting passes at that maximum for as long as the directory is not in line.
 The runtime SHOULD begin that delay at 30 seconds, double it with each consecutive failure, and cap it at ten minutes.
