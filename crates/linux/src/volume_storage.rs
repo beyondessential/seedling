@@ -106,8 +106,13 @@ impl VolumeStorage for HostVolumeStorage {
         &'a self,
         root: &'a Path,
         rel: &'a ConfinedPath,
+        sizes: &'a [u64],
     ) -> BoxFuture<'a, Result<ConfinedEntry, ConfinedWriteError>> {
-        crate::confined::blocking(root, rel, crate::confined::inspect).boxed()
+        let sizes = sizes.to_vec();
+        crate::confined::blocking(root, rel, move |root, rel| {
+            crate::confined::inspect(root, rel, &sizes)
+        })
+        .boxed()
     }
 
     fn replace_confined<'a>(

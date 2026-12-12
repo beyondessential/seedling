@@ -1348,6 +1348,7 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         &'a self,
         root: &'a std::path::Path,
         rel: &'a ConfinedPath,
+        sizes: &'a [u64],
     ) -> BoxFuture<'a, Result<ConfinedEntry, ConfinedWriteError>> {
         async move {
             let path = match stub_parent(root, rel)? {
@@ -1363,6 +1364,8 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
             };
             Ok(if meta.is_dir() {
                 ConfinedEntry::Directory
+            } else if meta.is_file() && !sizes.contains(&meta.len()) {
+                ConfinedEntry::FileOfOtherSize
             } else if meta.is_file() {
                 ConfinedEntry::File(std::fs::read(&path).map_err(|e| stub_io(&path, e))?)
             } else {

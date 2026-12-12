@@ -134,6 +134,21 @@ async fn a_file_the_app_changed_or_deleted_stays_the_apps() {
 
 // spec: ACTU#bringing-a-directory-in-line
 #[tokio::test]
+async fn an_app_edit_is_told_apart_whether_or_not_its_size_matches() {
+    let f = fixture();
+    f.create(&[("/same", "one"), ("/longer", "one")]).await;
+    f.put("same", "eno");
+    f.put("longer", &"x".repeat(4096));
+
+    let left = withheld(f.update(&[("/same", "two"), ("/longer", "two")]).await);
+
+    assert_eq!(left, ["same", "longer"]);
+    assert_eq!(f.read("same").as_deref(), Some("eno"));
+    assert_eq!(f.read("longer").map(|s| s.len()), Some(4096));
+}
+
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
 async fn a_dropped_path_is_deleted_only_while_it_holds_the_runtimes_write() {
     let f = fixture();
     f.create(&[("/keep", "k"), ("/untouched", "u"), ("/edited", "e")])

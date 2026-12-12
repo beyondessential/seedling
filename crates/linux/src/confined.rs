@@ -225,8 +225,13 @@ fn require_parent(root: &Path, rel: &ConfinedPath) -> Result<OwnedFd, ConfinedWr
 }
 
 /// What `rel` beneath `root` holds, without following a symlink at any name
-/// along it.
-pub fn inspect(root: &Path, rel: &ConfinedPath) -> Result<ConfinedEntry, ConfinedWriteError> {
+/// along it. A regular file is read only where its size is one of `sizes`,
+/// so nothing at the path can make the daemon read more than it asked for.
+pub fn inspect(
+    root: &Path,
+    rel: &ConfinedPath,
+    sizes: &[u64],
+) -> Result<ConfinedEntry, ConfinedWriteError> {
     let path = root.join(rel.to_string());
     let dir = match open_parent(root, rel)? {
         Parent::Open(fd) => fd,
@@ -257,9 +262,12 @@ pub fn inspect(root: &Path, rel: &ConfinedPath) -> Result<ConfinedEntry, Confine
             if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile {
                 return Ok(ConfinedEntry::Other);
             }
+            let size = u64::try_from(opened.st_size).unwrap_or(0);
+            if !sizes.contains(&size) {
+                return Ok(ConfinedEntry::FileOfOtherSize);
+            }
             // Read to the size it had when opened, so a file something keeps
             // appending to is read once rather than followed.
-            let size = u64::try_from(opened.st_size).unwrap_or(0);
             let mut contents = Vec::new();
             std::io::Read::read_to_end(
                 &mut std::io::Read::take(std::fs::File::from(fd), size),
@@ -484,27 +492,32 @@ mod tests {
         std::os::unix::fs::symlink("f", dir.path().join("l")).unwrap();
 
         assert_eq!(
-            inspect(dir.path(), &rel("f")).unwrap(),
+            inspect(dir.path(), &rel("f"), &[1]).unwrap(),
             ConfinedEntry::File(b"x".to_vec())
         );
         assert_eq!(
-            inspect(dir.path(), &rel("d")).unwrap(),
+            inspect(dir.path(), &rel("f"), &[0, 2]).unwrap(),
+            ConfinedEntry::FileOfOtherSize,
+            "a file of no size asked for is left unread"
+        );
+        assert_eq!(
+            inspect(dir.path(), &rel("d"), &[1]).unwrap(),
             ConfinedEntry::Directory
         );
         assert_eq!(
-            inspect(dir.path(), &rel("l")).unwrap(),
+            inspect(dir.path(), &rel("l"), &[1]).unwrap(),
             ConfinedEntry::Other
         );
         assert_eq!(
-            inspect(dir.path(), &rel("none")).unwrap(),
+            inspect(dir.path(), &rel("none"), &[1]).unwrap(),
             ConfinedEntry::Absent
         );
         assert_eq!(
-            inspect(dir.path(), &rel("none/deeper")).unwrap(),
+            inspect(dir.path(), &rel("none/deeper"), &[1]).unwrap(),
             ConfinedEntry::Absent
         );
         assert_eq!(
-            inspect(dir.path(), &rel("f/beneath")).unwrap(),
+            inspect(dir.path(), &rel("f/beneath"), &[1]).unwrap(),
             ConfinedEntry::BeneathNonDirectory
         );
     }
@@ -518,7 +531,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
 
         assert_eq!(
-            inspect(dir.path(), &rel("link/f")).unwrap(),
+            inspect(dir.path(), &rel("link/f"), &[1]).unwrap(),
             ConfinedEntry::BeneathNonDirectory
         );
         assert!(replace(dir.path(), &rel("link/f"), b"evil").is_err());

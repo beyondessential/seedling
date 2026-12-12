@@ -85,8 +85,11 @@ impl std::fmt::Display for ConfinedPath {
 pub enum ConfinedEntry {
     /// No entry of any kind is there, nor is one of the directories above.
     Absent,
-    /// A regular file, with its contents.
+    /// A regular file whose size is one of those asked for, with its
+    /// contents.
     File(Vec<u8>),
+    /// A regular file whose size is none of those asked for, left unread.
+    FileOfOtherSize,
     Directory,
     /// A symlink, device, socket or anything else that is not a regular file
     /// or a directory.
@@ -145,12 +148,14 @@ pub trait VolumeStorage: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
 
     /// What `rel` beneath `root` holds, without following a symlink at any
-    /// name along it.
+    /// name along it. A regular file is read only where its size is one of
+    /// `sizes`.
     // spec: ACTU#storage-confinement
     fn inspect_confined<'a>(
         &'a self,
         root: &'a Path,
         rel: &'a ConfinedPath,
+        sizes: &'a [u64],
     ) -> BoxFuture<'a, Result<ConfinedEntry, ConfinedWriteError>>;
 
     /// Replace the file at `rel` beneath `root` with `contents`, so that a
@@ -730,8 +735,9 @@ impl VolumeStore {
         &self,
         root: &Path,
         rel: &ConfinedPath,
+        sizes: &[u64],
     ) -> Result<ConfinedEntry, ConfinedWriteError> {
-        self.storage.inspect_confined(root, rel).await
+        self.storage.inspect_confined(root, rel, sizes).await
     }
 
     /// See [`VolumeStorage::replace_confined`].

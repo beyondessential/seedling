@@ -93,6 +93,15 @@ struct Write {
     digest: String,
 }
 
+impl Write {
+    fn applied(&self) -> Applied {
+        Applied {
+            digest: self.digest.clone(),
+            len: self.contents.len() as u64,
+        }
+    }
+}
+
 /// A volume's declared writes as a pass applies them: for each path, the
 /// last write the script declared to it, in the order of those writes, with
 /// the digest of its contents; and the digest of the set as a whole.
@@ -168,11 +177,19 @@ pub struct Record {
     /// The digest of the set of writes the directory was last brought in
     /// line with.
     set: Option<String>,
-    /// The digest of what the runtime last wrote at each path, or last found
-    /// there holding its declared contents.
-    files: BTreeMap<String, String>,
+    /// What the runtime last wrote at each path, or last found there holding
+    /// its declared contents.
+    files: BTreeMap<String, Applied>,
     /// The directories the runtime created on the way to a declared path.
     dirs: BTreeSet<String>,
+}
+
+/// The digest and size of the contents the runtime applied at a path. The
+/// size lets a pass leave unread a file that cannot hold them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Applied {
+    digest: String,
+    len: u64,
 }
 
 /// A record as read back: missing and unreadable are kept apart, so a record
@@ -277,9 +294,15 @@ impl Pass<'_> {
         }
     }
 
-    async fn inspect(&self, path: &ConfinedPath) -> Result<ConfinedEntry, TmpfsWriteError> {
+    /// What `path` holds, reading a regular file only where its size is one
+    /// of `sizes`.
+    async fn inspect(
+        &self,
+        path: &ConfinedPath,
+        sizes: &[u64],
+    ) -> Result<ConfinedEntry, TmpfsWriteError> {
         self.store
-            .inspect_confined(self.dir, path)
+            .inspect_confined(self.dir, path, sizes)
             .await
             .context(ConfinedSnafu)
     }
@@ -311,16 +334,16 @@ impl Pass<'_> {
         record: &mut Record,
         writes: &Writes,
     ) -> Result<(), TmpfsWriteError> {
-        let dropped: Vec<(String, String)> = record
+        let dropped: Vec<(String, Applied)> = record
             .files
             .iter()
             .filter(|(path, _)| !writes.names(path))
-            .map(|(path, digest)| (path.clone(), digest.clone()))
+            .map(|(path, applied)| (path.clone(), applied.clone()))
             .collect();
         for (name, recorded) in dropped {
             if let Some(path) = ConfinedPath::normalise(&name)
-                && let ConfinedEntry::File(held) = self.inspect(&path).await?
-                && digest(self.cipher, &held)? == recorded
+                && let ConfinedEntry::File(held) = self.inspect(&path, &[recorded.len]).await?
+                && digest(self.cipher, &held)? == recorded.digest
             {
                 self.store
                     .unlink_confined(self.dir, &path)
@@ -378,22 +401,29 @@ impl Pass<'_> {
         for write in &writes.entries {
             let name = write.path.to_string();
             let recorded = record.files.get(&name).cloned();
-            let replace = match self.inspect(&write.path).await? {
+            let applied = write.applied();
+            let sizes: Vec<u64> = std::iter::once(applied.len)
+                .chain(recorded.as_ref().map(|r| r.len))
+                .collect();
+            let replace = match self.inspect(&write.path, &sizes).await? {
                 ConfinedEntry::File(held) => {
                     let held = digest(self.cipher, &held)?;
-                    if held == write.digest {
+                    if held == applied.digest {
                         // Already holding its declared contents, whoever
                         // wrote them, so a later change still reaches it.
-                        if recorded.as_deref() != Some(&write.digest) {
-                            record.files.insert(name, write.digest.clone());
+                        if recorded.as_ref() != Some(&applied) {
+                            record.files.insert(name, applied);
                             self.checkpoint(record).await?;
                         }
                         continue;
                     }
-                    recorded.as_deref() == Some(&held)
+                    recorded.is_some_and(|r| r.digest == held)
                 }
                 ConfinedEntry::Absent => recorded.is_none(),
-                ConfinedEntry::Directory
+                // Holding neither the declared contents nor the recorded
+                // ones, which are of other sizes.
+                ConfinedEntry::FileOfOtherSize
+                | ConfinedEntry::Directory
                 | ConfinedEntry::Other
                 | ConfinedEntry::BeneathNonDirectory => false,
             };
@@ -407,7 +437,7 @@ impl Pass<'_> {
                 .context(ConfinedSnafu)?;
             // Written before it is recorded, so a pass that stops between the
             // two finds the declared contents there and records them then.
-            record.files.insert(name, write.digest.clone());
+            record.files.insert(name, applied);
             self.checkpoint(record).await?;
         }
         Ok(report)
@@ -422,7 +452,7 @@ impl Pass<'_> {
         path: &ConfinedPath,
     ) -> Result<bool, TmpfsWriteError> {
         for dir in path.ancestors() {
-            match self.inspect(&dir).await? {
+            match self.inspect(&dir, &[]).await? {
                 ConfinedEntry::Directory => {}
                 ConfinedEntry::Absent => {
                     record.dirs.insert(dir.to_string());
@@ -433,6 +463,7 @@ impl Pass<'_> {
                         .context(ConfinedSnafu)?;
                 }
                 ConfinedEntry::File(_)
+                | ConfinedEntry::FileOfOtherSize
                 | ConfinedEntry::Other
                 | ConfinedEntry::BeneathNonDirectory => return Ok(false),
             }
