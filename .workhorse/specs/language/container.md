@@ -114,7 +114,7 @@ Granting a capability already granted has no further effect.
 > [!NOTE]
 > A granted capability acts on what the container's own namespaces govern, such as its network, its mounts and its processes, and on files whose owner and group fall within the container's IDs 0 to 65535, but not on the host as a whole.
 > The capabilities left out, such as those for loading kernel modules, setting the clock, raw device access, creating device nodes, reading the kernel log, auditing, BPF, performance monitoring and taking leases on files the container does not own, only ever act on the host as a whole, so a container in a user namespace could hold them to no effect.
-> Refusing them makes a definition that expects one fail when it is loaded, rather than run without what it asked for.
+> Refusing them makes a definition that expects one fail when it is evaluated, rather than run without what it asked for.
 > Some accepted capabilities, such as `SYS_NICE` and `SYS_RESOURCE`, also have host-wide uses, which do not take effect; their uses within the container's namespaces do.
 
 `container.writable_rootfs()` makes the container's root filesystem writable.
