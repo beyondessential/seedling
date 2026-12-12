@@ -15,6 +15,7 @@
 
 - [x] Every proxied route sets `Forwarded` and `X-Forwarded-Port` and deletes `X-Real-IP`, ahead of the proxy, which sets `X-Forwarded-For`, `-Proto` and `-Host` itself (verifies spec: PRX#forwarding-fields)
 - [x] `Forwarded`'s `for` brackets an IPv6 client and not an IPv4 one (verifies spec: PRX#forwarding-fields)
+- [x] A request whose authority holds a `"` or `\` is answered 400 and not forwarded; an ordinary authority, an IPv6 literal included, passes (verifies spec: PRX#forwarding-fields; the guard checked by hand against the pinned proxy image)
 - [x] An app's request operation on a forwarding field prevails (verifies spec: PRX#forwarding-fields, PRX#header-operations)
 - [x] A route with no upstreams, and a redirect route, carry no forwarding fields
 - [x] A configuration persisted before the forwarding fields renders with them

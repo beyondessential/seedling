@@ -566,7 +566,9 @@ sent:
   IPv6 client in brackets;
 - `X-Forwarded-Port`, the port the request arrived on.
 
-It also deletes any `X-Real-IP`. These are set ahead of the route's own
+It also deletes any `X-Real-IP`, and answers 400 to a request whose
+authority holds a `"` or `\`, which would otherwise close the quoted `host`
+value in `Forwarded`. These are set ahead of the route's own
 request header operations, which ride on `reverse_proxy` itself so that an
 app's operation on one of these fields is the last word. Redirect routes
 and TCP/UDP and DTLS ingresses carry none of them.

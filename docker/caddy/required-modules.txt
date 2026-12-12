@@ -24,6 +24,11 @@ http.handlers.headers
 # request line, which is a mapping from one to the other.
 http.handlers.map
 
+# A proxied route refuses an authority that would break the quoting of the
+# Forwarded field it sets, through a guard of its own ahead of the proxy.
+http.handlers.subroute
+http.matchers.vars_regexp
+
 # Response encodings offered by the compression handler.
 http.encoders.zstd
 http.encoders.gzip
