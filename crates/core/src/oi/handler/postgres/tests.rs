@@ -89,6 +89,61 @@ fn a_created_cluster_is_listed_with_its_image_major_and_defaults() {
     assert_eq!(event["base_image"], IMAGE);
 }
 
+/// The state each listed cluster is in, by name.
+fn states(oi: &TestOi) -> Vec<(String, String)> {
+    listed(oi)
+        .iter()
+        .map(|c| {
+            (
+                c["name"].as_str().unwrap().to_owned(),
+                c["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+// spec: PGCL#cluster-states
+#[test]
+fn only_a_cluster_whose_key_holds_a_crash_loop_is_listed_failed() {
+    let oi = TestOi::new();
+    created(&oi);
+    create(&oi, json!({ "name": "other", "base_image": IMAGE })).unwrap();
+    oi.state.db.call(|db| {
+        let key = seedling_protocol::names::PostgresClusterName::new("main")
+            .unwrap()
+            .key();
+        crate::runtime::faults::file_fault(db, &key, None, None, None, "crash_loop", "test")
+            .unwrap();
+    });
+    assert_eq!(
+        states(&oi),
+        [
+            ("main".to_owned(), "failed".to_owned()),
+            ("other".to_owned(), "starting".to_owned()),
+        ]
+    );
+}
+
+// spec: PGCL#cluster-states
+#[test]
+fn faults_that_cannot_be_read_leave_every_listed_cluster_unknown() {
+    let oi = TestOi::new();
+    created(&oi);
+    create(&oi, json!({ "name": "other", "base_image": IMAGE })).unwrap();
+    oi.state.db.call(|db| {
+        db.conn
+            .execute_batch("ALTER TABLE faults RENAME TO faults_unreadable")
+            .unwrap();
+    });
+    assert_eq!(
+        states(&oi),
+        [
+            ("main".to_owned(), "unknown".to_owned()),
+            ("other".to_owned(), "unknown".to_owned()),
+        ]
+    );
+}
+
 // spec: PGCL#clusters
 #[test]
 fn a_cluster_runs_its_workloads_under_its_key_with_its_data_and_socket_bound() {

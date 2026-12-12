@@ -1,7 +1,7 @@
 //! The Postgres methods for clusters.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -20,6 +20,7 @@ use crate::{
     runtime::{
         apps::{AppKind, AppPhase, AppRegistry},
         definition::Source,
+        faults::{self, FaultScope},
         postgres::{
             clusters::{self, ClusterRecord},
             definition, image, paths,
@@ -83,14 +84,24 @@ fn app_priority(priority: &str) -> Result<AppPriority, OiError> {
 // /postgres/clusters/list
 // ---------------------------------------------------------------------------
 
-/// Whether the cluster's app holds a `crash_loop` fault.
-fn crash_looping(state: &OiState, key: &AppName) -> Result<bool, String> {
-    let key = key.clone();
+/// The apps holding a `crash_loop` fault, read once for every cluster a
+/// request observes.
+fn crash_looping_apps(state: &OiState) -> Result<BTreeSet<AppName>, String> {
     state
         .db
-        .call(move |db| crate::runtime::faults::list_active_faults(db, Some(&key)))
-        .map(|faults| faults.iter().any(|f| f.kind == "crash_loop"))
+        .call(|db| {
+            faults::list_active_faults_in_scope(db, &FaultScope::Kind("crash_loop".to_owned()))
+        })
+        .map(|faults| faults.into_iter().map(|f| f.app).collect())
         .map_err(|e| e.to_string())
+}
+
+/// Whether the app `key` holds a `crash_loop` fault, by `crash_looping_apps`'
+/// answer. A failed read stays a failure for every cluster.
+fn crash_looping(apps: &Result<BTreeSet<AppName>, String>, key: &AppName) -> Result<bool, String> {
+    apps.as_ref()
+        .map(|apps| apps.contains(key))
+        .map_err(Clone::clone)
 }
 
 /// The phase of the cluster's app, `None` where it has no registry entry.
@@ -102,11 +113,16 @@ fn phase_of(state: &OiState, key: &AppName) -> Option<Arc<Mutex<AppPhase>>> {
         .map(|entry| Arc::clone(&entry.phase))
 }
 
-/// What the runtime can observe of the cluster now.
-fn observe(state: &OiState, record: &ClusterRecord) -> Observed {
+/// What the runtime can observe of the cluster now, given which apps
+/// `crash_looping_apps` found crash looping.
+fn observe(
+    state: &OiState,
+    record: &ClusterRecord,
+    crash_looping_apps: &Result<BTreeSet<AppName>, String>,
+) -> Observed {
     let key = record.key();
     let phase = phase_of(state, &key).map(|phase| phase.lock().clone());
-    cluster_state::observe(phase, crash_looping(state, &key), || {
+    cluster_state::observe(phase, crash_looping(crash_looping_apps, &key), || {
         block_on(probe::reach(
             &state.driver.volume_store.postgres_socket_dir(&record.name),
         ))
@@ -122,6 +138,7 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
         })
         .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
 
+    let crash_loops = crash_looping_apps(state);
     let mut out = Vec::with_capacity(records.len());
     for record in records {
         let key = record.key();
@@ -138,7 +155,7 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             }
             None => AppPriority::default(),
         };
-        let observed = observe(state, &record);
+        let observed = observe(state, &record, &crash_loops);
         out.push(json!({
             "name": record.name,
             "key": key,
@@ -554,7 +571,7 @@ pub(crate) fn restart_cluster(
             return Ok(json!({ "restarted": true }));
         }
         if Instant::now() >= deadline {
-            let observed = observe(state, &record).state;
+            let observed = observe(state, &record, &crash_looping_apps(state)).state;
             return Err(OiError::internal(format!(
                 "cluster {name} is not running again yet; it is {}, and the restart goes on",
                 observed.as_str()
