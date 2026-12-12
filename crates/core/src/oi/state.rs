@@ -21,9 +21,10 @@ pub struct OiState {
     ///
     /// Per cluster rather than host-wide, because a deletion holds its
     /// cluster's lock while it waits up to five minutes for the containers to
-    /// stop, and no other cluster waits on that. A name's lock is kept once
-    /// made: whoever waits on it must meet whoever holds it, which a lock
-    /// replaced in the meantime would not.
+    /// stop, and no other cluster waits on that. Whoever waits on a name's
+    /// lock must meet whoever holds it, which a lock replaced in the meantime
+    /// would not, so a lock is only dropped from the map while nobody holds or
+    /// waits on it; see [`Self::postgres_cluster_lock`].
     // spec: PGCL#cluster-deletion
     pub postgres_clusters:
         parking_lot::Mutex<BTreeMap<PostgresClusterName, Arc<parking_lot::Mutex<()>>>>,
@@ -147,17 +148,21 @@ impl crate::runtime::tls::env::Environment for OiEnvironment {
 
 impl OiState {
     /// The lock for changes to the cluster `name`, made on first use.
+    ///
+    /// Every lock in the map that nobody else has a clone of is dropped first,
+    /// so the map holds the names in use rather than every name ever asked
+    /// about. Whoever holds a lock or waits on one keeps the clone this gave
+    /// them meanwhile, and clones are only made here, under the map's lock, so
+    /// a lock with no other clone has no holder and no waiter, and none can
+    /// appear before it is dropped.
     // spec: PGCL#cluster-deletion
     pub(crate) fn postgres_cluster_lock(
         &self,
         name: &PostgresClusterName,
     ) -> Arc<parking_lot::Mutex<()>> {
-        Arc::clone(
-            self.postgres_clusters
-                .lock()
-                .entry(name.clone())
-                .or_default(),
-        )
+        let mut clusters = self.postgres_clusters.lock();
+        clusters.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(clusters.entry(name.clone()).or_default())
     }
 
     // spec: FWD#forward-lifetime

@@ -853,3 +853,29 @@ fn a_probe_that_does_not_finish_in_time_is_internal_and_its_container_removed() 
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+// spec: PGCL#cluster-deletion
+#[test]
+fn the_cluster_locks_kept_are_those_in_use() {
+    let oi = TestOi::new();
+    for name in ["gone-one", "gone-two", "gone-three"] {
+        let (code, _) = oi
+            .call("/postgres/clusters/restart", json!({ "name": name }))
+            .unwrap_err();
+        assert_eq!(code, "not_found");
+    }
+    // Only the lock last taken is left, and it goes with the next.
+    assert_eq!(oi.state.postgres_clusters.lock().len(), 1);
+
+    // A lock somebody holds is kept, and is the one the next caller meets.
+    let main = PostgresClusterName::new("main").unwrap();
+    let held = oi.state.postgres_cluster_lock(&main);
+    let _held = held.lock();
+    let other = oi
+        .state
+        .postgres_cluster_lock(&PostgresClusterName::new("other").unwrap());
+    assert_eq!(oi.state.postgres_clusters.lock().len(), 2);
+    drop(other);
+    assert!(Arc::ptr_eq(&held, &oi.state.postgres_cluster_lock(&main)));
+    assert!(held.try_lock().is_none());
+}
