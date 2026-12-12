@@ -1673,7 +1673,7 @@ impl Reconciler {
         // given out again only after the isolation install has cleared every
         // earlier session's translations.
         self.reconcile_stray_shells().await;
-        self.release_ended_session_ranges().await;
+        self.release_ended_ranges(None).await;
 
         if isolation.is_err() || metadata.is_err() {
             return true;
@@ -2528,7 +2528,7 @@ impl Reconciler {
     /// releasing their range, and those a daemon restart ended, are released
     /// here.
     // spec: ACTU#user-namespaces
-    async fn release_ended_session_ranges(&self) {
+    async fn release_ended_ranges(&self, _running_pods: Option<&HashSet<String>>) {
         use crate::{
             runtime::id_ranges::{self, HolderKind},
             system::types::{ContainerFilter, SESSION_ID_LABEL},
@@ -4844,7 +4844,7 @@ mod tests {
             )],
         );
 
-        oi.block_on(reconciler.release_ended_session_ranges());
+        oi.block_on(reconciler.release_ended_ranges(None));
 
         let held = |id: seedling_protocol::names::SessionId| {
             let holder = Holder::shell(id.to_string());
@@ -4862,6 +4862,44 @@ mod tests {
             held(lingering),
             "its container remains, so the range is kept"
         );
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn a_pods_range_is_released_once_nothing_of_it_remains_and_it_is_not_to_run() {
+        use crate::runtime::id_ranges::{Holder, ensure, recorded};
+
+        let (oi, containers, _dir) = with_stub_containers();
+        let reconciler = test_reconciler(&oi);
+        for name in ["app-web-gone", "app-web-lingering", "app-web-running"] {
+            let users = Arc::clone(&oi.state.driver.users);
+            let holder = Holder::pod(name);
+            oi.state
+                .db
+                .call(move |db| ensure(db, &*users, &holder))
+                .unwrap();
+        }
+        containers.seed_container("app-web-lingering", &[]);
+        let held = |name: &str| {
+            let holder = Holder::pod(name);
+            oi.state
+                .db
+                .call(move |db| recorded(db, &holder))
+                .unwrap()
+                .is_some()
+        };
+
+        oi.block_on(reconciler.release_ended_ranges(None));
+        assert!(
+            held("app-web-gone"),
+            "which pods are to run is not known, so no pod's range is released"
+        );
+
+        let running = HashSet::from(["app-web-running".to_owned()]);
+        oi.block_on(reconciler.release_ended_ranges(Some(&running)));
+        assert!(!held("app-web-gone"), "nothing of it remains");
+        assert!(held("app-web-lingering"), "its container remains");
+        assert!(held("app-web-running"), "it is to run");
     }
 
     // spec: INFRA#mount-endpoint-addressing
