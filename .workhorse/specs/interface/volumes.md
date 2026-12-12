@@ -94,6 +94,8 @@ The server MUST emit a `HeldVolumeRestored` event.
 
 The server MUST reject any other `kind` with `requirements_invalid`.
 The server MUST reject a bind site volume without `host_path`, or whose `host_path` is not an absolute path, with `requirements_invalid`.
+The server MUST reject a bind site volume whose `host_path` is on a filesystem that cannot be [mounted through an ID mapping](../runtime/actuation.md#volume-mounts) with `requirements_invalid`, naming the filesystem's type.
+If the server cannot establish whether the `host_path`'s filesystem can be mounted that way, it MUST answer with `internal`, saying so.
 The server MUST reject a request giving `host_path` for a managed site volume with `requirements_invalid`.
 The server MUST reject a `name` that is reserved or taken with `requirements_invalid`.
 If the managed site volume's storage cannot be created, the server MUST answer with `internal`.
