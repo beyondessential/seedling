@@ -34,7 +34,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | virtualisation identifier | The name systemd gives a virtualisation technology, or `none` where there is none, [systemd-detect-virt(1)](https://www.freedesktop.org/software/systemd/man/latest/systemd-detect-virt.html). |
 | user namespace | A kernel namespace that maps a range of user and group IDs inside it onto other IDs outside, [user_namespaces(7)](https://man7.org/linux/man-pages/man7/user_namespaces.7.html). |
 | ID-mapped mount | A mount through which file ownership is translated by a user namespace's mapping, [mount_setattr(2)](https://man7.org/linux/man-pages/man2/mount_setattr.2.html). |
-| container ID range | The block of host user and group IDs systemd sets aside for container user namespaces, `524288` to `1879048191`, [systemd UID and GID ranges](https://systemd.io/UIDS-GIDS/). |
+| systemd container range | The block of host user and group IDs systemd sets aside for container user namespaces, `524288` to `1879048191`, [systemd UID and GID ranges](https://systemd.io/UIDS-GIDS/). |
 | user database | The host's user and group records as the name service switch resolves them, including the JSON user records systemd serves, [nss-systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/nss-systemd.html) and [JSON user records](https://systemd.io/USER_RECORD/). |
 
 ## Host facilities
@@ -51,7 +51,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | NAT64 translator | a user-space translator exchanging packets with the host through a TUN interface, as the [NAT64 translator](#nat64-translator) section settles |
 | machine identifier | the contents of `/etc/machine-id`, with surrounding whitespace removed |
 | hardware key store | a TPM, as [secret key sealing](#secret-key-sealing) settles |
-| containers' ID ranges | blocks of the container ID range, as [container ID ranges](#container-id-ranges) settles |
+| ID range | a block of the systemd container range, as [container ID ranges](#container-id-ranges) settles |
 | the host's user database | the user database |
 
 The host MUST run systemd as its service manager, with the unified cgroup v2 hierarchy.
@@ -206,7 +206,7 @@ The runtime MUST seal the secret key under the TPM's storage hierarchy, with no 
 
 ## Container ID ranges
 
-The runtime MUST draw each [ID range](../runtime/actuation.md#id-range) from the container ID range, as a block whose first ID is a multiple of 65536.
+The runtime MUST draw each [ID range](../runtime/actuation.md#id-range) from the systemd container range, as a block whose first ID is a multiple of 65536.
 The runtime MUST NOT draw a block that overlaps a subordinate ID range listed in `/etc/subuid` or `/etc/subgid`.
 The runtime MUST hold the host's password file lock from checking that a block is free until the block is published, or until it abandons the allocation.
 If publishing a newly allocated block fails, the runtime MUST abandon the allocation before it releases the lock.
