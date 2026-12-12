@@ -59,6 +59,9 @@ impl UserDatabase for FakeUsers {
     }
 
     fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
+        if !self.locked.load(Ordering::SeqCst) {
+            self.published_unlocked.store(true, Ordering::SeqCst);
+        }
         if self.fail_publish.load(Ordering::SeqCst) {
             return Err(std::io::Error::other("read-only /run"));
         }
@@ -76,14 +79,6 @@ impl UserDatabase for FakeUsers {
 
     fn consults_published_records(&self) -> Result<bool, String> {
         Ok(!self.unconsulted.load(Ordering::SeqCst))
-    }
-}
-
-impl FakeUsers {
-    fn note_lock_state(&self) {
-        if !self.locked.load(Ordering::SeqCst) {
-            self.published_unlocked.store(true, Ordering::SeqCst);
-        }
     }
 }
 
@@ -208,35 +203,10 @@ fn ensure_abandons_an_allocation_whose_publication_fails() {
 // spec: LINUX#container-id-ranges
 #[test]
 fn ensure_publishes_under_the_lock() {
-    struct Checking(FakeUsers);
-    impl UserDatabase for Checking {
-        fn lock(&self) -> std::io::Result<Box<dyn std::any::Any>> {
-            self.0.lock()
-        }
-        fn taken(&self) -> Result<TakenIds, String> {
-            self.0.taken()
-        }
-        fn name_resolves(&self, name: &str) -> Result<bool, String> {
-            self.0.name_resolves(name)
-        }
-        fn uid_name(&self, uid: u32) -> Result<Option<String>, String> {
-            self.0.uid_name(uid)
-        }
-        fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
-            self.0.note_lock_state();
-            self.0.publish(name, base)
-        }
-        fn unpublish(&self, name: &str, base: u32) -> std::io::Result<()> {
-            self.0.unpublish(name, base)
-        }
-        fn consults_published_records(&self) -> Result<bool, String> {
-            self.0.consults_published_records()
-        }
-    }
     let db = db();
-    let users = Checking(FakeUsers::default());
+    let users = FakeUsers::default();
     ensure(&db, &users, &Holder::pod("web")).unwrap();
-    assert!(!users.0.published_unlocked.load(Ordering::SeqCst));
+    assert!(!users.published_unlocked.load(Ordering::SeqCst));
 }
 
 // spec: ACTU#user-namespaces
