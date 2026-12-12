@@ -105,23 +105,18 @@ pub fn by_key(db: &Db, app: &AppName) -> rusqlite::Result<Option<ClusterRecord>>
         .optional()
 }
 
-pub fn set_budget_weight(
-    db: &Db,
-    name: &PostgresClusterName,
-    weight: f64,
-) -> rusqlite::Result<bool> {
-    let n = db.conn.execute(
+pub fn set_budget_weight(db: &Db, name: &PostgresClusterName, weight: f64) -> rusqlite::Result<()> {
+    db.conn.execute(
         "UPDATE postgres_clusters SET budget_weight = ?2 WHERE name = ?1",
         params![name, weight],
     )?;
-    Ok(n == 1)
+    Ok(())
 }
 
-pub fn delete(db: &Db, name: &PostgresClusterName) -> rusqlite::Result<bool> {
-    let n = db
-        .conn
+pub fn delete(db: &Db, name: &PostgresClusterName) -> rusqlite::Result<()> {
+    db.conn
         .execute("DELETE FROM postgres_clusters WHERE name = ?1", [name])?;
-    Ok(n == 1)
+    Ok(())
 }
 
 #[cfg(test)]
