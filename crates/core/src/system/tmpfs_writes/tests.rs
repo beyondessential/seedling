@@ -333,6 +333,23 @@ async fn a_new_directory_carries_nothing_over_from_an_earlier_record() {
     assert_eq!(record.files.keys().collect::<Vec<_>>(), ["other"]);
 }
 
+// spec: ACTU#applied-write-record
+#[tokio::test]
+async fn a_record_commit_leaves_what_sits_beside_it() {
+    let f = fixture();
+    f.create(&[("/key", "one")]).await;
+    let record = record_path(&f.dir);
+    let records = record.parent().unwrap();
+    let beside = records.join(".app-volume-keys.new");
+    std::fs::write(&beside, "someone else's").unwrap();
+
+    assert!(withheld(f.update(&[("/key", "two")]).await).is_empty());
+
+    assert_eq!(std::fs::read_to_string(&beside).unwrap(), "someone else's");
+    assert_eq!(std::fs::read_dir(records).unwrap().count(), 2);
+    assert_eq!(f.standing(&[("/key", "two")]).await, Standing::InLine);
+}
+
 #[tokio::test]
 async fn standing_reports_a_missing_directory_as_absent() {
     let f = fixture();

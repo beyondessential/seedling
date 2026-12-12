@@ -192,13 +192,33 @@ async fn commit(path: &Path, record: &Record) -> Result<(), TmpfsWriteError> {
             .with_context(|_| context())?;
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let staging = path.with_file_name(format!(".{name}.new"));
-    tokio::fs::write(&staging, bytes)
-        .await
-        .with_context(|_| context())?;
-    tokio::fs::rename(&staging, path)
-        .await
-        .with_context(|_| context())
+    // A name made fresh for each commit and created exclusively, so staging
+    // never opens or follows anything already there.
+    let (staging, mut file) = loop {
+        let staging = path.with_file_name(format!(".{name}.{:016x}", rand::random::<u64>()));
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
+            .await
+        {
+            Ok(file) => break (staging, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|_| context()),
+        }
+    };
+    let written = async {
+        tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await?;
+        // Completes the write before the rename publishes the file.
+        tokio::io::AsyncWriteExt::flush(&mut file).await?;
+        drop(file);
+        tokio::fs::rename(&staging, path).await
+    }
+    .await;
+    if written.is_err() {
+        let _ = tokio::fs::remove_file(&staging).await;
+    }
+    written.with_context(|_| context())
 }
 
 /// Remove the record at `path`, if there is one.
