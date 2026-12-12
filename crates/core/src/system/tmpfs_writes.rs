@@ -448,13 +448,18 @@ async fn create_held(
         commit: Commit::AtEnd,
     };
     let seeded = match pass.run(&mut Record::default(), writes).await {
-        // A write left out of an empty directory is one declared beneath
-        // another declared file.
+        // A write left out of an empty directory is one declared as a file
+        // where another needs a directory, whichever of the two was declared
+        // first.
         Ok(report) => match report.withheld.first() {
             None => Ok(()),
             Some(path) => Err(TmpfsWriteError::Conflict {
                 path: path.to_string(),
-                why: "a directory above it is declared as a file",
+                why: if writes.entries.iter().any(|w| w.path.is_beneath(path)) {
+                    "other declared writes lie beneath it"
+                } else {
+                    "it lies beneath another declared write"
+                },
             }),
         },
         Err(e) => Err(e),

@@ -292,18 +292,29 @@ async fn a_record_that_cannot_be_read_leaves_the_directory_alone() {
 #[tokio::test]
 async fn a_creation_whose_writes_conflict_leaves_no_directory() {
     let f = fixture();
-    let err = ensure_dir(
-        &f.store,
-        &f.cipher,
-        &f.dir,
-        &declared(&[("/a", "file"), ("/a/b", "beneath it")]),
-    )
-    .await
-    .unwrap_err();
+    for (writes, conflicting, why) in [
+        (
+            [("/a", "file"), ("/a/b", "beneath it")],
+            "a/b",
+            "it lies beneath another declared write",
+        ),
+        (
+            [("/a/b", "beneath it"), ("/a", "file")],
+            "a",
+            "other declared writes lie beneath it",
+        ),
+    ] {
+        let err = ensure_dir(&f.store, &f.cipher, &f.dir, &declared(&writes))
+            .await
+            .unwrap_err();
 
-    assert!(matches!(err, TmpfsWriteError::Conflict { .. }), "{err}");
-    assert!(!f.dir.exists());
-    assert!(!record_path(&f.dir).exists());
+        let TmpfsWriteError::Conflict { path, why: said } = &err else {
+            panic!("expected a conflict, got {err}");
+        };
+        assert_eq!((path.as_str(), *said), (conflicting, why));
+        assert!(!f.dir.exists());
+        assert!(!record_path(&f.dir).exists());
+    }
 }
 
 // spec: ACTU#applied-write-record
