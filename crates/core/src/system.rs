@@ -454,6 +454,9 @@ pub struct System {
     pub journal: Arc<dyn journal::JournalSource>,
     /// The host side of the NAT64 translator.
     pub translator: Arc<dyn TranslatorHost>,
+    /// The host's user database, in which ID ranges are checked free and
+    /// published.
+    pub users: Arc<dyn crate::runtime::id_ranges::UserDatabase>,
     /// Whether the container runtime and process manager are reachable.
     /// While either is not, the daemon runs degraded: the
     /// backend is an erroring stub (see [`unavailable`]), the OI, database and
@@ -591,6 +594,7 @@ pub struct Platform {
     pub journal: Arc<dyn journal::JournalSource>,
     pub storage: Arc<dyn volume_store::VolumeStorage>,
     pub translator: Arc<dyn TranslatorHost>,
+    pub users: Arc<dyn crate::runtime::id_ranges::UserDatabase>,
     pub metadata_sockets: Arc<dyn MetadataSockets>,
     /// The sockets the service manager handed back at start, which an
     /// earlier run kept.
@@ -713,6 +717,7 @@ impl System {
             volume_store,
             journal: platform.journal,
             translator: platform.translator,
+            users: platform.users,
             backends,
             isolation,
             nat64_seen: translator::Observed::default(),
@@ -772,6 +777,7 @@ impl System {
             volume_store,
             journal,
             translator: Arc::new(stub::StubTranslatorHost::default()),
+            users: Arc::new(stub::StubUserDatabase::default()),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
@@ -811,6 +817,7 @@ impl System {
             volume_store,
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
+            users: Arc::new(stub::StubUserDatabase::default()),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
@@ -846,6 +853,7 @@ impl System {
             .expect("the volume store opens"),
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
+            users: Arc::new(stub::StubUserDatabase::default()),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
