@@ -179,6 +179,19 @@ impl CustomType for Volume {
             // spec: VOL#declared-file-writes
             .with_fn(
                 "write",
+                |this: &mut Self,
+                 path: &str,
+                 contents: rhai::Blob|
+                 -> Result<Volume, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    validate_volume_write_path(path)?;
+                    this.def.lock().writes.push((path.into(), contents.into()));
+                    Ok(this.clone())
+                },
+            )
+            // spec: VOL#declared-file-writes
+            .with_fn(
+                "write",
                 |this: &mut Self, path: &str, file: File| -> Result<Volume, Box<EvalAltResult>> {
                     this.ensure_unfrozen()?;
                     validate_volume_write_path(path)?;

@@ -1873,6 +1873,44 @@ fn every_string_in_a_description_holding_a_sensitive_value_is_null_on_its_own() 
 
 // spec: APPS#redacted-values
 #[test]
+fn a_binary_write_whose_bytes_hold_a_sensitive_value_is_null() {
+    let oi = TestOi::new();
+    let script = r#"
+        let key = app.param("crypto-key").secret(true).required(false);
+        let raw = if key.is_set() { std::decode_hex(key.value()) } else { std::decode_hex("00") };
+        app.volume("keys")
+            .write("/crypto.key", raw)
+            .write("/random.bin", std::random_bytes("filler", 32))
+            .write("/plain.bin", std::decode_hex("00ff00ff"));
+    "#;
+    oi.call("/apps/create", json!({ "app": "demo", "script": script }))
+        .unwrap();
+    let hex = "ff00fe01fd02fc03fb04fa05f906f807f708f609f50af40bf30cf20df10ef00f";
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "crypto-key": hex } }),
+    )
+    .unwrap();
+
+    let shown = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    let writes = &shown["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "keys")
+        .unwrap()["def"]["writes"];
+    assert_eq!(writes["/crypto.key"], json!(null), "{writes}");
+    assert_eq!(writes["/random.bin"], json!(null), "{writes}");
+    assert!(
+        writes["/plain.bin"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("<4 bytes")),
+        "{writes}"
+    );
+}
+
+// spec: APPS#redacted-values
+#[test]
 fn descriptions_and_defaults_outside_def_holding_a_sensitive_value_are_null() {
     let oi = TestOi::new();
     let script = r#"

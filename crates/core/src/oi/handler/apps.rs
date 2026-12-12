@@ -713,7 +713,7 @@ pub(crate) fn describe_app(state: &OiState, params: AppParams) -> HandlerResult 
             waiting_on: gate_surface::waiting_on(&gate_standing, id),
             kind: id.kind,
             name_str: id.name.as_str().to_owned(),
-            base_json: resource_static_json(id.kind, id.name.as_str(), resource, &def),
+            base_json: resource_static_json(id.kind, id.name.as_str(), resource, &def, &sensitive),
             scale_bounds: scale_bounds_of(resource),
             declares_healthcheck: declares_healthcheck(resource),
             // spec: APPS#resources
