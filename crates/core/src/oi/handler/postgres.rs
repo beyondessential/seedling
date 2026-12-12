@@ -293,12 +293,30 @@ pub(crate) struct CreateParams {
 
 /// Create the cluster's data volume and socket directory, owned by the user
 /// its base image runs PostgreSQL as.
+///
+/// Called under the cluster's lock once no record of it has been found.
 // spec: PGCL#clusters
-fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiError> {
+fn prepare_storage(
+    state: &OiState,
+    record: &ClusterRecord,
+    ctx: &RequestCtx,
+) -> Result<(), OiError> {
     let store = &state.driver.volume_store;
     let data = paths::data_volume(&record.name);
-    let created = block_on(store.create(&data))
-        .map_err(|e| OiError::internal(format!("creating the cluster's data volume: {e}")))?;
+    let create = || {
+        block_on(store.create(&data))
+            .map_err(|e| OiError::internal(format!("creating the cluster's data volume: {e}")))
+    };
+    let mut created = create()?;
+    if !created {
+        // A create that was cut off between making the storage and recording
+        // the cluster leaves storage here and no record, and the path is the
+        // cluster's name's alone: no app's volume and no site volume is named
+        // like it. So it is that create's, and is held rather than adopted or
+        // left to refuse every later create of the name.
+        hold_unrecorded_storage(state, record, ctx)?;
+        created = create()?;
+    }
     if !created {
         // Storage the runtime has no record of is nobody's to adopt.
         return Err(OiError::internal(format!(
@@ -321,6 +339,39 @@ fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiErro
         return Err(OiError::internal(format!(
             "preparing the cluster's storage: {e}"
         )));
+    }
+    Ok(())
+}
+
+/// Hold aside the storage found at the cluster's data path with no record of
+/// the cluster, under the cluster's key as a deletion holds its data.
+///
+/// A hold that could not be carried out refuses the create, which would
+/// otherwise make its storage over somebody's data.
+// spec: ACTU#held-volumes
+fn hold_unrecorded_storage(
+    state: &OiState,
+    record: &ClusterRecord,
+    ctx: &RequestCtx,
+) -> Result<(), OiError> {
+    let name = &record.name;
+    let key = record.key();
+    let reason = format!("Postgres cluster {name}'s data volume found unrecorded at its creation");
+    let held = block_on(state.driver.volume_store.hold_as(
+        &paths::data_volume(name),
+        paths::DATA_VOLUME,
+        key.as_str(),
+        &reason,
+    ))
+    .map_err(|e| {
+        OiError::internal(format!(
+            "storage with no record stands where the cluster's data would go, and could not be held: {e}"
+        ))
+    })?;
+    if let Some(meta) = held {
+        tracing::warn!(cluster = %name, held_id = %meta.id, "held storage found at the cluster's data path with no record of the cluster");
+        ctx.events
+            .held_volume_created(meta.id, &key, &meta.volume_name, &meta.reason);
     }
     Ok(())
 }
@@ -449,7 +500,7 @@ pub(crate) fn create_cluster(
         return Err(invalid(format!("a cluster named {name} already exists")));
     }
 
-    prepare_storage(state, &record)?;
+    prepare_storage(state, &record, ctx)?;
 
     let source = Source::Pushed {
         pushed_by: Some((*ctx.events.actor).clone()),

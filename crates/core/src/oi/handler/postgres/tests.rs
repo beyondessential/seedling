@@ -748,3 +748,72 @@ fn a_restart_looks_at_its_cluster_ever_less_often_up_to_a_few_seconds_apart() {
         .count();
     assert!(looks < 100, "{looks} looks");
 }
+
+/// Leave storage at the cluster `main`'s data path with no record of the
+/// cluster, as a create cut off before it recorded the cluster leaves it.
+fn left_unrecorded(oi: &TestOi) -> std::path::PathBuf {
+    let name = PostgresClusterName::new("main").unwrap();
+    let data = oi
+        .state
+        .driver
+        .volume_store
+        .path(&crate::runtime::postgres::paths::data_volume(&name));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("PG_VERSION"), "18\n").unwrap();
+    data
+}
+
+// spec: PGCL#clusters
+// spec: ACTU#held-volumes
+#[test]
+fn storage_a_cut_off_create_left_is_held_and_the_cluster_created_afresh() {
+    let oi = TestOi::new();
+    let data = left_unrecorded(&oi);
+    let mut events = oi.state.event_tx.subscribe();
+
+    created(&oi);
+    assert!(data.is_dir());
+    assert!(!data.join("PG_VERSION").exists(), "the data volume is new");
+
+    let held = oi.call("/volumes/held/list", json!({})).unwrap();
+    let held = held.as_array().unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["app"], KEY);
+    assert_eq!(held[0]["volume_name"], "data");
+    assert!(
+        held[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("found unrecorded"),
+        "{}",
+        held[0]["reason"]
+    );
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, OiEvent::HeldVolumeCreated { .. })),
+        "the hold is announced"
+    );
+}
+
+// spec: ACTU#held-volumes
+#[test]
+fn storage_that_cannot_be_held_refuses_the_create_and_stays() {
+    let oi = TestOi::new();
+    let data = left_unrecorded(&oi);
+    // Nothing can be held while a file stands where held volumes are kept.
+    let held_dir = oi
+        .state
+        .driver
+        .volume_store
+        .volumes_dir()
+        .parent()
+        .unwrap()
+        .join("held-volumes");
+    std::fs::write(&held_dir, "").unwrap();
+
+    let (code, _) = create(&oi, json!({ "name": "main", "base_image": IMAGE })).unwrap_err();
+    assert_eq!(code, "internal");
+    assert!(data.join("PG_VERSION").exists());
+    assert!(listed(&oi).is_empty());
+    assert!(oi.state.registry.read().get(KEY).is_none());
+}
