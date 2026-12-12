@@ -495,7 +495,14 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
         // in the snapshot.
         (
             "postgres_clusters",
-            &["base_image", "budget_weight", "created_at", "gid", "major", "uid"],
+            &[
+                "base_image",
+                "budget_weight",
+                "created_at",
+                "gid",
+                "major",
+                "uid",
+            ],
         ),
         // The key of a table holding one row.
         ("restart_settings", &["singleton"]),
@@ -653,5 +660,9 @@ fn a_postgres_cluster_is_not_exported_as_an_app() {
     .expect("the cluster is created");
     let tree = exported(&oi);
     assert!(tree.keys().any(|k| k.starts_with("apps/demo/")));
-    assert!(!tree.keys().any(|k| k.contains("postgres")), "{:?}", tree.keys());
+    assert!(
+        !tree.keys().any(|k| k.contains("postgres")),
+        "{:?}",
+        tree.keys()
+    );
 }

@@ -95,7 +95,9 @@ fn a_cluster_runs_its_workloads_under_its_key_with_its_data_and_socket_bound() {
     let oi = TestOi::new();
     created(&oi);
     let reg = oi.state.registry.read();
-    let entry = reg.get(KEY).expect("the cluster's workloads are registered");
+    let entry = reg
+        .get(KEY)
+        .expect("the cluster's workloads are registered");
     assert_eq!(*entry.phase.lock(), AppPhase::Installed);
     drop(reg);
 
@@ -122,8 +124,11 @@ fn a_cluster_needs_a_base_image_while_the_catalog_lists_none() {
 #[test]
 fn a_major_before_18_is_refused() {
     let oi = TestOi::new();
-    let (code, _) = create(&oi, json!({ "name": "main", "base_image": IMAGE, "major": 17 }))
-        .unwrap_err();
+    let (code, _) = create(
+        &oi,
+        json!({ "name": "main", "base_image": IMAGE, "major": 17 }),
+    )
+    .unwrap_err();
     assert_eq!(code, "requirements_invalid");
 }
 
@@ -131,8 +136,11 @@ fn a_major_before_18_is_refused() {
 #[test]
 fn an_image_of_another_major_than_asked_is_refused() {
     let oi = TestOi::new();
-    let (code, message) =
-        create(&oi, json!({ "name": "main", "base_image": IMAGE, "major": 19 })).unwrap_err();
+    let (code, message) = create(
+        &oi,
+        json!({ "name": "main", "base_image": IMAGE, "major": 19 }),
+    )
+    .unwrap_err();
     assert_eq!(code, "requirements_invalid");
     assert!(message.contains("18.1"), "{message}");
     assert!(listed(&oi).is_empty());
@@ -231,7 +239,10 @@ fn an_update_changes_priority_and_weight_and_announces_them() {
         .find(|e| matches!(e, OiEvent::PostgresClusterUpdated { .. }))
         .map(|e| serde_json::to_value(e).unwrap())
         .expect("the change is announced");
-    assert_eq!(event["changes"], json!({ "priority": "low", "budget_weight": 0.5 }));
+    assert_eq!(
+        event["changes"],
+        json!({ "priority": "low", "budget_weight": 0.5 })
+    );
 }
 
 // spec: PGM#changing-a-cluster
@@ -240,11 +251,17 @@ fn an_update_refuses_a_weight_of_zero_and_an_unknown_cluster() {
     let oi = TestOi::new();
     created(&oi);
     let (code, _) = oi
-        .call("/postgres/clusters/update", json!({ "name": "main", "budget_weight": 0 }))
+        .call(
+            "/postgres/clusters/update",
+            json!({ "name": "main", "budget_weight": 0 }),
+        )
         .unwrap_err();
     assert_eq!(code, "requirements_invalid");
     let (code, _) = oi
-        .call("/postgres/clusters/update", json!({ "name": "other", "priority": "low" }))
+        .call(
+            "/postgres/clusters/update",
+            json!({ "name": "other", "priority": "low" }),
+        )
         .unwrap_err();
     assert_eq!(code, "not_found");
 }
@@ -263,7 +280,10 @@ fn a_deleted_cluster_is_gone_and_its_data_held_under_its_key() {
         .unwrap();
     teardown.join().unwrap();
     assert_eq!(result["deleted"], true);
-    let held_id = result["held_id"].as_str().expect("the data is held").to_owned();
+    let held_id = result["held_id"]
+        .as_str()
+        .expect("the data is held")
+        .to_owned();
 
     assert!(listed(&oi).is_empty());
     assert!(oi.state.registry.read().get(KEY).is_none());
@@ -316,7 +336,9 @@ fn a_cluster_is_reloaded_as_a_cluster() {
             )
         })
         .unwrap();
-    let entry = reloaded.get(KEY).expect("the cluster's workloads are reloaded");
+    let entry = reloaded
+        .get(KEY)
+        .expect("the cluster's workloads are reloaded");
     assert!(matches!(
         &entry.kind,
         crate::runtime::apps::AppKind::PostgresCluster(name) if name == "main"
