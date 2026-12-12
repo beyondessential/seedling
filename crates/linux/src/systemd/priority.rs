@@ -44,9 +44,11 @@ pub struct SliceSpec {
 /// called `a-b` would realise `seedling-a-b.slice`, which nests inside the slice
 /// of an app called `a` and would take its weights. `_` cannot occur in an
 /// [`AppName`], so mapping `-` onto it keeps distinct apps distinct while
-/// leaving every app slice a direct child of the root.
+/// leaving every app slice a direct child of the root. A Postgres cluster's key
+/// becomes its [name component](AppName::name_component), which begins with `_`
+/// where no app's does.
 fn slice_component(app: &AppName) -> String {
-    app.as_str().replace('-', "_")
+    app.name_component().replace('-', "_")
 }
 
 // spec: LINUX#resource-control-groups
@@ -214,6 +216,20 @@ mod tests {
             priority,
             levels: levels.iter().copied().collect::<BTreeSet<_>>(),
         }
+    }
+
+    // spec: PGCL#cluster-workloads
+    #[test]
+    fn a_cluster_slice_is_a_valid_root_child_distinct_from_every_app() {
+        let key = seedling_protocol::names::PostgresClusterName::new("pg-main")
+            .unwrap()
+            .key();
+        let slice = app_slice(&key);
+        assert_eq!(slice, "seedling-_postgres.pg_main.slice");
+        assert!(!slice.contains('/'));
+        // A `-` in the component would nest the slice under another's.
+        assert_eq!(slice.matches('-').count(), 1);
+        assert_ne!(slice, app_slice(&AppName::new("postgres").unwrap()));
     }
 
     // spec: LINUX#kill-order

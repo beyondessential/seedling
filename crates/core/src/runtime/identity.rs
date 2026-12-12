@@ -95,16 +95,19 @@ impl ResourceInstance {
         let (id, display_name) = match kind {
             ResourceKind::Job => {
                 let id = InstanceId(uuid::Uuid::nil());
-                let dn = format!("{}-{}-{}", app, name, id.display_suffix());
+                let dn = format!("{}-{}-{}", app.name_component(), name, id.display_suffix());
                 (id, dn)
             }
             ResourceKind::Deployment => {
                 let id = InstanceId::generate();
-                (id, format!("{}-{}", app, name))
+                (id, format!("{}-{}", app.name_component(), name))
             }
             _ => {
                 let id = InstanceId::generate();
-                (id, format!("{}-{}-{}", app, kind_slug(kind), name))
+                (
+                    id,
+                    format!("{}-{}-{}", app.name_component(), kind_slug(kind), name),
+                )
             }
         };
         Self {
@@ -121,7 +124,7 @@ impl ResourceInstance {
     pub fn new_scaled(app: AppName, kind: ResourceKind, name: impl Into<String>) -> Self {
         let id = InstanceId::generate();
         let name = name.into();
-        let display_name = format!("{}-{}-{}", app, name, id.display_suffix());
+        let display_name = format!("{}-{}-{}", app.name_component(), name, id.display_suffix());
         Self {
             id,
             app,
@@ -144,7 +147,7 @@ impl ResourceInstance {
     pub fn anonymous(id: InstanceId, app: AppName, kind: ResourceKind) -> Self {
         let display_name = format!(
             "{}-anon-{}-{}",
-            app,
+            app.name_component(),
             anonymous_kind_slug(kind),
             id.display_suffix()
         );
@@ -176,7 +179,7 @@ impl VolumeName {
     pub fn for_app(app: &str, name: &str) -> Self {
         Self(format!(
             "{}-{}-{}",
-            app,
+            AppName::new_unchecked(app).name_component(),
             kind_slug(ResourceKind::Volume),
             name
         ))
@@ -231,6 +234,29 @@ mod tests {
 
     fn name(s: &str) -> AppName {
         AppName::new(s).unwrap()
+    }
+
+    // spec: PGCL#cluster-workloads
+    #[test]
+    fn a_cluster_instance_names_hold_no_slash() {
+        let key = seedling_protocol::names::PostgresClusterName::new("main")
+            .unwrap()
+            .key();
+        let dep =
+            ResourceInstance::new_singleton(key.clone(), ResourceKind::Deployment, "postgres");
+        assert_eq!(dep.display_name, "_postgres.main-postgres");
+        let vol = ResourceInstance::new_singleton(key.clone(), ResourceKind::Volume, "data");
+        assert_eq!(
+            VolumeName::of_instance(&vol),
+            VolumeName::for_app(key.as_str(), "data")
+        );
+        for inst in [
+            ResourceInstance::new_scaled(key.clone(), ResourceKind::Deployment, "postgres"),
+            ResourceInstance::new_anonymous(key.clone(), ResourceKind::Job),
+            ResourceInstance::new_singleton(key, ResourceKind::Job, "init"),
+        ] {
+            assert!(!inst.display_name.contains('/'), "{}", inst.display_name);
+        }
     }
 
     // spec: IDN#instance-identity
