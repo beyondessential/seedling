@@ -457,6 +457,11 @@ pub struct Reconciler {
     /// upgrade, which clears only when an upgrade succeeds.
     // spec: FLT#host-faults
     caddy_upgrade_rejected: bool,
+    /// Pacing of attempts to settle ID range publications that failed, and
+    /// when the next is due. `None` until the first attempt of this run, which
+    /// marks every held range for publishing again.
+    // spec: ACTU#user-namespaces
+    range_settling: Option<(crate::runtime::retry::Backoff, std::time::Instant)>,
     data_dir: PathBuf,
     db: DbHandle,
     /// The host's secret key, under which gate keys are digested.
@@ -882,6 +887,7 @@ impl Reconciler {
             actuator,
             caddy_admin_client,
             caddy_upgrade_rejected: false,
+            range_settling: None,
             data_dir,
             db,
             cipher,
@@ -1673,6 +1679,15 @@ impl Reconciler {
             return true;
         }
 
+        // spec: ACTU#user-namespaces
+        self.settle_id_ranges();
+        // spec: ACTU#user-namespace-facilities
+        // No range holder's container starts while either facility is missing
+        // or cannot be established.
+        if !self.user_namespace_facilities_present().await {
+            return true;
+        }
+
         if !self.driver.networks_checked() {
             self.check_networks().await;
         }
@@ -2413,6 +2428,120 @@ impl Reconciler {
                     )
                     .await;
             }
+        }
+    }
+
+    /// Publish every held ID range not yet published, and finish every
+    /// release left part-way, filing `id_ranges_unpublished` for what could
+    /// not be settled and trying again with an increasing delay. The first
+    /// attempt of a run marks every held range for publishing again, as the
+    /// host's user database may have lost them with a restart of the host.
+    // spec: ACTU#user-namespaces
+    // spec: FLT#host-faults
+    fn settle_id_ranges(&mut self) {
+        use crate::runtime::{id_ranges, retry::Backoff};
+
+        let now = std::time::Instant::now();
+        let first = self.range_settling.is_none();
+        if let Some((_, due)) = &self.range_settling
+            && now < *due
+        {
+            return;
+        }
+        let users = Arc::clone(&self.driver.users);
+        let settled = self.db.call(move |db| {
+            if first {
+                id_ranges::mark_all_unpublished(db)?;
+            }
+            id_ranges::settle(db, &*users)
+        });
+        let (backoff, _) = self.range_settling.get_or_insert((
+            Backoff::new(Duration::from_secs(5), Duration::from_secs(300)),
+            now,
+        ));
+        match settled {
+            Ok(failed) if failed.is_empty() => {
+                backoff.reset();
+                self.range_settling = Some((*backoff, now));
+                self.clear_system_fault("id_ranges_unpublished");
+            }
+            Ok(failed) => {
+                let due = now + backoff.failed();
+                self.range_settling = Some((*backoff, due));
+                let each = failed
+                    .iter()
+                    .map(|(range, e)| format!("{} of {}: {e}", range.record_name, range.holder))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                error!("cannot settle every ID range's publication: {each}");
+                self.file_system_fault(
+                    "id_ranges_unpublished",
+                    &format!("cannot publish, or remove the publication of, ID ranges: {each}"),
+                );
+            }
+            Err(e) => {
+                // Not knowing what is recorded is not knowing what is
+                // unpublished: the fault is neither filed nor cleared.
+                let due = now + backoff.failed();
+                self.range_settling = Some((*backoff, due));
+                warn!("cannot read the ID range records to settle their publications: {e}");
+            }
+        }
+    }
+
+    /// Whether both user namespace facilities are present, filing
+    /// `user_namespaces_unavailable` for any found missing and
+    /// `user_namespaces_undetermined` while neither is missing and either
+    /// cannot be established.
+    // spec: ACTU#user-namespace-facilities
+    // spec: FLT#host-faults
+    async fn user_namespace_facilities_present(&self) -> bool {
+        const IMAGES: &str = "the container runtime giving user-namespaced containers their \
+                              images without copying them";
+        const USERS: &str = "the host's user database resolving the published ID ranges";
+
+        let images = self
+            .driver
+            .container
+            .maps_images_without_copying()
+            .await
+            .map_err(|e| e.to_string());
+        let users = Arc::clone(&self.driver.users);
+        let resolves = self
+            .db
+            .call(move |db| crate::runtime::id_ranges::user_database_resolves(db, &*users));
+
+        let mut missing = Vec::new();
+        let mut undetermined = Vec::new();
+        for (facility, present) in [(IMAGES, images), (USERS, resolves)] {
+            match present {
+                Ok(true) => {}
+                Ok(false) => missing.push(facility.to_owned()),
+                Err(e) => undetermined.push(format!("{facility} ({e})")),
+            }
+        }
+        const HELD: &str = "no workloads, shell sessions, proxy or resolver will start until both are established present";
+        if !missing.is_empty() {
+            let what = missing.join("; ");
+            error!("user namespace facilities missing: {what}");
+            self.file_system_fault(
+                "user_namespaces_unavailable",
+                &format!("missing: {what}; {HELD}"),
+            );
+            self.clear_system_fault("user_namespaces_undetermined");
+            false
+        } else if !undetermined.is_empty() {
+            let what = undetermined.join("; ");
+            warn!("user namespace facilities could not be established: {what}");
+            self.file_system_fault(
+                "user_namespaces_undetermined",
+                &format!("could not be established: {what}; {HELD}"),
+            );
+            false
+        } else {
+            self.clear_system_fault("user_namespaces_unavailable");
+            self.clear_system_fault("user_namespaces_undetermined");
+            true
         }
     }
 
@@ -4635,6 +4764,80 @@ mod tests {
         ));
         oi.block_on(reconciler.tick());
         assert!(!filed(&oi), "cleared once the translations are replaced");
+    }
+
+    /// A test daemon on stub containers whose user database the test holds.
+    fn with_stub_users() -> (
+        crate::oi::test_support::TestOi,
+        Arc<crate::system::stub::StubContainerRuntime>,
+        Arc<crate::system::stub::StubUserDatabase>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let mut system = crate::system::System::for_tests(
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        let users = Arc::new(crate::system::stub::StubUserDatabase::default());
+        system.users = Arc::clone(&users) as _;
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::new(system));
+        (oi, container, users, dir)
+    }
+
+    // spec: ACTU#user-namespace-facilities
+    // spec: FLT#host-faults
+    #[test]
+    fn a_missing_user_namespace_facility_files_its_fault_and_holds_starts() {
+        let (oi, _containers, users, _dir) = with_stub_users();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": crate::oi::test_support::MINIMAL_SCRIPT }),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let fault = |kind: &str| (kind.to_owned(), String::new());
+
+        users.set_unconsulted(true);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            kinds.contains(&fault("user_namespaces_unavailable")),
+            "{kinds:?}"
+        );
+        assert!(!kinds.contains(&fault("user_namespaces_undetermined")));
+        assert!(
+            !kinds.contains(&fault("resolver_failed")),
+            "nothing past the facilities is attempted: {kinds:?}"
+        );
+
+        users.set_unconsulted(false);
+        users.set_unreadable(true);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            kinds.contains(&fault("user_namespaces_undetermined")),
+            "{kinds:?}"
+        );
+
+        users.set_unreadable(false);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            !kinds.contains(&fault("user_namespaces_unavailable")),
+            "{kinds:?}"
+        );
+        assert!(
+            !kinds.contains(&fault("user_namespaces_undetermined")),
+            "{kinds:?}"
+        );
     }
 
     // spec: ACTU#user-namespaces

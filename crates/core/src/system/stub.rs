@@ -1249,10 +1249,33 @@ impl super::TranslatorHost for StubTranslatorHost {
     }
 }
 
-/// A user database that holds nothing and publishes ranges in memory.
+/// A user database that holds nothing and publishes ranges in memory. Tests
+/// can make it not consult its publications, or fail every read.
 #[derive(Default)]
 pub struct StubUserDatabase {
     published: Mutex<BTreeMap<String, u32>>,
+    unconsulted: AtomicBool,
+    unreadable: AtomicBool,
+}
+
+impl StubUserDatabase {
+    /// Make lookups ignore what is published, or consult it again.
+    pub fn set_unconsulted(&self, unconsulted: bool) {
+        self.unconsulted.store(unconsulted, Ordering::SeqCst);
+    }
+
+    /// Make every read fail, or succeed again.
+    pub fn set_unreadable(&self, unreadable: bool) {
+        self.unreadable.store(unreadable, Ordering::SeqCst);
+    }
+
+    fn readable(&self) -> Result<(), String> {
+        if self.unreadable.load(Ordering::SeqCst) {
+            Err("the user database cannot be read".to_owned())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
@@ -1261,16 +1284,19 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
     }
 
     fn taken(&self) -> Result<crate::runtime::id_ranges::TakenIds, String> {
+        self.readable()?;
         let mut taken = crate::runtime::id_ranges::TakenIds::new();
         taken.add(0, 65536);
         Ok(taken)
     }
 
     fn name_resolves(&self, name: &str) -> Result<bool, String> {
+        self.readable()?;
         Ok(self.published.lock().contains_key(name))
     }
 
     fn uid_name(&self, uid: u32) -> Result<Option<String>, String> {
+        self.readable()?;
         Ok(self
             .published
             .lock()
@@ -1290,7 +1316,8 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
     }
 
     fn consults_published_records(&self) -> Result<bool, String> {
-        Ok(true)
+        self.readable()?;
+        Ok(!self.unconsulted.load(Ordering::SeqCst))
     }
 }
 
