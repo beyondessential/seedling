@@ -69,6 +69,7 @@ If the name of the host is undetermined, the runtime MUST fail the evaluation.
 > [!NOTE]
 > A script hands `PROXY_SOURCE_SUBNET` to its software's list of trusted proxies, so that the software takes the [forwarding fields](../runtime/proxy.md#forwarding-fields) from the proxy and the host itself, and from nothing else.
 > The subnet converts to the CIDR text such lists take, as [text of a value](ip.md#text-of-a-value) specifies.
+> It is a subnet rather than a range because a range's text is not CIDR and no conversion turns a range back into subnets, while a script that wants a range gets one from the subnet's `to_range()`.
 > It holds no IPv4 subnet because pods have no IPv4.
 
 `TIMEZONE` MUST NOT be empty.
