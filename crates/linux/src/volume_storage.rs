@@ -1,24 +1,31 @@
 //! Volume storage on Linux: BTRFS subvolumes when the data directory is on
 //! BTRFS, the snapshotting volume store, and plain directories otherwise.
 
-use std::path::Path;
+use std::{collections::HashMap, os::unix::fs::MetadataExt as _, path::Path, sync::Mutex};
 
 use futures_util::FutureExt;
 use seedling_core::system::{
     BoxFuture,
-    volume_store::{ConfinedWriteError, VolumeStorage},
+    volume_store::{ConfinedWriteError, Mappability, VolumeStorage},
 };
 
 /// Volumes as BTRFS subvolumes or plain directories.
 pub struct HostVolumeStorage {
     btrfs: bool,
+    /// Whether each filesystem, by device, can be ID-mapped, once probed. A
+    /// filesystem mounted later at the same path is another device, so is
+    /// probed afresh.
+    mappable: Mutex<HashMap<u64, Mappability>>,
 }
 
 impl HostVolumeStorage {
     /// Storage that creates subvolumes when `btrfs` is set, as it is when the
     /// data directory is on BTRFS, and plain directories otherwise.
     pub fn new(btrfs: bool) -> Self {
-        Self { btrfs }
+        Self {
+            btrfs,
+            mappable: Mutex::default(),
+        }
     }
 }
 
@@ -26,6 +33,26 @@ impl VolumeStorage for HostVolumeStorage {
     // spec: LINUX#volume-storage
     fn snapshotting(&self) -> bool {
         self.btrfs
+    }
+
+    // spec: ACTU#volume-mounts
+    fn id_mappable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<Mappability>> {
+        async move {
+            let device = tokio::fs::metadata(path).await?.dev();
+            if let Some(known) = self.mappable.lock().expect("not poisoned").get(&device) {
+                return Ok(known.clone());
+            }
+            let owned = path.to_owned();
+            let probed = tokio::task::spawn_blocking(move || crate::idmap_probe::probe(&owned))
+                .await
+                .map_err(std::io::Error::other)??;
+            self.mappable
+                .lock()
+                .expect("not poisoned")
+                .insert(device, probed.clone());
+            Ok(probed)
+        }
+        .boxed()
     }
 
     // spec: LINUX#volume-storage

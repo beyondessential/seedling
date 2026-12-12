@@ -31,6 +31,17 @@ pub enum ConfinedWriteError {
 /// directory is on the host's snapshotting volume store, and as plain
 /// directories otherwise.
 // spec: ACTU#volume-storage
+/// Whether a filesystem can be mounted into a container through an ID mapping.
+// spec: ACTU#volume-mounts
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mappability {
+    Mappable,
+    /// The filesystem, of the type named, refuses ID-mapped mounts.
+    NotMappable {
+        fstype: String,
+    },
+}
+
 pub trait VolumeStorage: Send + Sync + 'static {
     /// Whether the data directory is on the snapshotting volume store.
     fn snapshotting(&self) -> bool;
@@ -54,6 +65,12 @@ pub trait VolumeStorage: Send + Sync + 'static {
         dest: &'a Path,
         writable: bool,
     ) -> BoxFuture<'a, std::io::Result<()>>;
+
+    /// Whether the storage at `path` is on a filesystem that can be mounted
+    /// into a container through an ID mapping. An `Err` is a probe that could
+    /// not be made, never a "no".
+    // spec: ACTU#volume-mounts
+    fn id_mappable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<Mappability>>;
 
     /// Write `contents` to `rel_path` beneath `root`, creating parent
     /// directories as needed, and refusing a path that would leave `root`

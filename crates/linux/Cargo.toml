@@ -18,7 +18,7 @@ nix = { version = "0.32.0", features = ["signal", "term", "user"] }
 podman-rest-client = { version = "0.13.0", default-features = false, features = ["uds", "v5"] }
 reqwest.workspace = true
 rtnetlink = "0.24.0"
-rustix = { version = "1.1.6", features = ["fs"] }
+rustix = { version = "1.1.6", features = ["fs", "mount"] }
 serde.workspace = true
 serde_json.workspace = true
 snafu.workspace = true

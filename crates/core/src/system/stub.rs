@@ -1340,12 +1340,40 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
 /// Stub volume storage: plain directories, none of them snapshottable.
 /// Confinement refuses a path whose `..` or symlinks would leave the root, as
 /// a host's storage does, though it judges the path before writing rather than
-/// as one step, and does not look for mount crossings.
+/// as one step, and does not look for mount crossings. Storage at a path with a
+/// component named [`UNMAPPABLE_COMPONENT`] is on a filesystem that cannot be
+/// ID-mapped, and at one named [`UNPROBEABLE_COMPONENT`] cannot be probed.
 pub struct StubVolumeStorage;
+
+/// A path component marking stub storage as on an unmappable filesystem.
+pub const UNMAPPABLE_COMPONENT: &str = "stub-unmappable";
+
+/// A path component marking stub storage as one whose mappability cannot be
+/// probed.
+pub const UNPROBEABLE_COMPONENT: &str = "stub-unprobeable";
 
 impl super::volume_store::VolumeStorage for StubVolumeStorage {
     fn snapshotting(&self) -> bool {
         false
+    }
+
+    fn id_mappable<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> BoxFuture<'a, std::io::Result<super::volume_store::Mappability>> {
+        async move {
+            let marked = |marker: &str| path.components().any(|c| c.as_os_str() == marker);
+            if marked(UNPROBEABLE_COMPONENT) {
+                Err(std::io::Error::other("the filesystem cannot be probed"))
+            } else if marked(UNMAPPABLE_COMPONENT) {
+                Ok(super::volume_store::Mappability::NotMappable {
+                    fstype: "nfs4".to_owned(),
+                })
+            } else {
+                Ok(super::volume_store::Mappability::Mappable)
+            }
+        }
+        .boxed()
     }
 
     fn create<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {
