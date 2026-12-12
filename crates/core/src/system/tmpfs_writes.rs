@@ -502,6 +502,53 @@ pub async fn ensure_dir(
     create_held(store, cipher, volume_dir, &writes).await
 }
 
+/// Each named tmpfs volume `def` declares, by its directory name, with its
+/// declared writes.
+pub fn named_tmpfs_volumes(
+    app: &seedling_protocol::names::AppName,
+    def: &crate::defs::app::AppDef,
+) -> Vec<(String, Vec<(String, Bytes)>)> {
+    def.resources
+        .values()
+        .filter_map(|resource| match resource {
+            crate::defs::resource::Resource::Volume(vol) => {
+                let name = vol.name.as_ref()?;
+                let def = vol.def.lock();
+                def.tmpfs.then(|| {
+                    (
+                        crate::runtime::identity::VolumeName::for_app(app.as_str(), name.as_str())
+                            .as_str()
+                            .to_owned(),
+                        def.writes.clone(),
+                    )
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether every named tmpfs volume `def` declares whose directory exists in
+/// `volumes_root` is in line with its writes there. False when that cannot
+/// be told.
+// spec: GRUN#initiating-runs
+pub async fn all_in_line(
+    cipher: &Cipher,
+    volumes_root: &Path,
+    app: &seedling_protocol::names::AppName,
+    def: &crate::defs::app::AppDef,
+) -> Result<bool, TmpfsWriteError> {
+    for (name, declared) in named_tmpfs_volumes(app, def) {
+        let writes = Writes::new(cipher, &declared)?;
+        let dir = volumes_root.join(name);
+        match standing(&dir, Some(writes.set_digest())).await {
+            Standing::Absent | Standing::InLine => {}
+            Standing::NotInLine | Standing::Unknown(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// What a pass over a directory found and did.
 #[derive(Debug)]
 pub enum PassOutcome {

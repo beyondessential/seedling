@@ -338,3 +338,64 @@ fn confined_paths_resolve_by_their_text() {
     assert_eq!(path("/"), None);
     assert_eq!(path("a/../.."), None);
 }
+
+/// The definition of an app writing `key` into a tmpfs volume from a
+/// parameter, beside a non-tmpfs volume with a declared write of its own.
+fn definition_with_key(key: &str) -> Arc<crate::defs::app::AppDef> {
+    let (engine, mut scope, app) =
+        crate::setup_language(&crate::ScriptLimits::default(), Default::default())
+            .expect("the scope builds");
+    *app.stored.lock() = [("key".to_owned(), key.to_owned())].into();
+    crate::tests::run_script(
+        &engine,
+        &mut scope,
+        r#"
+        let key = app.param("key");
+        app.volume("keys").tmpfs().write("/server.key", key.value());
+        app.volume("data").write("/seed", "kept");
+        "#,
+    )
+    .expect("the script evaluates");
+    app.def.load_full()
+}
+
+// spec: ACTU#tmpfs-declared-write-changes
+// spec: GRUN#initiating-runs
+#[tokio::test]
+async fn a_parameter_change_holds_gate_runs_until_its_volume_is_in_line() {
+    let f = fixture();
+    let app = seedling_protocol::names::AppName::new("app").unwrap();
+    let root = f.dir.parent().unwrap();
+    let before = definition_with_key("one");
+    let after = definition_with_key("two");
+
+    let volumes = named_tmpfs_volumes(&app, &before);
+    assert_eq!(
+        volumes
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["app-volume-keys"],
+        "only the tmpfs volume is kept in line"
+    );
+    assert!(
+        all_in_line(&f.cipher, root, &app, &after).await.unwrap(),
+        "a volume with no directory holds nothing back"
+    );
+
+    let (_, declared) = &volumes[0];
+    assert!(
+        ensure_dir(&f.store, &f.cipher, &f.dir, declared)
+            .await
+            .unwrap()
+    );
+    assert!(all_in_line(&f.cipher, root, &app, &before).await.unwrap());
+    assert!(!all_in_line(&f.cipher, root, &app, &after).await.unwrap());
+
+    let (_, changed) = &named_tmpfs_volumes(&app, &after)[0];
+    let writes = Writes::new(&f.cipher, changed).unwrap();
+    update(&f.store, &f.cipher, &f.dir, &writes).await.unwrap();
+
+    assert!(all_in_line(&f.cipher, root, &app, &after).await.unwrap());
+    assert_eq!(f.read("server.key").as_deref(), Some("two"));
+}

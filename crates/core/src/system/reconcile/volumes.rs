@@ -14,7 +14,6 @@ use crate::{
         db::DbHandle,
         desired::{DesiredResource, DesiredState},
         identity::ResourceInstance,
-        identity::VolumeName,
         lifecycle::LifecycleState,
         redact::SensitiveValues,
         secrets::Cipher,
@@ -22,7 +21,7 @@ use crate::{
     system::{
         actuator::{Actuator, TmpfsUpdate},
         observer::Observer,
-        tmpfs_writes::{PassOutcome, Target, Writes},
+        tmpfs_writes::{PassOutcome, Target, Writes, named_tmpfs_volumes},
         types::ObservationFact,
     },
 };
@@ -343,25 +342,7 @@ pub(super) fn tmpfs_targets(
     sensitive: impl FnOnce() -> SensitiveValues,
     cipher: &Cipher,
 ) -> Vec<(String, Target)> {
-    let volumes: Vec<(String, Vec<(String, bytes::Bytes)>)> = def
-        .resources
-        .values()
-        .filter_map(|resource| match resource {
-            Resource::Volume(vol) => {
-                let name = vol.name.as_ref()?;
-                let def = vol.def.lock();
-                def.tmpfs.then(|| {
-                    (
-                        VolumeName::for_app(app.as_str(), name.as_str())
-                            .as_str()
-                            .to_owned(),
-                        def.writes.clone(),
-                    )
-                })
-            }
-            _ => None,
-        })
-        .collect();
+    let volumes = named_tmpfs_volumes(app, def);
     if volumes.is_empty() {
         return Vec::new();
     }

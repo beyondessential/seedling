@@ -643,6 +643,26 @@ async fn initiate_runs(state: &Arc<Engine>, app: &Tracked, gates: &AppGates, wor
     if state.scheduler.lock().blocker_for(&app.name).is_some() {
         return;
     }
+    // spec: GRUN#initiating-runs
+    // spec: ACTU#ordering-and-workloads
+    // A run waits for the app's tmpfs volumes to hold the files of the
+    // definition that moved its key, and so never takes the operation slot
+    // while it waits.
+    match crate::system::tmpfs_writes::all_in_line(
+        state.driver.tmpfs.cipher(),
+        std::path::Path::new(crate::system::actuator::TMPFS_VOLUMES_DIR),
+        &app.name,
+        &app.def,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!(app = %app.name, "a gate run waits, as the app's tmpfs volumes cannot be checked: {e}");
+            return;
+        }
+    }
     let now = Timestamp::now();
     for (name, gate_def) in declared_order(&app.def) {
         let Some(status) = gates.gates.get(name) else {
