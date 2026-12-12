@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use ipnet::IpNet;
 use seedling_bundle::{
     Bundle, BundleError, METADATA_FILE, Place,
     source::{
@@ -18,6 +19,7 @@ use seedling_bundle::{
 };
 use seedling_core::{
     ScriptLimits,
+    defs::ip::IpSubnet,
     runtime::{
         apps::{self, Rejection, ScriptError},
         definition::{
@@ -313,6 +315,7 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
         has_snapshots: false,
         node_name: Ok(String::new()),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
+        proxy_source_subnet: sysconst::CHECK_PROXY_SOURCE_SUBNET,
         timezone: Some("UTC".to_owned()),
         undetermined: Undetermined::FailsRead,
     };
@@ -345,6 +348,14 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
             "NAT64_ACTIVE" => facts.nat64_active = boolean()?,
             "HAS_SNAPSHOTS" => facts.has_snapshots = boolean()?,
             "NODE_NAME" => facts.node_name = Ok(value.to_owned()),
+            "PROXY_SOURCE_SUBNET" => {
+                let subnet = IpSubnet::parse(value)
+                    .map_err(|e| format!("host constant {name} must be an IPv6 subnet: {e}"))?;
+                facts.proxy_source_subnet = match IpNet::from(subnet) {
+                    IpNet::V6(net) => net,
+                    IpNet::V4(_) => return Err(wrong("an IPv6 subnet")),
+                };
+            }
             "TIMEZONE" if jiff::tz::db().get(value).is_err() => {
                 return Err(wrong("an IANA time zone name"));
             }

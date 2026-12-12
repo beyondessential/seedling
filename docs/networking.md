@@ -553,6 +553,24 @@ upstream is the service address at the lowest port the service is viewed on
 with `service.http(port)`, or at the ingress's own port where it is viewed
 on none. An `http` or `http2` site ingress attachment routes the same way.
 
+A pod sees each proxied connection come from Caddy's own address in the
+proxy network, `fd5e:XXYY:ZZWW:ff00::/64`, which BSL gives scripts as
+`PROXY_SOURCE_SUBNET` (see [Proxy sources](#proxy-sources)). Caddy trusts
+nothing in front of it, so it attributes every request to the connection's
+peer, and sets these on each request it forwards, over whatever the client
+sent:
+
+- `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, which
+  `reverse_proxy` sets itself;
+- `Forwarded`, as `for="<client>";proto="<scheme>";host="<host>"`, with an
+  IPv6 client in brackets;
+- `X-Forwarded-Port`, the port the request arrived on.
+
+It also deletes any `X-Real-IP`. These are set ahead of the route's own
+request header operations, which ride on `reverse_proxy` itself so that an
+app's operation on one of these fields is the last word. Redirect routes
+and TCP/UDP and DTLS ingresses carry none of them.
+
 Caddy runs one server per ingress port, so an ingress is reachable only on the
 port it was declared on: the same hostname on `:80` and `:8080` reaches two
 different services, one on each.
@@ -973,6 +991,7 @@ back, as at startup.
 | `to_host`       | input, 0 (filter)         | drops pod traffic to the host's own addresses                     |
 | `nat64_drops`   | postrouting, 0 (filter)   | drops translated pod traffic routed towards the proxy, resolver or back into the translator |
 | `nat64_sources` | postrouting, 100 (srcnat) | translates pod traffic for the translator to the pod or mount source, and masquerades what the translator sends off the host |
+| `proxy_sources` | postrouting, 99 (srcnat - 1) | keeps Caddy's source on its traffic into a pod network |
 
 #### Pod sources
 
@@ -1127,6 +1146,19 @@ When the network provides NAT64 rather than seedling, the translator
 isn't set up, `64:ff9b::/96` is routed like any other destination, and
 the `nat64_sources` chain matches nothing, as nothing leaves on
 `sdl-nat64`.
+
+### Proxy sources
+
+Netavark masquerades whatever leaves a network's subnet, in its own
+postrouting chain at the srcnat priority, so without help a pod would see
+every proxied connection come from its own bridge's gateway. The
+`proxy_sources` chain runs just ahead of it:
+
+    meta nfproto ipv6 iifname "sdl-proxy" oifname "sdp-*" snat ip6 to ip6 saddr
+
+The source is translated to itself. A connection keeps the first source
+translation it meets, so netavark's masquerade never applies, and the pod
+sees Caddy's address within the proxy network's /64.
 
 ### The `host_v4_nat64` set
 

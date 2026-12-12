@@ -6,6 +6,7 @@
 //! cached here once at daemon startup and read synchronously from
 //! `defs::constants()` each time an engine is set up for a script.
 
+use ipnet::Ipv6Net;
 use parking_lot::RwLock;
 
 /// Snapshot of host facts captured at daemon startup.
@@ -35,6 +36,8 @@ pub struct SystemFacts {
     pub node_name: Result<String, String>,
     /// The processor architecture, as Rust names it (e.g. `x86_64`).
     pub cpu_architecture: String,
+    /// The subnet from which the proxy connects to pods.
+    pub proxy_source_subnet: Ipv6Net,
     /// IANA timezone name of the host (e.g. `Pacific/Auckland`); `None` while
     /// the host's local timezone is undetermined.
     pub timezone: Option<String>,
@@ -54,6 +57,14 @@ pub enum Undetermined {
     FailsRead,
 }
 
+/// The proxy's source subnet outside a running daemon: the proxy network of an
+/// all-zero host prefix.
+// spec: CLI#check-host-constants
+pub const CHECK_PROXY_SOURCE_SUBNET: Ipv6Net = Ipv6Net::new_assert(
+    std::net::Ipv6Addr::new(0xfd5e, 0, 0, 0xff00, 0, 0, 0, 0),
+    64,
+);
+
 /// The host constants that have no stand-in value while undetermined.
 pub const UNDETERMINABLE: [&str; 2] = ["AVAILABLE_MEMORY", "NODE_NAME"];
 
@@ -63,6 +74,7 @@ pub enum HostConstant {
     Int(i64),
     Bool(bool),
     Text(String),
+    Subnet(Ipv6Net),
 }
 
 impl SystemFacts {
@@ -99,6 +111,10 @@ impl SystemFacts {
             constants.push(("NODE_NAME", HostConstant::Text(name.clone())));
         }
         constants.push((
+            "PROXY_SOURCE_SUBNET",
+            HostConstant::Subnet(self.proxy_source_subnet),
+        ));
+        constants.push((
             "TIMEZONE",
             HostConstant::Text(self.timezone.clone().unwrap_or_else(|| "UTC".to_owned())),
         ));
@@ -133,6 +149,7 @@ impl Default for SystemFacts {
             has_snapshots: false,
             node_name: Ok(String::new()),
             cpu_architecture: std::env::consts::ARCH.to_owned(),
+            proxy_source_subnet: CHECK_PROXY_SOURCE_SUBNET,
             timezone: None,
             undetermined: Undetermined::FailsEvaluation,
         }

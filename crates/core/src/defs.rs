@@ -275,6 +275,9 @@ pub fn constants(
                 crate::sysconst::HostConstant::Int(n) => Dynamic::from(n),
                 crate::sysconst::HostConstant::Bool(b) => Dynamic::from(b),
                 crate::sysconst::HostConstant::Text(t) => Dynamic::from(t),
+                crate::sysconst::HostConstant::Subnet(net) => {
+                    Dynamic::from(ip::IpSubnet::from(ipnet::IpNet::V6(net)))
+                }
             },
         );
     }

@@ -123,6 +123,42 @@ fn timezone_is_nonempty_string() {
     );
 }
 
+// spec: CONST#host-constants
+#[test]
+fn proxy_source_subnet_is_an_ipv6_subnet() {
+    run_test_script_app(
+        r#"
+        if PROXY_SOURCE_SUBNET.family() != 6 {
+            throw "PROXY_SOURCE_SUBNET must be an IPv6 subnet";
+        }
+        if !PROXY_SOURCE_SUBNET.contains(std::parse_ip_address("fd5e:0:0:ff00::2")) {
+            throw "PROXY_SOURCE_SUBNET must hold the proxy's addresses";
+        }
+        if `${PROXY_SOURCE_SUBNET}` != "fd5e:0:0:ff00::/64" {
+            throw `PROXY_SOURCE_SUBNET reads as ${PROXY_SOURCE_SUBNET}`;
+        }
+    "#,
+    );
+}
+
+// spec: CONST#host-constants
+#[test]
+fn proxy_source_subnet_is_the_hosts_own() {
+    let host = crate::sysconst::SystemFacts {
+        proxy_source_subnet: "fd5e:1234:5678:ff00::/64".parse().unwrap(),
+        ..facts()
+    };
+    let constants = crate::defs::constants(&host).expect("the constants are read");
+    let subnet = constants["PROXY_SOURCE_SUBNET"]
+        .clone()
+        .try_cast::<crate::defs::ip::IpSubnet>()
+        .expect("an IpSubnet");
+    assert_eq!(
+        ipnet::IpNet::from(subnet),
+        "fd5e:1234:5678:ff00::/64".parse::<ipnet::IpNet>().unwrap()
+    );
+}
+
 // spec: CONST#onupdate
 #[test]
 fn on_update_rolling() {

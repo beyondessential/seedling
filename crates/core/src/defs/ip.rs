@@ -195,6 +195,19 @@ impl CustomType for IpAddress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpSubnet(IpNet);
 
+impl From<IpSubnet> for IpNet {
+    fn from(subnet: IpSubnet) -> Self {
+        subnet.0
+    }
+}
+
+impl From<IpNet> for IpSubnet {
+    /// The subnet `net` lies in, its host bits cleared.
+    fn from(net: IpNet) -> Self {
+        Self(net.trunc())
+    }
+}
+
 impl IpSubnet {
     const NAME: &str = "IpSubnet";
 
