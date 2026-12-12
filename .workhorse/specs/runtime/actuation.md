@@ -208,11 +208,6 @@ The runtime MUST NOT start an instance that mounts such a volume, and MUST file 
 If the runtime cannot establish whether a volume's filesystem can be mounted through an ID mapping, it MUST NOT start an instance that mounts the volume, and MUST neither file nor clear `volume_not_mappable` for that instance on the strength of it.
 A [volume shell](../interface/shells.md#volume-shells) refuses such a volume as that section sets out.
 
-The runtime MUST keep the data directory and the tmpfs location traversable by their owner alone.
-
-> [!NOTE]
-> Stored volume content is owned by low host IDs, which can belong to real host accounts; the directories around it are what keep those accounts out.
-
 ## Volume creation and seeding
 
 When starting a Volume instance, the runtime MUST create the volume's storage if it does not exist, then apply the volume's declared file writes to it.
@@ -286,6 +281,12 @@ The runtime MUST resolve a parent directory it creates on the way to a write und
 The runtime MUST refuse a path that escapes its root, and MUST create nothing along the way to it.
 
 The runtime MUST create each file a [declared file write](../language/volume.md#declared-file-writes) writes with permissions no broader than `0640`.
+
+The runtime MUST create the data directory and the tmpfs location readable, writable and traversable by the user the daemon runs as alone.
+When it starts and finds either with broader permissions, the runtime MUST narrow them to that.
+
+> [!NOTE]
+> Stored volume content is owned by low host IDs, which can belong to real host accounts; the directories around it are what keep those accounts out.
 
 Storage whose own path is a symbolic link is not owned by the runtime.
 The runtime MUST refuse to create, hold or delete such a path, with an error naming it.
