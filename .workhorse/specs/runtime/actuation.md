@@ -190,7 +190,7 @@ The runtime MUST NOT stand a container-runtime volume in for a tmpfs volume.
 ### Volume mounts
 
 The runtime MUST mount every volume, and every other host storage it mounts into a range holder's container, such as the proxy's certificate store, through an ID mapping under which a file the container creates as ID N is stored as owned by ID N, and a file stored as owned by ID N appears in the container as ID N, whatever the container's ID range.
-This applies to every volume a container mounts: its own volumes, tmpfs volumes, external volumes and the site volumes they resolve to, and operation-scoped volumes.
+This applies to every volume, of whatever kind, and to whatever an external volume resolves to.
 
 > [!NOTE]
 > Volume content is stored as the container sees it, so a volume moves between apps, through a hold and a restore, and into a volume shell with its ownership intact, and a bind site volume shows an operator's files with their own owners.
