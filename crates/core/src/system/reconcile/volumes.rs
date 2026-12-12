@@ -2,16 +2,29 @@ use futures_util::future::join_all;
 use serde_json::json;
 use tracing::error;
 
+use seedling_protocol::names::AppName;
+
 use crate::{
-    defs::resource::{Resource, ResourceKind},
+    defs::{
+        app::AppDef,
+        resource::{Resource, ResourceKind},
+    },
     runtime::{
         autonomous_ops,
         db::DbHandle,
         desired::{DesiredResource, DesiredState},
         identity::ResourceInstance,
+        identity::VolumeName,
         lifecycle::LifecycleState,
+        redact::SensitiveValues,
+        secrets::Cipher,
     },
-    system::{actuator::Actuator, observer::Observer, types::ObservationFact},
+    system::{
+        actuator::{Actuator, TmpfsUpdate},
+        observer::Observer,
+        tmpfs_writes::{PassOutcome, Target, Writes},
+        types::ObservationFact,
+    },
 };
 
 struct VolumeInstanceResult {
@@ -24,6 +37,10 @@ struct VolumeInstanceResult {
     present: bool,
     /// The volume was removed or held this tick.
     removed: bool,
+    /// A pass bringing a named tmpfs volume in line failed this tick.
+    update_failure: Option<(ResourceInstance, String)>,
+    /// A named tmpfs volume was found in line, or brought in line, this tick.
+    in_line: Option<ResourceInstance>,
 }
 
 pub(super) struct VolumeActuationUpdate {
@@ -43,6 +60,13 @@ pub(super) struct VolumeActuationUpdate {
     /// Instances removed or held successfully this tick.
     // spec: FLT#volume-faults
     pub removed: Vec<ResourceInstance>,
+    /// Named tmpfs volumes whose pass failed, or whose record could not be
+    /// read, this tick.
+    // spec: FLT#volume-faults
+    pub update_failures: Vec<(ResourceInstance, String)>,
+    /// Named tmpfs volumes in line with their declared writes this tick.
+    // spec: FLT#volume-faults
+    pub in_line: Vec<ResourceInstance>,
 }
 
 impl VolumeActuationUpdate {
@@ -56,6 +80,8 @@ impl VolumeActuationUpdate {
             remove_failures: Vec::new(),
             present: Vec::new(),
             removed: Vec::new(),
+            update_failures: Vec::new(),
+            in_line: Vec::new(),
         }
     }
 
@@ -116,6 +142,8 @@ async fn process_one_volume(
         remove_failure: None,
         present: false,
         removed: false,
+        update_failure: None,
+        in_line: None,
     };
 
     // spec: OBS#volumes
@@ -278,7 +306,87 @@ async fn process_one_volume(
         _ => {}
     }
 
+    // spec: ACTU#tmpfs-declared-write-changes
+    // Only a volume the desired state holds Ready is passed over, so while a
+    // lifecycle operation steers the app, a volume outside the operation's
+    // desired state waits until the operation names it or completes.
+    if target.desired() == LifecycleState::Ready
+        && result.present
+        && result.create_failure.is_none()
+        && let Some(Resource::Volume(vol)) = target.definition()
+        && vol.name.is_some()
+        && vol.def.lock().tmpfs
+    {
+        match actuator.update_tmpfs_volume(instance).await {
+            Ok(TmpfsUpdate::Pass(
+                PassOutcome::AlreadyInLine | PassOutcome::Recreated | PassOutcome::Completed(_),
+            )) => result.in_line = Some(instance.clone()),
+            Ok(
+                TmpfsUpdate::Pass(PassOutcome::Absent)
+                | TmpfsUpdate::NotDue
+                | TmpfsUpdate::NoCurrentWrites,
+            ) => {}
+            Err(e) => result.update_failure = Some((instance.clone(), e.to_string())),
+        }
+    }
+
     result
+}
+
+/// The current declared writes of each named tmpfs volume `def` declares,
+/// by the volume's directory name. A volume whose writes cannot be digested
+/// is left out, and its directory is left as it is.
+// spec: ACTU#tmpfs-declared-write-changes
+pub(super) fn tmpfs_targets(
+    app: &AppName,
+    def: &AppDef,
+    sensitive: impl FnOnce() -> SensitiveValues,
+    cipher: &Cipher,
+) -> Vec<(String, Target)> {
+    let volumes: Vec<(String, Vec<(String, bytes::Bytes)>)> = def
+        .resources
+        .values()
+        .filter_map(|resource| match resource {
+            Resource::Volume(vol) => {
+                let name = vol.name.as_ref()?;
+                let def = vol.def.lock();
+                def.tmpfs.then(|| {
+                    (
+                        VolumeName::for_app(app.as_str(), name.as_str())
+                            .as_str()
+                            .to_owned(),
+                        def.writes.clone(),
+                    )
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    if volumes.is_empty() {
+        return Vec::new();
+    }
+    let sensitive = sensitive();
+    volumes
+        .into_iter()
+        .filter_map(|(name, writes)| match Writes::new(cipher, &writes) {
+            Ok(writes) => Some((
+                name,
+                Target {
+                    writes: std::sync::Arc::new(writes),
+                    sensitive: sensitive.clone(),
+                },
+            )),
+            Err(e) => {
+                error!(
+                    app = %app,
+                    volume = %name,
+                    "the declared writes of a tmpfs volume cannot be determined, \
+                     so its directory is left as it is: {e}"
+                );
+                None
+            }
+        })
+        .collect()
 }
 
 /// The lifecycle state the desired state gives each external volume.
@@ -359,6 +467,12 @@ pub(super) async fn observe_and_actuate(
         }
         if let Some(f) = result.remove_failure {
             update.remove_failures.push(f);
+        }
+        if let Some(f) = result.update_failure {
+            update.update_failures.push(f);
+        }
+        if let Some(instance) = result.in_line {
+            update.in_line.push(instance);
         }
     }
 

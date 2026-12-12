@@ -80,7 +80,10 @@ async fn creation_seeds_the_directory_and_commits_a_record_in_line_with_it() {
     f.create(&[("/conf/key.pem", "one")]).await;
 
     assert_eq!(f.read("conf/key.pem").as_deref(), Some("one"));
-    assert_eq!(f.standing(&[("/conf/key.pem", "one")]).await, Standing::InLine);
+    assert_eq!(
+        f.standing(&[("/conf/key.pem", "one")]).await,
+        Standing::InLine
+    );
     assert_eq!(
         f.standing(&[("/conf/key.pem", "two")]).await,
         Standing::NotInLine
@@ -122,7 +125,10 @@ async fn a_file_the_app_changed_or_deleted_stays_the_apps() {
     assert_eq!(f.read("edited").as_deref(), Some("the app's"));
     assert_eq!(f.read("deleted"), None);
     // Still the app's at the next change.
-    let left = withheld(f.update(&[("/edited", "three"), ("/deleted", "three")]).await);
+    let left = withheld(
+        f.update(&[("/edited", "three"), ("/deleted", "three")])
+            .await,
+    );
     assert_eq!(left, ["edited", "deleted"]);
 }
 
@@ -301,7 +307,10 @@ fn failed_passes_back_off_until_the_writes_change() {
     assert_eq!(volumes.failed("v", "a", now), Duration::from_secs(30));
     assert!(!volumes.due("v", "a", now));
     assert!(volumes.due("v", "a", now + Duration::from_secs(30)));
-    assert!(volumes.due("v", "b", now), "a change makes the next pass due");
+    assert!(
+        volumes.due("v", "b", now),
+        "a change makes the next pass due"
+    );
 
     assert_eq!(volumes.failed("v", "a", now), Duration::from_secs(60));
     for _ in 0..10 {

@@ -443,6 +443,9 @@ struct AppSnapshot {
     /// Where the app's install stands in the order installs completed.
     // spec: ING#claims-across-apps
     install_seq: Option<i64>,
+    /// The current declared writes of each named tmpfs volume of the app.
+    // spec: ACTU#tmpfs-declared-write-changes
+    tmpfs_targets: Vec<(String, crate::system::tmpfs_writes::Target)>,
 }
 
 /// Single global reconciler that processes all installed apps each tick.
@@ -1225,6 +1228,15 @@ impl Reconciler {
                 .copied()
                 .unwrap_or_default();
             let declarations = desired.declarations(&app_def);
+            // spec: ACTU#tmpfs-declared-write-changes
+            // From the app's own definition as last evaluated, not the
+            // definition an operation in progress places its resources by.
+            let tmpfs_targets = volumes::tmpfs_targets(
+                &name,
+                &app_def,
+                || entry.app.sensitive(),
+                self.driver.tmpfs.cipher(),
+            );
             snapshots.push(AppSnapshot {
                 name,
                 desired,
@@ -1238,6 +1250,7 @@ impl Reconciler {
                 gate_keys,
                 gates,
                 install_seq: entry.install_seq,
+                tmpfs_targets,
             });
         }
         (snapshots, skipped)
@@ -1666,6 +1679,12 @@ impl Reconciler {
 
         let (apps, dropped_apps) = self.snapshot_all_apps();
         self.note_teardown_identities_read(&apps);
+        // spec: ACTU#tmpfs-declared-write-changes
+        self.driver.tmpfs.set_targets(
+            apps.iter()
+                .flat_map(|app| app.tmpfs_targets.iter().cloned())
+                .collect(),
+        );
 
         if apps.is_empty() {
             // spec: RCN#applying-absolute-state — an empty snapshot list
@@ -3860,6 +3879,7 @@ mod tests {
             gate_keys: Default::default(),
             gates: Default::default(),
             install_seq: Some(1),
+            tmpfs_targets: Vec::new(),
         }
     }
 
@@ -3890,6 +3910,7 @@ mod tests {
             gate_keys: Default::default(),
             gates: Default::default(),
             install_seq: Some(1),
+            tmpfs_targets: Vec::new(),
         }
     }
 
@@ -3911,6 +3932,8 @@ mod tests {
             remove_failures: Vec::new(),
             present: Vec::new(),
             removed: Vec::new(),
+            update_failures: Vec::new(),
+            in_line: Vec::new(),
         }
     }
 
@@ -3987,6 +4010,39 @@ mod tests {
         assert!(
             !active_kinds(&oi, "demo").contains(&("volume_remove_failed".into(), data.id.to_hex()))
         );
+    }
+
+    // spec: FLT#volume-faults
+    #[test]
+    fn a_failed_tmpfs_pass_is_filed_until_a_pass_completes_or_the_volume_goes() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let mut reconciler = test_reconciler(&oi);
+        let app = AppName::new("demo").unwrap();
+        let keys = volume_instance("demo", "keys");
+        let cache = volume_instance("demo", "cache");
+        let filed = |instance: &crate::runtime::ResourceInstance| {
+            active_kinds(&oi, "demo")
+                .contains(&("volume_update_failed".into(), instance.id.to_hex()))
+        };
+
+        let mut failing = volume_update();
+        failing.update_failures = vec![
+            (keys.clone(), "no space".into()),
+            (cache.clone(), "no space".into()),
+        ];
+        reconciler.file_volume_actuation_faults(&app, &failing);
+        assert!(filed(&keys) && filed(&cache));
+
+        let mut in_line = volume_update();
+        in_line.in_line = vec![keys.clone()];
+        reconciler.file_volume_actuation_faults(&app, &in_line);
+        assert!(!filed(&keys), "a completed pass clears it");
+        assert!(filed(&cache), "only for the volume it completed on");
+
+        let mut removed = volume_update();
+        removed.removed = vec![cache.clone()];
+        reconciler.file_volume_actuation_faults(&app, &removed);
+        assert!(!filed(&cache), "removing the directory clears it");
     }
 
     // spec: FLT#volume-faults

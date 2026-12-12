@@ -1924,12 +1924,11 @@ mod tests {
         use seedling_core::system::System;
 
         let data_dir = tempfile::tempdir().expect("temp data dir");
-        let (driver, _caddy_admin) =
-            System::setup_unavailable(
-                data_dir.path(),
-                std::sync::Arc::new(seedling_core::runtime::secrets::Cipher::ephemeral()),
-            )
-            .expect("unavailable system");
+        let (driver, _caddy_admin) = System::setup_unavailable(
+            data_dir.path(),
+            std::sync::Arc::new(seedling_core::runtime::secrets::Cipher::ephemeral()),
+        )
+        .expect("unavailable system");
         let db = DbHandle::open_in_memory().expect("in-memory db");
 
         insert_dynamic_resources(&db, &[(INST_A, "op-abandoned"), (INST_B, "op-abandoned")]);

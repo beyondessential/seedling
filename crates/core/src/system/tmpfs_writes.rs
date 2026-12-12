@@ -23,8 +23,7 @@ use snafu::{OptionExt, ResultExt, Snafu};
 use crate::{
     runtime::secrets::Cipher,
     system::volume_store::{
-        ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeStore,
-        owned_dir_async,
+        ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeStore, owned_dir_async,
     },
 };
 
@@ -249,7 +248,11 @@ impl Pass<'_> {
     }
 
     // spec: ACTU#bringing-a-directory-in-line
-    async fn run(&self, record: &mut Record, writes: &Writes) -> Result<PassReport, TmpfsWriteError> {
+    async fn run(
+        &self,
+        record: &mut Record,
+        writes: &Writes,
+    ) -> Result<PassReport, TmpfsWriteError> {
         self.delete_dropped(record, writes).await?;
         self.remove_unneeded_dirs(record, writes).await?;
         let report = self.write(record, writes).await?;
@@ -261,7 +264,11 @@ impl Pass<'_> {
 
     /// Delete each path the record holds a digest for and the writes no
     /// longer name, where it still holds the runtime's write, and forget it.
-    async fn delete_dropped(&self, record: &mut Record, writes: &Writes) -> Result<(), TmpfsWriteError> {
+    async fn delete_dropped(
+        &self,
+        record: &mut Record,
+        writes: &Writes,
+    ) -> Result<(), TmpfsWriteError> {
         let dropped: Vec<(String, String)> = record
             .files
             .iter()
@@ -320,7 +327,11 @@ impl Pass<'_> {
         Ok(())
     }
 
-    async fn write(&self, record: &mut Record, writes: &Writes) -> Result<PassReport, TmpfsWriteError> {
+    async fn write(
+        &self,
+        record: &mut Record,
+        writes: &Writes,
+    ) -> Result<PassReport, TmpfsWriteError> {
         let mut report = PassReport::default();
         for write in &writes.entries {
             let name = write.path.to_string();
@@ -363,7 +374,11 @@ impl Pass<'_> {
     /// Create each missing directory above `path`, recording each before
     /// creating it. False when something other than a directory is in the
     /// way.
-    async fn make_parents(&self, record: &mut Record, path: &ConfinedPath) -> Result<bool, TmpfsWriteError> {
+    async fn make_parents(
+        &self,
+        record: &mut Record,
+        path: &ConfinedPath,
+    ) -> Result<bool, TmpfsWriteError> {
         for dir in path.ancestors() {
             match self.inspect(&dir).await? {
                 ConfinedEntry::Directory => {}
@@ -541,7 +556,9 @@ pub async fn update(
         record_path: &record_path,
         commit: Commit::EachStep,
     };
-    pass.run(&mut record, writes).await.map(PassOutcome::Completed)
+    pass.run(&mut record, writes)
+        .await
+        .map(PassOutcome::Completed)
 }
 
 /// Remove a named tmpfs volume's record, once its directory is gone.
@@ -620,7 +637,9 @@ impl TmpfsVolumes {
     /// Replace the current writes of every named tmpfs volume. A volume
     /// absent from `targets` has no known current writes until it is back.
     pub fn set_targets(&self, targets: HashMap<String, Target>) {
-        self.backoff.lock().retain(|name, _| targets.contains_key(name));
+        self.backoff
+            .lock()
+            .retain(|name, _| targets.contains_key(name));
         *self.targets.lock() = targets;
     }
 
