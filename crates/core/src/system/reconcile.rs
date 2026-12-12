@@ -7193,26 +7193,8 @@ mod tests {
     // spec: FLT#workload-faults
     #[test]
     fn a_pod_mounting_a_volume_that_cannot_be_id_mapped_is_held_with_a_fault() {
-        use crate::runtime::site_volumes::{self, SiteVolumeDef, SiteVolumeKind};
-        use seedling_protocol::names::SiteVolumeName;
-
         let (oi, _containers, dir) = with_stub_containers();
-        let share = dir
-            .path()
-            .join(crate::system::stub::UNMAPPABLE_COMPONENT)
-            .join("share");
-        std::fs::create_dir_all(&share).unwrap();
-        let def = SiteVolumeDef {
-            name: SiteVolumeName::new("share").unwrap(),
-            kind: SiteVolumeKind::Bind {
-                host_path: share.display().to_string(),
-            },
-            created_at: jiff::Timestamp::now().to_string(),
-        };
-        oi.state
-            .db
-            .call(move |db| site_volumes::create(db, &def))
-            .unwrap();
+        oi.seed_unmappable_site_volume(dir.path(), "share");
         oi.call(
             "/apps/create",
             serde_json::json!({ "app": "app", "script": r#"

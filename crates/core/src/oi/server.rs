@@ -1058,29 +1058,9 @@ mod connection_tests {
     // spec: ACTU#volume-mounts
     #[test]
     fn a_volume_shell_refuses_a_volume_on_an_unmappable_filesystem() {
-        use crate::runtime::site_volumes::{self, SiteVolumeDef, SiteVolumeKind};
-        use seedling_protocol::names::SiteVolumeName;
-
         let oi = TestOi::new();
         let dir = tempfile::tempdir().unwrap();
-        let share = dir
-            .path()
-            .join(crate::system::stub::UNMAPPABLE_COMPONENT)
-            .join("share");
-        std::fs::create_dir_all(&share).unwrap();
-        // Recorded as one made before the filesystem under it changed: creation
-        // itself refuses such a path.
-        let def = SiteVolumeDef {
-            name: SiteVolumeName::new("share").unwrap(),
-            kind: SiteVolumeKind::Bind {
-                host_path: share.display().to_string(),
-            },
-            created_at: jiff::Timestamp::now().to_string(),
-        };
-        oi.state
-            .db
-            .call(move |db| site_volumes::create(db, &def))
-            .unwrap();
+        oi.seed_unmappable_site_volume(dir.path(), "share");
         oi.block_on(async {
             let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
@@ -1127,13 +1107,10 @@ mod connection_tests {
     fn an_app_shell_refuses_a_volume_on_an_unmappable_filesystem() {
         use seedling_protocol::events::OiEvent;
 
-        use crate::{
-            runtime::site_volumes::{self, SiteVolumeDef, SiteVolumeKind},
-            system::{
-                System,
-                backends::Backends,
-                stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager},
-            },
+        use crate::system::{
+            System,
+            backends::Backends,
+            stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager},
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -1145,24 +1122,7 @@ mod connection_tests {
             dir.path(),
         );
         let oi = TestOi::with_driver(Arc::new(system));
-        let share = dir
-            .path()
-            .join(crate::system::stub::UNMAPPABLE_COMPONENT)
-            .join("share");
-        std::fs::create_dir_all(&share).unwrap();
-        // Recorded as one made before the filesystem under it changed: creation
-        // itself refuses such a path.
-        let def = SiteVolumeDef {
-            name: seedling_protocol::names::SiteVolumeName::new("share").unwrap(),
-            kind: SiteVolumeKind::Bind {
-                host_path: share.display().to_string(),
-            },
-            created_at: jiff::Timestamp::now().to_string(),
-        };
-        oi.state
-            .db
-            .call(move |db| site_volumes::create(db, &def))
-            .unwrap();
+        oi.seed_unmappable_site_volume(dir.path(), "share");
         oi.call(
             "/apps/create",
             json!({ "app": "demo", "script": r#"
