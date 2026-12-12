@@ -265,7 +265,7 @@ Skipped: reading crash-loop faults in SQL. The ledger had recorded the opposite 
 Nine findings, one critical. Fixed: a cluster's socket directory sits where a host restart clears it and was made only at creation, so after a reboot the container runtime made it root-owned and the cluster crash-looped; every pod start now brings it into being as the cluster's own. Also fixed: the socket root defaults under the store's data directory, the image reference is filled into the definition last, an image's own output is cut down before going into a refusal, the probe no longer asks for a start time nothing reads, and every CLI cluster command validates the name.
 
 Not fixed here:
-- The superuser's trust over the socket rests on a uid the base image chooses, and a host account sharing it (the Debian image's 999 is a realistic case) gets superuser. Filed on R9 at the user's decision, since how the superuser authenticates is R9's spec area; S9 ships with trust as built.
+- The superuser's trust over the socket rests on a uid the base image chooses, and a host account sharing it (the Debian image's 999 is a realistic case) gets superuser. Filed on R9, since how the superuser authenticates is R9's spec area, and as an open issue on S9; R9 decides whether the fix is built here or on a separate card.
 - The built-in template is recorded as pushed by the operator who created the cluster. Recorded as wanting a card: putting it right is a new definition-source kind in DEFN.
 - Skipped as mistaken: that long waits pin a runtime worker. Dispatch runs under `block_in_place`, which starts a replacement worker.
 
