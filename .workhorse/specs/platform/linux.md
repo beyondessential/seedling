@@ -212,7 +212,8 @@ The runtime MUST hold the host's password file lock from checking that a block i
 If publishing a newly allocated block fails, the runtime MUST abandon the allocation before it releases the lock.
 
 The runtime MUST publish each range it holds as a user record and a group record, both of disposition `container`, whose IDs are the block's first ID, in a drop-in file in `/run/userdb/`.
-A record's name MUST begin with `seedling-` and MUST identify the [range holder](../runtime/actuation.md#range-holder) the range is allocated to.
+A record's name MUST begin with `seedling-`, MUST identify the [range holder](../runtime/actuation.md#range-holder) the range is allocated to, and MUST be a valid user name under [systemd's user name rules](https://systemd.io/USER_NAMES/).
+The runtime MUST NOT publish a record under a name the host's user database already resolves.
 The runtime MUST NOT write to `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow`, `/etc/subuid` or `/etc/subgid`.
 
 The host's user database resolves the published ranges when the name service switch consults systemd's user database for users and groups.
