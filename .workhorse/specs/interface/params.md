@@ -40,10 +40,11 @@ The runtime MUST store it, and it takes effect once the app's definition declare
 The server MUST validate a definition update and a parameter change before it persists any part of the change.
 
 Validation [checks the kind](../language/parameter.md#kind-checks) of every parameter that is set in the proposed values.
-Unless the app is `NotInstalled`, validation MUST also reject each [required](../language/parameter.md#required-parameters) parameter that would have no [value](../language/parameter.md#value), with the reason that it is required.
-Unless the app is `NotInstalled`, an evaluation of the proposed values that [awaits a parameter](../language/parameter.md#awaiting-a-parameter) MUST fail validation, rejecting the awaited parameter with the reason that it is required.
 A value supplied as a boolean for a parameter whose kind is not `boolean`, or as an integer for one whose kind is neither `integer` nor `quantity`, MUST fail validation, as MUST one supplied so for an unknown parameter.
 If every kind accepts its value, validation then runs the [validator](../language/parameter.md#validators) of each such parameter against the proposed values.
+Unless the app is `NotInstalled`, validation MUST also reject each [required](../language/parameter.md#required-parameters) parameter that would have no [value](../language/parameter.md#value), with the reason that it is required.
+Unless the app is `NotInstalled`, an evaluation of the proposed values that [awaits a parameter](../language/parameter.md#awaiting-a-parameter) MUST fail validation, rejecting the awaited parameter with the reason that it is required.
+Validation makes these required checks whether or not every kind and validator accepts.
 The kinds, required flags and validators are those the proposed definition declares when evaluated with the proposed values.
 For a parameter change whose proposed values fail to evaluate, the kinds, required flags and validators are those of the app's most recent successful evaluation.
 Where there is no such evaluation and the proposed evaluation [awaits a parameter](../language/parameter.md#awaiting-a-parameter), they are those of its [provisional declarations](../language/parameter.md#provisional-declarations).

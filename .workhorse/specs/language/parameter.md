@@ -102,8 +102,8 @@ In particular, a parameter that provisional declarations leave undeclared or dec
 > A parameter declared after the read stays out of the app's schema until the evaluation gets past it, which is why a definition is best written to declare its parameters before reading any.
 
 > [!NOTE]
-> Validation keeps a required parameter of an installed app valued, so an installed app awaits one only where something outside a parameter change or update, such as a newly determined host constant, makes the definition read a parameter it did not before.
-> The previous definition keeps running and the fault tells the operator why.
+> Validation normally keeps a required parameter of an installed app valued, so an installed app awaits one mainly where something outside a parameter change or update, such as a newly determined host constant, makes the definition read a parameter it did not before.
+> The app keeps the resource graph of its last successful evaluation, and the fault tells the operator why.
 
 ## Secret parameters
 
