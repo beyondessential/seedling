@@ -54,6 +54,11 @@ pub enum TmpfsWriteError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[snafu(display("cannot remove the stale applied write record {path:?}: {source}"))]
+    Forget {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[snafu(display("the applied write record {path:?} cannot be read: {reason}"))]
     RecordUnreadable { path: PathBuf, reason: String },
     #[snafu(display("cannot create or remove the volume's directory {path:?}: {source}"))]
@@ -497,7 +502,7 @@ async fn create_held(
     let record_path = record_path(volume_dir);
     // A record left by an earlier directory of the same volume says nothing
     // about this one.
-    forget(&record_path).await.context(CommitSnafu {
+    forget(&record_path).await.context(ForgetSnafu {
         path: record_path.clone(),
     })?;
     if let Some(parent) = volume_dir.parent() {
