@@ -4,7 +4,7 @@ use seedling_protocol::names::{AppName, POSTGRES_CLUSTER_KEY_PREFIX, PostgresClu
 use crate::runtime::db::Db;
 
 /// A Postgres cluster as the runtime records it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct ClusterRecord {
     pub name: PostgresClusterName,
     pub major: u32,

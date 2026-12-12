@@ -280,7 +280,7 @@ impl<K: Ord + Copy + std::fmt::Display> Slots<K> {
 }
 
 /// What a registered app is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum AppKind {
     /// An app an operator registered.
     Operator,
