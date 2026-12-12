@@ -52,42 +52,27 @@ pub fn probe_spec(image: &str) -> ContainerSpec {
     }
 }
 
-/// Why a base image's facts could not be determined.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Undetermined(pub String);
-
-impl std::fmt::Display for Undetermined {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Read a probe's output.
+/// Read a probe's output, or say why the image's facts could not be determined.
 // spec: PGCL#images
-pub fn parse_probe(output: &ExecOutput) -> Result<ImageFacts, Undetermined> {
+pub fn parse_probe(output: &ExecOutput) -> Result<ImageFacts, String> {
     if output.exit_code != 0 {
-        return Err(Undetermined(format!(
+        return Err(format!(
             "the image's PostgreSQL could not be run (exit {}): {}",
             output.exit_code,
             String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut lines = stdout.lines();
     let version_line = lines.next().unwrap_or_default();
     let version = parse_version_line(version_line).ok_or_else(|| {
-        Undetermined(format!(
-            "the image's PostgreSQL version could not be read from {version_line:?}"
-        ))
+        format!("the image's PostgreSQL version could not be read from {version_line:?}")
     })?;
-    let major = major_of(&version).ok_or_else(|| {
-        Undetermined(format!(
-            "the major version of PostgreSQL {version} could not be read"
-        ))
-    })?;
+    let major = major_of(&version)
+        .ok_or_else(|| format!("the major version of PostgreSQL {version} could not be read"))?;
     let id = |what: &str, line: Option<&str>| {
         line.and_then(|l| l.trim().parse::<u32>().ok())
-            .ok_or_else(|| Undetermined(format!("the image's postgres {what} could not be read")))
+            .ok_or_else(|| format!("the image's postgres {what} could not be read"))
     };
     let uid = id("user", lines.next())?;
     let gid = id("group", lines.next())?;
