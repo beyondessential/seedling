@@ -9,7 +9,7 @@
 //! leaves the ones it changed.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -100,6 +100,10 @@ struct Write {
 pub struct Writes {
     entries: Vec<Write>,
     set: String,
+    /// Each path the writes name, as a record names it.
+    named: HashSet<String>,
+    /// Each directory some write lies beneath.
+    above: HashSet<ConfinedPath>,
 }
 
 impl Writes {
@@ -129,7 +133,14 @@ impl Writes {
             });
         }
         let set = digest(cipher, &canonical)?;
-        Ok(Self { entries, set })
+        let named = entries.iter().map(|w| w.path.to_string()).collect();
+        let above = entries.iter().flat_map(|w| w.path.ancestors()).collect();
+        Ok(Self {
+            entries,
+            set,
+            named,
+            above,
+        })
     }
 
     /// The digest of the set of writes, which a directory's record names once
@@ -139,7 +150,11 @@ impl Writes {
     }
 
     fn names(&self, path: &str) -> bool {
-        self.entries.iter().any(|w| w.path.to_string() == path)
+        self.named.contains(path)
+    }
+
+    fn lies_beneath(&self, dir: &ConfinedPath) -> bool {
+        self.above.contains(dir)
     }
 }
 
@@ -333,7 +348,7 @@ impl Pass<'_> {
                 self.checkpoint(record).await?;
                 continue;
             };
-            if writes.entries.iter().any(|w| w.path.is_beneath(&path)) {
+            if writes.lies_beneath(&path) {
                 continue;
             }
             match self
@@ -480,7 +495,7 @@ async fn create_held(
             None => Ok(()),
             Some(path) => Err(TmpfsWriteError::Conflict {
                 path: path.to_string(),
-                why: if writes.entries.iter().any(|w| w.path.is_beneath(path)) {
+                why: if writes.lies_beneath(path) {
                     "other declared writes lie beneath it"
                 } else {
                     "it lies beneath another declared write"

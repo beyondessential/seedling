@@ -71,11 +71,6 @@ impl ConfinedPath {
     pub fn ancestors(&self) -> impl Iterator<Item = ConfinedPath> + '_ {
         (1..self.0.len()).map(|n| Self(self.0[..n].to_vec()))
     }
-
-    /// Whether this path lies beneath `dir`.
-    pub fn is_beneath(&self, dir: &ConfinedPath) -> bool {
-        self.0.len() > dir.0.len() && self.0.starts_with(&dir.0)
-    }
 }
 
 impl std::fmt::Display for ConfinedPath {
