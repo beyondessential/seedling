@@ -7193,6 +7193,38 @@ mod tests {
         assert_eq!(oi.state.driver.users.uid_name(range.base).unwrap(), None);
     }
 
+    // spec: ACTU#user-namespaces
+    // spec: FLT#workload-faults
+    // spec: FLT#host-faults
+    #[test]
+    fn a_failed_unpublish_does_not_fail_a_pods_stop() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, users, _dir) = with_stub_users();
+        let mut reconciler = test_reconciler(&oi);
+        let (job, _) = run_anonymous_job_with_anonymous_volume(&oi, &mut reconciler, "app");
+        users.refuse_unpublish(true);
+
+        let stand_in = crate::runtime::desired::undeclared_pod(&job).unwrap();
+        hold_in_operation(&oi, "app", &job, stand_in, true);
+        run_pods(&oi, &mut reconciler, 3);
+
+        assert_eq!(stop_failed_faults(&oi, &job), 0);
+        let holder = Holder::pod(job.display_name.clone());
+        let range = oi.state.db.call(move |db| recorded(db, &holder)).unwrap();
+        assert!(
+            range.is_some_and(|r| r.released),
+            "the release is recorded, for settling to finish"
+        );
+        reconciler.settle_id_ranges();
+        assert!(
+            active_kinds(&oi, "_system")
+                .contains(&("id_ranges_unpublished".to_owned(), String::new())),
+            "{:?}",
+            active_kinds(&oi, "_system")
+        );
+    }
+
     // spec: ACTU#deployment-and-job-instances
     // spec: TRD#teardown
     // An uninstall stops a pod an operation left standing from its recorded

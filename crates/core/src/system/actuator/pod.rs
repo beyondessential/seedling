@@ -621,9 +621,24 @@ impl Actuator {
             Ok(None)
         );
         if unit_gone && container_gone {
-            self.release_id_range(crate::runtime::id_ranges::Holder::pod(
+            match self.release_id_range(crate::runtime::id_ranges::Holder::pod(
                 instance.display_name.clone(),
-            ))?;
+            )) {
+                Ok(()) => {}
+                // spec: ACTU#user-namespaces
+                // The release is recorded and the stop is done: settling
+                // removes the publication later, filing
+                // `id_ranges_unpublished` while it cannot.
+                Err(
+                    e @ ActuateError::IdRange {
+                        source: crate::runtime::id_ranges::RangeError::Publish { .. },
+                        ..
+                    },
+                ) => {
+                    tracing::warn!(instance = %instance.display_name, "the ID range is released, and its publication is left for settling: {e}");
+                }
+                Err(e) => return Err(e),
+            }
         }
 
         Ok(())

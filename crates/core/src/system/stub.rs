@@ -1275,6 +1275,7 @@ pub struct StubUserDatabase {
     published: Mutex<BTreeMap<String, u32>>,
     unconsulted: AtomicBool,
     unreadable: AtomicBool,
+    refuse_unpublish: AtomicBool,
     on_publish: Mutex<Option<PublishHook>>,
 }
 
@@ -1287,6 +1288,11 @@ impl StubUserDatabase {
     /// Make lookups ignore what is published, or consult it again.
     pub fn set_unconsulted(&self, unconsulted: bool) {
         self.unconsulted.store(unconsulted, Ordering::SeqCst);
+    }
+
+    /// Make every removal of a publication fail, or succeed again.
+    pub fn refuse_unpublish(&self, refuse: bool) {
+        self.refuse_unpublish.store(refuse, Ordering::SeqCst);
     }
 
     /// Make every read fail, or succeed again.
@@ -1339,6 +1345,11 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
     }
 
     fn unpublish(&self, name: &str, _base: u32) -> std::io::Result<()> {
+        if self.refuse_unpublish.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other(
+                "the user database refused the removal",
+            ));
+        }
         self.published.lock().remove(name);
         Ok(())
     }
