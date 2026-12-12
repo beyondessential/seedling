@@ -300,8 +300,21 @@ open".
 Every container seedling launches gets a hardened argv by default — see
 `crates/core/src/system/translate/container.rs` and the matching tests:
 
+- A user namespace of its own (`--uidmap`/`--gidmap 0:<base>:65536`) for every
+  workload, shell session, proxy and resolver container, on a block of host
+  IDs no other container or host account holds
+  ([ACTU#user-namespaces](../.workhorse/specs/runtime/actuation.md#user-namespaces)).
+  Container root is an unprivileged host user owning nothing on the host, so a
+  breakout through the runtime lands with no host privilege, and one pod's
+  escape cannot reach another pod's processes or files. Volumes are mounted
+  ID-mapped with `nosuid,nodev`
+  ([ACTU#volume-mounts](../.workhorse/specs/runtime/actuation.md#volume-mounts)).
+  The NAT64 translator, which works a device in the host's network
+  namespace, is the one container outside a user namespace.
 - `--cap-drop=ALL` then opt-in `--cap-add` per BSL declaration
   ([CTR#privileges](../.workhorse/specs/language/container.md#privileges)).
+  A granted capability acts only within the container's namespaces;
+  capabilities that only ever act on the host as a whole are refused.
 - `--security-opt no-new-privileges`.
 - `--read-only` rootfs by default; opt-in writable rootfs via BSL.
 - `--pids-limit` (default 1024, configurable) and `nofile=65536:65536`.
