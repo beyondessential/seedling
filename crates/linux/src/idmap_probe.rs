@@ -15,18 +15,6 @@ use std::{
 use rustix::mount::{OpenTreeFlags, open_tree};
 use seedling_core::system::volume_store::Mappability;
 
-/// `MOUNT_ATTR_IDMAP`, from `linux/mount.h`.
-const MOUNT_ATTR_IDMAP: u64 = 0x0010_0000;
-
-/// `struct mount_attr`, from `linux/mount.h`.
-#[repr(C)]
-struct MountAttr {
-    attr_set: u64,
-    attr_clr: u64,
-    propagation: u64,
-    userns_fd: u64,
-}
-
 /// A child process in a user namespace of its own, killed when dropped.
 struct UsernsHolder(Child);
 
@@ -93,15 +81,15 @@ pub fn probe(path: &Path) -> io::Result<Mappability> {
         OpenTreeFlags::OPEN_TREE_CLONE | OpenTreeFlags::OPEN_TREE_CLOEXEC,
     )?;
     let userns = throwaway_user_namespace()?;
-    let attr = MountAttr {
-        attr_set: MOUNT_ATTR_IDMAP,
+    let attr = libc::mount_attr {
+        attr_set: libc::MOUNT_ATTR_IDMAP,
         attr_clr: 0,
         propagation: 0,
         userns_fd: userns.as_raw_fd() as u64,
     };
     let empty: &CStr = c"";
-    // SAFETY: mount_setattr(2) reads `size_of::<MountAttr>()` bytes from a
-    // live `MountAttr` laid out as the kernel's `struct mount_attr`, and the
+    // SAFETY: mount_setattr(2) reads `size_of::<libc::mount_attr>()` bytes
+    // from a live `libc::mount_attr`, the kernel's `struct mount_attr`, and the
     // path is a NUL-terminated empty string.
     let rc = unsafe {
         libc::syscall(
@@ -109,8 +97,8 @@ pub fn probe(path: &Path) -> io::Result<Mappability> {
             tree.as_raw_fd(),
             empty.as_ptr(),
             libc::AT_EMPTY_PATH,
-            &attr as *const MountAttr,
-            std::mem::size_of::<MountAttr>(),
+            &attr as *const libc::mount_attr,
+            std::mem::size_of::<libc::mount_attr>(),
         )
     };
     if rc == 0 {
