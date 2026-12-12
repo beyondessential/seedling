@@ -43,4 +43,4 @@
 - [ ] A check that errors files `user_namespaces_undetermined`, not `user_namespaces_unavailable`, and still holds starts back; neither fault is filed while podman is unreachable (verifies spec: ACTU#user-namespace-facilities)
 - [ ] An upgrade from a host whose containers lack a user namespace replaces them without operator action and without touching volume data; the proxy goes through a proxy upgrade, a running Job finishes first, and a live shell session is left to end (verifies spec: ACTU#user-namespaces)
 - [ ] A container whose mapping differs from its recorded range is replaced (verifies spec: ACTU#user-namespaces)
-- [ ] On a BES image host, the CIS compliance scan reports nothing new with user-namespaced workloads running
+- [ ] On a VM of the latest BES cloud image, the CIS compliance scan reports nothing new with user-namespaced workloads running
