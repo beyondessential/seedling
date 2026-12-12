@@ -789,3 +789,25 @@ fn an_action_using_the_runtime_needs_no_container_engine() {
     let run = check(dir.path(), &["a.seed.rhai"]);
     assert_eq!(run.status, 0, "{}", run.stderr);
 }
+
+// spec: CLI#definition-checks
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn a_required_parameter_without_a_sample_value_is_a_script_error_naming_it() {
+    let dir = dir_with(&[(
+        "r.seed.rhai",
+        "let v = app.param(\"version\").required(true).value();\n",
+    )]);
+    let run = check(dir.path(), &["r.seed.rhai", "--json"]);
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    let errors = json_errors(&run);
+    assert_eq!(errors[0]["kind"], "script", "{errors:?}");
+    assert!(
+        errors[0]["message"].as_str().unwrap().contains("version"),
+        "{errors:?}"
+    );
+    assert_eq!(
+        check(dir.path(), &["r.seed.rhai", "--set", "version=1.0"]).status,
+        0
+    );
+}

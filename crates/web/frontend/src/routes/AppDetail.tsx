@@ -86,6 +86,7 @@ import {
   checkResultColor,
   deploymentPriorityColor,
   gateStateColor,
+  isNotInstalled,
   statusColor,
   statusLabel,
 } from "../lib/status";
@@ -1064,10 +1065,13 @@ function ResourcesSection({
 function ParamsSection({
   appName,
   params,
+  awaiting,
   onRefresh,
 }: {
   appName: string;
   params: AppParam[];
+  /** The parameter the app awaits, where it awaits one. */
+  awaiting?: string | null;
   onRefresh: () => void;
 }) {
   const { execute, loading, error, clearError } = useOiAction();
@@ -1339,8 +1343,35 @@ function ParamsSection({
     );
   }
 
+  // spec: UI#app-status
+  const awaited = awaiting ? params.find((p) => p.name === awaiting) : undefined;
+  const awaitingBanner =
+    awaiting && !(awaiting in staged) ? (
+      <Alert
+        severity="warning"
+        action={
+          awaited &&
+          editing !== awaited.name && (
+            <OutlinedActionButton
+              safety="write"
+              size="small"
+              onClick={() => startEdit(awaited)}
+            >
+              Set value
+            </OutlinedActionButton>
+          )
+        }
+      >
+        Needs a value for{" "}
+        <Box component="span" sx={{ fontFamily: "monospace" }}>
+          {awaiting}
+        </Box>
+      </Alert>
+    ) : null;
+
   return (
     <Stack spacing={1}>
+      {awaitingBanner}
       {pendingBanner}
       {error && <OiErrorAlert error={error} />}
       <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
@@ -1805,7 +1836,7 @@ function GatesSection({
   const { execute, loading, error, clearError } = useOiAction();
   const canRun =
     !definitionFailed &&
-    status !== "not_installed" &&
+    !isNotInstalled(status) &&
     status !== "uninstalling" &&
     status !== "operating";
 
@@ -1923,7 +1954,7 @@ function ActionsSection({
 
   const canInvoke =
     !definitionFailed &&
-    status !== "not_installed" &&
+    !isNotInstalled(status) &&
     status !== "installing" &&
     status !== "uninstalling" &&
     status !== "operating";
@@ -2987,7 +3018,7 @@ export default function AppDetail() {
         </Typography>
         <Typography variant="body2">{name}</Typography>
         <Box sx={{ flexGrow: 1 }} />
-        {data?.status === "not_installed" && (
+        {isNotInstalled(data?.status) && (
           <OutlinedActionButton
             safety="dangerous"
             size="small"
@@ -2999,7 +3030,7 @@ export default function AppDetail() {
         )}
         {/* An installing app may never finish setting up, so it can always
             be uninstalled. */}
-        {data?.status !== "not_installed" &&
+        {!isNotInstalled(data?.status) &&
           data?.status !== "uninstalling" && (
             <OutlinedActionButton
               safety="dangerous"
@@ -3178,6 +3209,7 @@ export default function AppDetail() {
             <ParamsSection
               appName={name!}
               params={data.params}
+              awaiting={data.awaiting_param}
               onRefresh={refetch}
             />
           </Section>
@@ -3282,7 +3314,7 @@ export default function AppDetail() {
 
           <Divider />
 
-          {data.status === "not_installed" ? (
+          {isNotInstalled(data.status) ? (
             <InstallSection
               appName={name!}
               definitionFailed={data.faults.some(isDefinitionFault)}
@@ -3423,12 +3455,12 @@ export default function AppDetail() {
       )}
       <AppRemovalDialog
         appName={name!}
-        kind={data?.status === "not_installed" ? "deregister" : "uninstall"}
+        kind={isNotInstalled(data?.status) ? "deregister" : "uninstall"}
         open={removalOpen}
         onClose={() => setRemovalOpen(false)}
         onSuccess={() => {
           setRemovalOpen(false);
-          if (data?.status === "not_installed") navigate("/");
+          if (isNotInstalled(data?.status)) navigate("/");
           else refetch();
         }}
       />

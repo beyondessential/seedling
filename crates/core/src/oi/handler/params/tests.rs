@@ -1025,21 +1025,17 @@ fn oi_with_contact_app(validator: &str) -> TestOi {
 #[test]
 fn a_value_its_kind_refuses_is_not_stored() {
     let oi = oi_with_contact_app("");
-    // spec: PRM#parameter-storage
-    // An empty string unsets rather than being checked.
-    for value in ["not-an-email"] {
-        let (code, message) = oi
-            .call(
-                "/apps/params/set",
-                json!({ "app": "demo", "params": { "contact": value } }),
-            )
-            .unwrap_err();
-        assert_eq!(code, "validation_failed", "{value:?}: {message}");
-        assert!(
-            message.contains("contact: invalid email address"),
-            "{value:?}: {message}"
-        );
-    }
+    let (code, message) = oi
+        .call(
+            "/apps/params/set",
+            json!({ "app": "demo", "params": { "contact": "not-an-email" } }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "validation_failed", "{message}");
+    assert!(
+        message.contains("contact: invalid email address"),
+        "{message}"
+    );
     assert_eq!(stored_values(&oi), vec![]);
     assert_eq!(generation_count(&oi), 1);
 

@@ -20,10 +20,18 @@ export function statusColor(status: AppStatus): ChipColor {
     case "installing":
     case "operating":
       return "info";
+    case "awaiting_params":
+      return "warning";
     case "not_installed":
     case "uninstalling":
       return "default";
   }
+}
+
+/** Whether an app in `status` is not installed, whether or not it awaits a
+ *  parameter. */
+export function isNotInstalled(status: AppStatus | undefined): boolean {
+  return status === "not_installed" || status === "awaiting_params";
 }
 
 export function statusLabel(

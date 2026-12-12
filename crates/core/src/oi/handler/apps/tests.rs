@@ -3539,3 +3539,33 @@ fn discovery_over_a_definition_that_has_never_evaluated_names_the_awaited_parame
     assert_eq!(code, "script_error");
     assert!(message.contains("version"), "{message}");
 }
+
+// spec: PRM#validation
+// spec: PARAM#provisional-declarations
+#[test]
+fn a_new_app_checks_kinds_against_the_declarations_it_reached() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": r#"
+            let port = app.param("port").kind("integer").required(true).parsed();
+            let host = app.param("host").required(true).value();
+        "# }),
+    )
+    .unwrap();
+    let (code, message) = oi
+        .call(
+            "/apps/params/set",
+            json!({ "app": "demo", "params": { "port": "eighty" } }),
+        )
+        .unwrap_err();
+    assert_eq!(code, "validation_failed");
+    assert!(message.contains("port"), "{message}");
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "port": "80" } }),
+    )
+    .unwrap();
+    let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(show["awaiting_param"], "host");
+}

@@ -491,9 +491,9 @@ fn evaluate(
         &AppSeed::throwaway(),
         limits,
     );
-    let mut rejections = match evaluated {
-        Ok(rejections) => rejections,
-        Err(ScriptError::Failed { message, at }) => {
+    let mut rejections = match evaluated.failure {
+        None => evaluated.rejections,
+        Some(ScriptError::Failed { message, at }) => {
             let error = CheckError::new(Kind::Script, message);
             return vec![match at {
                 Some((file, line)) => error.at(origin.file(&file), Some(line)),
@@ -501,7 +501,14 @@ fn evaluate(
             }];
         }
         // spec: LIM#measuring-evaluation-time
-        Err(ScriptError::Runaway(message) | ScriptError::BreakerUnreadable(message)) => {
+        // spec: PARAM#awaiting-a-parameter
+        // A definition awaiting a parameter has not evaluated, and its
+        // message names the parameter a sample value would supply.
+        Some(
+            ScriptError::Runaway(message)
+            | ScriptError::BreakerUnreadable(message)
+            | ScriptError::Awaiting { message, .. },
+        ) => {
             return vec![CheckError::new(Kind::Script, message)];
         }
     };

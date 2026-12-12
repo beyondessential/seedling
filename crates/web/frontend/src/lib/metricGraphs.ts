@@ -182,8 +182,17 @@ export const SEEDLING_GRAPHS: GraphSpec[] = [
       {
         metric: "seedling_apps",
         splitBy: "status",
-        order: ["running", "degraded", "faulted", "installing", "operating", "uninstalling", "not_installed"],
-        names: { not_installed: "not installed" },
+        order: [
+          "running",
+          "degraded",
+          "faulted",
+          "installing",
+          "operating",
+          "uninstalling",
+          "awaiting_params",
+          "not_installed",
+        ],
+        names: { awaiting_params: "awaiting params", not_installed: "not installed" },
         colors: {
           running: "success",
           degraded: "warning",
@@ -191,6 +200,7 @@ export const SEEDLING_GRAPHS: GraphSpec[] = [
           installing: "info",
           operating: "s1",
           uninstalling: "s5",
+          awaiting_params: "warning",
           not_installed: "neutral",
         },
       },

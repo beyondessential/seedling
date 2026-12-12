@@ -475,6 +475,7 @@ async fn main() {
                         &db,
                         &entry.name,
                         entry.script_error.as_ref().map(|(e, _)| e),
+                        &entry.phase.lock(),
                     );
                 }
             },
