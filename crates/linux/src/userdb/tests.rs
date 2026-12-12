@@ -1,12 +1,12 @@
 use super::*;
 
 fn db(dir: &tempfile::TempDir) -> HostUserDatabase {
-    HostUserDatabase::at(
-        dir.path().join("userdb"),
-        dir.path().join("subuid"),
-        dir.path().join("subgid"),
-        dir.path().join("nsswitch.conf"),
-    )
+    HostUserDatabase {
+        dir: dir.path().join("userdb"),
+        subuid: dir.path().join("subuid"),
+        subgid: dir.path().join("subgid"),
+        nsswitch: dir.path().join("nsswitch.conf"),
+    }
 }
 
 // spec: LINUX#container-id-ranges
