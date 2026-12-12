@@ -96,6 +96,16 @@ fn crash_looping_apps(state: &OiState) -> Result<BTreeSet<AppName>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Whether a cluster of that name is already recorded.
+fn taken_name(state: &OiState, name: &PostgresClusterName) -> Result<bool, OiError> {
+    let lookup = name.clone();
+    state
+        .db
+        .call(move |db| clusters::get(db, &lookup))
+        .map(|found| found.is_some())
+        .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))
+}
+
 /// Whether the app `key` holds a `crash_loop` fault, by `crash_looping_apps`'
 /// answer. A failed read stays a failure for every cluster.
 fn crash_looping(apps: &Result<BTreeSet<AppName>, String>, key: &AppName) -> Result<bool, String> {
@@ -286,15 +296,9 @@ pub(crate) fn create_cluster(
         }
     };
 
-    // spec: PGCL#cluster-deletion
-    let _clusters = state.postgres_clusters.lock();
-    let lookup = name.clone();
-    let taken = state
-        .db
-        .call(move |db| clusters::get(db, &lookup))
-        .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?
-        .is_some();
-    if taken {
+    // Refuse a name already taken before pulling anything. The check that
+    // decides is the one under the lock below.
+    if taken_name(state, &name)? {
         return Err(invalid(format!("a cluster named {name} already exists")));
     }
 
@@ -353,6 +357,15 @@ pub(crate) fn create_cluster(
         return Err(OiError::internal(format!(
             "the built-in cluster definition does not evaluate: {e}"
         )));
+    }
+
+    // spec: PGCL#cluster-deletion
+    // Held from the check that decides the name is free to the commit that
+    // takes it, and no longer: pulling the image and running the probe would
+    // otherwise block every other cluster's restart and deletion.
+    let _clusters = state.postgres_clusters.lock();
+    if taken_name(state, &name)? {
+        return Err(invalid(format!("a cluster named {name} already exists")));
     }
 
     prepare_storage(state, &record)?;
