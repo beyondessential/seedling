@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeMap,
-    future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,6 +13,7 @@ use seedling_protocol::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::definition::block_on;
 use crate::{
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
@@ -44,10 +44,6 @@ const POLL: Duration = Duration::from_millis(500);
 
 /// The Deployment the built-in definition runs the cluster as.
 const DEPLOYMENT: &str = "postgres";
-
-fn block<F: Future>(f: F) -> F::Output {
-    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
-}
 
 fn invalid(message: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::RequirementsInvalid, message.into())
@@ -106,7 +102,7 @@ fn observe(state: &OiState, record: &ClusterRecord) -> Observation {
         .map(|entry| entry.phase.lock().clone());
     let crash_looping = crash_looping(state, &key);
     let reach = (phase == Some(AppPhase::Installed) && crash_looping == Ok(false)).then(|| {
-        block(probe::reach(
+        block_on(probe::reach(
             &state.driver.volume_store.postgres_socket_dir(&record.name),
         ))
     });
@@ -200,7 +196,7 @@ pub(crate) struct CreateParams {
 fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiError> {
     let store = &state.driver.volume_store;
     let data = paths::data_volume(&record.name);
-    let created = block(store.create(&data))
+    let created = block_on(store.create(&data))
         .map_err(|e| OiError::internal(format!("creating the cluster's data volume: {e}")))?;
     if !created {
         // Storage the runtime has no record of is nobody's to adopt.
@@ -210,7 +206,7 @@ fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiErro
         )));
     }
     let socket = store.postgres_socket_dir(&record.name);
-    let prepared = block(async {
+    let prepared = block_on(async {
         store
             .give_to(&store.path(&data), record.uid, record.gid)
             .await?;
@@ -229,7 +225,7 @@ fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiErro
 /// Remove storage a create made before it failed.
 fn discard_storage(state: &OiState, record: &ClusterRecord) {
     let data = paths::data_volume(&record.name);
-    if let Err(e) = block(state.driver.volume_store.remove(&data)) {
+    if let Err(e) = block_on(state.driver.volume_store.remove(&data)) {
         tracing::error!(cluster = %record.name, "removing the data volume of a failed create: {e}");
     }
     remove_socket_dir(state, &record.name);
@@ -290,12 +286,12 @@ pub(crate) fn create_cluster(
     }
 
     // spec: PGCL#images
-    block(state.container_runtime.pull_image(&base_image)).map_err(|e| {
+    block_on(state.container_runtime.pull_image(&base_image)).map_err(|e| {
         invalid(format!(
             "the base image could not be pulled, so its major version cannot be determined: {e}"
         ))
     })?;
-    let output = block(
+    let output = block_on(
         state
             .container_runtime
             .run_to_completion(image::probe_spec(&base_image)),
@@ -520,7 +516,7 @@ pub(crate) struct NameParams {
 
 /// When the cluster's server started, where it answers.
 fn started_at(state: &OiState, record: &ClusterRecord) -> Option<String> {
-    match block(probe::reach(
+    match block_on(probe::reach(
         &state.driver.volume_store.postgres_socket_dir(&record.name),
     )) {
         Reach::Accepting { started_at, .. } => Some(started_at),
@@ -653,7 +649,7 @@ pub(crate) fn delete_cluster(
 
     // spec: ACTU#held-volumes
     let reason = format!("Postgres cluster {name} deleted");
-    let held = match block(state.driver.volume_store.hold_as(
+    let held = match block_on(state.driver.volume_store.hold_as(
         &paths::data_volume(&name),
         paths::DATA_VOLUME,
         key.as_str(),
