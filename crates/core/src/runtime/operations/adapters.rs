@@ -108,6 +108,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
 
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
+                let mut _pass_held = None;
                 let mountpoint: PathBuf = match target {
                     // spec: RT#volume-writes
                     // Storage that does not exist yet is created and seeded
@@ -124,6 +125,10 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                             ensure_named_tmpfs_volume_dir(&driver, &host_path, &writes)
                                 .await
                                 .map_err(|e| format!("rt.write: {e}"))?;
+                            // spec: ACTU#bringing-a-directory-in-line
+                            // Held across the write, so a pass over the
+                            // volume cannot replace it unseen.
+                            _pass_held = Some(driver.volume_store.hold_creation(&host_path).await);
                             host_path
                         } else {
                             ensure_named_volume_storage(&driver.volume_store, &app, &name, &writes)
