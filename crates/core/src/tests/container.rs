@@ -1005,3 +1005,70 @@ fn image_digest_must_be_hex() {
     );
     assert!(err.to_string().contains("digest hex"), "{err}");
 }
+
+// spec: CTR#privileges
+#[test]
+fn container_cap_add_refuses_host_only_capabilities() {
+    for cap in [
+        "SYS_TIME",
+        "sys_module",
+        "MKNOD",
+        "LEASE",
+        "BPF",
+        "AUDIT_WRITE",
+    ] {
+        let err = run_test_script_err(&format!(
+            r#"app.deployment("web").image("docker.io/library/nginx:latest").cap_add("{cap}");"#
+        ));
+        assert!(
+            err.to_string().contains("only acts on the host"),
+            "{cap}: {err}"
+        );
+    }
+}
+
+// spec: CTR#privileges
+#[test]
+fn container_cap_add_accepts_namespaced_capabilities() {
+    let app = run_test_script_app(
+        r#"
+        app.deployment("web")
+            .image("docker.io/library/nginx:latest")
+            .cap_add("SYS_PTRACE")
+            .cap_add("SYS_NICE")
+            .cap_add("IPC_LOCK");
+    "#,
+    );
+    with_container(&app, "web", |c| {
+        assert_eq!(c.extra_caps, vec!["SYS_PTRACE", "SYS_NICE", "IPC_LOCK"]);
+    });
+}
+
+// spec: CTR#privileges
+#[test]
+fn container_user_rejects_ids_above_the_mapped_range() {
+    for spec in [
+        "65536",
+        "70000",
+        "0:70000",
+        "70000:0",
+        "99999999999999999999",
+    ] {
+        let _ = run_test_script_err(&format!(
+            r#"app.deployment("web").image("docker.io/library/nginx:latest").user("{spec}");"#
+        ));
+    }
+}
+
+// spec: CTR#privileges
+#[test]
+fn container_user_accepts_ids_in_range_and_names() {
+    for spec in ["65535", "0:0", "1000:1000", "postgres", "app:70000x"] {
+        let app = run_test_script_app(&format!(
+            r#"app.deployment("web").image("docker.io/library/nginx:latest").user("{spec}");"#
+        ));
+        with_container(&app, "web", |c| {
+            assert_eq!(c.user.as_deref(), Some(spec));
+        });
+    }
+}
