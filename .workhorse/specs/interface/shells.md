@@ -229,6 +229,10 @@ A `bestool-psql` session MUST start read-only, and MUST let the operator turn on
 
 A `bestool-psql` session MUST record every statement it runs into the runtime's database shell audit, a directory in the [data directory](../runtime/actuation.md#data-directory) in the format of bestool's PostgreSQL client audit log, readable by the runtime's user alone.
 Each record MUST name the [actor](wire.md#actor-attribution) who opened the session where bestool's format names the operating-system user, and the role the session connects as.
+A statement MUST run whether or not its record could be written, and records that could not be written are kept and written later, or accounted for as lost, as bestool's client does.
+
+> [!NOTE]
+> A `psql` session has neither the read-only start nor the statement audit, which is why a client's safety mode for a superuser `psql` session is its highest; its opening and end are in the audit log as any shell's are.
 The runtime MUST back up the database shell audit as [BKP](../runtime/backups.md#database-shell-audit) specifies.
 
 ### Database shell sessions
