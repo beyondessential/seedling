@@ -931,6 +931,22 @@ async fn actuate_one_pod(
                     result.external_volume_failure = Some((dr.instance.clone(), name.clone()));
                     format!("error: external_volume_unmapped {name}")
                 }
+                // spec: ACTU#ordering-and-workloads
+                // Not a failed start: the volume's pass runs in the volumes
+                // phase, and the start is tried again once it is in line.
+                Err(crate::system::actuator::ActuateError::TmpfsVolumeNotInLine {
+                    ref name,
+                    ref why,
+                    ..
+                }) => {
+                    tracing::info!(
+                        instance = %dr.instance.display_name,
+                        volume = %name,
+                        why = %why,
+                        "pods: start waits for a tmpfs volume to be in line"
+                    );
+                    format!("waiting: tmpfs_volume_not_in_line {name}")
+                }
                 Err(e) => {
                     error!(
                         instance = %dr.instance.display_name,

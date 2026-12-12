@@ -66,13 +66,21 @@ pub enum TmpfsWriteError {
     Conflict { path: String, why: &'static str },
 }
 
-/// The record of a directory's applied writes, beside `volume_dir` in the
-/// records root.
+/// The root the records of the volumes in `volumes_root` are kept in, beside
+/// it rather than in it, so nothing that looks through the volumes root
+/// takes a record for a volume.
+// spec: ACTU#applied-write-record
+pub fn records_root(volumes_root: &Path) -> PathBuf {
+    volumes_root.with_file_name(RECORDS_DIR_NAME)
+}
+
+/// The record of a directory's applied writes, in the records root beside
+/// the root `volume_dir` is in.
 // spec: ACTU#applied-write-record
 pub fn record_path(volume_dir: &Path) -> PathBuf {
     let root = volume_dir.parent().unwrap_or(Path::new(""));
     let name = volume_dir.file_name().unwrap_or_default();
-    root.with_file_name(RECORDS_DIR_NAME).join(name)
+    records_root(root).join(name)
 }
 
 fn digest(cipher: &Cipher, bytes: &[u8]) -> Result<String, TmpfsWriteError> {
@@ -572,6 +580,15 @@ pub async fn standing(volume_dir: &Path, target: Option<&str>) -> Standing {
     }
 }
 
+/// A named tmpfs volume's current declared writes, as the app's definition
+/// was last evaluated, with the app's sensitive values for masking what a
+/// pass reports.
+#[derive(Clone)]
+pub struct Target {
+    pub writes: Arc<Writes>,
+    pub sensitive: crate::runtime::redact::SensitiveValues,
+}
+
 struct Backoff {
     failures: u32,
     next: Instant,
@@ -583,7 +600,7 @@ struct Backoff {
 /// delay before each volume's next pass after a failure.
 pub struct TmpfsVolumes {
     cipher: Arc<Cipher>,
-    targets: Mutex<HashMap<String, Arc<Writes>>>,
+    targets: Mutex<HashMap<String, Target>>,
     backoff: Mutex<HashMap<String, Backoff>>,
 }
 
@@ -602,12 +619,12 @@ impl TmpfsVolumes {
 
     /// Replace the current writes of every named tmpfs volume. A volume
     /// absent from `targets` has no known current writes until it is back.
-    pub fn set_targets(&self, targets: HashMap<String, Arc<Writes>>) {
+    pub fn set_targets(&self, targets: HashMap<String, Target>) {
         self.backoff.lock().retain(|name, _| targets.contains_key(name));
         *self.targets.lock() = targets;
     }
 
-    pub fn target(&self, name: &str) -> Option<Arc<Writes>> {
+    pub fn target(&self, name: &str) -> Option<Target> {
         self.targets.lock().get(name).cloned()
     }
 

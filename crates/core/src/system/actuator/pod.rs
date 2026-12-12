@@ -18,6 +18,7 @@ use crate::{
         System, pod_bridge_name,
         priority::{UnitStanding, WorkloadStanding},
         startup_cleanup,
+        tmpfs_writes::Standing,
         types::{ActiveState, TransientRestart, TransientUnitSpec},
     },
 };
@@ -193,8 +194,37 @@ async fn ensure_volumes(driver: &System, volumes: &[ContainerVolume]) -> Result<
                 // gone after a host restart, and an anonymous one after the
                 // instance that used it stopped; whichever start finds it
                 // absent creates and seeds it.
-                super::ensure_tmpfs_volume_dir(&driver.volume_store, host_path, &vol.def.writes)
+                if vol.bind_name.is_some() {
+                    super::ensure_named_tmpfs_volume_dir(driver, host_path, &vol.def.writes)
+                        .await?;
+                    // spec: ACTU#ordering-and-workloads
+                    let target = driver.tmpfs.target(&vol.name);
+                    let standing = crate::system::tmpfs_writes::standing(
+                        host_path,
+                        target.as_ref().map(|t| t.writes.set_digest()),
+                    )
+                    .await;
+                    let why = match standing {
+                        Standing::InLine => None,
+                        Standing::NotInLine => Some("a pass over it is due".to_owned()),
+                        Standing::Absent => Some("its directory is gone".to_owned()),
+                        Standing::Unknown(why) => Some(why),
+                    };
+                    if let Some(why) = why {
+                        return super::TmpfsVolumeNotInLineSnafu {
+                            name: vol.name.clone(),
+                            why,
+                        }
+                        .fail();
+                    }
+                } else {
+                    super::ensure_tmpfs_volume_dir(
+                        &driver.volume_store,
+                        host_path,
+                        &vol.def.writes,
+                    )
                     .await?;
+                }
             } else {
                 // spec: ACTU#volume-storage
                 // spec: ACTU#volume-creation-and-seeding
@@ -635,6 +665,7 @@ mod tests {
             data.path(),
             Arc::new(crate::system::stub::StubVolumeStorage),
             Arc::new(crate::system::stub::StubJournal),
+            Arc::new(crate::runtime::secrets::Cipher::for_tests()),
         )
         .unwrap();
         (data, system)

@@ -88,6 +88,14 @@ pub enum BreadcrumbKind<'a> {
         operation_id: &'a str,
         committed_len: usize,
     },
+    /// A declared path of a named tmpfs volume that a pass left holding
+    /// contents other than its declared ones. `path` is masked by the
+    /// caller, which holds the app's sensitive values.
+    // spec: ACTU#bringing-a-directory-in-line
+    VolumeWriteWithheld {
+        volume: &'a str,
+        path: &'a str,
+    },
 }
 
 /// Fields carried with every breadcrumb.
@@ -138,6 +146,11 @@ impl Breadcrumb<'_> {
                 resource: None,
                 resource_kind: None,
                 instance: Some(unit),
+            }],
+            BreadcrumbKind::VolumeWriteWithheld { volume, .. } => vec![Target {
+                resource: Some(volume),
+                resource_kind: Some("volume"),
+                instance: None,
             }],
         };
 
@@ -211,6 +224,7 @@ impl BreadcrumbKind<'_> {
             BreadcrumbKind::SubAction { .. } => "sub_action",
             BreadcrumbKind::UnitCreate { .. } => "unit_create",
             BreadcrumbKind::Replay { .. } => "replay",
+            BreadcrumbKind::VolumeWriteWithheld { .. } => "volume_write_withheld",
         }
     }
 
@@ -289,6 +303,9 @@ impl BreadcrumbKind<'_> {
             } => {
                 format!("replay pass: op={operation_id} committed={committed_len}")
             }
+            BreadcrumbKind::VolumeWriteWithheld { volume, path } => format!(
+                "declared write withheld: volume {volume} path {path} holds the app's contents"
+            ),
         }
     }
 }

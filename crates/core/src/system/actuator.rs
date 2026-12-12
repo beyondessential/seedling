@@ -127,6 +127,18 @@ pub enum ActuateError {
         source: crate::defs::gate::MissingGateKey,
         backtrace: snafu::Backtrace,
     },
+    #[snafu(display("tmpfs volume: {source}"))]
+    TmpfsWrites {
+        source: crate::system::tmpfs_writes::TmpfsWriteError,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: ACTU#ordering-and-workloads
+    #[snafu(display("tmpfs volume '{name}' is not in line with its declared writes: {why}"))]
+    TmpfsVolumeNotInLine {
+        name: String,
+        why: String,
+        backtrace: snafu::Backtrace,
+    },
 }
 
 /// Why the spec hash an instance would start with could not be worked out.
@@ -271,8 +283,28 @@ pub(crate) async fn ensure_named_volume_storage(
     Ok(vol_store.path(&vol_name))
 }
 
-/// Create a tmpfs volume's directory if it is absent, and seed it with the
-/// volume's declared writes when this call created it.
+/// Create a named tmpfs volume's directory if it is absent, seeding it and
+/// committing its applied write record as one step.
+// spec: ACTU#volume-creation-and-seeding
+// spec: ACTU#applied-write-record
+pub(crate) async fn ensure_named_tmpfs_volume_dir(
+    driver: &System,
+    host_path: &Path,
+    writes: &[(String, bytes::Bytes)],
+) -> Result<(), ActuateError> {
+    crate::system::tmpfs_writes::ensure_dir(
+        &driver.volume_store,
+        driver.tmpfs.cipher(),
+        host_path,
+        writes,
+    )
+    .await
+    .context(TmpfsWritesSnafu)?;
+    Ok(())
+}
+
+/// Create an anonymous tmpfs volume's directory if it is absent, and seed it
+/// with the volume's declared writes when this call created it.
 ///
 /// A directory already present is left as it is: whoever created it seeded
 /// it, and writes the app made since are its own. A seed that fails takes
@@ -324,6 +356,16 @@ pub(crate) async fn ensure_tmpfs_volume_dir(
         }
     }
     Ok(())
+}
+
+/// What [`Actuator::update_tmpfs_volume`] did.
+#[derive(Debug)]
+pub enum TmpfsUpdate {
+    /// The app's current declared writes for the volume are not known.
+    NoCurrentWrites,
+    /// A pass failed a short while ago, and the next is not due yet.
+    NotDue,
+    Pass(crate::system::tmpfs_writes::PassOutcome),
 }
 
 // ---------------------------------------------------------------------------
@@ -583,7 +625,12 @@ impl Actuator {
                     // through the container runtime's tmpfs driver instead
                     // would seed a mountpoint nothing ever mounts.
                     let host_path = tmpfs_volume_path(&instance.display_name);
-                    ensure_tmpfs_volume_dir(&self.driver.volume_store, &host_path, &writes).await?;
+                    if vol.name.is_some() {
+                        ensure_named_tmpfs_volume_dir(&self.driver, &host_path, &writes).await?;
+                    } else {
+                        ensure_tmpfs_volume_dir(&self.driver.volume_store, &host_path, &writes)
+                            .await?;
+                    }
                 } else {
                     // spec: ACTU#volume-storage
                     let vol_store = &self.driver.volume_store;
@@ -682,6 +729,69 @@ impl Actuator {
         }
     }
 
+    /// Bring a named tmpfs volume's existing directory in line with the
+    /// app's current declared writes, when a pass over it is due.
+    // spec: ACTU#tmpfs-declared-write-changes
+    pub async fn update_tmpfs_volume(
+        &self,
+        instance: &ResourceInstance,
+    ) -> Result<TmpfsUpdate, crate::system::tmpfs_writes::TmpfsWriteError> {
+        use crate::system::tmpfs_writes::{PassOutcome, update};
+
+        let tmpfs = &self.driver.tmpfs;
+        let name = instance.display_name.as_str();
+        // spec: ACTU#applied-write-record
+        // Writes that cannot be determined leave the directory as it is.
+        let Some(target) = tmpfs.target(name) else {
+            return Ok(TmpfsUpdate::NoCurrentWrites);
+        };
+        let set = target.writes.set_digest();
+        let now = std::time::Instant::now();
+        // spec: ACTU#failed-passes
+        if !tmpfs.due(name, set, now) {
+            return Ok(TmpfsUpdate::NotDue);
+        }
+        let host_path = tmpfs_volume_path(name);
+        let outcome = match update(
+            &self.driver.volume_store,
+            tmpfs.cipher(),
+            &host_path,
+            &target.writes,
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                let delay = tmpfs.failed(name, set, now);
+                tracing::error!(
+                    instance = %name,
+                    retry_in = ?delay,
+                    "a pass bringing a tmpfs volume in line with its declared writes failed: {e}"
+                );
+                return Err(e);
+            }
+        };
+        tmpfs.completed(name);
+        if let PassOutcome::Completed(report) = &outcome {
+            let volume = instance.name.as_deref().unwrap_or(name);
+            for path in &report.withheld {
+                let path = path.to_string();
+                // spec: ACTU#breadcrumbs
+                let path = target.sensitive.mask(&path);
+                crate::system::breadcrumb::Breadcrumb {
+                    app: Some(&instance.app),
+                    kind: crate::system::breadcrumb::BreadcrumbKind::VolumeWriteWithheld {
+                        volume,
+                        path: &path,
+                    },
+                    script_pos: None,
+                }
+                .emit();
+            }
+        }
+        Ok(TmpfsUpdate::Pass(outcome))
+    }
+
     /// Stop a volume instance nothing declares, which leaves nothing to say
     /// where its storage is: remove it at the tmpfs path its recorded identity
     /// gives it, and hold it from the volume store under the name that
@@ -703,7 +813,16 @@ impl Actuator {
         // spec: ACTU#volume-storage
         // Remove the directory holding the data, not a stand-in for it: the
         // tmpfs backing under /run is reclaimed once the directory is gone.
-        remove_tmpfs_dir(&tmpfs_volume_path(&instance.display_name)).await?;
+        let host_path = tmpfs_volume_path(&instance.display_name);
+        remove_tmpfs_dir(&host_path).await?;
+        // spec: ACTU#applied-write-record
+        // The record goes after the directory, so a directory never outlives
+        // its record and is taken for one whose creation did not finish.
+        crate::system::tmpfs_writes::forget_dir(&host_path)
+            .await
+            .context(VolumeWriteSnafu {
+                path: crate::system::tmpfs_writes::record_path(&host_path),
+            })?;
         // Earlier releases stood a podman tmpfs-driver volume up beside the
         // directory. Reap it on the way past, by the exact name those releases
         // gave it.

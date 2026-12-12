@@ -248,6 +248,13 @@ impl Cipher {
         Ok(SecretString::new(s.into()))
     }
 
+    /// A cipher under a fresh key held nowhere, for a system with nothing to
+    /// keep past the process: tests outside this crate, and stand-ins.
+    pub fn ephemeral() -> Self {
+        let key = aead::SecretKey::generate().expect("the system's random source works");
+        Self::from_key(key).expect("a key derives its subkeys")
+    }
+
     #[cfg(test)]
     pub fn for_tests() -> Self {
         Self::for_tests_with(&[42u8; 32])

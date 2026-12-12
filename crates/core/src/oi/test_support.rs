@@ -222,6 +222,7 @@ impl TestOi {
                 data_dir.path(),
                 std::sync::Arc::new(crate::system::stub::StubVolumeStorage),
                 std::sync::Arc::new(crate::system::stub::StubJournal),
+                Arc::new(Cipher::for_tests()),
             )
             .expect("stub system setup")
             .0

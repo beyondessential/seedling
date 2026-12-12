@@ -461,6 +461,10 @@ pub struct System {
     pub metadata: metadata_endpoint::MetadataEndpoint,
     /// The mount translations of live shell sessions.
     pub session_mounts: session_mounts::SessionMounts,
+    /// The current declared writes of the named tmpfs volumes, and the keyed
+    /// digests their records are compared by.
+    // spec: ACTU#tmpfs-declared-write-changes
+    pub tmpfs: tmpfs_writes::TmpfsVolumes,
     /// Whether this run has checked the existing networks and replaced each
     /// one unfit to keep. Until it has, a network created before an upgrade
     /// may be on a bridge the isolation rules do not match, so a pod can be on
@@ -571,6 +575,8 @@ pub struct Platform {
     /// The sockets the service manager handed back at start, which an
     /// earlier run kept.
     pub inherited_sockets: Vec<crate::runtime::metadata::listener::InheritedSocket>,
+    /// The cipher under the host's secret key.
+    pub cipher: Arc<crate::runtime::secrets::Cipher>,
 }
 
 /// Result of `System::setup` / `System::setup_stubbed`: the assembled system
@@ -679,6 +685,7 @@ impl System {
         let volume_store = volume_store::VolumeStore::new(data_dir, platform.storage)?;
 
         let system = Arc::new(Self {
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(platform.cipher),
             container,
             process,
             proxy,
@@ -710,6 +717,7 @@ impl System {
         data_dir: &Path,
         storage: Arc<dyn volume_store::VolumeStorage>,
         journal: Arc<dyn journal::JournalSource>,
+        cipher: Arc<crate::runtime::secrets::Cipher>,
     ) -> Result<SystemSetup, BoxError> {
         let volumes_root = data_dir.join("stub-volumes");
         std::fs::create_dir_all(&volumes_root)?;
@@ -734,6 +742,7 @@ impl System {
             process as Arc<dyn ProcessManager>,
         );
         let system = Arc::new(Self {
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher),
             container: backends.container(),
             process: backends.process(),
             proxy,
@@ -759,7 +768,10 @@ impl System {
     /// The counterpart to [`Self::setup_stubbed`], which fakes success: this
     /// one lets a test exercise what the daemon does when the world will not
     /// answer, rather than only what it does when the world agrees.
-    pub fn setup_unavailable(data_dir: &Path) -> Result<SystemSetup, BoxError> {
+    pub fn setup_unavailable(
+        data_dir: &Path,
+        cipher: Arc<crate::runtime::secrets::Cipher>,
+    ) -> Result<SystemSetup, BoxError> {
         let volume_store =
             volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?;
         let placeholder_client = reqwest::Client::builder()
@@ -769,6 +781,7 @@ impl System {
 
         let backends = backends::Backends::unreachable("backends unavailable");
         let system = Arc::new(Self {
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher),
             container: backends.container(),
             process: backends.process(),
             proxy: Arc::new(stub::StubNetworkProxy),
@@ -796,6 +809,9 @@ impl System {
         data_dir: &Path,
     ) -> Self {
         Self {
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(Arc::new(
+                crate::runtime::secrets::Cipher::for_tests(),
+            )),
             container: backends.container(),
             process: backends.process(),
             proxy,

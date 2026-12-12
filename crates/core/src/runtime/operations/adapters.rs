@@ -96,7 +96,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
         use crate::{
             runtime::{barrier::VolumeWriteTarget, identity::VolumeName},
             system::actuator::{
-                ensure_named_volume_storage, ensure_tmpfs_volume_dir, safe_volume_write,
+                ensure_named_tmpfs_volume_dir, ensure_named_volume_storage, safe_volume_write,
                 tmpfs_volume_path,
             },
         };
@@ -121,7 +121,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                             // spec: ACTU#volume-storage
                             let host_path =
                                 tmpfs_volume_path(VolumeName::for_app(&app, &name).as_str());
-                            ensure_tmpfs_volume_dir(&driver.volume_store, &host_path, &writes)
+                            ensure_named_tmpfs_volume_dir(&driver, &host_path, &writes)
                                 .await
                                 .map_err(|e| format!("rt.write: {e}"))?;
                             host_path
