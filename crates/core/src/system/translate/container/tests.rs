@@ -210,36 +210,10 @@ fn podman_args_workdir() {
     assert!(args.contains(&"--workdir=/app".to_string()));
 }
 
-fn bare_spec() -> ContainerSpec {
-    ContainerSpec {
-        name: "myapp-web".to_string(),
-        image: "docker.io/library/nginx:latest".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
-        network: "seedling-net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-        id_range: None,
-    }
-}
-
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_is_stable_for_same_spec() {
-    let spec = bare_spec();
+    let spec = base_spec();
     let h1 = spec_hash(&spec);
     let h2 = spec_hash(&spec);
     assert_eq!(h1, h2);
@@ -249,8 +223,8 @@ fn spec_hash_is_stable_for_same_spec() {
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_changes_when_image_changes() {
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.image = "docker.io/library/nginx:1.25".to_string();
     b.image = "docker.io/library/nginx:1.26".to_string();
     assert_ne!(spec_hash(&a), spec_hash(&b));
@@ -260,8 +234,8 @@ fn spec_hash_changes_when_image_changes() {
 #[test]
 fn spec_hash_changes_when_env_changes() {
     use seedling_protocol::env::EnvVar;
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.env = vec![EnvVar::new("KEY", "old").unwrap()];
     b.env = vec![EnvVar::new("KEY", "new").unwrap()];
     assert_ne!(spec_hash(&a), spec_hash(&b));
@@ -270,14 +244,14 @@ fn spec_hash_changes_when_env_changes() {
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_changes_when_memory_or_cpus_change() {
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.memory = Some(256 << 20);
     b.memory = Some(512 << 20);
     assert_ne!(spec_hash(&a), spec_hash(&b));
 
-    let mut c = bare_spec();
-    let mut d = bare_spec();
+    let mut c = base_spec();
+    let mut d = base_spec();
     c.cpus = Some(1.0);
     d.cpus = Some(2.0);
     assert_ne!(spec_hash(&c), spec_hash(&d));
@@ -289,8 +263,8 @@ fn spec_hash_ignores_self_label() {
     // The stored hash label is excluded from the hash input so that
     // re-hashing a running container's observed spec (which includes its own
     // hash label) does not produce a different result.
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.labels
         .insert(SPEC_HASH_LABEL.to_string(), "old-hash".to_string());
     b.labels
@@ -301,8 +275,8 @@ fn spec_hash_ignores_self_label() {
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_considers_other_labels() {
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.labels.insert(APP_LABEL.to_string(), "alpha".to_string());
     b.labels.insert(APP_LABEL.to_string(), "beta".to_string());
     assert_ne!(spec_hash(&a), spec_hash(&b));
@@ -495,7 +469,7 @@ fn podman_args_omit_health_check_flags_when_absent() {
 
 #[test]
 fn podman_args_tmpfs_and_bind_mounts() {
-    let mut spec = bare_spec();
+    let mut spec = base_spec();
     spec.mounts = vec![
         Mount {
             source: MountSource::Tmpfs,
@@ -529,7 +503,7 @@ fn podman_args_tmpfs_and_bind_mounts() {
 
 #[test]
 fn podman_args_entrypoint_override_clears_image_entrypoint() {
-    let mut spec = bare_spec();
+    let mut spec = base_spec();
     spec.entrypoint = vec!["/bin/custom".to_string()];
     spec.command = vec!["--flag".to_string()];
 
@@ -544,7 +518,7 @@ fn podman_args_entrypoint_override_clears_image_entrypoint() {
 
 #[test]
 fn podman_args_no_entrypoint_flag_without_override() {
-    let mut spec = bare_spec();
+    let mut spec = base_spec();
     spec.command = vec!["serve".to_string()];
     let args = podman_args(&spec);
     assert!(!args.iter().any(|a| a == "--entrypoint"));
@@ -953,15 +927,15 @@ fn no_user_flag_when_unset() {
 // never reached it.
 #[test]
 fn spec_hash_covers_the_stop_signal_and_timeout() {
-    let base = bare_spec();
+    let base = base_spec();
 
-    let mut with_signal = bare_spec();
+    let mut with_signal = base_spec();
     with_signal.stop_signal = Some("SIGUSR1".to_string());
 
-    let mut with_other_signal = bare_spec();
+    let mut with_other_signal = base_spec();
     with_other_signal.stop_signal = Some("SIGQUIT".to_string());
 
-    let mut with_timeout = bare_spec();
+    let mut with_timeout = base_spec();
     with_timeout.stop_timeout_secs = Some(90);
 
     assert_ne!(spec_hash(&base), spec_hash(&with_signal));
@@ -976,7 +950,7 @@ fn spec_hash_covers_the_stop_signal_and_timeout() {
 fn spec_hash_is_unchanged_when_neither_is_set() {
     use sha2::{Digest, Sha256};
 
-    let spec = bare_spec();
+    let spec = base_spec();
     assert!(spec.stop_signal.is_none() && spec.stop_timeout_secs.is_none());
     let digest = Sha256::digest(podman_args(&spec).join("\x00").as_bytes());
     let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
