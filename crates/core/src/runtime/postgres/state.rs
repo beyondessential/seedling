@@ -95,7 +95,6 @@ mod tests {
     fn accepting() -> Reach {
         Reach::Accepting {
             version: "18.1".to_owned(),
-            started_at: "2026-12-12 00:00:00+00".to_owned(),
         }
     }
 
