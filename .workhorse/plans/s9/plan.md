@@ -265,8 +265,19 @@ Skipped: reading crash-loop faults in SQL. The ledger had recorded the opposite 
 Nine findings, one critical. Fixed: a cluster's socket directory sits where a host restart clears it and was made only at creation, so after a reboot the container runtime made it root-owned and the cluster crash-looped; every pod start now brings it into being as the cluster's own. Also fixed: the socket root defaults under the store's data directory, the image reference is filled into the definition last, an image's own output is cut down before going into a refusal, the probe no longer asks for a start time nothing reads, and every CLI cluster command validates the name.
 
 Not fixed here:
-- The superuser's trust over the socket rests on a uid the base image chooses, and a host account sharing it (the Debian image's 999 is a realistic case) gets superuser. Filed on R9, since how the superuser authenticates is R9's spec area, and as an open issue on S9; R9 decides whether the fix is built here or on a separate card.
-- The built-in template is recorded as pushed by the operator who created the cluster. Recorded as wanting a card: putting it right is a new definition-source kind in DEFN.
+- The superuser's trust over the socket rests on a uid the base image chooses, and a host account sharing it (the Debian image's 999 is a realistic case) gets superuser. Filed on R9, since how the superuser authenticates is R9's spec area.
+- The built-in template is recorded as pushed by the operator who created the cluster. Putting it right is a new definition-source kind in DEFN; filed on R9, which decides whether it is a card of its own.
 - Skipped as mistaken: that long waits pin a runtime worker. Dispatch runs under `block_in_place`, which starts a replacement worker.
 
 A socket-directory requirement was drafted into PGCL during the fix and reverted, since PGCL is R9's; the wording is filed on R9.
+
+### Review Hero round 4
+
+Eight suggestions, all fixed:
+
+- The image probe runs as 65534:65534 rather than the image's default user, refuses a postgres user or group of 0, and does not read a version carrying anything but printable ASCII.
+- A restart's wait re-checks its cluster each pass: a deleted cluster answers `not_found`. One still uninstalling keeps the wait going, because a deletion that gives up starts it again on the restart's generation.
+- The wait backs off from 500 ms to a 4 s cap. No reconcile-completion signal exists to wait on, since `tick_notify` only wakes the reconciler.
+- Create bounds the pull at ten minutes and the probe at sixty seconds. The podman subprocess kills on drop, and a timed-out probe's container is force-removed by name.
+- Storage a cut-off create left at a cluster's own data path, with no record, is held under the key and a fresh volume made. The path is the cluster's alone, since no app or site volume name begins with `_`.
+- The per-cluster lock map drops entries nobody holds a clone of.
