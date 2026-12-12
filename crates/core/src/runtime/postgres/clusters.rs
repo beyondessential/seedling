@@ -1,5 +1,5 @@
 use rusqlite::{OptionalExtension, params};
-use seedling_protocol::names::{AppName, PostgresClusterName};
+use seedling_protocol::names::{AppName, POSTGRES_CLUSTER_KEY_PREFIX, PostgresClusterName};
 
 use crate::runtime::db::Db;
 
@@ -96,7 +96,13 @@ pub fn list(db: &Db) -> rusqlite::Result<Vec<ClusterRecord>> {
 /// The key is looked up against the recorded names, never parsed for its
 /// shape: a key no cluster is recorded under names none.
 pub fn by_key(db: &Db, app: &AppName) -> rusqlite::Result<Option<ClusterRecord>> {
-    Ok(list(db)?.into_iter().find(|c| c.key() == *app))
+    db.conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM postgres_clusters WHERE ?1 = ?2 || name"),
+            params![app, POSTGRES_CLUSTER_KEY_PREFIX],
+            from_row,
+        )
+        .optional()
 }
 
 pub fn set_budget_weight(
@@ -143,6 +149,22 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_key_names_only_the_cluster_recorded_under_it() {
+        let db = Db::open_in_memory().unwrap();
+        for name in ["main", "main-two", "other"] {
+            insert(&db, &ClusterRecord::for_tests(name)).unwrap();
+        }
+        for name in ["main", "main-two", "other"] {
+            let key = PostgresClusterName::new(name).unwrap().key();
+            assert_eq!(by_key(&db, &key).unwrap().unwrap().name, name);
+        }
+        let unrecorded = PostgresClusterName::new("absent").unwrap().key();
+        assert!(by_key(&db, &unrecorded).unwrap().is_none());
+        let prefix_only = AppName::new_unchecked(POSTGRES_CLUSTER_KEY_PREFIX);
+        assert!(by_key(&db, &prefix_only).unwrap().is_none());
     }
 
     #[test]
