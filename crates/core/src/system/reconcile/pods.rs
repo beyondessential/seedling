@@ -386,14 +386,14 @@ async fn observe_one_pod<'a>(
     // spec: ACTU#user-namespaces
     // A running Job whose container is unfit only for being in no user
     // namespace is left to finish, not restarted at once as a stale Job is.
-    if spec_stale
-        && matches!(dr.definition, Resource::Job(_))
-        && let Some(observed) = &observed_spec_hash
-        && actuator
+    if spec_stale && matches!(dr.definition, Resource::Job(_)) {
+        let unmapped = actuator
             .spec_hash_without_id_range(&dr.instance, &dr.definition, gate_keys)
-            .is_ok_and(|unmapped| unmapped.as_ref() == Some(observed))
-    {
-        spec_stale = false;
+            .ok()
+            .flatten();
+        if unfit_only_for_its_user_namespace(observed_spec_hash.as_deref(), unmapped.as_deref()) {
+            spec_stale = false;
+        }
     }
 
     let unit_failed = facts
@@ -1075,6 +1075,13 @@ fn image_ref_for_instance(definition: &Resource) -> Option<String> {
 /// stopped. An instance is stale for as long as a container of the old
 /// configuration exists, so this holds until the last of them is gone.
 // spec: UPD#replace-updates
+/// Whether a running container's spec hash is the one its current definition
+/// yields in no user namespace: unchanged but for the user namespace it lacks.
+// spec: ACTU#user-namespaces
+fn unfit_only_for_its_user_namespace(observed: Option<&str>, unmapped: Option<&str>) -> bool {
+    matches!((observed, unmapped), (Some(observed), Some(unmapped)) if observed == unmapped)
+}
+
 fn starts_held_by_stale_instances(
     on_update: OnUpdate,
     instances: &[&ObservedInstance<'_>],
@@ -1631,6 +1638,15 @@ mod update_tests {
         // Once the last stale instance is gone, nothing is held.
         let (oa, ob) = (observed(&a, false, false), observed(&b, false, false));
         assert!(starts_held_by_stale_instances(OnUpdate::Replace, &[&oa, &ob]).is_empty());
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn a_container_is_unfit_only_for_its_user_namespace_when_its_hash_is_the_unmapped_one() {
+        assert!(unfit_only_for_its_user_namespace(Some("abc"), Some("abc")));
+        assert!(!unfit_only_for_its_user_namespace(Some("abc"), Some("def")));
+        assert!(!unfit_only_for_its_user_namespace(None, Some("abc")));
+        assert!(!unfit_only_for_its_user_namespace(Some("abc"), None));
     }
 
     // spec: UPD#jobs
