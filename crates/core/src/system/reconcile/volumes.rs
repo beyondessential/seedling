@@ -328,7 +328,7 @@ async fn process_one_volume(
                 | TmpfsUpdate::NotDue
                 | TmpfsUpdate::NoCurrentWrites,
             ) => {}
-            Err(e) => result.update_failure = Some((instance.clone(), e.to_string())),
+            Err(e) => result.update_failure = Some((instance.clone(), e)),
         }
     }
 

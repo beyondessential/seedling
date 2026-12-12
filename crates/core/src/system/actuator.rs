@@ -724,12 +724,14 @@ impl Actuator {
     }
 
     /// Bring a named tmpfs volume's existing directory in line with the
-    /// app's current declared writes, when a pass over it is due.
+    /// app's current declared writes, when a pass over it is due. A failed
+    /// pass is told with the app's sensitive values masked, as a declared
+    /// path can carry one.
     // spec: ACTU#tmpfs-declared-write-changes
     pub async fn update_tmpfs_volume(
         &self,
         instance: &ResourceInstance,
-    ) -> Result<TmpfsUpdate, crate::system::tmpfs_writes::TmpfsWriteError> {
+    ) -> Result<TmpfsUpdate, String> {
         use crate::system::tmpfs_writes::{PassOutcome, update};
 
         let tmpfs = &self.driver.tmpfs;
@@ -757,6 +759,7 @@ impl Actuator {
             Ok(outcome) => outcome,
             Err(e) => {
                 let delay = tmpfs.failed(name, set, now);
+                let e = target.sensitive.mask(&e.to_string()).into_owned();
                 tracing::error!(
                     instance = %name,
                     retry_in = ?delay,
