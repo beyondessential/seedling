@@ -376,6 +376,32 @@ After setting them, it MUST show the DNS addresses as set.
 `canopy dns disable` MUST turn DNS publishing off only when given `--yes`.
 Without it, the CLI MUST send no request that changes anything, and MUST report that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy and will no longer resolve in public DNS unless something other than Canopy publishes them, naming each of them.
 
+## Postgres
+
+The CLI MUST offer a command for each [Postgres method](postgres.md), taking each request member as an argument or option:
+
+| command | method |
+| --- | --- |
+| `postgres clusters list` | `/postgres/clusters/list` |
+| `postgres clusters create <name>` | `/postgres/clusters/create` |
+| `postgres clusters update <name>` | `/postgres/clusters/update` |
+| `postgres clusters settings <name>` | `/postgres/clusters/settings`, taking `--set <setting>=<value>` and `--unset <setting>`, each repeatable |
+| `postgres clusters restart <name>` | `/postgres/clusters/restart` |
+| `postgres clusters upgrade <name> <major>` | `/postgres/clusters/upgrade` |
+| `postgres clusters backup <name>` | `/postgres/clusters/backup` |
+| `postgres clusters delete <name>` | `/postgres/clusters/delete` |
+| `postgres catalog list`, `add`, `remove` | `/postgres/catalog/list`, `/add`, `/remove` |
+| `postgres databases list` | `/postgres/databases/list` |
+| `postgres databases map <app> <database> <cluster>` | `/postgres/databases/map` |
+| `postgres databases remap <app> <database> <cluster>` | `/postgres/databases/remap` |
+| `postgres databases unmap <app> <database>` | `/postgres/databases/unmap` |
+| `postgres held list` | `/postgres/held/list` |
+| `postgres held drop <id>` | `/postgres/held/drop` |
+| `postgres shell <cluster>` | `/postgres/shell` |
+
+`postgres clusters restart`, `postgres clusters upgrade`, `postgres clusters delete`, `postgres databases remap`, `postgres databases unmap` and `postgres held drop` MUST send their request only when given `--yes`, and so MUST `postgres shell` for a `psql` session as a superuser.
+Without it, the CLI MUST send no request that changes anything, and MUST report the consequence the [console](../web/console.md#postgres) states for the same action.
+
 ## Backups
 
 `backups status` MUST show the [backup status](backups.md#status).
