@@ -18,7 +18,7 @@ use super::definition::block_on;
 use crate::{
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
-        apps::{self, AppKind, AppPhase, AppRegistry, seeds::store_app_seed, transition_phase},
+        apps::{AppKind, AppPhase, AppRegistry, seeds::store_app_seed, transition_phase},
         definition::Source,
         faults::{self, FaultScope},
         gates, generations,
@@ -352,7 +352,7 @@ pub(crate) fn create_cluster(
     let seed =
         Seed::draw().map_err(|e| OiError::internal(format!("no seed could be drawn: {e:?}")))?;
     let app_seed = AppSeed::Ready(seed.clone());
-    let (app, script_error) = apps::evaluate(
+    let (app, script_error) = crate::runtime::apps::evaluate(
         &key,
         &bundle,
         &BTreeMap::new(),
