@@ -17,8 +17,9 @@ Workload containers stay under rootful podman but each runs in a user namespace 
 - On upgrade, a workload container found running without a user namespace is unfit and is replaced.
 - Capabilities that only act on the host as a whole are refused by the language: a script naming one throws. There is no opt-out from the user namespace.
 - A volume on a filesystem that cannot be ID-mapped is refused: the container is not started and a fault names the volume and its filesystem.
-- The runtime creates and records its own reserved subordinate ID pool, refusing one that overlaps another user's subordinate IDs.
+- Ranges come from systemd's container ID range: the runtime allocates and records an aligned block of 65536 IDs per container, publishes it in the host's user database, and gives the container engine the ID maps explicitly. No subordinate ID entry and no host account.
 - A host whose image store cannot be ID-mapped starts no workload container and files a fault, until the support is there.
+- The card ships whole before the first release. The unfit-container replacement stays, for development and test hosts already running rootful containers.
 - Whether the NAT64 translator runs in a user namespace is for the plan, after checking whether the daemon can hand it a TUN device it owns.
 
 ## Behaviour
@@ -41,9 +42,13 @@ What changes is what a container's privileges mean:
 
 - Each container's range covers container IDs 0 to 65535.
   A file on a volume owned by an ID outside that range reads, inside the container, as the overflow user, and the container cannot take ownership of it or change it through its capabilities.
-- Ranges are drawn from a pool of subordinate IDs reserved for the runtime's containers.
-  A container keeps its range for its lifetime; a replacement may get a different one, which nothing observable depends on, since volumes are mapped.
-- The pool must be large enough for every container the host runs at once.
+- The runtime allocates each container's range as a block of 65536 IDs from systemd's container range (`0x00080000` to `0x6FFFFFFF`), starting on a 65536 boundary, and records the allocation before the container is created.
+  A container keeps its range for its lifetime, and the runtime releases it once the container is gone; a replacement may get a different one, which nothing observable depends on, since volumes are mapped.
+- The runtime publishes every block it holds in the host's user database, as a record for the block's first ID named after the pod instance (or shell session) it serves, so host tools show a name, not a bare number.
+  The published records are volatile and are published again from the recorded allocations when the runtime starts.
+- The runtime takes a block only if no user or group in the host's user database already holds any ID in it, checking under the host's user-database lock, the protocol systemd's own allocators follow.
+  A block held by something else is skipped, never taken over.
+- The container engine is given each container's ID maps explicitly; it does not choose ranges itself.
 
 ### Volumes
 
@@ -70,8 +75,8 @@ What changes is what a container's privileges mean:
 
 - The kernel supports ID-mapped mounts on the volume store's filesystem and on the image store's.
   Without the image store's support, every container start would copy its image's layers re-owned for its range, which costs disk and start time out of all proportion. On such a host the runtime fails the host check, files a fault, and starts no workload container until the support is there, as it holds workloads off while a backend is unavailable.
-- The subordinate ID pool exists, does not overlap any other user's subordinate IDs, and is large enough.
-  The runtime creates and records it, under a reserved name, and refuses to use one that overlaps another user's subordinate IDs.
+- The host's user database resolves records the runtime publishes (systemd's user-database service and its name-service module are in use).
+  Without it, allocations could not be seen by systemd's own allocators, so the runtime fails the host check and starts no workload container.
 
 ### Host hardening baseline
 
@@ -81,7 +86,8 @@ Seedling hosts run the BES Linux images, hardened to the CIS Ubuntu Linux 26.04 
 - **Kernel lockdown** (integrity mode) does not restrict ID-mapped mounts or user namespaces, and the change needs no kernel module.
 - **No sysctl changes.** The forwarding and reverse-path deviations already cover Seedling's networking, which is unchanged.
 - **AppArmor** stays enforcing. Containers keep the container engine's default profile.
-- **The subordinate ID pool** is an entry in the host's subordinate ID files. It does not need a login account. If podman needs the pool's name to exist as an account, that account must meet the profile's system-account rules: no login shell, locked password. The runtime keeps the files' ownership and mode as they are.
+- **ID ranges** are published as volatile user-database records, not written to `/etc/passwd`, `/etc/group` or the subordinate ID files, so none of the profile's account or account-file rules are touched. Ubuntu's default name-service configuration already consults systemd's user database.
+- **systemd's namespace resource service** is not used: it is built for unprivileged callers that create their own namespaces, which the AppArmor restriction above refuses, and its write policy needs the BPF LSM, which the image's kernel command line does not enable.
 - **Settings that already narrow host-wide privileges match the refused capabilities:**
   - BPF is root-only (`kernel.unprivileged_bpf_disabled = 1`);
   - perf is unavailable to unprivileged users (`kernel.perf_event_paranoid = 3`);
@@ -102,8 +108,8 @@ A workload or infrastructure container found without a user namespace, where it 
 - Container language, privileges: what a granted capability acts on; the capabilities that only act on the host leave the accepted set.
 - Volume language and site resources: ID-mapped mounts, the range rule, and the rule for filesystems that cannot be mapped.
 - Shells: volume shell privileges hold within the range.
-- Host checks: ID-mapped mount support, and the subordinate ID pool.
-- Linux platform: where the pool comes from.
+- Host checks: ID-mapped mount support, and the user database resolving published records.
+- Linux platform: the container ID range, block alignment, how blocks are published, and the allocation lock.
 - Unchanged: host infrastructure, NAT64, the resolver and proxy addressing, and the metadata endpoint.
 
 ## Evaluation against the current architecture
@@ -113,7 +119,7 @@ A workload or infrastructure container found without a user namespace, where it 
 Small, and contained in container creation:
 - a user namespace option per container;
 - an ID-mapping option per volume mount;
-- the subordinate ID pool (one reserved entry);
+- range allocation: a recorded block per container, published in the user database, released with the container (the same shape as the pod network prefix allocation the runtime already does);
 - two host checks;
 - the unfit-container rule;
 - the capability semantics.
@@ -198,10 +204,30 @@ Why it was set aside:
 - **Performance:** the proxy reaching a backend, and a pod reaching a mounted service, cross two userspace pasta hops where today it's one kernel address rewrite.
 - **krun:** compatible, but adds little over user-namespaced rootful podman, which already runs the VMM unprivileged.
 
+### Timing: ship as this, or ship rootful and transition
+
+The runtime side transitions cheaply: volume content is already unshifted, so ID-mapped mounts need no data migration, and the upgrade is replacing every container that lacks a user namespace, which restarts each workload once, as a rollout would.
+
+What is expensive to change after shipping is the contract, not the runtime:
+- **Capabilities.** Refusing host-only capabilities is a breaking language change. A definition written against a rootful release could grant one and stop loading on upgrade. Granted capabilities that stay accepted also change meaning (namespaced instead of host-wide), so definitions validated under rootful semantics need validating again.
+- **Volumes that cannot be mapped.** A bind site volume an operator set up on NFS under a rootful release would be refused after the upgrade, stopping the apps that use it.
+- **Host prerequisites.** A host without ID-mapped overlay support, or without a resolving user database, holds workloads off after the upgrade: an outage discovered at upgrade time.
+
+Decided: ship as this, before the first release. If a split had been needed, it would have fallen between the contract and the runtime. Ship the contract before the first release (refuse host-only capabilities, report the host checks without yet acting on them, warn on bind volumes that could not be mapped), and the runtime change can land in a later upgrade as a single restart of each workload, with no definition or operator surprises.
+
+### Considered: systemd's foreign ID range for volume content
+
+systemd reserves `0x7FFE0000` to `0x7FFEFFFF` as the owner of foreign content on disk, ID-mapped at run time. Storing managed volume content there would mean no on-disk volume ID could belong to a real host account. It was left out: every existing volume would need shifting once, bind volumes (operator-owned paths) would still be unshifted, so managed and bind volumes would map differently, and the root-only directory around volume storage already keeps host accounts out.
+
+### Considered: `DynamicUser=` and systemd's namespace resource service
+
+`DynamicUser=` allocates single IDs for services, not the blocks a container needs. The namespace resource service lends blocks, but to unprivileged callers that create their own namespaces, which the host's AppArmor restriction refuses; it needs the BPF LSM, which the BES image does not enable; and the container engine does not use it.
+
 ## Open questions
 
 - [ ] The exact set of capabilities that only act on the host, checked against the kernel, for the language's accepted set.
-- [ ] Whether podman's automatic user namespaces need the pool's name to exist as an account (if so, a system account meeting the profile's rules).
+- [ ] The user-database drop-in record shape for a block (one record for the first ID, or a user and group pair), and that `ps` and the journal resolve it on a BES host.
+- [ ] That podman's ID-mapped overlay layers work with explicit ID maps as they do with automatic user namespaces.
 - [ ] Whether a granted `SYS_PTRACE` works within a container's user namespace under `ptrace_scope = 2`.
 
 ## Testing notes
@@ -215,5 +241,7 @@ Why it was set aside:
 - A host whose image store lacks ID-mapped mount support fails the host check, and does not fall back to copying layers.
 - A script granting a host-only capability throws.
 - A container mounting a bind site volume on NFS is not started, and the fault names the volume and filesystem.
-- The runtime refuses a subordinate ID pool that overlaps another user's entry.
-- On a BES image host, the CIS compliance scan reports nothing new after the runtime has created its pool and started user-namespaced workloads.
+- The runtime skips a block whose first ID or any other ID already resolves in the user database, such as one a `systemd-nspawn -U` container holds.
+- After a runtime restart, every running container's block is published again and still shows by name.
+- A block is released once its container is removed, and no record for it remains.
+- On a BES image host, the CIS compliance scan reports nothing new after the runtime has started user-namespaced workloads.
