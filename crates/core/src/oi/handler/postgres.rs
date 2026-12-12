@@ -33,7 +33,7 @@ use crate::{
 /// The major version below which a cluster is refused.
 const MIN_MAJOR: u32 = 18;
 
-/// How long a restart is waited on before the request is answered without it.
+/// How long a restart is waited on before the request answers `internal`.
 // spec: PGM#restarting-a-cluster
 const RESTART_WAIT: Duration = Duration::from_secs(5 * 60);
 
@@ -532,7 +532,7 @@ pub(crate) fn restart_cluster(
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = cluster_name(&params.name)?;
-    let record = {
+    let (record, before) = {
         let _clusters = state.postgres_clusters.lock();
         let record = existing(state, &name)?;
         let key = record.key();
@@ -560,7 +560,6 @@ pub(crate) fn restart_cluster(
         state.tick_notify.notify_one();
         (record, before)
     };
-    let (record, before) = record;
 
     let deadline = Instant::now() + RESTART_WAIT;
     loop {
@@ -620,7 +619,6 @@ pub(crate) fn delete_cluster(
             ))
         })?;
 
-    // Stop the cluster: its app's teardown stops its instances.
     if *phase.lock() == AppPhase::Installed {
         let (key_owned, phase_owned) = (key.clone(), Arc::clone(&phase));
         state
