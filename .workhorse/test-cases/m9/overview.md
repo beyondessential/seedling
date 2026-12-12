@@ -18,7 +18,7 @@ Scenarios for keeping a named tmpfs volume in line with the app's current declar
 ## The record
 
 - [x] A created volume's record holds digests, never the declared contents (verifies spec: ACTU#applied-write-record)
-- [x] Remove a directory's record; the next pass removes the directory and creates and seeds it again
+- [x] Remove a directory's record; the next pass adopts it: an app file and an app-edited declared path stay, a missing declared path is written, and a later change reaches the paths it adopted as the runtime's (verifies spec: ACTU#applied-write-record)
 - [x] Corrupt a directory's record; the directory is left as it is, the pass fails with the record named, and a start that mounts it waits
 - [x] Recreate a volume after its directory went; the new record carries nothing over from the old one
 - [x] Declare one write beneath another declared file; creating the volume fails and leaves no directory or record

@@ -555,9 +555,9 @@ async fn create_held(
 /// `declared` and committing its record. Returns whether this call created
 /// it.
 ///
-/// A directory found present with no record is one whose creation did not
-/// finish, and is removed and created again. One whose record cannot be read
-/// is left as it is, for the reconciler to report.
+/// A directory found present is left as it is: one with no record for the
+/// reconciler's pass to adopt, and one whose record cannot be read for it to
+/// report.
 // spec: ACTU#volume-creation-and-seeding
 // spec: ACTU#applied-write-record
 pub async fn ensure_dir(
@@ -571,10 +571,7 @@ pub async fn ensure_dir(
     if owned_dir_async(volume_dir).await.context(DirectorySnafu {
         path: volume_dir.to_path_buf(),
     })? {
-        match load(&record_path(volume_dir)).await {
-            Loaded::Present(_) | Loaded::Unreadable(_) => return Ok(false),
-            Loaded::Missing => remove_dir(volume_dir).await?,
-        }
+        return Ok(false);
     }
     let writes = Writes::new(cipher, declared)?;
     create_held(store, cipher, volume_dir, &writes).await
@@ -640,8 +637,6 @@ pub enum PassOutcome {
     Absent,
     /// The record already names the writes.
     AlreadyInLine,
-    /// The directory had no record, and was created and seeded again.
-    Recreated,
     Completed(PassReport),
 }
 
@@ -663,11 +658,9 @@ pub async fn update(
     let record_path = record_path(volume_dir);
     let mut record = match load(&record_path).await {
         // spec: ACTU#applied-write-record
-        Loaded::Missing => {
-            remove_dir(volume_dir).await?;
-            create_held(store, cipher, volume_dir, writes).await?;
-            return Ok(PassOutcome::Recreated);
-        }
+        // Adopted as it stands: a pass from a record holding nothing takes
+        // only paths already holding their declared contents, or nothing.
+        Loaded::Missing => Record::default(),
         Loaded::Unreadable(reason) => {
             return RecordUnreadableSnafu {
                 path: record_path,

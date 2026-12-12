@@ -261,19 +261,33 @@ async fn only_the_last_write_to_a_path_counts() {
 
 // spec: ACTU#applied-write-record
 #[tokio::test]
-async fn a_directory_with_no_record_is_created_and_seeded_again() {
+async fn a_directory_with_no_record_is_adopted_as_it_stands() {
     let f = fixture();
-    f.create(&[("/key", "one")]).await;
+    f.create(&[("/key", "one"), ("/edited", "one")]).await;
     f.put("upload", "the app's");
+    f.put("edited", "the app's");
     std::fs::remove_file(record_path(&f.dir)).unwrap();
+    let current = [("/key", "one"), ("/edited", "one"), ("/missing", "one")];
 
-    assert!(matches!(
-        f.update(&[("/key", "two")]).await,
-        PassOutcome::Recreated
-    ));
+    assert_eq!(f.standing(&current).await, Standing::NotInLine);
+    assert!(
+        !ensure_dir(&f.store, &f.cipher, &f.dir, &declared(&current))
+            .await
+            .unwrap(),
+        "a start leaves it for the pass"
+    );
+    assert_eq!(withheld(f.update(&current).await), ["edited"]);
+
+    assert_eq!(f.read("upload").as_deref(), Some("the app's"));
+    assert_eq!(f.read("edited").as_deref(), Some("the app's"));
+    assert_eq!(f.read("missing").as_deref(), Some("one"));
+    assert_eq!(f.standing(&current).await, Standing::InLine);
+
+    // What it held as declared is the runtime's from then on.
+    let changed = [("/key", "two"), ("/edited", "two"), ("/missing", "two")];
+    assert_eq!(withheld(f.update(&changed).await), ["edited"]);
     assert_eq!(f.read("key").as_deref(), Some("two"));
-    assert_eq!(f.read("upload"), None);
-    assert_eq!(f.standing(&[("/key", "two")]).await, Standing::InLine);
+    assert_eq!(f.read("missing").as_deref(), Some("two"));
 }
 
 // spec: ACTU#applied-write-record

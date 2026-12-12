@@ -817,7 +817,7 @@ impl Actuator {
         remove_tmpfs_dir(&host_path).await?;
         // spec: ACTU#applied-write-record
         // The record goes after the directory, so a directory never outlives
-        // its record and is taken for one whose creation did not finish.
+        // its record and is adopted as one with none.
         crate::system::tmpfs_writes::forget_dir(&host_path)
             .await
             .context(VolumeWriteSnafu {

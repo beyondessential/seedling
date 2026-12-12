@@ -163,7 +163,12 @@ If the record cannot be committed, the runtime MUST remove the directory the ste
 A directory's record MUST NOT carry anything over from an earlier directory of the same volume.
 The record MUST survive a restart of the runtime for as long as its directory does.
 
-Where the runtime determines that a named tmpfs volume's directory has no record, the step that created the directory did not finish, and the runtime MUST remove the directory and create and seed it again.
+Where the runtime finds a named tmpfs volume's directory with no record, it MUST adopt the directory as it stands, bringing it in line as a pass does from a record that holds nothing.
+
+> [!NOTE]
+> A directory is left with no record by a creation that stopped before committing it, or by losing the record while the directory stayed.
+> Adopting it records each declared path already holding its declared contents as the runtime's, writes each declared path that holds nothing, and leaves everything else as the app's, so it completes an unfinished creation without taking a file a workload wrote.
+> A directory the runtime made on the way to a declared path before the record was lost is not named in the adopted record, and stays once nothing needs it.
 Where the runtime cannot read a directory's record, it MUST leave the directory as it is, MUST NOT count it as in line, and MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
 Where the runtime cannot determine the app's current declared writes, it MUST leave every named tmpfs volume's directory of the app as it is.
 

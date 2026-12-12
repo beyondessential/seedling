@@ -149,7 +149,8 @@ exactly what happened:
   `stop_sent` → `volume_removed` → `volume_cleaned_up`.
   A named tmpfs volume is also kept in line with its declared writes. Its
   record of what the runtime wrote is at
-  `/run/seedling/tmpfs-records/<volume>`. While it is not in line, a start
+  `/run/seedling/tmpfs-records/<volume>`; a directory found without one is
+  adopted as it stands by the next pass. While it is not in line, a start
   that mounts it waits (the autonomous operation's outcome reads
   `waiting: tmpfs_volume_not_in_line`) and so do the app's gate runs. A
   failed pass files `volume_update_failed`, and a declared path the app

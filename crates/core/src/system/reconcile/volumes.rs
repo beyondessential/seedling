@@ -320,9 +320,9 @@ async fn process_one_volume(
         && named_tmpfs
     {
         match actuator.update_tmpfs_volume(instance).await {
-            Ok(TmpfsUpdate::Pass(
-                PassOutcome::AlreadyInLine | PassOutcome::Recreated | PassOutcome::Completed(_),
-            )) => result.in_line = Some(instance.clone()),
+            Ok(TmpfsUpdate::Pass(PassOutcome::AlreadyInLine | PassOutcome::Completed(_))) => {
+                result.in_line = Some(instance.clone())
+            }
             Ok(
                 TmpfsUpdate::Pass(PassOutcome::Absent)
                 | TmpfsUpdate::NotDue
