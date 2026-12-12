@@ -2235,8 +2235,14 @@ pub(crate) fn update_app(
             // is held in secret storage is read before anything is written,
             // since this update may be what stops the definition marking it
             // secret.
-            let stored =
-                super::params::store_edits(db, &cipher, &name_owned, edits, |name| secret[name])?;
+            let stored = super::params::store_edits(
+                db,
+                &cipher,
+                &name_owned,
+                edits,
+                |name| secret[name],
+                !applied,
+            )?;
             let generation = {
                 let records: Vec<_> = stored
                     .iter()

@@ -27,6 +27,7 @@
 - [x] Unset a required parameter of a not-installed app: accepted (verifies spec: PRM#validation)
 - [x] Set a parameter to `""`: it is unset and the default applies; again is a no-op (verifies spec: PRM#parameter-storage)
 - [x] Set one required parameter of a new app reading two, with a value its kind refuses: refused by the provisional declarations' kind (verifies spec: PRM#validation)
+- [x] Set a secret parameter of an app whose provisional declarations leave it undeclared: its value stays in secret storage (verifies spec: PARAM#provisional-declarations)
 - [x] Update a not-installed app to a definition awaiting a parameter: accepted, status `awaiting_params` (verifies spec: APPS#update)
 - [x] Update an installed app to a definition reading a new required parameter: refused with `validation_failed` naming it (verifies spec: APPS#update)
 - [x] Plan an app awaiting a parameter: `awaiting_param` names it, no errors; with the value proposed it is null (verifies spec: PRM#change-planning)

@@ -205,6 +205,10 @@ impl StoredEdit {
 
 /// Store each edit's value, in the caller's transaction, and read whether the
 /// value it replaces was held in secret storage before the write moves it.
+///
+/// `is_secret` is what the declarations in force say of each parameter. Where
+/// they are `provisional`, a value already stored stays in the storage it is
+/// in.
 // spec: SEC#generation-history
 // spec: GEN#generation-numbers
 pub(crate) fn store_edits(
@@ -213,13 +217,19 @@ pub(crate) fn store_edits(
     app: &AppName,
     edits: Vec<ParamEdit>,
     is_secret: impl Fn(&ParamName) -> bool,
+    provisional: bool,
 ) -> rusqlite::Result<Vec<StoredEdit>> {
     edits
         .into_iter()
         .map(|edit| {
             let previous_is_secret =
                 crate::runtime::apps::secret_params::is_stored_secret(db, app, &edit.name)?;
-            let is_secret = is_secret(&edit.name);
+            // spec: PARAM#provisional-declarations
+            let is_secret = if provisional && edit.previous.is_some() {
+                previous_is_secret
+            } else {
+                is_secret(&edit.name)
+            };
             crate::runtime::apps::store_param_value(
                 db,
                 cipher,
@@ -539,6 +549,11 @@ pub(crate) fn set_params(
         .iter()
         .map(|e| (e.name.clone(), param_is_secret(state, app, &e.name)))
         .collect();
+    let provisional = state
+        .registry
+        .read()
+        .get(app.as_str())
+        .is_some_and(|e| e.provisional);
     let app_owned = app.clone();
     let cipher = Arc::clone(&state.cipher);
 
@@ -547,7 +562,14 @@ pub(crate) fn set_params(
         .call(move |db| -> rusqlite::Result<_> {
             // spec: GEN#generation-numbers — the stored values commit with their bump.
             db.atomically(|db| {
-                let stored = store_edits(db, &cipher, &app_owned, edits, |name| secret[name])?;
+                let stored = store_edits(
+                    db,
+                    &cipher,
+                    &app_owned,
+                    edits,
+                    |name| secret[name],
+                    provisional,
+                )?;
                 let generation = {
                     let records: Vec<_> = stored.iter().map(StoredEdit::record).collect();
                     generations::bump_param_change(db, &app_owned, &records, &cipher)?

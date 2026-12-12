@@ -3374,6 +3374,44 @@ fn unsetting_the_awaited_parameter_keeps_the_last_good_declarations() {
     assert_eq!(show["params"].as_array().unwrap().len(), 3);
 }
 
+// spec: PARAM#provisional-declarations
+// spec: SEC#storage
+#[test]
+fn a_secret_the_provisional_declarations_leave_undeclared_stays_secret() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "demo", "script": r#"app.param("token").secret(true);"# }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "token": "Kea-Orchard-17" } }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/update",
+        json!({ "app": "demo", "script": r#"
+            let version = app.param("version").required(true).value();
+            app.param("token").secret(true);
+        "# }),
+    )
+    .unwrap();
+    oi.call(
+        "/apps/params/set",
+        json!({ "app": "demo", "params": { "token": "Tui-Harbour-58" } }),
+    )
+    .unwrap();
+
+    let show = oi.call("/apps/show", json!({ "app": "demo" })).unwrap();
+    assert_eq!(show["status"], "awaiting_params");
+    assert_eq!(
+        show["unknown_params"],
+        json!([{ "name": "token", "value": null }]),
+        "{show}"
+    );
+}
+
 const REQUIRED_SCRIPT: &str = r#"
     let version = app.param("version").required(true).value();
 "#;
