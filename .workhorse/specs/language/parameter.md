@@ -80,6 +80,7 @@ A parameter whose `required` flag is `true` needs a value before its app is inst
 An evaluation awaits a parameter when `param.value()` or `param.parsed()` throws because the parameter has no value, and the parameter was declared required at the time of the call.
 An evaluation that awaits a parameter fails to evaluate, whatever the app's install phase.
 An evaluation of a `NotInstalled` app's definition that awaits a parameter MUST NOT file a [`script_error`](../runtime/faults.md#app-faults) fault, and MUST clear one active against the app.
+When an app moves to `NotInstalled` and the latest evaluation of its current definition awaits a parameter, the runtime MUST clear its `script_error` fault.
 The runtime reports the app as awaiting the parameter, as [status derivation](../interface/apps.md#status-derivation) specifies.
 
 ### Provisional declarations
