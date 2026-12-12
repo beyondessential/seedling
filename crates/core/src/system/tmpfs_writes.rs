@@ -256,6 +256,11 @@ impl Pass<'_> {
         self.delete_dropped(record, writes).await?;
         self.remove_unneeded_dirs(record, writes).await?;
         let report = self.write(record, writes).await?;
+        // A creation that left a write out fails, and must leave no record
+        // naming the set behind it.
+        if matches!(self.commit, Commit::AtEnd) && !report.withheld.is_empty() {
+            return Ok(report);
+        }
         // spec: ACTU#in-line
         record.set = Some(writes.set.clone());
         commit(self.record_path, record).await?;
