@@ -54,6 +54,21 @@ The runtime MUST emit an [event](../../interface/events.md#postgres-events) and 
 > [!NOTE]
 > A cluster's key holds a character no app name can, so a cluster named like an app never shares that app's faults or its Canopy application.
 
+### Cluster states
+
+The runtime MUST report each cluster in one of these states:
+
+| state | the cluster |
+| --- | --- |
+| `starting` | is being started, or restarted, and does not yet accept connections |
+| `running` | accepts connections |
+| `stopped` | is stopped by an upgrade or by its deletion |
+| `upgrading` | is being upgraded or rolled back |
+| `failed` | does not run after a failure, is crash-looping, or awaits an operator after a failed rollback |
+| `unknown` | could not be observed |
+
+The runtime MUST report `unknown` when observing the cluster fails, and MUST NOT report any other state from an earlier observation in its place.
+
 ### Reaching a cluster
 
 The runtime MUST let a pod reach a cluster only through the mount of a Postgres database mapped to it, as [PGDB](../../language/postgres.md#mounting) specifies.
@@ -71,10 +86,10 @@ The cluster's [held databases](databases.md#held-databases) go with that data, a
 A cluster runs a base image, an image of PostgreSQL itself, which the runtime records when the cluster is created and changes only on an operator's command or an [upgrade](#major-upgrades).
 A cluster created without a base image MUST run the host catalog's image for its major version, as the catalog lists it then.
 An operator MAY set a cluster's base image to another image of the same major version, such as the catalog's newer image for it, or an image of the operator's choosing.
-The runtime MUST reject a base image whose PostgreSQL major version is not the cluster's.
+The runtime MUST reject a base image whose PostgreSQL major version is not the cluster's, or whose major version it cannot determine.
 After a base image changes, the runtime MUST restart the cluster on it.
 
-The runtime MUST report a cluster as behind when the host catalog's image for its major version carries a later PostgreSQL version than its base image, naming that version.
+The runtime MUST report a cluster as behind when the host catalog's image for its major version carries a later PostgreSQL version than its base image, naming that version, and MUST report that it cannot tell where it cannot determine either version.
 
 The runtime MUST reject, with the image's registry named, a base image or an extension image whose registry is outside the [registry allowlist](../../language/container.md#registry-allowlist), when an operator creates a cluster, sets a base image, upgrades a cluster, or adds an entry to the host catalog.
 While a registry a cluster's base image or one of its extension images comes from is outside the allowlist, the runtime MUST hold the [`disallowed_registry`](../faults.md#app-faults) fault against the cluster's key, MUST NOT pull an image from that registry for the cluster, and MUST keep running a cluster whose images are already on the host.

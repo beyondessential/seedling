@@ -33,7 +33,8 @@ Every event a method below emits carries the request's [actor](wire.md#actor-att
 | `version` | string or null | the PostgreSQL version the cluster runs, `null` until the runtime has observed it |
 | `base_image` | string | the cluster's recorded base image |
 | `behind` | string or null | the later PostgreSQL version of the host catalog's image where the cluster is [behind](../runtime/postgres/clusters.md#images), otherwise `null` |
-| `state` | string | `running`, `stopped`, `starting`, `upgrading` or `failed` |
+| `behind_known` | boolean | `false` where the runtime cannot tell whether the cluster is behind, in which case `behind` is `null` |
+| `state` | string | the cluster's [state](../runtime/postgres/clusters.md#cluster-states) |
 | `budget_weight` | number | the cluster's [budget weight](../runtime/postgres/clusters.md#budget-weight) |
 | `overrides` | object | the operator's setting overrides, keyed by setting name |
 | `awaiting_restart` | boolean | whether a changed setting waits for the cluster to [restart](../runtime/postgres/clusters.md#settings) |
