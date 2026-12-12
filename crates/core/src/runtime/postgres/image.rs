@@ -25,6 +25,9 @@ id -u postgres
 id -g postgres
 "#;
 
+/// The user and group the probe runs as: the conventional unprivileged one.
+const PROBE_USER: &str = "65534:65534";
+
 /// The container that probes `image`, hardened as every workload container is
 /// and on no network.
 pub fn probe_spec(image: &str) -> ContainerSpec {
@@ -46,7 +49,10 @@ pub fn probe_spec(image: &str) -> ContainerSpec {
         writable_rootfs: false,
         pids_limit: 64,
         workdir: None,
-        user: None,
+        // The image's own default user is root for the common PostgreSQL
+        // images, and printing a version and reading two ids from the
+        // password file needs nothing of it.
+        user: Some(PROBE_USER.to_owned()),
         stop_signal: None,
         stop_timeout_secs: None,
     }
@@ -89,7 +95,10 @@ pub fn parse_probe(output: &ExecOutput) -> Result<ImageFacts, String> {
     let mut lines = stdout.lines();
     let version_line = lines.next().unwrap_or_default();
     let version = parse_version_line(version_line).ok_or_else(|| {
-        format!("the image's PostgreSQL version could not be read from {version_line:?}")
+        format!(
+            "the image's PostgreSQL version could not be read from {:?}",
+            readable(version_line.as_bytes())
+        )
     })?;
     let major = major_of(&version)
         .ok_or_else(|| format!("the major version of PostgreSQL {version} could not be read"))?;
@@ -99,6 +108,12 @@ pub fn parse_probe(output: &ExecOutput) -> Result<ImageFacts, String> {
     };
     let uid = id("user", lines.next())?;
     let gid = id("group", lines.next())?;
+    // The cluster runs as this user and its storage is given to it.
+    if uid == 0 || gid == 0 {
+        return Err(format!(
+            "the image's postgres user is root ({uid}:{gid}), and a cluster does not run as root"
+        ));
+    }
     Ok(ImageFacts {
         major,
         version,
@@ -112,7 +127,11 @@ pub fn parse_probe(output: &ExecOutput) -> Result<ImageFacts, String> {
 fn parse_version_line(line: &str) -> Option<String> {
     let rest = line.trim().strip_prefix("postgres (PostgreSQL) ")?;
     let version = rest.split_whitespace().next()?;
-    Some(version.to_owned())
+    // The image writes this, and it is carried into answers.
+    version
+        .chars()
+        .all(|c| c.is_ascii_graphic())
+        .then(|| version.to_owned())
 }
 
 /// The major version of a PostgreSQL version: its leading number, as in `18`
@@ -139,6 +158,25 @@ mod tests {
         assert!(spec.hosts.is_empty());
         assert!(spec.dns_servers.is_empty());
         assert_eq!(spec.pids_limit, 64);
+        assert_eq!(spec.user.as_deref(), Some("65534:65534"));
+    }
+
+    // spec: PGCL#images
+    #[test]
+    fn an_image_whose_postgres_is_root_is_refused() {
+        for ids in ["0\n26\n", "26\n0\n", "0\n0\n"] {
+            let output = ExecOutput::ok(format!("postgres (PostgreSQL) 18.1\n{ids}"));
+            let refused = parse_probe(&output).unwrap_err();
+            assert!(refused.contains("root"), "{ids:?}: {refused}");
+        }
+    }
+
+    // spec: PGCL#images
+    #[test]
+    fn a_version_carrying_control_characters_is_not_read() {
+        let output = ExecOutput::ok("postgres (PostgreSQL) 18.1\u{1b}[2J\n26\n26\n");
+        let refused = parse_probe(&output).unwrap_err();
+        assert!(!refused.contains('\u{1b}'), "{refused}");
     }
 
     // spec: PGCL#images
