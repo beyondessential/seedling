@@ -5920,27 +5920,8 @@ mod tests {
         Arc<crate::system::stub::StubContainerRuntime>,
         tempfile::TempDir,
     ) {
-        let dir = tempfile::tempdir().unwrap();
-        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
-            dir.path().join("vols"),
-        ));
-        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
-            &container,
-        )));
-        let backends = crate::system::backends::Backends::working(
-            Arc::clone(&container) as Arc<dyn crate::system::ContainerRuntime>,
-            process,
-        );
-        let system = Arc::new(crate::system::System::for_tests(
-            backends,
-            Arc::new(crate::system::stub::StubNetworkProxy),
-            dir.path(),
-        ));
-        (
-            crate::oi::test_support::TestOi::with_driver(system),
-            container,
-            dir,
-        )
+        let (oi, container, _, dir) = with_stub_users();
+        (oi, container, dir)
     }
 
     /// Stand a pod instance up on the host, its container running on its pod
