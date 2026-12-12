@@ -1,0 +1,31 @@
+# Changed declared writes reach an existing tmpfs volume
+
+Scenarios for keeping a named tmpfs volume in line with the app's current declared writes. The unticked ones need a running host (or a reconciler test that can point the tmpfs root somewhere other than `/run`).
+
+## Updating the volume
+
+- [x] Change a parameter a tmpfs volume's declared write is built from; the file in the volume takes the new contents and the record names the new writes (verifies spec: ACTU#bringing-a-directory-in-line)
+- [ ] On a running host, change that parameter while the workload runs; its container is not restarted and reads the new file the next time it opens it (verifies spec: ACTU#ordering-and-workloads)
+- [x] Edit a declared file from inside the container, then change the parameter; the edited file keeps the app's contents and a `volume_write_withheld` breadcrumb names the volume and path without contents (verifies spec: ACTU#bringing-a-directory-in-line)
+- [x] Delete a declared file from inside the container, then change the parameter; the file stays deleted
+- [x] Drop a declared write the app never touched; the file is deleted, and an empty directory the runtime made for it goes too
+- [x] Drop a declared write the app edited; the file stays, and declaring the path again does not take it back
+- [x] Replace a declared file with a symlink or a directory; later passes leave it as it is
+- [x] Stop a pass between writing a file and recording it; the next pass records it and later changes still reach it (verifies spec: ACTU#applied-write-record)
+- [ ] Rotate the app's seed where a declared write is derived from it; the volume takes the new contents with no new generation (verifies spec: ACTU#tmpfs-declared-write-changes)
+- [ ] Change a non-tmpfs volume's declared write; its storage is left as it is (verifies spec: ACTU#volume-creation-and-seeding)
+
+## The record
+
+- [x] A created volume's record holds digests, never the declared contents (verifies spec: ACTU#applied-write-record)
+- [x] Remove a directory's record; the next pass removes the directory and creates and seeds it again
+- [x] Corrupt a directory's record; the directory is left as it is, the pass fails with the record named, and a start that mounts it waits
+- [x] Recreate a volume after its directory went; the new record carries nothing over from the old one
+- [x] Declare one write beneath another declared file; creating the volume fails and leaves no directory or record
+
+## Waiting and faults
+
+- [x] A start that mounts a named tmpfs volume not in line waits, and goes ahead once it is in line (verifies spec: ACTU#ordering-and-workloads)
+- [x] A gate keyed on the changed parameter is not initiated until the volume is in line, then finds the new file (verifies spec: GRUN#initiating-runs)
+- [x] A failed pass files `volume_update_failed`, which clears when a pass completes or the volume is removed (verifies spec: FLT#volume-faults)
+- [x] Consecutive failed passes wait 30 seconds, doubling to a ten-minute cap; a change to the writes makes the next pass due at once (verifies spec: ACTU#failed-passes)

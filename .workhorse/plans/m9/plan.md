@@ -20,56 +20,64 @@ Keep each named tmpfs volume's directory in line with the app's current declared
 - A pass takes the store's creation hold for the directory, so a pod start or `rt.write` that reaches the volume mid-pass waits for it, as they already wait for creation.
 - A temp file left in the volume by a crash between creating and renaming it is debris the runtime does not remove; name it so it is recognisable (a dot-prefixed `.seedling-` name) and accept the leak.
 
+## Drift from the plan
+
+- `System::tmpfs` (`TmpfsVolumes`) holds the cipher, the published current writes with the app's sensitive values (for masking a withheld path in its breadcrumb), and the back-off. `Platform`, `setup_stubbed` and `setup_unavailable` take the cipher; `Cipher::ephemeral` serves tests outside the core crate.
+- Records live under `records_root(TMPFS_VOLUMES_DIR)`, `/run/seedling/tmpfs-records`.
+- Creation runs the same pass over the empty directory with the record buffered. A declared path the pass would leave out of an empty directory can only sit beneath another declared file, so creation fails on it as a conflict, as a seed write failing did before.
+- Gate runs compute the writes from the gate driver's own copy of the definition rather than the published ones, so a run never sees a target older than the definition that moved its key.
+- The reconciler's pass (`Actuator::update_tmpfs_volume`) reads the fixed `/run` tmpfs root, so it is exercised through the module and pod-start seams with temporary roots, not end to end through a reconciler tick.
+
 ## Confined file primitives
 
-- [ ] `crates/linux/src/confined.rs`: add `replace`, which writes to a temp file in the target's parent directory (opened beneath the root) and renames it over the target, with no implicit parent creation
-- [ ] `confined.rs`: add `inspect`, which reports a path as absent, a regular file (with its contents, opened `O_NOFOLLOW` beneath the root), a directory, something else, or beneath a non-directory (`ENOTDIR`), without following a symlink at the last component
-- [ ] `confined.rs`: add `mkdir` (one level, beneath the root), `unlink` (regular file only) and `rmdir` (empty directory only)
-- [ ] `crates/core/src/system/volume_store.rs`: add the new primitives to the `VolumeStorage` trait and `VolumeStore`, and implement them in `crates/core/src/system/stub.rs`
-- [ ] Unit tests in `confined.rs` for each primitive refusing an escape and a symlink, and for `replace` leaving either the old or the new contents
+- [x] `crates/linux/src/confined.rs`: add `replace`, which writes to a temp file in the target's parent directory (opened beneath the root) and renames it over the target, with no implicit parent creation
+- [x] `confined.rs`: add `inspect`, which reports a path as absent, a regular file (with its contents, opened `O_NOFOLLOW` beneath the root), a directory, something else, or beneath a non-directory (`ENOTDIR`), without following a symlink at the last component
+- [x] `confined.rs`: add `mkdir` (one level, beneath the root), `unlink` (regular file only) and `rmdir` (empty directory only)
+- [x] `crates/core/src/system/volume_store.rs`: add the new primitives to the `VolumeStorage` trait and `VolumeStore`, and implement them in `crates/core/src/system/stub.rs`
+- [x] Unit tests in `confined.rs` for each primitive refusing an escape and a symlink, and for `replace` leaving either the old or the new contents
 
 ## Applied write record
 
-- [ ] `crates/core/src/runtime/secrets.rs`: derive a volume write digest subkey and add `Cipher::volume_write_digest`
-- [ ] New `crates/core/src/system/tmpfs_writes.rs` module: the record type (set digest, per-path digests, created directories), its path under `/run/seedling/tmpfs-records`, atomic load and commit, and a load result that keeps `Missing` apart from `Unreadable`
-- [ ] `tmpfs_writes.rs`: effective writes (last write per path, in declaration order) and their set digest
-- [ ] `tmpfs_writes.rs`: `in_line(record, writes)`, returning a three-way answer (in line, not in line, could not tell)
-- [ ] Give `System` access to the digest key (an `Arc<Cipher>` or a narrow digester), as the actuator and the `rt.write` adapter need it at creation
-- [ ] `crates/daemon/src/main.rs`: create the records root beside the tmpfs volumes root at startup
+- [x] `crates/core/src/runtime/secrets.rs`: derive a volume write digest subkey and add `Cipher::volume_write_digest`
+- [x] New `crates/core/src/system/tmpfs_writes.rs` module: the record type (set digest, per-path digests, created directories), its path under `/run/seedling/tmpfs-records`, atomic load and commit, and a load result that keeps `Missing` apart from `Unreadable`
+- [x] `tmpfs_writes.rs`: effective writes (last write per path, in declaration order) and their set digest
+- [x] `tmpfs_writes.rs`: `in_line(record, writes)`, returning a three-way answer (in line, not in line, could not tell)
+- [x] Give `System` access to the digest key (an `Arc<Cipher>` or a narrow digester), as the actuator and the `rt.write` adapter need it at creation
+- [x] `crates/daemon/src/main.rs`: create the records root beside the tmpfs volumes root at startup
 
 ## Creation and removal
 
-- [ ] `crates/core/src/system/actuator.rs`: split `ensure_tmpfs_volume_dir` into an anonymous variant (unchanged) and a named variant that removes any stale record, creates and seeds the directory through the pass's write logic with a buffered record, then commits the record, removing the directory if the commit fails
-- [ ] Named variant: a directory present with a `Missing` record is removed and created again; with an `Unreadable` record it is left as it is and reported so the caller files `volume_update_failed`
-- [ ] Switch the named callers to the named variant: `Actuator::start_volume`, `ensure_volumes` in `crates/core/src/system/actuator/pod.rs`, and the `rt.write` adapter in `crates/core/src/runtime/operations/adapters.rs`
-- [ ] `remove_tmpfs_volume` and the pod teardown path in `pod.rs`: remove the record after the directory
+- [x] `crates/core/src/system/actuator.rs`: split `ensure_tmpfs_volume_dir` into an anonymous variant (unchanged) and a named variant that removes any stale record, creates and seeds the directory through the pass's write logic with a buffered record, then commits the record, removing the directory if the commit fails
+- [x] Named variant: a directory present with a `Missing` record is removed and created again; with an `Unreadable` record it is left as it is and reported so the caller files `volume_update_failed`
+- [x] Switch the named callers to the named variant: `Actuator::start_volume`, `ensure_volumes` in `crates/core/src/system/actuator/pod.rs`, and the `rt.write` adapter in `crates/core/src/runtime/operations/adapters.rs`
+- [x] `remove_tmpfs_volume`: remove the record after the directory (anonymous tmpfs volumes, which the pod teardown removes, have no record)
 
 ## Update pass
 
-- [ ] `tmpfs_writes.rs`: the pass. It deletes dropped paths (a regular file matching its digest), forgets their entries, and removes empty recorded directories with no declared path beneath them. It then writes each declared path that matches its digest, or has none and holds nothing, recording each directory before creating it and each file after writing it. It records a path already holding its declared contents as the runtime's, leaves everything else, and commits the set digest last
-- [ ] Return the paths the pass left holding other contents, for the breadcrumb
-- [ ] `crates/core/src/system/breadcrumb.rs`: add a `VolumeWriteWithheld { volume, path }` kind with `SEEDLING_RT_CALL=volume_write_withheld`, masking sensitive values in the path as other breadcrumbs do
-- [ ] Unit tests for the pass in `tmpfs_writes.rs`: an untouched file follows a change; an app-edited file is kept and breadcrumbed; a dropped untouched file is deleted and an edited one kept; a recorded directory left empty is removed; a symlink or non-regular file at a declared path is left; a crash simulated after a write and before its record entry recovers on the next pass
+- [x] `tmpfs_writes.rs`: the pass. It deletes dropped paths (a regular file matching its digest), forgets their entries, and removes empty recorded directories with no declared path beneath them. It then writes each declared path that matches its digest, or has none and holds nothing, recording each directory before creating it and each file after writing it. It records a path already holding its declared contents as the runtime's, leaves everything else, and commits the set digest last
+- [x] Return the paths the pass left holding other contents, for the breadcrumb
+- [x] `crates/core/src/system/breadcrumb.rs`: add a `VolumeWriteWithheld { volume, path }` kind with `SEEDLING_RT_CALL=volume_write_withheld`, masking sensitive values in the path as other breadcrumbs do
+- [x] Unit tests for the pass in `tmpfs_writes.rs`: an untouched file follows a change; an app-edited file is kept and breadcrumbed; a dropped untouched file is deleted and an edited one kept; a recorded directory left empty is removed; a symlink or non-regular file at a declared path is left; a crash simulated after a write and before its record entry recovers on the next pass
 
 ## Reconciler
 
-- [ ] `crates/core/src/system/reconcile/volumes.rs`: for a declared named tmpfs volume observed present and desired Ready, compare its record with the writes from `app_def` and run a pass when they differ and a pass is due; report completions, failures and unreadable records in `VolumeActuationUpdate`
-- [ ] Pass `app_def` through `run_volumes_phase` in `crates/core/src/system/reconcile/phases.rs`
-- [ ] Back-off state per volume instance in the `Reconciler`: failure count, next due time, and the set digest it failed on. It starts at 30 seconds, doubles and caps at ten minutes, resets on completion, and is due at once when the set digest changes
-- [ ] `crates/core/src/system/reconcile/faults.rs`: file `volume_update_failed` (event, keyed by the volume instance) on a failed pass or unreadable record, and clear it on a completed pass or the volume's removal, logging an error alongside each filing
-- [ ] `crates/core/src/runtime/faults.rs`: add `volume_update_failed` to `WITHHOLDING_KINDS`
+- [x] `crates/core/src/system/reconcile/volumes.rs`: for a declared named tmpfs volume observed present and desired Ready, compare its record with the writes from `app_def` and run a pass when they differ and a pass is due; report completions, failures and unreadable records in `VolumeActuationUpdate`
+- [x] Take the writes from `app_def`: each iteration publishes every named tmpfs volume's current writes to `System::tmpfs` from the app snapshots, and the volumes phase, pod starts and back-off read them there
+- [x] Back-off state per volume instance in the `Reconciler`: failure count, next due time, and the set digest it failed on. It starts at 30 seconds, doubles and caps at ten minutes, resets on completion, and is due at once when the set digest changes
+- [x] `crates/core/src/system/reconcile/faults.rs`: file `volume_update_failed` (event, keyed by the volume instance) on a failed pass or unreadable record, and clear it on a completed pass or the volume's removal, logging an error alongside each filing
+- [x] `crates/core/src/runtime/faults.rs`: add `volume_update_failed` to `WITHHOLDING_KINDS`
 
 ## Holding back mounters and gate runs
 
-- [ ] `pod.rs` `ensure_volumes`: under the creation hold, refuse to start when a named tmpfs volume's directory exists and is not in line (or that cannot be told), with a new `ActuateError::TmpfsVolumeNotInLine` variant
-- [ ] `crates/core/src/system/reconcile/pods.rs`: treat that variant as "not started this tick", with no start failure or crash fault, alongside the `ExternalVolumeNotMapped` arm
-- [ ] `crates/core/src/runtime/gates/drive.rs` `initiate_runs`: skip initiating while any named tmpfs volume of the app whose directory exists is not in line with `app.def`'s writes, so a waiting gate never takes the operation slot
+- [x] `pod.rs` `ensure_volumes`: under the creation hold, refuse to start when a named tmpfs volume's directory exists and is not in line (or that cannot be told), with a new `ActuateError::TmpfsVolumeNotInLine` variant
+- [x] `crates/core/src/system/reconcile/pods.rs`: treat that variant as "not started this tick", with no start failure or crash fault, alongside the `ExternalVolumeNotMapped` arm
+- [x] `crates/core/src/runtime/gates/drive.rs` `initiate_runs`: skip initiating while any named tmpfs volume of the app whose directory exists is not in line with `app.def`'s writes, so a waiting gate never takes the operation slot
 
 ## Integration tests and docs
 
 - [ ] `crates/core/src/tests/volume.rs`: a param change reaches a running app's tmpfs volume without restarting its container, and a file `rt.write` wrote at a declared path is kept
 - [ ] `crates/core/src/tests/volume.rs`: a seed rotation that changes a seed-derived write reaches the volume
-- [ ] A gate keyed on the same param runs only after the volume is in line, and finds the new file
+- [x] A gate keyed on the same param runs only after the volume is in line, and finds the new file (`tmpfs_writes` tests, at the `all_in_line` check the gate driver makes)
 - [ ] A non-tmpfs volume's declared write change leaves its storage untouched
-- [ ] `docs/failure-modes.md`: check the record's crash-recovery answers against the four questions, and add an entry only if this work surfaces a new repeated failure shape
-- [ ] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`
+- [x] `docs/failure-modes.md`: checked the record against the four questions; no new failure shape, so no entry. `docs/skill/debugging-runtime.md` notes the record and the waiting starts instead
+- [x] Run `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`
