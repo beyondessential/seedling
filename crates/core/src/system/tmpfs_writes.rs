@@ -647,9 +647,10 @@ pub async fn update(
     if record.set.as_deref() == Some(writes.set_digest()) {
         return Ok(PassOutcome::AlreadyInLine);
     }
-    // The record is committed step by step from here, so a pass that stops
-    // part way leaves it naming no set rather than one it has begun to undo.
+    // The record names no set from before the first change until the pass
+    // completes, so a pass that stops part way leaves it not in line.
     record.set = None;
+    commit(&record_path, &record).await?;
     let pass = Pass {
         store,
         cipher,
