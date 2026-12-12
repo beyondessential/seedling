@@ -213,6 +213,16 @@ bsl_name_newtype! {
 pub const POSTGRES_CLUSTER_KEY_PREFIX: &str = "_postgres/";
 
 impl AppName {
+    /// `raw` as an app name, or as the key of a validly named Postgres
+    /// cluster. On the cluster branch the error is the cluster name's own.
+    // spec: PGCL#cluster-key
+    pub fn from_app_or_cluster_key(raw: &str) -> Result<AppName, InvalidName> {
+        match raw.strip_prefix(POSTGRES_CLUSTER_KEY_PREFIX) {
+            Some(cluster) => PostgresClusterName::new(cluster).map(|c| c.key()),
+            None => AppName::new(raw),
+        }
+    }
+
     /// This name as it appears inside unit, network, slice and volume names.
     ///
     /// An operator app's name is used as it is. A Postgres cluster's key holds

@@ -1,5 +1,5 @@
 use seedling_protocol::error::{ErrorCode, OiError};
-use seedling_protocol::names::{AppName, POSTGRES_CLUSTER_KEY_PREFIX, PostgresClusterName};
+use seedling_protocol::names::{AppName, POSTGRES_CLUSTER_KEY_PREFIX};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -26,20 +26,15 @@ pub(super) fn requested_app(state: &OiState, raw: &str) -> Result<AppName, OiErr
         return Ok(entry.name.clone());
     }
     // spec: PGCL#cluster-key
-    if let Some(cluster) = raw.strip_prefix(POSTGRES_CLUSTER_KEY_PREFIX) {
-        return PostgresClusterName::new(cluster)
-            .map(|c| c.key())
-            .map_err(|e| {
-                OiError::new(
-                    ErrorCode::RequirementsInvalid,
-                    format!("invalid cluster key {raw:?}: {e}"),
-                )
-            });
-    }
-    AppName::new(raw).map_err(|e| {
+    AppName::from_app_or_cluster_key(raw).map_err(|e| {
+        let noun = if raw.starts_with(POSTGRES_CLUSTER_KEY_PREFIX) {
+            "cluster key"
+        } else {
+            "app name"
+        };
         OiError::new(
             ErrorCode::RequirementsInvalid,
-            format!("invalid app name {raw:?}: {e}"),
+            format!("invalid {noun} {raw:?}: {e}"),
         )
     })
 }

@@ -133,25 +133,14 @@ pub fn owner(app: Option<&[u8]>, infra: Option<&[u8]>) -> Option<Owner> {
     match (app, infra) {
         (Some(app), _) => std::str::from_utf8(app)
             .ok()
-            .and_then(app_or_cluster_key)
+            // spec: PGCL#cluster-workloads
+            .and_then(|app| AppName::from_app_or_cluster_key(app).ok())
             .map(Owner::App),
         (None, Some(infra)) => std::str::from_utf8(infra)
             .ok()
             .and_then(InfraComponent::parse)
             .map(Owner::Infra),
         (None, None) => None,
-    }
-}
-
-/// `raw` as an app name, or as the key of a validly named Postgres cluster,
-/// whose logs are attributed to its key.
-// spec: PGCL#cluster-workloads
-fn app_or_cluster_key(raw: &str) -> Option<AppName> {
-    match raw.strip_prefix(seedling_protocol::names::POSTGRES_CLUSTER_KEY_PREFIX) {
-        Some(cluster) => seedling_protocol::names::PostgresClusterName::new(cluster)
-            .ok()
-            .map(|c| c.key()),
-        None => AppName::new(raw).ok(),
     }
 }
 
