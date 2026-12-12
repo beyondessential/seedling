@@ -75,9 +75,11 @@ The runtime grants itself these names in namespaces operators also use:
 | site ingress names | `tailscale` | the site ingress of the [Tailscale discovery provider](site-resources.md#tailscale-discovery) |
 | app names | `infra` | the [resource-control group](priority.md#resource-control-groups) of the runtime's infrastructure |
 | app names | `seedling` | faults about the runtime's own reporting, as [FLT](faults.md#fault-records) specifies |
+| Postgres role names | `postgres`, `seedling`, and every name beginning `pg_` | each [cluster](postgres/clusters.md)'s superuser and the roles the runtime keeps for itself, and the roles PostgreSQL reserves |
+| Postgres database names | `postgres`, `template0` and `template1` | the databases PostgreSQL creates in every cluster |
 | external volume mapping names | every name beginning `seedling-op-` | [operation-scoped volume bindings](operations.md#operation-scoped-volumes) |
 
-The runtime MUST reject every operation that would bring a site volume, site ingress, external volume mapping or app into being under a reserved name, including each operation that [site volume names](site-resources.md#site-volume-names) lists.
+The runtime MUST reject every operation that would bring a site volume, site ingress, external volume mapping or app into being under a reserved name, including each operation that [site volume names](site-resources.md#site-volume-names) lists, and MUST NOT allocate a reserved name to a [Postgres database](postgres/databases.md#allocation) or role.
 The runtime MUST NOT reject an update, rename or deletion of an object because its name is reserved.
 
 A component that deletes, disables or replaces objects it considers its own MUST identify them by the ownership the runtime recorded, whatever they are named.

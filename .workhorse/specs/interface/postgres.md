@@ -36,6 +36,7 @@ Every event a method below emits carries the request's [actor](wire.md#actor-att
 | `behind_known` | boolean | `false` where the runtime cannot tell whether the cluster is behind, in which case `behind` is `null` |
 | `state` | string | the cluster's [state](../runtime/postgres/clusters.md#cluster-states) |
 | `budget_weight` | number | the cluster's [budget weight](../runtime/postgres/clusters.md#budget-weight) |
+| `priority` | string | the cluster's app priority |
 | `overrides` | object | the operator's setting overrides, keyed by setting name |
 | `awaiting_restart` | boolean | whether a changed setting waits for the cluster to [restart](../runtime/postgres/clusters.md#settings) |
 | `extensions` | array of string | the extension images the cluster runs, by extension name |
@@ -55,6 +56,7 @@ If the server cannot read a cluster's record, it MUST answer with `internal`, an
 | `major` | integer | no, default the latest major version the host catalog lists | the major version, 18 or later |
 | `base_image` | string | no, default the host catalog's image for the major version | the base image |
 | `budget_weight` | number | no, default 1 | the budget weight, greater than 0 |
+| `priority` | string | no, default `high` | the cluster's [app priority](../runtime/priority.md#priority-setting): `high`, `normal` or `low` |
 
 The server MUST reject a `name` another cluster has with `requirements_invalid`.
 The server MUST reject a request with `requirements_invalid` where `base_image` is absent and the host catalog lists no image for the major version.
@@ -62,13 +64,14 @@ On success the result is `{ "created": true }`, and the server MUST emit a `Post
 
 ### Changing a cluster
 
-`/postgres/clusters/update` changes a cluster's base image and budget weight.
+`/postgres/clusters/update` changes a cluster's base image, budget weight and app priority.
 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | the cluster's name |
 | `base_image` | string or null | no | the new base image, or `null` for the host catalog's current image for the cluster's major version |
 | `budget_weight` | number | no | the new budget weight, greater than 0 |
+| `priority` | string | no | the new app priority |
 
 A member left out leaves its value as it was.
 On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresClusterUpdated` event.

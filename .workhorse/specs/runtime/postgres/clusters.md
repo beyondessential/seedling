@@ -39,7 +39,7 @@ A positive number setting a cluster's part of the host's resources for PostgreSQ
 
 The runtime MUST create and delete clusters only on operator commands.
 
-An operator creates a cluster with a name, and optionally a major version, a base image and a budget weight.
+An operator creates a cluster with a name, and optionally a major version, a base image, a budget weight and an app priority.
 A cluster's name follows the [name rules](../../language/overview.md#names), and no two clusters on a host share a name.
 A cluster's name MAY be the name of an app: the runtime MUST keep clusters apart from apps, listing and managing them through the [Postgres methods](../../interface/postgres.md) and never as apps.
 The major version MUST be 18 or later.
@@ -69,6 +69,12 @@ The runtime MUST report each cluster in one of these states:
 | `unknown` | could not be observed |
 
 The runtime MUST report `unknown` when observing the cluster fails, and MUST NOT report any other state from an earlier observation in its place.
+
+### Cluster workloads
+
+A cluster's containers are workloads of the runtime as an app's are.
+The runtime MUST run them under the [container hardening](../actuation.md#container-hardening) an app's workload containers get, with only the privileges PostgreSQL needs added.
+The runtime MUST deliver a cluster's logs through [`/logs/stream`](../../interface/logs.md#log-stream-request) with the cluster's key as the app, sample its [app metrics](../metrics.md#app-metrics) with the cluster's key as `app`, and give it an [app priority](../priority.md#app-priority).
 
 ### Reaching a cluster
 

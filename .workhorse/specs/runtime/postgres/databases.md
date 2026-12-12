@@ -33,7 +33,7 @@ The runtime MUST discard them when it [deregisters](../app-teardown.md#deregistr
 A recorded name MUST be built from the app's name, the Postgres database's name and, for an additional role, the role's name, lowercased, with each character other than a lowercase ASCII letter, ASCII digit or `_` replaced by `_`, and shortened to fit PostgreSQL's identifier limit.
 Where the name so built is taken, the runtime MUST add a suffix that makes it free.
 A database name is taken when it is a recorded database name, held databases' included, and a role name when it is a recorded role name.
-The runtime MUST NOT allocate a name PostgreSQL reserves, such as `postgres`, `template0` and `template1`, or one beginning `pg_`, nor the name of a role it keeps for itself.
+The runtime MUST NOT allocate a [reserved](../identity.md#reserved-names) Postgres role or database name.
 Checking that a name is free and taking it MUST be one indivisible step.
 
 A role's password MUST hold at least 128 bits drawn from a cryptographically secure random number generator, in characters that need no encoding in a connection URI.
