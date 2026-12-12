@@ -211,7 +211,15 @@ The runtime MUST NOT draw a block that overlaps a subordinate ID range listed in
 The runtime MUST hold the host's password file lock from checking that a block is free until the block is published, or until it abandons the allocation.
 If publishing a newly allocated block fails, the runtime MUST abandon the allocation before it releases the lock.
 
-The runtime MUST publish each range it holds as a user record and a group record, both of disposition `container`, whose IDs are the block's first ID, in a drop-in file in `/run/userdb/`.
+The runtime MUST publish each range it holds as drop-in records in `/run/userdb/`, laid out as [nss-systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/nss-systemd.html) reads them:
+
+| file | holds |
+| --- | --- |
+| `NAME.user` | a user record of disposition `container`, named `NAME`, whose ID is the block's first ID |
+| `NAME.group` | a group record of disposition `container`, named `NAME`, whose ID is the block's first ID |
+| `ID.user`, `ID.group` | links to the user and group record files, `ID` being the block's first ID in decimal |
+| `NAME:NAME.membership` | the user's membership of its group |
+
 A record's name MUST begin with `seedling-`, MUST identify the [range holder](../runtime/actuation.md#range-holder) the range is allocated to, and MUST be a valid user name under [systemd's user name rules](https://systemd.io/USER_NAMES/).
 The runtime MUST NOT publish a record under a name the host's user database already resolves.
 The runtime MUST NOT write to `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow`, `/etc/subuid` or `/etc/subgid`.
