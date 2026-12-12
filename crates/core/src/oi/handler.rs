@@ -80,6 +80,7 @@ mod ingresses;
 mod key_mgmt;
 mod metrics;
 mod params;
+mod postgres;
 pub mod registries;
 mod restarts;
 mod services;
@@ -315,6 +316,16 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/images/pins/clear" => images::clear_pins(state, params.parse()?),
         // spec: IMGM#image-discovery
         "/apps/images/discover" => images::discover_images(state, params.parse()?, ctx),
+        // spec: PGM#listing-clusters
+        "/postgres/clusters/list" => postgres::list_clusters(state),
+        // spec: PGM#creating-a-cluster
+        "/postgres/clusters/create" => postgres::create_cluster(state, params.parse()?, ctx),
+        // spec: PGM#changing-a-cluster
+        "/postgres/clusters/update" => postgres::update_cluster(state, params.parse()?, ctx),
+        // spec: PGM#restarting-a-cluster
+        "/postgres/clusters/restart" => postgres::restart_cluster(state, params.parse()?, ctx),
+        // spec: PGM#deleting-a-cluster
+        "/postgres/clusters/delete" => postgres::delete_cluster(state, params.parse()?, ctx),
         "/volumes/held/list" => volumes::list_held(state),
         "/volumes/held/delete" => volumes::delete_held(state, params.parse()?, ctx),
         "/volumes/held/restore" => volumes::restore_held(state, params.parse()?, ctx),

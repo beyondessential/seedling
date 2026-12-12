@@ -341,6 +341,22 @@ impl VolumeStore {
         self.hold_inner(&self.path(name), s, s, app, reason).await
     }
 
+    /// Hold a volume in the store under a volume name of the caller's choosing,
+    /// as a Postgres cluster's data is held as `data` under the cluster's key.
+    ///
+    /// `Ok(None)` means there was no storage to hold; see [`Self::hold`].
+    // spec: ACTU#held-volumes
+    pub async fn hold_as(
+        &self,
+        name: &VolumeName,
+        volume_name: &str,
+        app: &str,
+        reason: &str,
+    ) -> std::io::Result<Option<HeldVolumeMeta>> {
+        self.hold_inner(&self.path(name), name.as_str(), volume_name, app, reason)
+            .await
+    }
+
     /// Hold a managed or snapshot site volume for operator review.
     ///
     /// The on-disk path `site-{name}` is moved into the held volumes

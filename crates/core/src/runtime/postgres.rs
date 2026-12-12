@@ -11,3 +11,4 @@ pub mod definition;
 pub mod image;
 pub mod paths;
 pub mod probe;
+pub mod state;

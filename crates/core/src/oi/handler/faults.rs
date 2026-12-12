@@ -1,5 +1,5 @@
 use seedling_protocol::error::{ErrorCode, OiError};
-use seedling_protocol::names::AppName;
+use seedling_protocol::names::{AppName, POSTGRES_CLUSTER_KEY_PREFIX, PostgresClusterName};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -17,18 +17,43 @@ pub(crate) struct ListFaultsParams {
 /// The names faults are filed against that are not registered apps.
 const HOST_FAULT_APPS: [&str; 2] = ["_system", "seedling"];
 
-/// The app name a fault request names: a registered app, `_system` or
-/// `seedling`.
-fn fault_app(state: &OiState, raw: &str) -> Result<AppName, OiError> {
-    if HOST_FAULT_APPS.contains(&raw) {
-        return Ok(AppName::new_unchecked(raw));
+/// The app name `raw` gives in a request: an app's name, or a Postgres
+/// cluster's key. A registered entry is taken as it is recorded; otherwise
+/// `raw` must be a valid app name or the key form of a valid cluster name,
+/// which says nothing of whether it exists.
+pub(super) fn requested_app(state: &OiState, raw: &str) -> Result<AppName, OiError> {
+    if let Some(entry) = state.registry.read().get(raw) {
+        return Ok(entry.name.clone());
     }
-    let name = AppName::new(raw).map_err(|e| {
+    // spec: PGCL#cluster-key
+    if let Some(cluster) = raw.strip_prefix(POSTGRES_CLUSTER_KEY_PREFIX) {
+        return PostgresClusterName::new(cluster)
+            .map(|c| c.key())
+            .map_err(|e| {
+                OiError::new(
+                    ErrorCode::RequirementsInvalid,
+                    format!("invalid cluster key {raw:?}: {e}"),
+                )
+            });
+    }
+    AppName::new(raw).map_err(|e| {
         OiError::new(
             ErrorCode::RequirementsInvalid,
             format!("invalid app name {raw:?}: {e}"),
         )
-    })?;
+    })
+}
+
+/// The app name a fault request names: a registered app, a Postgres
+/// cluster's key, `_system` or `seedling`.
+// spec: FLTS#listing-faults
+fn fault_app(state: &OiState, raw: &str) -> Result<AppName, OiError> {
+    if HOST_FAULT_APPS.contains(&raw) {
+        return Ok(AppName::new_unchecked(raw));
+    }
+    let name = requested_app(state, raw)?;
+    // A cluster's workloads are registered under its key, so a key with no
+    // registered entry names no cluster.
     if !state.registry.read().is_registered(name.as_str()) {
         return Err(OiError::not_found(format!("app not found: {raw}")));
     }

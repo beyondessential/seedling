@@ -12,9 +12,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// What a connection attempt to a cluster found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
-    /// The cluster accepted the connection and answered, running this
-    /// PostgreSQL version.
-    Accepting { version: String },
+    /// The cluster accepted the connection and answered, running `version`
+    /// of PostgreSQL since `started_at`, as the server gives its start time.
+    Accepting { version: String, started_at: String },
     /// The cluster is not accepting connections: it is not listening yet, or
     /// is starting up or shutting down.
     NotAccepting,
@@ -51,12 +51,20 @@ pub async fn reach(socket_dir: &Path) -> Reach {
         Err(e) => return classify(&e),
     };
     match client
-        .query_one("SELECT current_setting('server_version')", &[])
+        .query_one(
+            "SELECT current_setting('server_version'), pg_postmaster_start_time()::text",
+            &[],
+        )
         .await
     {
-        Ok(row) => match row.try_get::<_, String>(0) {
-            Ok(version) => Reach::Accepting { version },
-            Err(e) => Reach::Failed(format!("reading the server version: {e}")),
+        Ok(row) => match (row.try_get::<_, String>(0), row.try_get::<_, String>(1)) {
+            (Ok(version), Ok(started_at)) => Reach::Accepting {
+                version,
+                started_at,
+            },
+            (Err(e), _) | (_, Err(e)) => {
+                Reach::Failed(format!("reading the server's version: {e}"))
+            }
         },
         Err(e) => classify(&e),
     }

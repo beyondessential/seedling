@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use parking_lot::{Mutex, RwLock};
 use seedling_bundle::Bundle;
 use seedling_protocol::events::OperationTarget;
-use seedling_protocol::names::{AppName, ParamName, SessionId};
+use seedling_protocol::names::{AppName, ParamName, PostgresClusterName, SessionId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -279,8 +279,20 @@ impl<K: Ord + Copy + std::fmt::Display> Slots<K> {
     }
 }
 
+/// What a registered app is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppKind {
+    /// An app an operator registered.
+    Operator,
+    /// The workloads of a Postgres cluster, registered under its key.
+    // spec: PGCL#clusters
+    PostgresCluster(PostgresClusterName),
+}
+
 pub struct AppEntry {
     pub name: AppName,
+    /// Whether this is an operator's app or a cluster's, as recorded.
+    pub kind: AppKind,
     /// The definition installed at the current generation.
     pub bundle: Arc<Bundle>,
     /// How that definition reached the runtime.
@@ -417,6 +429,7 @@ impl AppRegistry {
             name.as_str().to_owned(),
             AppEntry {
                 name,
+                kind: AppKind::Operator,
                 bundle,
                 source,
                 app,
@@ -544,7 +557,18 @@ impl AppRegistry {
         self.entries.get(name)
     }
 
+    /// Every operator app's entry. A Postgres cluster's entry is not one: the
+    /// runtime keeps clusters apart from apps.
+    // spec: PGCL#clusters
     pub fn iter(&self) -> impl Iterator<Item = &AppEntry> {
+        self.entries
+            .values()
+            .filter(|e| e.kind == AppKind::Operator)
+    }
+
+    /// Every entry, Postgres clusters' included, for the machinery that runs
+    /// workloads whoever they belong to.
+    pub fn iter_all(&self) -> impl Iterator<Item = &AppEntry> {
         self.entries.values()
     }
 
@@ -552,12 +576,25 @@ impl AppRegistry {
         self.entries.get_mut(name)
     }
 
-    /// Every registered app's name, sorted.
+    /// Every registered operator app's name, sorted.
     // spec: APPS#listing
+    // spec: PGCL#clusters
     pub fn names(&self) -> Vec<AppName> {
+        let mut names: Vec<_> = self.iter().map(|e| e.name.clone()).collect();
+        names.sort();
+        names
+    }
+
+    /// Every entry's name, Postgres clusters' keys included, sorted.
+    pub fn all_names(&self) -> Vec<AppName> {
         let mut names: Vec<_> = self.entries.values().map(|e| e.name.clone()).collect();
         names.sort();
         names
+    }
+
+    /// Whether `name` is an operator app's. A Postgres cluster's key is not.
+    pub fn is_operator_app(&self, name: &str) -> bool {
+        self.get(name).is_some_and(|e| e.kind == AppKind::Operator)
     }
 
     // spec: APPS#persistence
@@ -568,6 +605,12 @@ impl AppRegistry {
         limits: &crate::ScriptLimits,
     ) -> rusqlite::Result<Self> {
         let mut registry = Self::new();
+        // spec: PGCL#clusters
+        let clusters: HashMap<AppName, PostgresClusterName> =
+            crate::runtime::postgres::clusters::list(db)?
+                .into_iter()
+                .map(|c| (c.key(), c.name))
+                .collect();
         let mut stmt = db.conn.prepare(
             "SELECT name, installed, uninstalling, current_generation, install_seq \
              FROM registered_apps ORDER BY name",
@@ -653,10 +696,15 @@ impl AppRegistry {
                 tracing::warn!("failed to reload script for app '{name}': {e}");
                 (e, Timestamp::now())
             });
+            let kind = match clusters.get(&name) {
+                Some(cluster) => AppKind::PostgresCluster(cluster.clone()),
+                None => AppKind::Operator,
+            };
             registry.entries.insert(
                 name.as_str().to_owned(),
                 AppEntry {
                     name,
+                    kind,
                     bundle,
                     source,
                     app,

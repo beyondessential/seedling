@@ -8,8 +8,8 @@ use crate::{
     actor::Actor,
     names::{
         ActionName, AppName, AppServiceName, ExternalServiceName, ExternalVolumeName, ForwardId,
-        GateName, HeldVolumeId, ParamName, ServiceRef, SessionId, ShellName, SiteIngressName,
-        TemplateName, VolumeRef,
+        GateName, HeldVolumeId, ParamName, PostgresClusterName, ServiceRef, SessionId, ShellName,
+        SiteIngressName, TemplateName, VolumeRef,
     },
 };
 
@@ -429,6 +429,44 @@ pub enum OiEvent {
     HeldVolumeDeleted {
         timestamp: Timestamp,
         held_id: HeldVolumeId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresClusterCreated {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        major: u32,
+        base_image: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresClusterUpdated {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        /// Each member the change set, keyed as the request names it, with
+        /// its new value.
+        changes: serde_json::Map<String, serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresClusterRestarted {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        /// `operator`, or `base_image` for a restart a base image change made.
+        cause: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresClusterDeleted {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        /// The held volume holding the cluster's data, `None` where the data
+        /// had no storage to hold.
+        held_id: Option<HeldVolumeId>,
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
@@ -1158,6 +1196,68 @@ impl EventSender {
         });
     }
 
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_created(
+        &self,
+        cluster: &PostgresClusterName,
+        major: u32,
+        base_image: &str,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterCreated {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            major,
+            base_image: base_image.to_owned(),
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_updated(
+        &self,
+        cluster: &PostgresClusterName,
+        changes: serde_json::Map<String, serde_json::Value>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterUpdated {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            changes,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_restarted(
+        &self,
+        cluster: &PostgresClusterName,
+        cause: &str,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterRestarted {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            cause: cause.to_owned(),
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_deleted(
+        &self,
+        cluster: &PostgresClusterName,
+        held_id: Option<HeldVolumeId>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterDeleted {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            held_id,
+            actor,
+        });
+    }
+
     // spec: ACTU#held-volumes
     pub fn held_volume_restored(
         &self,
@@ -1875,6 +1975,47 @@ impl EventSenderWithActor {
     pub fn held_volume_deleted(&self, held_id: HeldVolumeId) {
         self.inner
             .held_volume_deleted(held_id, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_created(
+        &self,
+        cluster: &PostgresClusterName,
+        major: u32,
+        base_image: &str,
+    ) {
+        self.inner.postgres_cluster_created(
+            cluster,
+            major,
+            base_image,
+            Some(Arc::clone(&self.actor)),
+        );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_updated(
+        &self,
+        cluster: &PostgresClusterName,
+        changes: serde_json::Map<String, serde_json::Value>,
+    ) {
+        self.inner
+            .postgres_cluster_updated(cluster, changes, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_restarted(&self, cluster: &PostgresClusterName, cause: &str) {
+        self.inner
+            .postgres_cluster_restarted(cluster, cause, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_deleted(
+        &self,
+        cluster: &PostgresClusterName,
+        held_id: Option<HeldVolumeId>,
+    ) {
+        self.inner
+            .postgres_cluster_deleted(cluster, held_id, Some(Arc::clone(&self.actor)));
     }
 
     // spec: ACTU#held-volumes

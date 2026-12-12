@@ -1702,46 +1702,7 @@ pub(crate) fn deregister_app(
     let name_owned = params.app.clone();
     state
         .db
-        .call(move |db| {
-            db.atomically(|db| {
-                AppRegistry::remove_app(db, &name_owned)?;
-                crate::runtime::apps::delete_app_params(db, &name_owned)?;
-                crate::runtime::apps::secret_params::delete_app_secret_params(db, &name_owned)?;
-                // spec: SEC#app-seeds
-                crate::runtime::apps::seeds::delete_app_seed(db, &name_owned)?;
-                // spec: GEN#lineage
-                crate::runtime::generations::delete_for_app(db, &name_owned)?;
-                // spec: CNR#applications
-                crate::runtime::canopy::store::delete_app(db, name_owned.as_str())?;
-                // spec: META#report-lifetime
-                crate::runtime::metadata::check_reports::store::delete_app(
-                    db,
-                    name_owned.as_str(),
-                )?;
-                scaling::delete_scaling_decisions_for_app(db, &name_owned)?;
-                // spec: CTL#app-priority
-                priority::delete_app_priority_for_app(db, &name_owned)?;
-                restart_gens::delete_restart_gens_for_app(db, &name_owned)?;
-                stopped::delete_stopped_for_app(db, &name_owned)?;
-                // spec: GC#unscheduled-instances
-                // Once the app leaves the registry, the instance sweep can no
-                // longer tell what it desires, so its rows go now or never.
-                crate::runtime::history::delete_instances_for_app(db, &name_owned)?;
-                crate::runtime::db::delete_schedules_for_app(db, &name_owned)?;
-                // Left behind, these are inherited by the next app registered
-                // under this name — and a volume mapping carries a target and
-                // a read-only flag, so that app would come up already
-                // mounting data an operator granted to a different one.
-                crate::runtime::external_volume_mappings::delete_for_app(db, &name_owned)?;
-                crate::runtime::external_service_mappings::delete_for_app(db, &name_owned)?;
-                // spec: LIM#breakers
-                crate::runtime::breakers::discard_app(db, &name_owned)?;
-                // Last, because clearing announces itself: nothing after it
-                // can roll back what the events have already said.
-                crate::runtime::faults::clear_all_faults_for_app(db, &name_owned)?;
-                Ok(())
-            })
-        })
+        .call(move |db| db.atomically(|db| discard_app_state(db, &name_owned)))
         .map_err(|e| OiError::internal(format!("removing the app's state: {e}")))?;
 
     // Remove from in-memory registry.
@@ -1750,6 +1711,48 @@ pub(crate) fn deregister_app(
     tracing::info!(app = %name, "deregistered app");
     ctx.events.app_deregistered(&params.app);
     Ok(json!({}))
+}
+
+/// Discard every piece of state the runtime holds under `name`, the app's
+/// registration included. The caller makes it one indivisible step.
+// spec: TRD#deregistration
+pub(crate) fn discard_app_state(
+    db: &crate::runtime::db::Db,
+    name_owned: &AppName,
+) -> rusqlite::Result<()> {
+    AppRegistry::remove_app(db, name_owned)?;
+    crate::runtime::apps::delete_app_params(db, name_owned)?;
+    crate::runtime::apps::secret_params::delete_app_secret_params(db, name_owned)?;
+    // spec: SEC#app-seeds
+    crate::runtime::apps::seeds::delete_app_seed(db, name_owned)?;
+    // spec: GEN#lineage
+    crate::runtime::generations::delete_for_app(db, name_owned)?;
+    // spec: CNR#applications
+    crate::runtime::canopy::store::delete_app(db, name_owned.as_str())?;
+    // spec: META#report-lifetime
+    crate::runtime::metadata::check_reports::store::delete_app(db, name_owned.as_str())?;
+    scaling::delete_scaling_decisions_for_app(db, name_owned)?;
+    // spec: CTL#app-priority
+    priority::delete_app_priority_for_app(db, name_owned)?;
+    restart_gens::delete_restart_gens_for_app(db, name_owned)?;
+    stopped::delete_stopped_for_app(db, name_owned)?;
+    // spec: GC#unscheduled-instances
+    // Once the app leaves the registry, the instance sweep can no
+    // longer tell what it desires, so its rows go now or never.
+    crate::runtime::history::delete_instances_for_app(db, name_owned)?;
+    crate::runtime::db::delete_schedules_for_app(db, name_owned)?;
+    // Left behind, these are inherited by the next app registered
+    // under this name — and a volume mapping carries a target and
+    // a read-only flag, so that app would come up already
+    // mounting data an operator granted to a different one.
+    crate::runtime::external_volume_mappings::delete_for_app(db, name_owned)?;
+    crate::runtime::external_service_mappings::delete_for_app(db, name_owned)?;
+    // spec: LIM#breakers
+    crate::runtime::breakers::discard_app(db, name_owned)?;
+    // Last, because clearing announces itself: nothing after it
+    // can roll back what the events have already said.
+    crate::runtime::faults::clear_all_faults_for_app(db, name_owned)?;
+    Ok(())
 }
 
 // spec: ACI#install

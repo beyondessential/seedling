@@ -13,6 +13,10 @@ use super::forwards::ForwardRegistry;
 /// Shared state for all OI request handlers.
 pub struct OiState {
     pub registry: Arc<RwLock<AppRegistry>>,
+    /// Held across every change to the host's Postgres clusters, so a check
+    /// against the clusters and the change it permits are one step.
+    // spec: PGCL#cluster-deletion
+    pub postgres_clusters: parking_lot::Mutex<()>,
     /// Set once by the server after key generation; never changes after that.
     pub spki_fingerprint: OnceLock<String>,
     pub start_time: Instant,
