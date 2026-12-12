@@ -196,6 +196,39 @@ async fn a_write_not_yet_recorded_is_found_and_recorded_by_the_next_pass() {
     assert_eq!(f.read("key").as_deref(), Some("three"));
 }
 
+// spec: ACTU#in-line
+#[tokio::test]
+async fn a_pass_that_stops_part_way_leaves_the_directory_not_in_line() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = fixture();
+    let before = [("/a", "1"), ("/b", "1"), ("/sub/c", "1")];
+    f.create(&before).await;
+    let sub = f.dir.join("sub");
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(sub.join("probe"), "").is_ok() {
+        // Permissions do not hold for this user, so nothing can fail here.
+        return;
+    }
+
+    // Deletes /b, then fails to write /sub/c.
+    let failed = update(
+        &f.store,
+        &f.cipher,
+        &f.dir,
+        &f.writes(&[("/a", "1"), ("/sub/c", "2")]),
+    )
+    .await;
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(f.read("b"), None);
+
+    assert_eq!(f.standing(&before).await, Standing::NotInLine);
+    assert!(withheld(f.update(&before).await).is_empty());
+    assert_eq!(f.read("b").as_deref(), Some("1"));
+    assert_eq!(f.standing(&before).await, Standing::InLine);
+}
+
 // spec: ACTU#bringing-a-directory-in-line
 #[tokio::test]
 async fn only_the_last_write_to_a_path_counts() {
