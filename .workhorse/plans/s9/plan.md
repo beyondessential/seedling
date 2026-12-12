@@ -112,3 +112,103 @@ Base: `origin/workhorse/r9` (the card is based on R9). Counts are `git diff --nu
 - New files: 11 (one module tree `runtime/postgres/` of 7 files, the OI handler and its tests, the CLI module, migration v94).
 
 ### Round 1
+
+Candidate ids: A = altitude, D = duplication, U = reuse, S = structure (the two reports that both number R1 to R12 are U and S here). Estimates are net lines, checked against the code.
+
+#### Decisions
+
+| Candidate | Decision | Reason | Est. |
+| --- | --- | --- | --- |
+| A1 shared `NewRegistration` core with two closures | Leave | Changes the app path's transaction kind, the cluster's write order and how its installed flag is written; a generic two-closure commit is harder to read than either caller. D-3 and U3 take the duplication without that. | 0 |
+| D-3 / U2 / S1b first breaker run recorded twice | Do | Same block bar the error argument, which becomes a parameter. | -20 |
+| U3 / S1a four-statement registration persist | Do | One contract in two places, row order load-bearing; each caller keeps its own transaction and passes `installed`. | -3 |
+| A4a / U1 `block` is `definition::block_on` | Do | Identical body, already `pub(crate)` and imported that way by `canopy.rs`. | -4 |
+| D-2 hoist `block_on` to `handler.rs`, convert `volumes.rs` | Leave | `volumes.rs` is outside the card's diff. | 0 |
+| A2 one decision for a cluster's state | Do | `observe`'s probe guard is a dispatch ahead of `state_of`'s decision; passing the probe as a closure removes `Observation`, the "not tried" case and list's second match. | -12 |
+| D-5 accessors on `Reach` | Leave | A2 removes one of its two sites. | 0 |
+| D-6 / S10 / A4c `socket_dir` or `reach` helper | Leave | Two of four sites shorten by two lines each and the helper costs four. | 0 |
+| D-4 `phase_of` | Do | Three spellings of one registry read. | -4 |
+| A4b `existing` split into `find` | Leave | The two internal messages differ; keeping both texts gives the saving back. | 0 |
+| A4d / S9 restart's tuple bound twice | Do | Reads as a mistake. | -1 |
+| U4 `name: PostgresClusterName` in params | Leave | Changes the refusal's message text. | 0 |
+| U5 `crash_looping` through `list_active_faults_in_scope` | Leave | An unreadable fault row of another kind would no longer make the state `unknown`: a behaviour change. | 0 |
+| U8 shared `requirements_invalid` | Leave | Three lines, and it edits `definition.rs` and `metrics.rs` outside the diff. | 0 |
+| A3a / S8 fold `paths.rs`; merge `state.rs` into `probe.rs` | Leave | About two lines for import churn in five files; connecting and deciding the reported state change for different reasons, and later cards reuse `connect` alone. | 0 |
+| A3b `Undetermined` to `String` | Do | A newtype whose only use is `Display` into one message; `Result` already keeps failure apart. Text unchanged. | -9 |
+| A3c template placeholders substituted once | Do with tests first | Output is byte-identical for every image reference that can be pulled; the bundle hash depends on it, so pin the text first. | -3 |
+| A3d / D-7a shared `ClusterRecord` test fixture | Do | Same eleven lines in two inline test modules. | -9 |
+| D-7b `TEST_BASE_IMAGE` const across four files | Leave | Couples unrelated test files over a literal. | 0 |
+| A3e / S5 `major_of`, `SOCKET_MOUNT`, `connect` private | Do | No outside user; shows each module's real surface. | 0 |
+| D-10 insert reuses `COLUMNS` | Do | Ties the third column list to the other two; statement text is identical. | -1 |
+| D-12 `Default` for `ContainerSpec` | Leave | New fields would take silent defaults at security-relevant sites. | 0 |
+| A5 / U7 / S2 / S3 `iter_all`, `is_operator_app` | Do | No caller. | -10 |
+| A5 / U7 / S4 stub `one_shot_runs` recorder | Do (delete) | Never read. A probe-hardening test can call `probe_spec` directly and needs no recorder. | -8 |
+| A7 / D-1 / S6a one parse for "app name or cluster key" | Do with tests first | Same parse twice outside the crate that owns the key; `faults.rs` keeps both message texts, which no test asserts today. | -8 |
+| U12 / S6b SQL literal `'_postgres/'` from the const | Do | Closes a drift path; emitted SQL identical. | 0 |
+| U6 podman `run_to_completion` copies `exec_command` | Do | Identical after argv construction; both spawn-failure prefixes kept. | -16 |
+| A6a CLI sends one `json!` with nulls | Leave | Changes the request body. | 0 |
+| D-9 / U10 / S11 one optional-param helper in the CLI module | Do | Two idioms for one job in adjacent arms; absent stays absent. Local to the file, not `main.rs`. | -4 |
+| A6b `confirmed` helper for restart and delete | Leave | Six parameters to replace two nine-line arms; no net saving. | 0 |
+| U9 hoist `refuse` to `main.rs` | Leave | Signatures differ; edits `canopy.rs` call sites for two lines. | 0 |
+| A8a / U11 local event finder in the handler tests | Do | Same five lines three times. | -8 |
+| D-8 event finder in `test_support.rs` | Leave | Its other users are outside the card; the local form is smaller. | 0 |
+| A8b `refused` helper | Leave | Saves a line a site and moves the failing assertion away from the test. | 0 |
+| D-11 merge the two probe-refusal tests | Leave | Two rules citing two spec sections; the test names say which broke. | 0 |
+| S7 `with_postgres_sockets` taking the data directory | Leave | No net saving; three adjacent constructors in one file. | 0 |
+| S12 comments | Do | `RESTART_WAIT`'s doc contradicts the code and spec; one missing word; two restatements. | -2 |
+
+19 Do (2 with tests first), 18 Leave. About 122 lines net.
+
+#### Packages
+
+No two share a file. Entries are in order of saving against risk.
+
+**P1 Handler** — `oi/handler/postgres.rs`, `oi/handler/apps.rs`, `runtime/postgres/state.rs`. About -46.
+
+1. A4a: drop `block`, use `super::definition::block_on`. -4. Pinned by every handler test.
+2. A4d and S12 (handler part): `let (record, before) = { … };`; reword `RESTART_WAIT`'s doc to say the request is answered with `internal` at the deadline; drop the "Stop the cluster" line in delete. -2. Compile only.
+3. D-3: `pub(crate) fn record_initial_run(state, key, bundle, app_seed, generation, declared, error)` in `apps.rs`, called by `register_resolved` (its script error) and `create_cluster` (`None`). `Standing::Clear` stays inside. -20. Pinned by the `/apps/create` registration tests, `removing_an_app_discards_its_breakers`, the breaker tests; the cluster call is checked by reading (a fresh key leaves nothing to assert).
+4. A2: `state::observe(phase, crash_looping, reach: impl FnOnce() -> Reach) -> Observed { state, version }` replaces `Observation` and `state_of`; the handler's `observe` gathers phase and fault state and passes the probe; list reads `observed.version`; the restart timeout reads `.state`. The crash-loop read still runs whatever the phase. -12. Pinned by the five `state.rs` tests reshaped to closures (same cases, minus the unrepresentable "not tried"; add that the closure is not called when stopped or failed) and the `state == "starting"`, `version == null` assertions.
+6. D-4: `fn phase_of(state, key) -> Option<Arc<Mutex<AppPhase>>>` for `observe`, restart and delete; delete keeps its `ok_or_else` text. -4. Pinned by `a_cluster_runs_its_workloads_…`, `a_deleted_cluster_is_gone_…`, `deleting_or_restarting_an_unknown_cluster_is_not_found`.
+7. U3: `pub(crate) fn persist_registration(db, cipher, key, bundle, source, seed, installed) -> rusqlite::Result<u64>` in `apps.rs`, opening no transaction, carrying the "app row first" comment. `register_resolved` keeps `unchecked_transaction` and passes `false`; `create_cluster` keeps `atomically`, its insert before and its three writes after, and passes `true`. -3. Pinned by the registration and reload tests, `a_cluster_is_reloaded_as_a_cluster`, `a_postgres_cluster_is_not_exported_as_an_app`.
+
+**P2 Cluster runtime** — `runtime/postgres/{image,clusters,definition,probe}.rs`. About -22.
+
+1. A3b: `parse_probe -> Result<ImageFacts, String>`; delete `Undetermined` and its `Display`. -9. Pinned by the `image.rs` tests and the two probe-refusal handler tests.
+2. A3d: `#[cfg(test)] impl ClusterRecord { pub(crate) fn for_tests(name: &str) -> Self }` in `clusters.rs`; both inline test modules use it. -9.
+3. D-10: `format!("INSERT INTO postgres_clusters ({COLUMNS}) VALUES (…) ON CONFLICT(name) DO NOTHING")`. -1. Pinned by the `clusters.rs` tests and `a_snapshot_reads_every_column_of_the_tables_it_reads`.
+4. A3e: `major_of`, `SOCKET_MOUNT`, `probe::connect` lose `pub`. 0.
+5. A3c, tests first: add a test pinning `script(&record)`'s full text for the fixture record, then substitute `@ENTRY@` into the template, the constants once, the record's values last. -3.
+
+**P3 Registry and stub** — `runtime/apps.rs`, `system/stub.rs`. About -18.
+
+1. Delete `AppRegistry::iter_all` and `is_operator_app`. -10.
+2. Delete the stub's `one_shot_runs` field, initialiser, accessor and push; keep `set_one_shot_output`. -8.
+
+**P4 Cluster key** — `protocol/src/names.rs`, `oi/handler/faults.rs`, `system/journal.rs`, `runtime/backups/config.rs`. About -8.
+
+1. Tests first: in the handler tests for faults, assert the two refusal messages (`invalid cluster key "_postgres/../etc": …`, `invalid app name "Bad": …`) in full.
+2. `AppName::from_app_or_cluster_key(raw) -> Result<AppName, InvalidName>` beside the prefix, returning the cluster name's own error on that branch. `journal.rs` drops `app_or_cluster_key` for `.ok()`; `requested_app` keeps its registry-first lookup and picks the message's noun by the prefix. -8. Pinned by step 1, `values_naming_no_app_or_component_own_nothing`, `faults_and_restarts_take_a_clusters_key`, the `names.rs` key tests.
+3. U12: build the export's statement from `POSTGRES_CLUSTER_KEY_PREFIX`. 0. Pinned by `a_postgres_cluster_is_not_exported_as_an_app`.
+
+**P5 Podman** — `crates/linux/src/podman.rs`. -16.
+
+1. U6: `async fn podman_output(args, what: &str) -> Result<ExecOutput, BoxError>` holding the spawn, the `podman {what} spawn failed` wrap, the `128 + signal` fallback and its comment. `exec_command` passes `exec_argv(..)` and `"exec"`, `run_to_completion` passes `podman_args(&spec)` less its program name and `"run"`. No test covers either path; keep it mechanical and confirm `podman_args`' first element is `podman`.
+
+**P6 CLI** — `crates/ctl/src/postgres.rs`. -4.
+
+1. D-9: a local `fn set(params: &mut Value, key: &str, value: Option<impl Serialize>)` that writes nothing for `None`; create and update become runs of calls. No automated test; compare the built JSON by hand against the handler's update tests.
+
+**P7 Handler tests** — `oi/handler/postgres/tests.rs`. -8.
+
+1. A8a: local `fn announced(events, pick: fn(&OiEvent) -> bool, what: &str) -> Value`, the `expect` text passed per call.
+
+**P8 Comments** — `protocol/src/events.rs`, `system/volume_store.rs`. -2.
+
+1. S12: "Each member of the change set"; drop the wrapper `VolumeStore::give_to`'s doc that repeats the trait's.
+
+#### Bugs
+
+None of the candidates is a bug. One suspected, found while checking A4 and not covered by a test: `restart_cluster` takes `before` as `None` when the cluster does not answer at the time of the request, so the first poll that finds the old server answering satisfies `before != Some(now)` and the request answers `restarted: true` before the container has been replaced.
+
+Coverage gap, not a bug: nothing asserts the image probe's container is on no network with no added capabilities (`PGCL#images`).
