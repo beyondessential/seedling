@@ -46,6 +46,8 @@ The major version MUST be 18 or later.
 A cluster created without a major version MUST take the latest major version the host catalog lists.
 A new cluster holds no Postgres databases.
 
+The runtime MUST record a cluster's definition with the `"built_in"` [definition provenance](../../interface/definitions.md#provenance-reporting).
+
 The runtime MUST keep each cluster running while it exists, restarting it after a failure as it restarts an app's [Deployment](../../language/deployment.md) instance, with the same [crash-loop detection](../autonomous.md#crash-loop-detection).
 The runtime MUST store a cluster's data as a [snapshottable volume](../actuation.md#volume-storage) where the [data directory](../actuation.md#data-directory) is on the host's snapshotting volume store.
 
