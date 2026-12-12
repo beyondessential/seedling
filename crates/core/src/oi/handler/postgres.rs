@@ -48,9 +48,6 @@ const STOP_WAIT: Duration = Duration::from_secs(5 * 60);
 
 const POLL: Duration = Duration::from_millis(500);
 
-/// The Deployment the built-in definition runs the cluster as.
-const DEPLOYMENT: &str = "postgres";
-
 fn invalid(message: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::RequirementsInvalid, message.into())
 }
@@ -560,7 +557,7 @@ fn started_with(state: &OiState, key: &AppName) -> StartedWith {
     let instance = match recorded {
         Ok(instances) => instances.into_iter().find(|instance| {
             instance.kind == ResourceKind::Deployment
-                && instance.name.as_deref() == Some(DEPLOYMENT)
+                && instance.name.as_deref() == Some(definition::DEPLOYMENT)
         }),
         Err(e) => {
             return StartedWith::Unknown(format!("reading the cluster's instances: {e}"));
@@ -648,7 +645,7 @@ pub(crate) fn restart_cluster(
         let key_owned = key.clone();
         let generation = state
             .db
-            .call(move |db| restart_gens::bump_restart_gen(db, &key_owned, DEPLOYMENT))
+            .call(move |db| restart_gens::bump_restart_gen(db, &key_owned, definition::DEPLOYMENT))
             .map_err(|e| OiError::internal(format!("recording the restart: {e}")))?;
         state.tick_notify.notify_one();
         (record, key, generation)

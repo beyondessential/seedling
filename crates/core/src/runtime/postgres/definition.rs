@@ -21,6 +21,12 @@ const SOCKET_MOUNT: &str = "/run/postgresql";
 /// The data and the socket directory are external volumes the runtime binds
 /// for every cluster, so the definition cannot reach any other storage and no
 /// operator mapping can bind them.
+/// The name of the deployment the definition declares, which a restart's
+/// recorded generation is against: the handler and the template must name the
+/// same one, or a restart records a generation for a deployment the reconciler
+/// never matches and the request waits out its deadline.
+pub const DEPLOYMENT: &str = "postgres";
+
 const TEMPLATE: &str = r#"
 app.description("Postgres cluster");
 
@@ -28,7 +34,7 @@ let postgres = app.service("postgres");
 let data = app.external_volume("@DATA_VOLUME@");
 let run = app.external_volume("@SOCKET_VOLUME@");
 
-app.deployment("postgres")
+app.deployment("@DEPLOYMENT@")
     .image(@BASE_IMAGE@)
     .user(@USER@)
     .command(["/bin/sh", "-c", @ENTRY@])
@@ -79,6 +85,7 @@ fn quoted(s: &str) -> String {
 pub fn script(record: &ClusterRecord) -> String {
     TEMPLATE
         .replace("@ENTRY@", &quoted(ENTRY))
+        .replace("@DEPLOYMENT@", DEPLOYMENT)
         .replace("@DATA_VOLUME@", DATA_VOLUME)
         .replace("@SOCKET_VOLUME@", SOCKET_VOLUME)
         .replace("@DATA_MOUNT@", DATA_MOUNT)
