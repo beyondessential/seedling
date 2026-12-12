@@ -222,7 +222,8 @@ The runtime MUST NOT stop, restart or signal a container because a tmpfs volume'
 > A workload that reads a declared file only when it starts goes on with the contents it read.
 > During a pass, a running instance can see some declared files already replaced and others not yet.
 > An instance of a previous release that is still running, such as one a rolling update has not yet replaced, reads the current declared files whenever it opens them.
-> An app whose workloads have to act on a change declares a [gate](../language/gate.md) keyed on the values the writes are built from, which restarts them through its [exclusive selection](../language/gate.md#exclusive-selection) or signals them from its body.
+> An app whose workloads have to act on a change declares a [gate](../language/gate.md) keyed on the values the writes are built from.
+> A workload [ordered after](../language/gate.md#start-order) the gate is replaced by its own update strategy once the gate is satisfied; the gate can instead stop it through its [exclusive selection](../language/gate.md#exclusive-selection), or signal it from its body.
 > The ordering above means the gate's run always finds the volume holding the files of the definition that moved its key.
 > Other lifecycle operations run against whatever the volume holds, as an `rt.write` does.
 
