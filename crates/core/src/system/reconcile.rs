@@ -7249,14 +7249,11 @@ mod tests {
         let (oi, _containers, _dir) = with_stub_containers();
         let mut reconciler = test_reconciler(&oi);
         let (job, _) = run_anonymous_job_with_anonymous_volume(&oi, &mut reconciler, "app");
-        let holder = Holder::pod(job.display_name.clone());
-        let lookup = holder.clone();
-        let range = oi
-            .state
-            .db
-            .call(move |db| recorded(db, &lookup))
-            .unwrap()
-            .expect("the started pod's range is recorded");
+        let held = || {
+            let holder = Holder::pod(job.display_name.clone());
+            oi.state.db.call(move |db| recorded(db, &holder)).unwrap()
+        };
+        let range = held().expect("the started pod's range is recorded");
         assert!(range.published);
         assert_eq!(
             oi.state.driver.users.uid_name(range.base).unwrap(),
@@ -7268,15 +7265,7 @@ mod tests {
         hold_in_operation(&oi, "app", &job, stand_in, true);
         run_pods(&oi, &mut reconciler, 3);
 
-        let lookup = holder.clone();
-        assert!(
-            oi.state
-                .db
-                .call(move |db| recorded(db, &lookup))
-                .unwrap()
-                .is_none(),
-            "the stopped pod's range is released"
-        );
+        assert!(held().is_none(), "the stopped pod's range is released");
         assert_eq!(oi.state.driver.users.uid_name(range.base).unwrap(), None);
     }
 
