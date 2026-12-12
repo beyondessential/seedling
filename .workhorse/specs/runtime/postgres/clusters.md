@@ -131,25 +131,36 @@ An operator MAY restart a cluster.
 
 ## Major upgrades
 
-An operator MAY upgrade a cluster to a later major version.
-The runtime MUST reject the upgrade unless the cluster's data is stored as a snapshottable volume, the runtime ships a base image for the target major version, and the cluster has every extension each Postgres database mapped to it needs at the target major version.
+An operator MAY upgrade a cluster to a later major version, naming a base image of that major version or taking the host catalog's image for it.
+The runtime MUST reject the upgrade unless the cluster's data is stored as a snapshottable volume, the host catalog lists an image for the target major version where the operator names none, and the cluster has, at the target major version, every extension that a database on the cluster holds or a Postgres database mapped to it declares, judged against the target base image and the host catalog.
+Before it stops anything, the runtime MUST pull the target base image and each extension image the cluster is to run with it, and MUST reject the upgrade where a pull fails.
 
+The runtime MUST record the upgrade durably, with the instances it stops, before it stops anything, and MUST record each step as it completes.
 An upgrade MUST:
 
 1. stop every instance of a pod that mounts a Postgres database mapped to the cluster;
 2. stop the cluster;
 3. snapshot the cluster's data;
 4. upgrade the data in place to the target major version;
-5. start the cluster on the target major version's shipped base image;
+5. start the cluster on the target base image;
 6. start again each instance it stopped.
 
-When any step from the upgrade of the data onwards fails, the runtime MUST restore the cluster's data from the snapshot, start the cluster on its previous base image, start again each instance it stopped, and file the [`postgres_upgrade_failed`](../faults.md#app-faults) fault.
-After a successful upgrade, the runtime MUST hold the snapshot as a held volume, with the app name that is its cluster key.
+An instance the upgrade stopped MUST stay stopped until the upgrade or its rollback starts it again.
 
-While an upgrade of a cluster is in progress, the runtime MUST reject another upgrade of it, its deletion, a change to its base image, and every [mapping](databases.md#mappings) change that names it.
+When a step fails, the runtime MUST roll the upgrade back: restore the cluster's data from the snapshot where step 3 completed, start the cluster on its previous base image, discard the snapshot, and start again each instance it stopped.
+It MUST then file the [`postgres_upgrade_failed`](../faults.md#app-faults) fault and emit a `PostgresClusterUpgradeFailed` event.
+When the runtime starts and finds an upgrade recorded as unfinished, it MUST finish step 6 where step 5 is recorded as complete, and roll the upgrade back otherwise.
+
+When a rollback fails, the runtime MUST leave the cluster stopped, its data and the snapshot as they are, and the stopped instances stopped, MUST report the cluster's state as `failed`, and MUST hold the `postgres_upgrade_rollback_failed` fault.
+Once an operator restarts the cluster and it runs, the runtime MUST start again the instances the upgrade stopped.
+
+After a successful upgrade, the runtime MUST hold the snapshot as a [held volume](../actuation.md#held-volumes), with the app name that is its cluster key, and MUST emit a `PostgresClusterUpgraded` event.
+
+While an upgrade of a cluster is in progress or awaits an operator after a failed rollback, the runtime MUST reject another upgrade of it, its deletion, a restart other than the one after a failed rollback, a change to its base image, budget weight or settings, a run of its backup source, a new database shell on it, and every [mapping](databases.md#mappings) change that names it.
+A hold that an uninstall needs on the cluster MUST wait until the upgrade ends.
 
 > [!NOTE]
-> The held snapshot is the way back to the previous major version after an upgrade that succeeded but left an app unable to work with it.
+> The held snapshot keeps the pre-upgrade data until an operator confirms its deletion.
 
 ## Canopy
 

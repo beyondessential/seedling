@@ -104,11 +104,12 @@ On success the result is `{ "restarted": true }`, once the cluster is running ag
 | --- | --- | --- | --- |
 | `name` | string | yes | the cluster's name |
 | `major` | integer | yes | the target major version |
+| `base_image` | string | no, default the host catalog's image for `major` | the base image to upgrade to |
 
 The server MUST reject a `major` that is not later than the cluster's with `requirements_invalid`.
 The server MUST answer once the upgrade has succeeded or been rolled back.
 On success the result is `{ "upgraded": true, "held_id": <string> }`, giving the held volume holding the pre-upgrade snapshot.
-An upgrade rolled back MUST be answered with `internal`, its `message` giving the failure.
+An upgrade rolled back, or whose rollback failed, MUST be answered with `internal`, its `message` giving the failure and whether the rollback succeeded.
 The server MUST emit a `PostgresClusterUpgraded` event on success, and a `PostgresClusterUpgradeFailed` event on a rollback.
 
 ### Backing up a cluster
