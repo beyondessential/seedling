@@ -45,7 +45,8 @@ A value supplied as a boolean for a parameter whose kind is not `boolean`, or as
 If every kind accepts its value, validation then runs the [validator](../language/parameter.md#validators) of each such parameter against the proposed values.
 The kinds, required flags and validators are those the proposed definition declares when evaluated with the proposed values.
 For a parameter change whose proposed values fail to evaluate, the kinds, required flags and validators are those of the app's most recent successful evaluation.
-If that evaluation fails too, no kind or required flag is checked and no validator runs.
+Where there is no such evaluation and the proposed evaluation [awaits a parameter](../language/parameter.md#awaiting-a-parameter), they are those of its [provisional declarations](../language/parameter.md#provisional-declarations).
+Otherwise, no kind or required flag is checked and no validator runs.
 
 If any kind check, required check or validator rejects, the server MUST refuse the request with `validation_failed`, with a `message` naming each rejecting parameter and its reason, and MUST persist nothing.
 

@@ -77,9 +77,20 @@ A parameter whose `required` flag is `true` needs a value before its app is inst
 ### Awaiting a parameter
 
 An evaluation awaits a parameter when `param.value()` or `param.parsed()` throws because the parameter has no value, and the parameter was declared required at the time of the call.
+An evaluation that awaits a parameter fails to evaluate, whatever the app's install phase.
 An evaluation of a `NotInstalled` app's definition that awaits a parameter MUST NOT file a [`script_error`](../runtime/faults.md#app-faults) fault, and MUST clear one active against the app.
 The runtime reports the app as awaiting the parameter, as [status derivation](../interface/apps.md#status-derivation) specifies.
-An evaluation of an app in any other install phase that awaits a parameter fails to evaluate like any other.
+
+### Provisional declarations
+
+The provisional declarations of an evaluation that awaits a parameter are the parameters, with their schema, that it declared before it stopped.
+Where an app's current definition has no successful evaluation, the provisional declarations of its latest evaluation stand in for a successful evaluation's parameters in the [parameters](../interface/apps.md#parameters) and unknown parameters [`/apps/show`](../interface/apps.md#description) reports, in [parameter validation](../interface/params.md#validation), and in the required check of [install](../interface/actions.md#install).
+The runtime MUST NOT apply provisional declarations in any other way.
+In particular, a parameter that provisional declarations leave undeclared or declare differently MUST keep the storage its secret flag last gave it, as [migration](../runtime/secrets.md#migration) specifies.
+
+> [!NOTE]
+> Without provisional declarations a newly registered app would report no parameters until an operator set the one it waits for, which nothing would tell them to do.
+> Once the definition has evaluated successfully, that evaluation stays in force while a later one awaits a parameter, so unsetting a required parameter does not hide the parameters declared after it.
 
 > [!NOTE]
 > A newly registered app has no stored values, so a definition that builds its resources from a required parameter cannot finish evaluating until an operator sets it.
