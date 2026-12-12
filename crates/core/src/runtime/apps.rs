@@ -566,12 +566,6 @@ impl AppRegistry {
             .filter(|e| e.kind == AppKind::Operator)
     }
 
-    /// Every entry, Postgres clusters' included, for the machinery that runs
-    /// workloads whoever they belong to.
-    pub fn iter_all(&self) -> impl Iterator<Item = &AppEntry> {
-        self.entries.values()
-    }
-
     pub fn get_mut(&mut self, name: &str) -> Option<&mut AppEntry> {
         self.entries.get_mut(name)
     }
@@ -590,11 +584,6 @@ impl AppRegistry {
         let mut names: Vec<_> = self.entries.values().map(|e| e.name.clone()).collect();
         names.sort();
         names
-    }
-
-    /// Whether `name` is an operator app's. A Postgres cluster's key is not.
-    pub fn is_operator_app(&self, name: &str) -> bool {
-        self.get(name).is_some_and(|e| e.kind == AppKind::Operator)
     }
 
     // spec: APPS#persistence
