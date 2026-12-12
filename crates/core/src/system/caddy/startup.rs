@@ -12,11 +12,22 @@ use super::config::build_caddy_config;
 use super::proxy::{CaddyAddrs, CaddyProxy};
 use crate::system::{
     ContainerRuntime, NetworkProxy, PROXY_BRIDGE, ProcessManager, proxy_ipv4_subnet,
-    types::{ContainerState, ContainerStatus, ProxyConfig, TransientRestart, TransientUnitSpec},
+    translate::container::{id_map_args, volume_arg},
+    types::{
+        ContainerState, ContainerStatus, ProxyConfig, SPEC_HASH_LABEL, TransientRestart,
+        TransientUnitSpec,
+    },
 };
 use crate::system::{journal::INFRA_FIELD, priority::UnitStanding};
 
 pub(crate) const CADDY_BLUE: &str = "seedling-caddy-blue";
+
+/// The spec-hash label a proxy container carries, naming the ID range it was
+/// started on; a proxy carrying another is on another range, or none.
+// spec: ACTU#user-namespaces
+fn id_range_marker(id_range: u32) -> String {
+    format!("id-range:{id_range}")
+}
 pub(crate) const CADDY_GREEN: &str = "seedling-caddy-green";
 // Prebuilt Caddy image, published to GHCR by the caddy-image workflow and
 // pulled at runtime — the daemon does not build it. The tag is the Caddy
@@ -288,6 +299,7 @@ async fn start_slot(
     _container: &dyn ContainerRuntime,
     process: &dyn ProcessManager,
     data_dir: &Path,
+    id_range: u32,
 ) -> Result<(), CaddyStartupError> {
     let unit_name = &slot_unit(container_name);
 
@@ -319,6 +331,7 @@ async fn start_slot(
     let run_dir = socket_run_dir(data_dir, container_name);
     std::fs::create_dir_all(&run_dir).context(IoSnafu)?;
     let run_dir_str = run_dir.to_string_lossy().into_owned();
+    let [uidmap, uid_value, gidmap, gid_value] = id_map_args(id_range);
 
     process
         .start_transient(TransientUnitSpec {
@@ -341,16 +354,24 @@ async fn start_slot(
                 "64".to_owned(),
                 "--ulimit".to_owned(),
                 "nofile=65536:65536".to_owned(),
+                // spec: ACTU#user-namespaces
+                uidmap,
+                uid_value,
+                gidmap,
+                gid_value,
+                "--label".to_owned(),
+                format!("{SPEC_HASH_LABEL}={}", id_range_marker(id_range)),
                 "--name".to_owned(),
                 container_name.to_owned(),
                 "--network".to_owned(),
                 PROXY_NETWORK.to_owned(),
+                // spec: ACTU#volume-mounts
                 "--volume".to_owned(),
-                format!("{CADDY_DATA_VOLUME}:/data"),
+                volume_arg(CADDY_DATA_VOLUME, "/data", false, true),
                 "--volume".to_owned(),
-                format!("{admin_config_str}:/etc/caddy/admin.json:ro"),
+                volume_arg(&admin_config_str, "/etc/caddy/admin.json", true, true),
                 "--volume".to_owned(),
-                format!("{run_dir_str}:/run/caddy-admin"),
+                volume_arg(&run_dir_str, "/run/caddy-admin", false, true),
                 CADDY_IMAGE.to_owned(),
                 "caddy".to_owned(),
                 "run".to_owned(),
@@ -505,6 +526,7 @@ pub(crate) async fn ensure_caddy_running(
     process: &dyn ProcessManager,
     node_prefix: &Ipv6Net,
     data_dir: &Path,
+    id_range: u32,
 ) -> Result<EnsuredCaddy, CaddyStartupError> {
     // 1. Ensure the proxy network exists.
     let proxy_prefix = proxy_network_prefix(node_prefix);
@@ -610,7 +632,11 @@ pub(crate) async fn ensure_caddy_running(
 
     match active_state {
         Some(state) if matches!(state.status, ContainerStatus::Running) => {
-            if state.image_id.as_deref() == Some(&desired_id) {
+            // spec: ACTU#user-namespaces
+            // A proxy on another range, or in no user namespace, is unfit and
+            // replaced through an upgrade, as one on another image is.
+            let on_range = state.spec_hash.as_deref() == Some(id_range_marker(id_range).as_str());
+            if state.image_id.as_deref() == Some(&desired_id) && on_range {
                 // Correct image — check if already healthy.
                 let socket_path = admin_socket_path(data_dir, &active);
                 match proxy_addrs(&state) {
@@ -646,10 +672,11 @@ pub(crate) async fn ensure_caddy_running(
                     container = %active,
                     running_image = ?state.image_id,
                     desired_image = %desired_id,
-                    "caddy image mismatch; performing blue/green upgrade"
+                    on_range,
+                    "caddy image or ID range mismatch; performing blue/green upgrade"
                 );
                 // spec: PRX#proxy-upgrades
-                start_slot(other, container, process, data_dir).await?;
+                start_slot(other, container, process, data_dir, id_range).await?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
                 let other_socket = admin_socket_path(data_dir, other);
                 let new_addrs =
@@ -717,7 +744,7 @@ pub(crate) async fn ensure_caddy_running(
     }
 
     // 10. Fresh start.
-    start_slot(&active, container, process, data_dir).await?;
+    start_slot(&active, container, process, data_dir, id_range).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let active_socket = admin_socket_path(data_dir, &active);
     let addrs = poll_until_healthy(&active, container, deadline, &active_socket).await?;

@@ -1305,6 +1305,20 @@ fn ensure_action(
     }
 }
 
+/// Whether allocating an ID range failed because the host's user database
+/// could not be read: a user namespace facility not established, which is
+/// reported against the host alone rather than against the holder.
+// spec: ACTU#failures-to-start
+fn is_facility_failure(e: &crate::system::actuator::ActuateError) -> bool {
+    matches!(
+        e,
+        crate::system::actuator::ActuateError::IdRange {
+            source: crate::runtime::id_ranges::RangeError::Undetermined(_),
+            ..
+        }
+    )
+}
+
 /// What to do with `caddy_failed` once an iteration has a proxy serving.
 #[derive(Debug, PartialEq, Eq)]
 enum CaddyFaultAction {
@@ -1726,6 +1740,24 @@ impl Reconciler {
         // The resolver is running and healthy before any workload container
         // starts, so it is brought up ahead of the phase that starts them, not
         // alongside it. While it is not, the iteration goes no further.
+        // spec: ACTU#user-namespaces
+        // spec: ACTU#failures-to-start
+        let resolver_range = match self
+            .actuator
+            .ensure_id_range(crate::runtime::id_ranges::Holder::resolver())
+        {
+            Ok(base) => base,
+            Err(e) => {
+                error!(error = %e, "cannot allocate the resolver's ID range; no workload is started");
+                if !is_facility_failure(&e) {
+                    self.file_system_fault(
+                        "resolver_failed",
+                        &format!("cannot allocate the resolver's ID range: {e}"),
+                    );
+                }
+                return true;
+            }
+        };
         let resolver_result = tokio::time::timeout(
             INFRA_ENSURE_TIMEOUT,
             resolver::ensure_resolver_running(
@@ -1737,6 +1769,7 @@ impl Reconciler {
                 self.nat64_active,
                 self.force_dns64_translation,
                 &self.resolver_health_fail_count,
+                resolver_range,
             ),
         )
         .await;
@@ -1759,6 +1792,12 @@ impl Reconciler {
 
         // spec: RCN#reconciliation-loop
         // --- Concurrent phase: pods ∥ volumes ∥ caddy ---
+        // spec: ACTU#user-namespaces
+        // spec: ACTU#failures-to-start
+        let proxy_range = self
+            .actuator
+            .ensure_id_range(crate::runtime::id_ranges::Holder::proxy());
+        let proxy_base = proxy_range.as_ref().ok().copied();
         let (pod_updates, vol_observations, caddy_result) = tokio::join!(
             // spec: AUTO#job-completion
             // Pass written_obs so the pod phase can detect completed Jobs: if
@@ -1776,15 +1815,24 @@ impl Reconciler {
                 &self.crash_looped,
             ),
             phases::run_volumes_phase(&self.observer, &self.actuator, &self.db, &apps),
-            tokio::time::timeout(
-                INFRA_ENSURE_TIMEOUT,
-                caddy::ensure_caddy_running(
-                    &*self.driver.container,
-                    &*self.driver.process,
-                    &self.node_prefix,
-                    &self.data_dir,
-                ),
-            ),
+            async {
+                match proxy_base {
+                    Some(base) => Some(
+                        tokio::time::timeout(
+                            INFRA_ENSURE_TIMEOUT,
+                            caddy::ensure_caddy_running(
+                                &*self.driver.container,
+                                &*self.driver.process,
+                                &self.node_prefix,
+                                &self.data_dir,
+                                base,
+                            ),
+                        )
+                        .await,
+                    ),
+                    None => None,
+                }
+            },
         );
 
         // --- Process pod results ---
@@ -1810,8 +1858,23 @@ impl Reconciler {
 
         // --- Process caddy result ---
         // spec: AUTO#ingress-and-network-repair
+        let caddy_result = match (caddy_result, proxy_range) {
+            (Some(result), _) => Some(result),
+            (None, Err(e)) => {
+                error!(error = %e, "cannot allocate the proxy's ID range; skipping nftables and proxy this tick");
+                if !is_facility_failure(&e) {
+                    self.file_system_fault(
+                        "caddy_failed",
+                        &format!("cannot allocate the proxy's ID range: {e}"),
+                    );
+                }
+                None
+            }
+            (None, Ok(_)) => unreachable!("the proxy is ensured whenever its range is allocated"),
+        };
         let caddy_addrs = match caddy_result {
-            Ok(Ok(ensured)) => match caddy::build_client(&ensured.addrs.admin_socket) {
+            None => None,
+            Some(Ok(Ok(ensured))) => match caddy::build_client(&ensured.addrs.admin_socket) {
                 Ok(client) => {
                     let (action, rejected) =
                         caddy_fault_action(&ensured.image, self.caddy_upgrade_rejected);
@@ -1835,7 +1898,7 @@ impl Reconciler {
                     None
                 }
             },
-            Ok(Err(e)) => {
+            Some(Ok(Err(e))) => {
                 // `e` already names the specific failure (image pull, container
                 // start, health check, …); don't presume it was the health
                 // check.
@@ -1843,7 +1906,7 @@ impl Reconciler {
                 self.file_system_fault("caddy_failed", &format!("caddy bring-up failed: {e}"));
                 None
             }
-            Err(_) => {
+            Some(Err(_)) => {
                 // The whole ensure_caddy_running (image acquisition, container
                 // start, and health check) exceeded the tick budget — not
                 // specifically the health check.

@@ -650,32 +650,14 @@ impl System {
             && startup_cleanup::replace_unfit_networks(&*container, recorded_pod_prefixes.as_ref())
                 .await;
 
-        // spec: PRX#proxy-lifecycle — bring Caddy up best-effort. A failure
-        // here (image build, container start, health check) must NOT take down
-        // the daemon: Caddy is workload-ingress infrastructure, and the
-        // reconciler re-runs ensure_caddy_running every tick — filing a
-        // `caddy_failed` fault and swapping the admin client to the live socket
-        // once it succeeds. So on failure we start with a placeholder client
-        // and let the reconciler heal it; the OI, DB, and scheduler come up
-        // regardless and the operator sees the fault.
-        let caddy_proxy = if backends.unavailable_reason().is_some() {
-            // No point trying to build/run Caddy through the unavailable
-            // container runtime — it would only error. Start with a placeholder;
-            // the reconciler's degraded guard files the overarching fault.
-            Arc::new(caddy::CaddyProxy::placeholder()?)
-        } else {
-            match caddy::ensure_caddy_running(&*container, &*process, &node_prefix, data_dir).await
-            {
-                Ok(initial) => Arc::new(caddy::CaddyProxy::new(&initial.addrs.admin_socket)?),
-                Err(e) => {
-                    tracing::error!(
-                        "initial Caddy bring-up failed: {e} — starting without ingress; \
-                     the reconciler will retry and file a caddy_failed fault"
-                    );
-                    Arc::new(caddy::CaddyProxy::placeholder()?)
-                }
-            }
-        };
+        // spec: PRX#proxy-lifecycle
+        // spec: ACTU#user-namespaces
+        // The proxy is brought up by the reconciler, which checks the user
+        // namespace facilities and allocates the proxy's ID range first, then
+        // swaps the admin client to the live socket. Until its first pass the
+        // daemon holds a placeholder client; a proxy still running from the
+        // previous run keeps serving meanwhile.
+        let caddy_proxy = Arc::new(caddy::CaddyProxy::placeholder()?);
         let caddy_admin_client = caddy_proxy.admin_client_handle();
         let proxy: Arc<dyn NetworkProxy> = caddy_proxy;
 

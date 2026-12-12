@@ -19,6 +19,7 @@ use crate::system::{
 use crate::system::{journal::INFRA_FIELD, priority::UnitStanding};
 
 use super::{resolver_addr, resolver_ipv4_subnet, resolver_network_prefix};
+use crate::system::translate::container::{id_map_args, volume_arg};
 
 pub(crate) const RESOLVER_BLUE: &str = "seedling-resolver-blue";
 pub(crate) const RESOLVER_GREEN: &str = "seedling-resolver-green";
@@ -131,11 +132,15 @@ fn slot_unit(container: &str) -> String {
 
 /// Fingerprint of what a resolver container is started with: its Corefile and
 /// the address it listens at. The image is compared separately, by id.
-fn config_hash(corefile: &str, resolver_ip: &Ipv6Addr) -> String {
+fn config_hash(corefile: &str, resolver_ip: &Ipv6Addr, id_range: u32) -> String {
     let mut hasher = Sha256::new();
     hasher.update(corefile.as_bytes());
     hasher.update([0]);
     hasher.update(resolver_ip.octets());
+    // spec: ACTU#user-namespaces
+    // A resolver on another range, or none, is stale and started again.
+    hasher.update([0]);
+    hasher.update(id_range.to_be_bytes());
     hasher
         .finalize()
         .iter()
@@ -172,6 +177,7 @@ async fn start_slot(
     data_dir: &Path,
     resolver_ip: &Ipv6Addr,
     config_hash: &str,
+    id_range: u32,
 ) -> Result<(), ResolverStartupError> {
     let unit_name = slot_unit(container_name);
 
@@ -204,6 +210,7 @@ async fn start_slot(
 
     let corefile_path = data_dir.join("Corefile");
     let corefile_str = corefile_path.to_string_lossy().into_owned();
+    let [uidmap, uid_value, gidmap, gid_value] = id_map_args(id_range);
 
     process
         .start_transient(TransientUnitSpec {
@@ -220,6 +227,11 @@ async fn start_slot(
                 "--read-only".to_owned(),
                 "--pids-limit".to_owned(),
                 "32".to_owned(),
+                // spec: ACTU#user-namespaces
+                uidmap,
+                uid_value,
+                gidmap,
+                gid_value,
                 "--name".to_owned(),
                 container_name.to_owned(),
                 "--network".to_owned(),
@@ -228,8 +240,9 @@ async fn start_slot(
                 resolver_ip.to_string(),
                 "--label".to_owned(),
                 format!("{SPEC_HASH_LABEL}={config_hash}"),
+                // spec: ACTU#volume-mounts
                 "--volume".to_owned(),
-                format!("{corefile_str}:/Corefile:ro"),
+                volume_arg(&corefile_str, "/Corefile", true, true),
                 RESOLVER_IMAGE.to_owned(),
                 "-conf".to_owned(),
                 "/Corefile".to_owned(),
@@ -336,6 +349,7 @@ pub async fn ensure_resolver_running(
     nat64_active: bool,
     force_dns64_translation: bool,
     inline_health_fail_count: &AtomicU32,
+    id_range: u32,
 ) -> Result<ResolverAddrs, ResolverStartupError> {
     let resolver_prefix = resolver_network_prefix(node_prefix);
     let resolver_ip = resolver_addr(node_prefix);
@@ -363,7 +377,7 @@ pub async fn ensure_resolver_running(
     let corefile_content =
         super::config::generate_corefile(upstreams, nat64_active, force_dns64_translation);
     std::fs::write(&corefile_path, &corefile_content).context(IoSnafu)?;
-    let desired_config = config_hash(&corefile_content, &resolver_ip);
+    let desired_config = config_hash(&corefile_content, &resolver_ip, id_range);
 
     // 3. Read active container from DB (default blue).
     let mut active = {
@@ -485,7 +499,15 @@ pub async fn ensure_resolver_running(
     }
 
     // 8. Fresh start.
-    start_slot(&active, process, data_dir, &resolver_ip, &desired_config).await?;
+    start_slot(
+        &active,
+        process,
+        data_dir,
+        &resolver_ip,
+        &desired_config,
+        id_range,
+    )
+    .await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let addrs = poll_until_healthy(&active, container, deadline, &resolver_ip).await?;
     let conn = resolver_db_open(data_dir).context(DbSnafu)?;
@@ -518,10 +540,20 @@ mod tests {
     fn config_hash_follows_corefile_and_address() {
         let a: Ipv6Addr = "fd5e:a5:bac1:fd00::53".parse().unwrap();
         let b: Ipv6Addr = "fd5e:a5:bac1:fd00::35".parse().unwrap();
-        let base = config_hash("forward . 1.1.1.1\n", &a);
-        assert_eq!(base, config_hash("forward . 1.1.1.1\n", &a));
-        assert_ne!(base, config_hash("forward . 8.8.8.8\n", &a));
-        assert_ne!(base, config_hash("forward . 1.1.1.1\n", &b));
+        let base = config_hash("forward . 1.1.1.1\n", &a, 524288);
+        assert_eq!(base, config_hash("forward . 1.1.1.1\n", &a, 524288));
+        assert_ne!(base, config_hash("forward . 8.8.8.8\n", &a, 524288));
+        assert_ne!(base, config_hash("forward . 1.1.1.1\n", &b, 524288));
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn config_hash_follows_the_id_range() {
+        let a: Ipv6Addr = "fd5e:a5:bac1:fd00::53".parse().unwrap();
+        assert_ne!(
+            config_hash("forward . 1.1.1.1\n", &a, 524288),
+            config_hash("forward . 1.1.1.1\n", &a, 589824)
+        );
     }
 
     // spec: DNS#resolver-replacement
