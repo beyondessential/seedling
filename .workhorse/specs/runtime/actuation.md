@@ -4,7 +4,7 @@ id: ACTU
 
 # Actuation
 
-Applies to how the [runtime](../overview.md#runtime) realises resource instances on the [host](../overview.md#host): workload containers, their logs, volume storage and held volumes.
+Applies to how the [runtime](../overview.md#runtime) realises resource instances on the [host](../overview.md#host): workload containers and their logs, the user namespaces and ID ranges of workload, shell session and infrastructure containers, volume storage and its mounts, and held volumes.
 
 ## Terminology
 
