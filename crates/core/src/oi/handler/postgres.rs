@@ -18,9 +18,10 @@ use super::definition::block_on;
 use crate::{
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
-        apps::{AppKind, AppPhase, AppRegistry},
+        apps::{self, AppKind, AppPhase, AppRegistry, seeds::store_app_seed, transition_phase},
         definition::Source,
         faults::{self, FaultScope},
+        gates, generations,
         postgres::{
             clusters::{self, ClusterRecord},
             definition, image, paths,
@@ -29,6 +30,7 @@ use crate::{
         },
         priority::{self, AppPriority},
         restart_gens,
+        seeds::{AppSeed, Seed},
     },
 };
 
@@ -343,10 +345,10 @@ pub(crate) fn create_cluster(
     let key = record.key();
 
     let bundle = definition::bundle(&record);
-    let seed = crate::runtime::seeds::Seed::draw()
-        .map_err(|e| OiError::internal(format!("no seed could be drawn: {e:?}")))?;
-    let app_seed = crate::runtime::seeds::AppSeed::Ready(seed.clone());
-    let (app, script_error) = crate::runtime::apps::evaluate(
+    let seed =
+        Seed::draw().map_err(|e| OiError::internal(format!("no seed could be drawn: {e:?}")))?;
+    let app_seed = AppSeed::Ready(seed.clone());
+    let (app, script_error) = apps::evaluate(
         &key,
         &bundle,
         &BTreeMap::new(),
@@ -390,18 +392,14 @@ pub(crate) fn create_cluster(
                 return Err(rusqlite::Error::StatementChangedRows(0));
             }
             super::apps::persist_app_fields(db, &key_owned, 0, false, false)?;
-            crate::runtime::apps::seeds::store_app_seed(db, &cipher, &key_owned, &seed)?;
-            let generation = crate::runtime::generations::bump_register(
-                db,
-                &key_owned,
-                &bundle_owned,
-                &source_owned,
-            )?;
+            store_app_seed(db, &cipher, &key_owned, &seed)?;
+            let generation =
+                generations::bump_register(db, &key_owned, &bundle_owned, &source_owned)?;
             super::apps::persist_app_fields(db, &key_owned, generation, true, false)?;
             priority::save_app_priority(db, &key_owned, priority)?;
             let install_seq = AppRegistry::record_install_completed(db, &key_owned)?;
             // spec: GRUN#app-setup
-            crate::runtime::gates::store::mark_set_up(db, &key_owned)?;
+            gates::store::mark_set_up(db, &key_owned)?;
             Ok((generation, install_seq))
         })
     });
@@ -599,9 +597,10 @@ pub(crate) fn restart_cluster(
 /// Set the cluster's app back to installed after a deletion that cannot go on.
 fn reinstall(state: &OiState, key: &AppName, phase: &Arc<Mutex<AppPhase>>) {
     let (key_owned, phase_owned) = (key.clone(), Arc::clone(phase));
-    if let Err(e) = state.db.call(move |db| {
-        crate::runtime::apps::transition_phase(&phase_owned, AppPhase::Installed, db, &key_owned)
-    }) {
+    if let Err(e) = state
+        .db
+        .call(move |db| transition_phase(&phase_owned, AppPhase::Installed, db, &key_owned))
+    {
         tracing::error!(app = %key, "starting a cluster again after a failed deletion: {e}");
     }
     state.tick_notify.notify_one();
@@ -632,14 +631,7 @@ pub(crate) fn delete_cluster(
         let (key_owned, phase_owned) = (key.clone(), Arc::clone(&phase));
         state
             .db
-            .call(move |db| {
-                crate::runtime::apps::transition_phase(
-                    &phase_owned,
-                    AppPhase::Uninstalling,
-                    db,
-                    &key_owned,
-                )
-            })
+            .call(move |db| transition_phase(&phase_owned, AppPhase::Uninstalling, db, &key_owned))
             .map_err(|e| OiError::internal(format!("recording the cluster's stop: {e}")))?;
         state.tick_notify.notify_one();
     }
