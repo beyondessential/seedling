@@ -105,18 +105,32 @@ pub fn by_key(db: &Db, app: &AppName) -> rusqlite::Result<Option<ClusterRecord>>
         .optional()
 }
 
+/// Refuses, rather than passing silently, where no cluster of that name is
+/// recorded: both callers hold the clusters lock and have read the record
+/// under it, so a row that is not there is a write nobody accounted for.
 pub fn set_budget_weight(db: &Db, name: &PostgresClusterName, weight: f64) -> rusqlite::Result<()> {
-    db.conn.execute(
+    written(db.conn.execute(
         "UPDATE postgres_clusters SET budget_weight = ?2 WHERE name = ?1",
         params![name, weight],
-    )?;
-    Ok(())
+    )?)
 }
 
+/// Refuses where no cluster of that name is recorded, as `set_budget_weight`
+/// does and for the same reason.
 pub fn delete(db: &Db, name: &PostgresClusterName) -> rusqlite::Result<()> {
-    db.conn
-        .execute("DELETE FROM postgres_clusters WHERE name = ?1", [name])?;
-    Ok(())
+    written(
+        db.conn
+            .execute("DELETE FROM postgres_clusters WHERE name = ?1", [name])?,
+    )
+}
+
+/// One row written is what every one of these statements expects.
+fn written(rows: usize) -> rusqlite::Result<()> {
+    if rows == 1 {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::StatementChangedRows(rows))
+    }
 }
 
 #[cfg(test)]
