@@ -5,6 +5,7 @@ fn db(dir: &tempfile::TempDir) -> HostUserDatabase {
         dir.path().join("userdb"),
         dir.path().join("subuid"),
         dir.path().join("subgid"),
+        dir.path().join("nsswitch.conf"),
     )
 }
 
@@ -79,4 +80,35 @@ fn taken_includes_subordinate_ranges_and_existing_users() {
     let taken = users.taken().unwrap();
     assert!(taken.overlaps(600_000, 1));
     assert!(taken.overlaps(0, 1), "root is always enumerated");
+}
+
+// spec: LINUX#user-namespace-facilities
+#[test]
+fn nsswitch_must_consult_systemd_for_users_and_groups() {
+    assert!(nsswitch_consults_systemd(
+        "passwd:         files systemd\ngroup:          files [SUCCESS=merge] systemd\n"
+    ));
+    assert!(!nsswitch_consults_systemd("passwd: files\ngroup: files\n"));
+    assert!(!nsswitch_consults_systemd(
+        "passwd: files systemd\ngroup: files\n"
+    ));
+    assert!(!nsswitch_consults_systemd(
+        "# passwd: files systemd\npasswd: files\ngroup: files systemd\n"
+    ));
+    assert!(!nsswitch_consults_systemd(
+        "passwd: files # systemd\ngroup: files systemd\n"
+    ));
+}
+
+// spec: LINUX#user-namespace-facilities
+#[test]
+fn an_unreadable_nsswitch_is_undetermined() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(db(&dir).consults_published_records().is_err());
+    fs::write(
+        dir.path().join("nsswitch.conf"),
+        "passwd: files systemd\ngroup: files systemd\n",
+    )
+    .unwrap();
+    assert_eq!(db(&dir).consults_published_records(), Ok(true));
 }
