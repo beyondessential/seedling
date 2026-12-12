@@ -320,40 +320,8 @@ impl Reconciler {
     ) {
         let app = app.clone();
         self.db.call(move |db| {
-            for (instance, desc) in &failures {
-                let inst_hex = instance.id.to_hex();
-                let kind_str = instance.kind.type_name().to_owned();
-                let already_filed = faults::list_active_faults(db, Some(&app))
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|f| f.kind == kind && f.instance_id.as_deref() == Some(&inst_hex));
-                if !already_filed
-                    && let Err(e) = faults::file_fault(
-                        db,
-                        &app,
-                        Some(&kind_str),
-                        instance.name.as_deref(),
-                        Some(&inst_hex),
-                        kind,
-                        desc,
-                    )
-                {
-                    tracing::warn!(app = %app, instance = %inst_hex, "failed to file {kind}: {e}");
-                }
-            }
-            for instance in &healthy {
-                let inst_hex = instance.id.to_hex();
-                let cleared: Vec<_> = faults::list_active_faults(db, Some(&app))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|f| f.kind == kind && f.instance_id.as_deref() == Some(&inst_hex))
-                    .collect();
-                for f in cleared {
-                    if let Err(e) = faults::clear_fault(db, &f.id, &app) {
-                        tracing::warn!(app = %app, fault_id = %f.id, "failed to clear {kind}: {e}");
-                    }
-                }
-            }
+            Self::file_instance_faults(db, &app, &failures, kind);
+            Self::clear_instance_faults(db, &app, kind, &healthy);
         });
     }
 
