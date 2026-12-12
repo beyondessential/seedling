@@ -7225,12 +7225,19 @@ mod tests {
         let mut reconciler = test_reconciler(&oi);
         run_pods(&oi, &mut reconciler, 1);
 
-        let web = record(
-            &oi,
-            "app",
-            crate::defs::resource::ResourceKind::Deployment,
-            Some("web"),
-        );
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .find(|snapshot| snapshot.name.as_str() == "app")
+            .and_then(|snapshot| {
+                snapshot
+                    .desired
+                    .resources
+                    .iter()
+                    .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            })
+            .map(|resource| resource.instance.display_name.clone())
+            .expect("the deployment's instance is desired");
         assert!(
             active_kinds(&oi, "app")
                 .iter()
@@ -7238,7 +7245,7 @@ mod tests {
             "{:?}",
             active_kinds(&oi, "app")
         );
-        assert!(!container_exists(&oi, &web.display_name));
+        assert!(!container_exists(&oi, &web), "{web} was started");
     }
 
     // spec: ACTU#user-namespaces
