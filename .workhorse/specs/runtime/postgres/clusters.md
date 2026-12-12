@@ -186,6 +186,15 @@ While the host is [enrolled](../canopy.md#enrolled), the runtime MUST report eac
 
 ## Backups
 
-While the host is enrolled, the runtime MUST register each cluster with Canopy as a backup source of type `postgres` whose instance is the cluster's key, beside its [own backup types](../backups.md#registration).
-A run of a cluster's backup source is a base backup of the cluster: a snapshot of the volume holding the cluster's data, which holds its WAL too, frozen at one moment.
-The runtime MUST start, run and report a cluster's runs, and file and clear `backup_failed` for them, as [BKP](../backups.md#starting-a-run) specifies for an own backup type, with the fault's subject the backup source's instance.
+While the host is enrolled, the runtime MUST register each cluster with Canopy as a [backup source](../backups.md#backup-sources) of type `postgres` whose instance is the cluster's key.
+A run of a cluster's backup source is a base backup of the cluster, taken as bestool's [`postgresql` backup method](https://github.com/beyondessential/bestool/blob/main/.workhorse/specs/canopy/backup.md#the-postgresql-method) takes one:
+
+- where the cluster's data is stored as a snapshottable volume, a snapshot of that volume, which freezes the data together with its WAL;
+- otherwise, a base backup streamed from the running cluster, carrying the WAL it needs to restore.
+
+A run MUST NOT copy the live data directory.
+Each base backup MUST carry the tags `pg-system-identifier`, `pg-timeline`, `pg-wal-start` and `pg-wal-segment-size`, as that method defines them.
+The runtime MUST start, run and report a cluster's runs, and file and clear `backup_failed` for them, as [BKP](../backups.md#starting-a-run) specifies for a backup source.
+
+> [!NOTE]
+> Taking base backups as bestool does lets Canopy treat a Seedling cluster's backups as it treats any other host's, including placing them in a WAL archive.
