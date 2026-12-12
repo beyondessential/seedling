@@ -94,7 +94,7 @@ A `health_check_replace_failed` fault MUST identify the failed replacement and t
 
 ### Withholding faults
 
-A withholding fault is one under which the runtime keeps back something the app needs until the fault clears: `external_volume_not_mapped`, `crash_loop` ([no automatic restart](autonomous.md#restart-pacing)), `health_check_replace_failed` ([no further replacements](autonomous.md#replacement-guard)), `gate_failed`, `gate_check_unavailable` and `gate_state_unreadable` (the gate's dependants [wait](../language/gate.md#start-order)), and `evaluation_runaway` and `breaker_state_unreadable` with an empty subject or a gate as subject (the definition, or the gate's body, is [not evaluated](engine-limits.md#breakers) with the inputs that tripped it, or at all).
+A withholding fault is one under which the runtime keeps back something the app needs until the fault clears: `external_volume_not_mapped`, `crash_loop` ([no automatic restart](autonomous.md#restart-pacing)), `health_check_replace_failed` ([no further replacements](autonomous.md#replacement-guard)), `gate_failed`, `gate_check_unavailable` and `gate_state_unreadable` (the gate's dependants [wait](../language/gate.md#start-order)), `volume_update_failed` (the app's lifecycle operations, and its containers that mount the volume, [wait](actuation.md#ordering-and-workloads) for the generation that changed the writes), and `evaluation_runaway` and `breaker_state_unreadable` with an empty subject or a gate as subject (the definition, or the gate's body, is [not evaluated](engine-limits.md#breakers) with the inputs that tripped it, or at all).
 An app holding one is [`faulted`](../interface/apps.md#status-derivation) rather than `degraded`.
 
 ## Volume faults
@@ -105,6 +105,7 @@ The runtime MUST file and clear the faults below against the app the volume belo
 | --- | --- | --- | --- | --- |
 | `volume_create_failed` | the volume instance | creating the volume's storage fails | the volume's storage is created or observed present | event |
 | `volume_remove_failed` | the volume instance | removing or holding the volume fails | a later removal of the volume succeeds | event |
+| `volume_update_failed` | the volume instance | bringing a tmpfs volume's directory in line with changed [declared writes](actuation.md#tmpfs-declared-write-changes) fails | the directory is brought in line, or is removed | condition |
 | `observe_failed` | the volume instance | observing the volume fails on 3 consecutive iterations of the reconciliation loop | an observation of the volume succeeds | condition |
 
 ## App faults

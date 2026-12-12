@@ -42,8 +42,8 @@ A string MUST be written as its UTF-8 encoding, a Blob byte for byte, and a [`Fi
 `volume.write_dir(path: string, dir: Directory)` declares one file write for each file in the [`Directory`](bundle.md#bundle-files), at that file's path relative to the directory, beneath `path`.
 Each file MUST be written byte for byte as the bundle holds it.
 
-When the runtime applies declared file writes, it MUST apply them in the order the script declared them, and each MUST replace whatever its path held.
-When the runtime applies declared file writes is specified by [actuation](../runtime/actuation.md#volume-creation-and-seeding), and the permissions of the files they create by [storage confinement](../runtime/actuation.md#storage-confinement).
+When the runtime seeds a volume, it MUST apply its declared file writes in the order the script declared them, and each MUST replace whatever its path held.
+When the runtime seeds a volume is specified by [actuation](../runtime/actuation.md#volume-creation-and-seeding), how a change to a tmpfs volume's declared file writes reaches the volume by [tmpfs declared write changes](../runtime/actuation.md#tmpfs-declared-write-changes), and the permissions of the files they create by [storage confinement](../runtime/actuation.md#storage-confinement).
 
 ### Write paths
 

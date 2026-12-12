@@ -120,10 +120,10 @@ When starting a Volume instance, the runtime MUST create the volume's storage if
 
 Creating a non-tmpfs volume's storage, named or anonymous, and applying its declared writes MUST be one step.
 The part of the runtime that creates the storage MUST apply the declared writes.
-A part of the runtime that finds the storage already present MUST NOT apply them.
+A part of the runtime that finds a non-tmpfs volume's storage already present MUST NOT apply them.
 
 > [!NOTE]
-> An app owns its volume's contents once it has them, so seeding again would overwrite data the app wrote.
+> An app owns its non-tmpfs volume's contents once it has them, so seeding again would overwrite data the app wrote.
 > A volume created without being seeded is never seeded afterwards, so a workload that happened to create the volume before the component responsible for it would start against empty storage.
 
 Several parts of the runtime MAY find the storage absent at the same moment.
@@ -138,6 +138,57 @@ If a declared write fails, the runtime MUST remove storage the same step created
 
 The runtime MUST apply a tmpfs volume's declared writes each time it creates the volume's directory, including after the host restarts.
 A tmpfs volume's directory and contents MUST survive a restart of the runtime while the host stays up.
+
+## Tmpfs declared write changes
+
+While a tmpfs volume's directory exists, the runtime MUST bring it in line with the declared file writes of the app's current [generation](../overview.md#generation) whenever they differ from the writes last applied to it, without recreating the directory.
+
+> [!NOTE]
+> A tmpfs volume holds nothing that survives a host restart, so its declared writes are derived from the definition, and a change to them is a change to what the volume should hold.
+> The directory is kept rather than recreated because it may also hold files a workload wrote, such as uploads, which a change to the definition must not take away.
+
+### Applied write record
+
+For each tmpfs volume directory, the runtime MUST record a digest of the contents each declared path held once the runtime last applied the declared writes.
+The runtime MUST compute each digest under the host's [secret key](secrets.md#secret-key), and MUST NOT record the contents themselves, nor anything from which they could be recovered without the secret key.
+A directory's record MUST start from the writes that seeded it, and MUST NOT carry anything over from an earlier directory of the same volume.
+The record MUST survive a restart of the runtime for as long as its directory does.
+
+> [!NOTE]
+> A declared write can carry a secret, such as a key built from a parameter.
+
+### Bringing a directory in line
+
+The runtime MUST bring a directory in line by taking the declared writes in the order the script declared them.
+The runtime MUST write a declared path's contents where the record holds a digest for the path and the path holds the contents that digest names.
+The runtime MUST write a declared path's contents where the record holds no digest for the path and the path holds nothing.
+The runtime MUST leave every other declared path as it is.
+
+The runtime MUST then delete each path the record names that the current declared writes do not, where the path holds the contents its digest names, and MUST leave such a path as it is otherwise.
+The runtime MUST leave every path that neither the record nor the declared writes name as it is.
+
+A path that already holds its declared contents MUST be recorded as holding them, whoever wrote them.
+The runtime MUST update the record for each path as it writes or deletes the path, so that bringing a directory in line that stops part way leaves a record that matches the directory.
+
+> [!NOTE]
+> A file a workload wrote at a declared path, or deleted from one, is the app's, and later declared writes leave it as the app left it.
+> A file left holding its declared contents by a write the runtime did not get to record is the runtime's, so a later change still reaches it.
+
+The runtime MUST replace each file so that a reader opening it finds either its previous contents or its declared contents in full.
+The runtime MUST create each file as [storage confinement](#storage-confinement) requires.
+
+### Ordering and workloads
+
+The runtime MUST NOT start a container of a generation that mounts a tmpfs volume, nor run a [lifecycle operation](../overview.md#lifecycle-operation) of the app against a generation, until each tmpfs volume of the app whose directory exists is in line with the declared writes of that generation or a later one.
+
+The runtime MUST NOT stop, restart or signal a container because a tmpfs volume's declared writes changed.
+
+> [!NOTE]
+> A workload that reads a declared file only when it starts goes on with the contents it read.
+> An app whose workloads have to act on a change declares a [gate](../language/gate.md) keyed on the values the writes are built from, which restarts them through its [exclusive selection](../language/gate.md#exclusive-selection) or signals them from its body.
+> The ordering above means the gate's run always finds the volume holding its generation's files.
+
+If bringing a directory in line fails, the runtime MUST hold a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance, and MUST try again on later iterations of the [reconciliation loop](reconciliation.md#reconciliation-loop).
 
 ## Exported volumes
 
