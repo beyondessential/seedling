@@ -59,7 +59,8 @@ A Postgres database has at most one mapping.
 The runtime MUST reject a mapping to a cluster whose major version is older than the Postgres database's [minimum](../../language/postgres.md#builder-methods).
 The runtime MUST keep a mapping whose Postgres database the app's definition no longer declares, as it keeps an [external mapping](../site-resources.md#external-mappings) whose target stops existing, and MUST treat the database as unmapped meanwhile.
 
-When it maps a Postgres database, the runtime MUST create it on the cluster unless the mapping adopts or restores one:
+A Postgres database is live while it is mapped, its app's [install phase](../../overview.md#install-phase) is `Installed` or an install of the app is in progress, and its app's definition declares it.
+The runtime MUST create a live Postgres database on its cluster, unless the mapping adopted or restored one:
 
 - a database under the recorded database name, owned by the owner role;
 - the owner role and each additional role, under their recorded names, each able to log in with its password;
@@ -73,9 +74,9 @@ The runtime MUST emit an [event](../../interface/events.md#postgres-events) and 
 
 ### Readiness
 
-A mapped Postgres database is ready when its database and every role its app's definition declares exist on its cluster under their recorded names, each role logs in with its recorded password, every extension the definition declares is created in the database, and the cluster is running.
-The runtime MUST keep each mapped Postgres database ready, creating what its definition declares as the definition changes.
-While a mapped Postgres database is not ready, the runtime MUST hold the `postgres_database_not_ready` fault for it, naming why.
+A live Postgres database is ready when its database and every role its app's definition declares exist on its cluster under their recorded names, each role logs in with its recorded password, every extension the definition declares is created in the database, and the cluster is running.
+The runtime MUST keep each live Postgres database ready, creating what its definition declares as the definition changes, and MUST create nothing on a cluster for a Postgres database that is not live.
+While a live Postgres database is not ready, the runtime MUST hold the `postgres_database_not_ready` fault for it, naming why.
 
 When the definition no longer declares an additional role, the runtime MUST stop the role from logging in and keep it, and MUST let it log in again if the definition declares it again.
 When the definition no longer declares an extension, the runtime MUST leave the extension in the database.
