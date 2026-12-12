@@ -168,9 +168,22 @@ let vol = app.volume("data")
     .exported(#{ description: "App data" })  // advertise to control plane
     .readonly()                              // read-only mount
     .tmpfs()                                 // RAM-backed; does not survive reboot; writes follow param changes
+    .owner(10001)                            // uid, or (uid, gid); default 0:0
     .write("/config.json", contents)         // pre-populate a file (string, Blob or File)
     .write_dir("/errors", app.dir("pages")); // copy a bundle folder in
 ```
+
+Declared files are written mode `0640` (directories `0750`), so a container running as a non-root user reads them only when the volume is owned by that user or its group. `owner` sets who owns the volume's root, its declared files, the files `rt.write` puts in it, and the directories created for them. The IDs are numeric and are those the container sees, 0 to 65535; `owner(uid)` uses `uid` as the group too.
+
+```rhai
+let keys = app.volume("keys")
+    .tmpfs()
+    .readonly()
+    .owner(10001)                            // the image runs as uid 10001
+    .write("/crypto.key", std::decode_hex(key.value()));
+```
+
+A tmpfs volume follows a change of owner on its next pass; any other volume keeps the owner it was created with.
 
 ### Parameter
 
