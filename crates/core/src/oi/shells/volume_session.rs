@@ -307,17 +307,6 @@ pub(crate) async fn open_volume_shell_session(
 
     let session_id = SessionId::generate();
 
-    // spec: ACTU#user-namespaces
-    // spec: SHL#volume-shells
-    let id_range = match super::ensure_session_range(&state, &session_id).await {
-        Ok(base) => base,
-        Err(e) => {
-            super::remove_session_network(&state, &net_name).await;
-            tracing::warn!(%net_name, "volume shell: {e}");
-            err!("internal", e);
-        }
-    };
-
     // Open daemon stdout/stderr uni streams.
     let (stdout_send, stdout_stream_id) = match conn.open_uni().await {
         Ok(s) => {
@@ -347,21 +336,39 @@ pub(crate) async fn open_volume_shell_session(
     let stop = StopSignal::new();
     let volumes_app = AppName::new_unchecked("_volumes");
     // spec: SHL#volume-shells
-    let session = ShellSession::starting(
-        session_id,
-        volumes_app,
-        session_name.clone(),
-        Some((*events.actor).clone()),
-        (params.rows, params.cols),
-        stop.clone(),
-    )
-    .volume();
+    // spec: ACTU#user-namespaces
+    // Registered before its range is allocated: the reconciler releases the
+    // range of any shell session it does not find registered.
+    state.shells.insert(
+        ShellSession::starting(
+            session_id,
+            volumes_app.clone(),
+            session_name.clone(),
+            Some((*events.actor).clone()),
+            (params.rows, params.cols),
+            stop.clone(),
+        )
+        .volume(),
+    );
+
+    // spec: ACTU#user-namespaces
+    // spec: SHL#volume-shells
+    let id_range = match super::ensure_session_range(&state, &session_id).await {
+        Ok(base) => base,
+        Err(e) => {
+            state.shells.remove(&session_id);
+            super::remove_session_network(&state, &net_name).await;
+            tracing::warn!(%net_name, "volume shell: {e}");
+            err!("internal", e);
+        }
+    };
+
     let event_name = ShellName::new_unchecked(session_name.as_str());
     if !begin_session(
         &state,
         &events,
         &mut send,
-        session,
+        (session_id, &volumes_app),
         &event_name,
         stdout_stream_id,
         stderr_stream_id,

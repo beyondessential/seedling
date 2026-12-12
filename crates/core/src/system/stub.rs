@@ -1265,6 +1265,9 @@ impl super::TranslatorHost for StubTranslatorHost {
     }
 }
 
+/// What a test runs as each range is published, given its record's name.
+type PublishHook = Box<dyn Fn(&str) + Send + Sync>;
+
 /// A user database that holds nothing and publishes ranges in memory. Tests
 /// can make it not consult its publications, or fail every read.
 #[derive(Default)]
@@ -1272,9 +1275,15 @@ pub struct StubUserDatabase {
     published: Mutex<BTreeMap<String, u32>>,
     unconsulted: AtomicBool,
     unreadable: AtomicBool,
+    on_publish: Mutex<Option<PublishHook>>,
 }
 
 impl StubUserDatabase {
+    /// Run `hook` with each record's name as it is published.
+    pub fn on_publish(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        *self.on_publish.lock() = Some(Box::new(hook));
+    }
+
     /// Make lookups ignore what is published, or consult it again.
     pub fn set_unconsulted(&self, unconsulted: bool) {
         self.unconsulted.store(unconsulted, Ordering::SeqCst);
@@ -1322,6 +1331,9 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
     }
 
     fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
+        if let Some(hook) = &*self.on_publish.lock() {
+            hook(name);
+        }
         self.published.lock().insert(name.to_owned(), base);
         Ok(())
     }

@@ -1191,6 +1191,93 @@ mod connection_tests {
         assert_eq!(container.exec_attempts(), 0);
     }
 
+    // spec: ACTU#user-namespaces
+    // spec: SHL#volume-shells
+    #[test]
+    fn a_volume_shell_is_registered_before_its_range_is_published() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use seedling_protocol::events::OiEvent;
+
+        use crate::system::{
+            System,
+            backends::Backends,
+            stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager, StubUserDatabase},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let users = Arc::new(StubUserDatabase::default());
+        let mut system = System::for_tests(
+            Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(StubNetworkProxy),
+            dir.path(),
+        );
+        system.users = Arc::clone(&users) as _;
+        let oi = TestOi::with_driver(Arc::new(system));
+        let published = Arc::new(AtomicBool::new(false));
+        let unregistered = Arc::new(AtomicBool::new(false));
+        users.on_publish({
+            let shells = Arc::clone(&oi.state.shells);
+            let published = Arc::clone(&published);
+            let unregistered = Arc::clone(&unregistered);
+            move |_| {
+                published.store(true, Ordering::SeqCst);
+                if shells.list(Some("_volumes")).is_empty() {
+                    unregistered.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+        oi.call(
+            "/volumes/site/create",
+            json!({ "name": "data", "kind": "managed" }),
+        )
+        .unwrap();
+        oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            oi.state
+                .container_runtime
+                .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
+                .await
+                .unwrap();
+            let mut events = oi.state.event_tx.subscribe();
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let (mut send, _recv) = client.open_bi().await.expect("a stream");
+            let mut line = serde_json::to_vec(&json!({
+                "method": "/volumes/shell",
+                "params": {
+                    "volumes": [{ "kind": "site", "name": "data" }],
+                    "rows": 24,
+                    "cols": 80,
+                },
+            }))
+            .unwrap();
+            line.push(b'\n');
+            send.write_all(&line).await.expect("the request is sent");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(OiEvent::ShellStarted { .. }) = events.recv().await {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("a ShellStarted event");
+        });
+        assert!(published.load(Ordering::SeqCst), "the range is published");
+        assert!(
+            !unregistered.load(Ordering::SeqCst),
+            "the session is registered before its range is published"
+        );
+    }
+
     /// Wait for `conn` to close, or give up: the handler notices the key
     /// went on its own schedule, not the test's.
     async fn await_closed(client: &OiClient) -> bool {

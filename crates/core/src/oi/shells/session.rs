@@ -298,11 +298,12 @@ pub(crate) async fn open_shell_session(
         (initial_rows, initial_cols),
         stop.clone(),
     );
+    state.shells.insert(session);
     if !begin_session(
         &state,
         &events,
         &mut send,
-        session,
+        (session_id, &app_name),
         &shell_name,
         stdout_stream_id,
         stderr_stream_id,
@@ -486,23 +487,19 @@ impl StartupFailure {
 }
 
 // spec: SHL#session-startup
-/// Registers the session under its id, then tells the client the id. The id is
-/// never given out for a session that cannot be listed, resized or stopped.
-/// Returns `false`, with the session gone again, if the client could not be
-/// told.
+/// Tells the client the id of a session the caller has registered, so the id
+/// is never given out for a session that cannot be listed, resized or
+/// stopped. Returns `false`, with the session gone again, if the client could
+/// not be told.
 pub(super) async fn begin_session(
     state: &OiState,
     events: &EventSenderWithActor,
     send: &mut quinn::SendStream,
-    session: ShellSession,
+    (session_id, app): (SessionId, &AppName),
     event_name: &ShellName,
     stdout_stream_id: u64,
     stderr_stream_id: u64,
 ) -> bool {
-    let session_id = session.session_id;
-    let app = session.app.clone();
-    state.shells.insert(session);
-
     // spec: SHL#opening-an-app-shell
     let handshake = write_frame(
         send,
@@ -523,7 +520,7 @@ pub(super) async fn begin_session(
     }
 
     // spec: SHL#session-events
-    events.shell_started(session_id, &app, event_name);
+    events.shell_started(session_id, app, event_name);
     true
 }
 
