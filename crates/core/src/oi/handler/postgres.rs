@@ -17,7 +17,7 @@ use super::definition::block_on;
 use crate::{
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
-        apps::{AppKind, AppPhase, AppRegistry, DefinitionRun},
+        apps::{AppKind, AppPhase, AppRegistry},
         definition::Source,
         postgres::{
             clusters::{self, ClusterRecord},
@@ -387,30 +387,7 @@ pub(crate) fn create_cluster(
         }
     };
 
-    // spec: LIM#breakers
-    {
-        let tracked = DefinitionRun::new(
-            &key,
-            crate::runtime::breakers::Run::new(
-                bundle.hash(),
-                &BTreeMap::new(),
-                Some(&app_seed),
-                &state.script_limits,
-            ),
-            generation,
-            &state.script_limits,
-        );
-        let (cipher, declared) = (Arc::clone(&state.cipher), app.def.load_full());
-        state.db.call(move |db| {
-            tracked.record(
-                db,
-                &cipher,
-                crate::runtime::breakers::Standing::Clear,
-                None,
-                &declared,
-            );
-        });
-    }
+    super::apps::record_initial_run(state, &key, &bundle, &app_seed, generation, &app, None);
 
     {
         let mut reg = state.registry.write();

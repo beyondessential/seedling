@@ -1513,6 +1513,46 @@ pub(crate) fn registered_seed(
         .ok_or_else(|| OiError::not_found(format!("app not found: {app}")))
 }
 
+/// Record a new registration's first definition run.
+// spec: LIM#breakers
+// A new registration has no breaker: deregistering under its name discarded
+// any.
+pub(crate) fn record_initial_run(
+    state: &OiState,
+    app_name: &AppName,
+    bundle: &Bundle,
+    app_seed: &crate::runtime::seeds::AppSeed,
+    generation: u64,
+    app: &crate::defs::app::App,
+    error: Option<&crate::runtime::apps::ScriptError>,
+) {
+    let tracked = crate::runtime::apps::DefinitionRun::new(
+        app_name,
+        crate::runtime::breakers::Run::new(
+            bundle.hash(),
+            &BTreeMap::new(),
+            Some(app_seed),
+            &state.script_limits,
+        ),
+        generation,
+        &state.script_limits,
+    );
+    let (cipher, error, declared) = (
+        Arc::clone(&state.cipher),
+        error.cloned(),
+        app.def.load_full(),
+    );
+    state.db.call(move |db| {
+        tracked.record(
+            db,
+            &cipher,
+            crate::runtime::breakers::Standing::Clear,
+            error.as_ref(),
+            &declared,
+        );
+    });
+}
+
 /// Register `app` from a definition already resolved from its source.
 // spec: APPS#registration
 pub(crate) fn register_resolved(
@@ -1571,36 +1611,15 @@ pub(crate) fn register_resolved(
         })
         .map_err(|e| OiError::new(ErrorCode::Internal, format!("db persist: {e}")))?;
 
-    // spec: LIM#breakers
-    // A new registration has no breaker: deregistering under its name
-    // discarded any.
-    {
-        let tracked = crate::runtime::apps::DefinitionRun::new(
-            app_name,
-            crate::runtime::breakers::Run::new(
-                bundle.hash(),
-                &std::collections::BTreeMap::new(),
-                Some(&app_seed),
-                &state.script_limits,
-            ),
-            generation,
-            &state.script_limits,
-        );
-        let (cipher, error, declared) = (
-            Arc::clone(&state.cipher),
-            script_error.clone(),
-            app.def.load_full(),
-        );
-        state.db.call(move |db| {
-            tracked.record(
-                db,
-                &cipher,
-                crate::runtime::breakers::Standing::Clear,
-                error.as_ref(),
-                &declared,
-            );
-        });
-    }
+    record_initial_run(
+        state,
+        app_name,
+        &bundle,
+        &app_seed,
+        generation,
+        &app,
+        script_error.as_ref(),
+    );
 
     state.registry.write().insert_registered(
         app_name.clone(),
