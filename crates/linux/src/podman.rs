@@ -1213,6 +1213,8 @@ impl ContainerRuntime for PodmanRuntime {
         &'a self,
         spec: ContainerSpec,
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
+        // podman_args gives the whole command line, program first, and
+        // podman_output runs podman itself, so the program is dropped here.
         Box::pin(async move { podman_output(&podman_args(&spec)[1..], "run").await })
     }
 }
