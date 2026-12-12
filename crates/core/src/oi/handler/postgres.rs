@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use parking_lot::Mutex;
 use seedling_protocol::{
     error::{ErrorCode, HandlerResult, OiError},
     names::{AppName, PostgresClusterName},
@@ -92,14 +93,19 @@ fn crash_looping(state: &OiState, key: &AppName) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
-/// What the runtime can observe of the cluster now.
-fn observe(state: &OiState, record: &ClusterRecord) -> Observed {
-    let key = record.key();
-    let phase = state
+/// The phase of the cluster's app, `None` where it has no registry entry.
+fn phase_of(state: &OiState, key: &AppName) -> Option<Arc<Mutex<AppPhase>>> {
+    state
         .registry
         .read()
         .get(key.as_str())
-        .map(|entry| entry.phase.lock().clone());
+        .map(|entry| Arc::clone(&entry.phase))
+}
+
+/// What the runtime can observe of the cluster now.
+fn observe(state: &OiState, record: &ClusterRecord) -> Observed {
+    let key = record.key();
+    let phase = phase_of(state, &key).map(|phase| phase.lock().clone());
     cluster_state::observe(phase, crash_looping(state, &key), || {
         block_on(probe::reach(
             &state.driver.volume_store.postgres_socket_dir(&record.name),
@@ -503,11 +509,7 @@ pub(crate) fn restart_cluster(
         let _clusters = state.postgres_clusters.lock();
         let record = existing(state, &name)?;
         let key = record.key();
-        let installed = state
-            .registry
-            .read()
-            .get(key.as_str())
-            .is_some_and(|e| *e.phase.lock() == AppPhase::Installed);
+        let installed = phase_of(state, &key).is_some_and(|p| *p.lock() == AppPhase::Installed);
         if !installed {
             return Err(invalid(format!(
                 "cluster {name} is not running its workloads"
@@ -551,7 +553,7 @@ pub(crate) fn restart_cluster(
 // ---------------------------------------------------------------------------
 
 /// Set the cluster's app back to installed after a deletion that cannot go on.
-fn reinstall(state: &OiState, key: &AppName, phase: &Arc<parking_lot::Mutex<AppPhase>>) {
+fn reinstall(state: &OiState, key: &AppName, phase: &Arc<Mutex<AppPhase>>) {
     let (key_owned, phase_owned) = (key.clone(), Arc::clone(phase));
     if let Err(e) = state.db.call(move |db| {
         crate::runtime::apps::transition_phase(&phase_owned, AppPhase::Installed, db, &key_owned)
@@ -575,16 +577,11 @@ pub(crate) fn delete_cluster(
     let _clusters = state.postgres_clusters.lock();
     let record = existing(state, &name)?;
     let key = record.key();
-    let phase = state
-        .registry
-        .read()
-        .get(key.as_str())
-        .map(|e| Arc::clone(&e.phase))
-        .ok_or_else(|| {
-            OiError::internal(format!(
-                "cluster {name}'s workloads are not registered, so it cannot be stopped"
-            ))
-        })?;
+    let phase = phase_of(state, &key).ok_or_else(|| {
+        OiError::internal(format!(
+            "cluster {name}'s workloads are not registered, so it cannot be stopped"
+        ))
+    })?;
 
     if *phase.lock() == AppPhase::Installed {
         let (key_owned, phase_owned) = (key.clone(), Arc::clone(&phase));
