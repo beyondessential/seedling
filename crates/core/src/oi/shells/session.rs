@@ -1176,6 +1176,16 @@ impl AppShellHost {
             self.session_id.to_string(),
         );
 
+        // spec: ACTU#volume-mounts
+        // spec: SHL#session-startup
+        if let Err(e) =
+            crate::system::actuator::check_mounts_mappable(&state.driver, &container_spec).await
+        {
+            tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+            super::remove_session_network(state, &net_name).await;
+            return Err(e.to_string());
+        }
+
         // spec: SHL#session-startup
         if stop.is_requested() {
             super::remove_session_network(state, &net_name).await;
