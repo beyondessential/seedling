@@ -97,7 +97,6 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
             runtime::{barrier::VolumeWriteTarget, identity::VolumeName},
             system::actuator::{
                 ensure_named_tmpfs_volume_dir, ensure_named_volume_storage, safe_volume_write,
-                tmpfs_volume_path,
             },
         };
 
@@ -120,8 +119,9 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                     } => {
                         if tmpfs {
                             // spec: ACTU#volume-storage
-                            let host_path =
-                                tmpfs_volume_path(VolumeName::for_app(&app, &name).as_str());
+                            let host_path = driver
+                                .tmpfs
+                                .volume_path(VolumeName::for_app(&app, &name).as_str());
                             ensure_named_tmpfs_volume_dir(&driver, &host_path, &writes)
                                 .await
                                 .map_err(|e| format!("rt.write: {e}"))?;
@@ -139,7 +139,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                     VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs } => {
                         if tmpfs {
                             // spec: ACTU#volume-storage
-                            tmpfs_volume_path(&anon_id)
+                            driver.tmpfs.volume_path(&anon_id)
                         } else {
                             driver
                                 .container

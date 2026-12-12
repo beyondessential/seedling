@@ -96,18 +96,6 @@ pub(super) fn anonymous_volumes(volumes: &[ContainerVolume]) -> Vec<AnonymousVol
 // spec: ACTU#volume-storage
 pub const TMPFS_VOLUMES_DIR: &str = "/run/seedling/tmpfs-volumes";
 
-/// Host path backing one tmpfs volume, named or anonymous.
-///
-/// Every part of the runtime that touches a tmpfs volume — the actuator that
-/// creates and removes it, the observer that reports whether it is there, the
-/// translator that builds the container's bind mount, and the `rt.write` path
-/// — must address the same directory, so the join lives here rather than
-/// being repeated beside a comment asking callers to keep it in sync.
-// spec: ACTU#volume-storage
-pub fn tmpfs_volume_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(TMPFS_VOLUMES_DIR).join(name)
-}
-
 /// Collect all volumes declared in the pod's container mounts.
 ///
 /// Anonymous volumes (`v.name.is_none()`) get a deterministic podman name
@@ -117,7 +105,7 @@ pub fn tmpfs_volume_path(name: &str) -> std::path::PathBuf {
 pub(super) fn collect_container_volumes(
     pod_def: &crate::defs::pod::PodDef,
     instance: &ResourceInstance,
-    volumes_dir: Option<&std::path::Path>,
+    roots: crate::system::translate::container::VolumeRoots<'_>,
 ) -> Vec<ContainerVolume> {
     pod_def
         .container
@@ -140,7 +128,7 @@ pub(super) fn collect_container_volumes(
                         // volume driver creates a fresh tmpfs at every mount,
                         // wiping any data we'd written to its host _data path.
                         let host_path = if tmpfs {
-                            Some(tmpfs_volume_path(&vol_name))
+                            Some(roots.tmpfs.join(&vol_name))
                         } else {
                             None
                         };
@@ -150,9 +138,9 @@ pub(super) fn collect_container_volumes(
                         let vol_name = VolumeName::for_app(instance.app.as_str(), n.as_str());
                         let host_path = if tmpfs {
                             // spec: ACTU#volume-storage
-                            Some(tmpfs_volume_path(vol_name.as_str()))
+                            Some(roots.tmpfs.join(vol_name.as_str()))
                         } else {
-                            volumes_dir.map(|dir| dir.join(vol_name.as_str()))
+                            roots.named.map(|dir| dir.join(vol_name.as_str()))
                         };
                         (
                             vol_name.as_str().to_owned(),
@@ -638,7 +626,7 @@ async fn remove_anonymous_storage(
         // spec: ACTU#volume-storage
         // Bind-mounted from /run: remove the host directory, and the tmpfs
         // backing under /run is reclaimed with it.
-        super::remove_tmpfs_dir(&tmpfs_volume_path(&volume.name)).await
+        super::remove_tmpfs_dir(&driver.tmpfs.volume_path(&volume.name)).await
     } else if driver
         .container
         .volume_exists(&volume.name)

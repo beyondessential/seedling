@@ -39,7 +39,7 @@ mod pod;
 pub(crate) use pod::{pod_network_name, pod_network_name_of, unit_name};
 mod pull;
 
-pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes, tmpfs_volume_path};
+pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes};
 use pod::{anonymous_volumes, collect_container_volumes, map_on_exit};
 use pull::PullState;
 
@@ -449,11 +449,8 @@ impl Actuator {
                         })
                         .collect();
                     drop(container);
-                    let vols = collect_container_volumes(
-                        &pod,
-                        instance,
-                        Some(self.driver.volume_store.volumes_dir()),
-                    );
+                    let vols =
+                        collect_container_volumes(&pod, instance, self.driver.volume_roots());
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -507,7 +504,7 @@ impl Actuator {
                             &(net_name, net_prefix),
                             mounts,
                             &self.dns_servers,
-                            Some(self.driver.volume_store.volumes_dir()),
+                            self.driver.volume_roots(),
                             &external_vols,
                             &stamp,
                         );
@@ -537,11 +534,8 @@ impl Actuator {
                         })
                         .collect();
                     drop(container);
-                    let vols = collect_container_volumes(
-                        &pod,
-                        instance,
-                        Some(self.driver.volume_store.volumes_dir()),
-                    );
+                    let vols =
+                        collect_container_volumes(&pod, instance, self.driver.volume_roots());
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -589,7 +583,7 @@ impl Actuator {
                             &(net_name, net_prefix),
                             mounts,
                             &self.dns_servers,
-                            Some(self.driver.volume_store.volumes_dir()),
+                            self.driver.volume_roots(),
                             &external_vols,
                             &stamp,
                         );
@@ -624,7 +618,7 @@ impl Actuator {
                     // it is what gets created and seeded here. Routing this
                     // through the container runtime's tmpfs driver instead
                     // would seed a mountpoint nothing ever mounts.
-                    let host_path = tmpfs_volume_path(&instance.display_name);
+                    let host_path = self.driver.tmpfs.volume_path(&instance.display_name);
                     if vol.name.is_some() {
                         ensure_named_tmpfs_volume_dir(&self.driver, &host_path, &writes).await?;
                     } else {
@@ -698,7 +692,7 @@ impl Actuator {
                     anonymous_volumes(&collect_container_volumes(
                         &pod,
                         instance,
-                        Some(self.driver.volume_store.volumes_dir()),
+                        self.driver.volume_roots(),
                     ))
                 };
                 self.stop_pod_instance(instance, &declared).await
@@ -710,7 +704,7 @@ impl Actuator {
                     anonymous_volumes(&collect_container_volumes(
                         &pod,
                         instance,
-                        Some(self.driver.volume_store.volumes_dir()),
+                        self.driver.volume_roots(),
                     ))
                 };
                 self.stop_pod_instance(instance, &declared).await
@@ -751,7 +745,7 @@ impl Actuator {
         if !tmpfs.due(name, set, now) {
             return Ok(TmpfsUpdate::NotDue);
         }
-        let host_path = tmpfs_volume_path(name);
+        let host_path = self.driver.tmpfs.volume_path(name);
         let outcome = match update(
             &self.driver.volume_store,
             tmpfs.cipher(),
@@ -813,7 +807,7 @@ impl Actuator {
         // spec: ACTU#volume-storage
         // Remove the directory holding the data, not a stand-in for it: the
         // tmpfs backing under /run is reclaimed once the directory is gone.
-        let host_path = tmpfs_volume_path(&instance.display_name);
+        let host_path = self.driver.tmpfs.volume_path(&instance.display_name);
         remove_tmpfs_dir(&host_path).await?;
         // spec: ACTU#applied-write-record
         // The record goes after the directory, so a directory never outlives
@@ -1022,7 +1016,7 @@ impl Actuator {
                     &(net_name, net_prefix),
                     &mounts,
                     &self.dns_servers,
-                    Some(self.driver.volume_store.volumes_dir()),
+                    self.driver.volume_roots(),
                     &external,
                     &ConfigStamp {
                         restart_gen,
@@ -1043,7 +1037,7 @@ impl Actuator {
                     &(net_name, net_prefix),
                     &mounts,
                     &self.dns_servers,
-                    Some(self.driver.volume_store.volumes_dir()),
+                    self.driver.volume_roots(),
                     &external,
                     &ConfigStamp {
                         restart_gen: 0,

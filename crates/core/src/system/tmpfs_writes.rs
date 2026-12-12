@@ -603,18 +603,16 @@ pub fn named_tmpfs_volumes(
         .collect()
 }
 
-/// Whether every named tmpfs volume `def` declares whose directory exists in
-/// `volumes_root` is in line with its writes there. False when that cannot
-/// be told.
+/// Whether every named tmpfs volume `def` declares whose directory exists is
+/// in line with its writes there. False when that cannot be told.
 // spec: GRUN#initiating-runs
 pub async fn all_in_line(
     volumes: &TmpfsVolumes,
-    volumes_root: &Path,
     app: &seedling_protocol::names::AppName,
     def: &crate::defs::app::AppDef,
 ) -> Result<bool, TmpfsWriteError> {
     for (name, declared) in named_tmpfs_volumes(app, def) {
-        let dir = volumes_root.join(&name);
+        let dir = volumes.volume_path(&name);
         if !owned_dir_async(&dir)
             .await
             .context(DirectorySnafu { path: dir.clone() })?
@@ -745,6 +743,7 @@ struct Backoff {
 /// delay before each volume's next pass after a failure.
 pub struct TmpfsVolumes {
     cipher: Arc<Cipher>,
+    root: PathBuf,
     targets: Mutex<HashMap<String, Target>>,
     backoff: Mutex<HashMap<String, Backoff>>,
     /// The writes last digested for each volume, so an unchanged definition
@@ -768,9 +767,12 @@ fn same_declared(a: &[(String, Bytes)], b: &[(String, Bytes)]) -> bool {
 }
 
 impl TmpfsVolumes {
-    pub fn new(cipher: Arc<Cipher>) -> Self {
+    /// The tmpfs volumes kept in directories in `root`, with their records
+    /// in the records root beside it.
+    pub fn new(cipher: Arc<Cipher>, root: PathBuf) -> Self {
         Self {
             cipher,
+            root,
             targets: Mutex::default(),
             backoff: Mutex::default(),
             digested: Mutex::default(),
@@ -779,6 +781,23 @@ impl TmpfsVolumes {
 
     pub fn cipher(&self) -> &Cipher {
         &self.cipher
+    }
+
+    /// The directory each tmpfs volume's directory is kept in.
+    // spec: ACTU#volume-storage
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The directory backing one tmpfs volume, named or anonymous.
+    ///
+    /// Every part of the runtime that touches a tmpfs volume (the actuator
+    /// that creates and removes it, the observer that reports whether it is
+    /// there, the translator that builds the container's bind mount, and the
+    /// `rt.write` path) addresses the same directory, so the join lives here.
+    // spec: ACTU#volume-storage
+    pub fn volume_path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
     }
 
     /// The volume `name`'s `declared` writes, digested once for as long as

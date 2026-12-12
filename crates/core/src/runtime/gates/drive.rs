@@ -657,13 +657,8 @@ async fn initiate_runs(state: &Arc<Engine>, app: &Tracked, gates: &AppGates, wor
         // A run waits for the app's tmpfs volumes to hold the files of the
         // definition that moved its key, and so never takes the operation
         // slot while it waits.
-        match crate::system::tmpfs_writes::all_in_line(
-            &state.driver.tmpfs,
-            std::path::Path::new(crate::system::actuator::TMPFS_VOLUMES_DIR),
-            &app.name,
-            &app.def,
-        )
-        .await
+        match crate::system::tmpfs_writes::all_in_line(&state.driver.tmpfs, &app.name, &app.def)
+            .await
         {
             Ok(true) => {}
             Ok(false) => return,

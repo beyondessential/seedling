@@ -474,6 +474,14 @@ pub struct System {
 }
 
 impl System {
+    /// Where the host keeps the storage containers' volumes are bound from.
+    pub fn volume_roots(&self) -> translate::container::VolumeRoots<'_> {
+        translate::container::VolumeRoots {
+            named: Some(self.volume_store.volumes_dir()),
+            tmpfs: self.tmpfs.root(),
+        }
+    }
+
     /// Whether the existing networks have been checked; see
     /// [`startup_cleanup::replace_unfit_networks`].
     pub fn networks_checked(&self) -> bool {
@@ -685,7 +693,7 @@ impl System {
         let volume_store = volume_store::VolumeStore::new(data_dir, platform.storage)?;
 
         let system = Arc::new(Self {
-            tmpfs: tmpfs_writes::TmpfsVolumes::new(platform.cipher),
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(platform.cipher, TMPFS_VOLUMES_DIR.into()),
             container,
             process,
             proxy,
@@ -742,7 +750,9 @@ impl System {
             process as Arc<dyn ProcessManager>,
         );
         let system = Arc::new(Self {
-            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher),
+            // Beside the stub volumes rather than in /run, so a stubbed
+            // runtime keeps nothing outside its data directory.
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher, data_dir.join("tmpfs-volumes")),
             container: backends.container(),
             process: backends.process(),
             proxy,
@@ -781,7 +791,7 @@ impl System {
 
         let backends = backends::Backends::unreachable("backends unavailable");
         let system = Arc::new(Self {
-            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher),
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher, TMPFS_VOLUMES_DIR.into()),
             container: backends.container(),
             process: backends.process(),
             proxy: Arc::new(stub::StubNetworkProxy),
@@ -809,9 +819,10 @@ impl System {
         data_dir: &Path,
     ) -> Self {
         Self {
-            tmpfs: tmpfs_writes::TmpfsVolumes::new(Arc::new(
-                crate::runtime::secrets::Cipher::for_tests(),
-            )),
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(
+                Arc::new(crate::runtime::secrets::Cipher::for_tests()),
+                data_dir.join("tmpfs-volumes"),
+            ),
             container: backends.container(),
             process: backends.process(),
             proxy,
