@@ -54,6 +54,10 @@ The runtime MUST mount a snapshot site volume read-only, whatever its mapping sa
 
 The runtime MUST create and delete site volumes only on operator commands.
 The runtime MUST create a managed site volume's storage when the volume is created.
+The runtime MUST refuse to create a bind site volume whose host path is on a filesystem that cannot be [mounted through an ID mapping](actuation.md#volume-mounts), and MUST refuse one where it cannot establish whether it can.
+
+> [!NOTE]
+> What is mounted at a host path can change after the volume is created, so an instance mounting it is still held off as [volume mounts](actuation.md#volume-mounts) set out.
 
 When an operator deletes a managed site volume, the runtime MUST [hold](actuation.md#held-volumes) its data.
 When an operator deletes a snapshot site volume, the runtime MUST delete its storage.
