@@ -167,6 +167,7 @@ async fn a_directory_the_runtime_made_goes_once_nothing_needs_it() {
 }
 
 // spec: ACTU#bringing-a-directory-in-line
+#[cfg(unix)]
 #[tokio::test]
 async fn anything_other_than_a_regular_file_is_left_as_it_is() {
     let f = fixture();
@@ -197,6 +198,7 @@ async fn a_write_not_yet_recorded_is_found_and_recorded_by_the_next_pass() {
 }
 
 // spec: ACTU#in-line
+#[cfg(unix)]
 #[tokio::test]
 async fn a_pass_that_stops_part_way_leaves_the_directory_not_in_line() {
     use std::os::unix::fs::PermissionsExt;
