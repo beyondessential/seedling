@@ -212,12 +212,15 @@ The runtime MUST create each file and directory as [storage confinement](#storag
 ### Ordering and workloads
 
 The runtime MUST NOT start an instance that mounts a named tmpfs volume while the volume's directory exists and is not in line with the app's current declared writes.
+That covers every instance the runtime starts, and not a restart the process supervisor performs on its own.
 A gate run waits on the app's tmpfs volumes as [initiating runs](gates.md#initiating-runs) specifies.
 
 The runtime MUST NOT stop, restart or signal a container because a tmpfs volume's declared writes changed.
 
 > [!NOTE]
 > A workload that reads a declared file only when it starts goes on with the contents it read.
+> During a pass, a running instance can see some declared files already replaced and others not yet.
+> An instance of a previous release that is still running, such as one a rolling update has not yet replaced, reads the current declared files whenever it opens them.
 > An app whose workloads have to act on a change declares a [gate](../language/gate.md) keyed on the values the writes are built from, which restarts them through its [exclusive selection](../language/gate.md#exclusive-selection) or signals them from its body.
 > The ordering above means the gate's run always finds the volume holding the files of the definition that moved its key.
 > Other lifecycle operations run against whatever the volume holds, as an `rt.write` does.
