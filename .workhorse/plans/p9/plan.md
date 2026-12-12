@@ -45,4 +45,4 @@ Give scripts the proxy network's IPv6 /64 as the host constant `PROXY_SOURCE_SUB
 
 - [x] `docs/bsl-scripting.md`: the constants table and the `--const` defaults paragraph
 - [x] `docs/networking.md`: the proxy-to-pod source address, and the forwarding fields under HTTP ingress
-- [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`
+- [x] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`
