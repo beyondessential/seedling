@@ -178,7 +178,7 @@ The runtime MUST grade each application's `health/app` check from the applicatio
 | `awaiting_params`, `not_installed`, `installing`, `uninstalling` | `skipped` |
 
 The runtime MUST record each `passed`, `warning` or `failed` result durably, so that a restart during an operation does not change the result the operation reports.
-When an app becomes `not_installed` or `awaiting_params`, the runtime MUST discard the recorded results of all its applications.
+When an app moves to the `NotInstalled` [install phase](../overview.md#install-phase), the runtime MUST discard the recorded results of all its applications.
 When an application stops being one of the app's Canopy applications, the runtime MUST discard its recorded result.
 
 > [!NOTE]

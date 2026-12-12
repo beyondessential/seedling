@@ -26,7 +26,7 @@ Its parameters are `app`, the app's name, and the members of a [definition sourc
 The server MUST refuse the request with `requirements_invalid` if `app` breaks the [naming rules](../language/overview.md#names), is a [reserved name](../runtime/identity.md#reserved-names), or names an app already registered.
 The server MUST refuse a definition that cannot be fetched, breaks the bundle rules, or does not support the running Seedling version, with the error [definitions](definitions.md) gives for it.
 
-Otherwise the server MUST register the app with the status `not_installed` and the [generation](../overview.md#generation) 1, recorded with a `register` [history entry](#generation-history), and MUST emit an `AppRegistered` [event](events.md#app-events).
+Otherwise the server MUST register the app in the `NotInstalled` [install phase](../overview.md#install-phase), with the [generation](../overview.md#generation) 1, recorded with a `register` [history entry](#generation-history), and MUST emit an `AppRegistered` [event](events.md#app-events).
 The result is `{ "generation": 1 }`.
 
 The server MUST register an app whose definition fails to parse or evaluate.
