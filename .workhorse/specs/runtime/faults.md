@@ -105,7 +105,7 @@ The runtime MUST file and clear the faults below against the app the volume belo
 | --- | --- | --- | --- | --- |
 | `volume_create_failed` | the volume instance | creating the volume's storage fails | the volume's storage is created or observed present | event |
 | `volume_remove_failed` | the volume instance | removing or holding the volume fails | a later removal of the volume succeeds | event |
-| `volume_update_failed` | the volume instance | bringing a tmpfs volume's directory in line with changed [declared writes](actuation.md#tmpfs-declared-write-changes) fails | the directory is brought in line, or is removed | condition |
+| `volume_update_failed` | the volume instance | a pass bringing a named tmpfs volume's directory [in line](actuation.md#tmpfs-declared-write-changes) with its declared writes fails, or the directory's record cannot be read | a pass over the directory completes, or the directory is removed | event |
 | `observe_failed` | the volume instance | observing the volume fails on 3 consecutive iterations of the reconciliation loop | an observation of the volume succeeds | condition |
 
 ## App faults

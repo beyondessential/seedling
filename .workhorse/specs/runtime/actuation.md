@@ -141,16 +141,18 @@ A tmpfs volume's directory and contents MUST survive a restart of the runtime wh
 
 ## Tmpfs declared write changes
 
-While a named tmpfs volume's directory exists, the runtime MUST bring it in line with the declared file writes of the app's current [generation](../overview.md#generation) whenever they differ from the writes last applied to it, without recreating the directory.
+While a named tmpfs volume's directory exists, the runtime MUST keep it [in line](#in-line) with the app's current declared file writes for the volume, without recreating the directory.
+The app's current declared writes are those of the app's definition as the runtime last evaluated it, whether or not that evaluation came with a new [generation](../overview.md#generation).
 
 > [!NOTE]
 > A tmpfs volume holds nothing that survives a host restart, so its declared writes are derived from the definition, and a change to them is a change to what the volume should hold.
 > The directory is kept rather than recreated because it may also hold files a workload wrote, such as uploads, which a change to the definition must not take away.
 > An anonymous volume's declared writes come from the action closure that created it, not from the definition, so they do not change while it exists.
+> A [seed rotation](secrets.md#app-seed-rotation) evaluates the definition again without a new generation, and a write built from a value derived from the seed changes with it.
 
 ### Applied write record
 
-For each named tmpfs volume's directory, the runtime MUST keep a record holding a digest of the contents of each path the runtime last wrote there, or last found holding its declared contents.
+For each named tmpfs volume's directory, the runtime MUST keep a record holding a digest of the set of declared writes the directory was last brought in line with, and a digest of the contents of each path the runtime last wrote there, or last found holding its declared contents.
 The runtime MUST compute each digest under the host's [secret key](secrets.md#secret-key), and MUST NOT record the contents themselves, nor anything from which they could be recovered without the secret key.
 
 > [!NOTE]
@@ -164,6 +166,12 @@ The record MUST survive a restart of the runtime for as long as its directory do
 Where the runtime determines that a named tmpfs volume's directory has no record, the step that created the directory did not finish, and the runtime MUST remove the directory and create and seed it again.
 Where the runtime cannot read a directory's record, it MUST leave the directory as it is, MUST NOT count it as in line, and MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
 Where the runtime cannot determine the app's current declared writes, it MUST leave every named tmpfs volume's directory of the app as it is.
+
+### In line
+
+A directory is in line with a set of declared writes once a pass over that set has completed and the record's digest of the set names it.
+The runtime MUST record the set's digest only once the pass has completed.
+The runtime MUST start a pass on the first iteration of the [reconciliation loop](reconciliation.md#reconciliation-loop) after it finds that the app's current declared writes differ from the set the record names.
 
 ### Bringing a directory in line
 
@@ -196,7 +204,10 @@ The runtime MUST NOT stop, restart or signal a container because a tmpfs volume'
 > An app whose workloads have to act on a change declares a [gate](../language/gate.md) keyed on the values the writes are built from, which restarts them through its [exclusive selection](../language/gate.md#exclusive-selection) or signals them from its body.
 > The ordering above means the gate's run always finds the volume holding its generation's files.
 
-If bringing a directory in line fails, the runtime MUST hold a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance, and MUST try again on later iterations of the [reconciliation loop](reconciliation.md#reconciliation-loop).
+If a pass fails, the runtime MUST file a [`volume_update_failed`](faults.md#volume-faults) fault against the volume instance.
+The runtime MUST space consecutive failed passes over a directory by a delay that grows with each failure, up to a bounded maximum, and MUST go on starting passes at that maximum for as long as the directory is not in line.
+The runtime SHOULD begin that delay at 30 seconds, double it with each consecutive failure, and cap it at ten minutes.
+A pass that completes MUST reset the delay, and a change to the app's current declared writes MUST make the next pass due at once.
 
 ## Exported volumes
 
