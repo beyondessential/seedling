@@ -76,6 +76,10 @@ After a base image changes, the runtime MUST restart the cluster on it.
 
 The runtime MUST report a cluster as behind when the host catalog's image for its major version carries a later PostgreSQL version than its base image, naming that version.
 
+The runtime MUST reject, with the image's registry named, a base image or an extension image whose registry is outside the [registry allowlist](../../language/container.md#registry-allowlist), when an operator creates a cluster, sets a base image, upgrades a cluster, or adds an entry to the host catalog.
+While a registry a cluster's base image or one of its extension images comes from is outside the allowlist, the runtime MUST hold the [`disallowed_registry`](../faults.md#app-faults) fault against the cluster's key, MUST NOT pull an image from that registry for the cluster, and MUST keep running a cluster whose images are already on the host.
+[Pins](../images.md#pins) apply to a cluster's images as to an app's.
+
 > [!NOTE]
 > A cluster stays on its recorded image when the catalog moves on, so a minor update is the operator's to start, at a time that suits every app on the cluster.
 

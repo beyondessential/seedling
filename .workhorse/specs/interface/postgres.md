@@ -12,6 +12,7 @@ The server MUST reject with `requirements_invalid` every cluster, app, Postgres 
 A held database's identifier is a UUID in its hyphenated text form, and the server MUST reject an identifier that is not with `requirements_invalid`.
 The server MUST reject with `not_found` a request naming a cluster, app, Postgres database or held database that does not exist.
 The server MUST reject with `operation_in_progress` a request that the runtime rejects because an [upgrade](../runtime/postgres/clusters.md#major-upgrades) of the cluster is in progress.
+The server MUST reject with `registry_not_allowed` a request the runtime rejects because an image's registry is outside the allowlist.
 Where the runtime rejects a request for any other reason [PGCL](../runtime/postgres/clusters.md) or [PGDA](../runtime/postgres/databases.md) gives, the server MUST answer with `requirements_invalid`, and its `message` MUST give the reason.
 
 A request the server answers with an error MUST leave the host's clusters, host catalog, mappings and held databases, their records and their data, as they were before the request.
