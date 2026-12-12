@@ -113,8 +113,9 @@ The VM carries the image's sysctls, AppArmor and lockdown settings, so what pass
 - [ ] An image-named user or group resolving outside 0 to 65535 is refused before start, with `start_failed` naming the ID (today podman's own start failure reports it, as `container_start_failed`)
 - [x] Data directory and tmpfs location at `0700`
 - [x] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
-- [ ] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults (deploying and threat model done)
-- [ ] Run the CIS compliance scan in the VM with workloads running
+- [x] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults
+- [x] Run the daemon end to end in the VM: proxy, resolver and a two-instance Deployment on distinct published ranges (`ps` names them), ID-mapped `nosuid,nodev` BTRFS volume with on-disk IDs matching the container's, NFS bind volume refused at creation by the real probe, republish after `/run/userdb` was lost, and `user_namespaces_unavailable` filed and cleared with `nsswitch.conf`
+- [ ] Run the CIS compliance scan in the VM with workloads running (needs the ComplianceAsCode content the linux-images CI builds)
 
 ## Later (krun)
 
