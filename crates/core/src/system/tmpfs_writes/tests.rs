@@ -407,7 +407,7 @@ async fn standing_reports_a_missing_directory_as_absent() {
 
 // spec: ACTU#failed-passes
 #[test]
-fn failed_passes_back_off_until_the_writes_change() {
+fn failed_passes_back_off_until_one_completes() {
     let volumes = TmpfsVolumes::new(Arc::new(Cipher::for_tests()), PathBuf::from("/nowhere"));
     let now = Instant::now();
 
@@ -420,7 +420,15 @@ fn failed_passes_back_off_until_the_writes_change() {
         "a change makes the next pass due"
     );
 
-    assert_eq!(volumes.failed("v", "a", now), Duration::from_secs(60));
+    assert_eq!(
+        volumes.failed("v", "b", now),
+        Duration::from_secs(60),
+        "a change of writes does not end the failures"
+    );
+    assert!(!volumes.due("v", "b", now));
+    // Absent from one iteration's targets, it keeps its back-off.
+    volumes.set_targets(HashMap::new());
+    assert!(!volumes.due("v", "b", now));
     for _ in 0..10 {
         volumes.failed("v", "a", now);
     }

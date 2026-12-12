@@ -820,6 +820,9 @@ impl Actuator {
             .context(VolumeWriteSnafu {
                 path: crate::system::tmpfs_writes::record_path(&host_path),
             })?;
+        // spec: ACTU#failed-passes
+        // Its failed passes went with the directory.
+        self.driver.tmpfs.completed(&instance.display_name);
         // Earlier releases stood a podman tmpfs-driver volume up beside the
         // directory. Reap it on the way past, by the exact name those releases
         // gave it.

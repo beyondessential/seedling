@@ -830,11 +830,10 @@ impl TmpfsVolumes {
     }
 
     /// Replace the current writes of every named tmpfs volume. A volume
-    /// absent from `targets` has no known current writes until it is back.
+    /// absent from `targets` has no known current writes until it is back,
+    /// and keeps its back-off, since its absence says nothing of whether it
+    /// is in line.
     pub fn set_targets(&self, targets: HashMap<String, Target>) {
-        self.backoff
-            .lock()
-            .retain(|name, _| targets.contains_key(name));
         self.digested
             .lock()
             .retain(|name, _| targets.contains_key(name));
@@ -864,10 +863,9 @@ impl TmpfsVolumes {
             next: now,
             set: set.to_owned(),
         });
-        if entry.set != set {
-            entry.failures = 0;
-            entry.set = set.to_owned();
-        }
+        // Failures stay consecutive across a change of writes: only a pass
+        // that completes ends them.
+        set.clone_into(&mut entry.set);
         let delay = FIRST_RETRY
             .saturating_mul(2u32.saturating_pow(entry.failures))
             .min(MAX_RETRY);
@@ -876,7 +874,7 @@ impl TmpfsVolumes {
         delay
     }
 
-    /// Note a completed pass over `name`.
+    /// Note a completed pass over `name`, or the removal of its directory.
     // spec: ACTU#failed-passes
     pub fn completed(&self, name: &str) {
         self.backoff.lock().remove(name);
