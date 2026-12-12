@@ -74,20 +74,16 @@ fn quoted(s: &str) -> String {
 
 /// The script text of the definition for `record`.
 pub fn script(record: &ClusterRecord) -> String {
-    let entry = ENTRY
-        .replace("@MAJOR@", &record.major.to_string())
-        .replace("@DATA_MOUNT@", DATA_MOUNT)
-        .replace("@SOCKET_MOUNT@", SOCKET_MOUNT)
-        .replace("@PORT@", &PORT.to_string());
     TEMPLATE
+        .replace("@ENTRY@", &quoted(ENTRY))
         .replace("@DATA_VOLUME@", DATA_VOLUME)
         .replace("@SOCKET_VOLUME@", SOCKET_VOLUME)
-        .replace("@BASE_IMAGE@", &quoted(&record.base_image))
-        .replace("@USER@", &quoted(&format!("{}:{}", record.uid, record.gid)))
-        .replace("@ENTRY@", &quoted(&entry))
         .replace("@DATA_MOUNT@", DATA_MOUNT)
         .replace("@SOCKET_MOUNT@", SOCKET_MOUNT)
         .replace("@PORT@", &PORT.to_string())
+        .replace("@MAJOR@", &record.major.to_string())
+        .replace("@BASE_IMAGE@", &quoted(&record.base_image))
+        .replace("@USER@", &quoted(&format!("{}:{}", record.uid, record.gid)))
 }
 
 /// The bundle of the definition for `record`.
