@@ -159,9 +159,11 @@ impl Writes {
 }
 
 /// What the runtime last applied to a named tmpfs volume's directory.
+///
+/// A record outlives the daemon that wrote it, so a field it does not know
+/// is ignored and a field it adds reads as its default when absent.
 // spec: ACTU#applied-write-record
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Record {
     /// The digest of the set of writes the directory was last brought in
     /// line with.
