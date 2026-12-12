@@ -554,8 +554,8 @@ with `service.http(port)`, or at the ingress's own port where it is viewed
 on none. An `http` or `http2` site ingress attachment routes the same way.
 
 A pod sees each proxied connection come from Caddy's own address in the
-proxy network, `fd5e:XXYY:ZZWW:ff00::/64`, which BSL gives scripts as
-`PROXY_SOURCE_SUBNET` (see [Proxy sources](#proxy-sources)). Caddy trusts
+proxy network, `fd5e:XXYY:ZZWW:ff00::/64`, which BSL gives scripts as the one
+entry of `PROXY_SOURCE_SUBNETS` (see [Proxy sources](#proxy-sources)). Caddy trusts
 nothing in front of it, so it attributes every request to the connection's
 peer, and sets these on each request it forwards, over whatever the client
 sent:

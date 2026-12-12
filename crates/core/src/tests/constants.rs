@@ -125,17 +125,23 @@ fn timezone_is_nonempty_string() {
 
 // spec: CONST#host-constants
 #[test]
-fn proxy_source_subnet_is_an_ipv6_subnet() {
+fn proxy_source_subnets_are_ipv6_subnets() {
     run_test_script_app(
         r#"
-        if PROXY_SOURCE_SUBNET.family() != 6 {
-            throw "PROXY_SOURCE_SUBNET must be an IPv6 subnet";
+        if PROXY_SOURCE_SUBNETS.is_empty() {
+            throw "PROXY_SOURCE_SUBNETS must not be empty";
         }
-        if !PROXY_SOURCE_SUBNET.contains(std::parse_ip_address("fd5e:0:0:ff00::2")) {
-            throw "PROXY_SOURCE_SUBNET must hold the proxy's addresses";
+        for subnet in PROXY_SOURCE_SUBNETS {
+            if subnet.family() != 6 {
+                throw "PROXY_SOURCE_SUBNETS must hold IPv6 subnets";
+            }
         }
-        if `${PROXY_SOURCE_SUBNET}` != "fd5e:0:0:ff00::/64" {
-            throw `PROXY_SOURCE_SUBNET reads as ${PROXY_SOURCE_SUBNET}`;
+        let proxy = PROXY_SOURCE_SUBNETS[0];
+        if !proxy.contains(std::parse_ip_address("fd5e:0:0:ff00::2")) {
+            throw "PROXY_SOURCE_SUBNETS must hold the proxy's addresses";
+        }
+        if `${proxy}` != "fd5e:0:0:ff00::/64" {
+            throw `PROXY_SOURCE_SUBNETS reads as ${proxy}`;
         }
     "#,
     );
@@ -143,19 +149,29 @@ fn proxy_source_subnet_is_an_ipv6_subnet() {
 
 // spec: CONST#host-constants
 #[test]
-fn proxy_source_subnet_is_the_hosts_own() {
+fn proxy_source_subnets_are_the_hosts_own() {
     let host = crate::sysconst::SystemFacts {
-        proxy_source_subnet: "fd5e:1234:5678:ff00::/64".parse().unwrap(),
+        proxy_source_subnets: vec!["fd5e:1234:5678:ff00::/64".parse().unwrap()],
         ..facts()
     };
     let constants = crate::defs::constants(&host).expect("the constants are read");
-    let subnet = constants["PROXY_SOURCE_SUBNET"]
+    let subnets = constants["PROXY_SOURCE_SUBNETS"]
         .clone()
-        .try_cast::<crate::defs::ip::IpSubnet>()
-        .expect("an IpSubnet");
+        .try_cast::<rhai::Array>()
+        .expect("an array");
+    let subnets: Vec<ipnet::IpNet> = subnets
+        .into_iter()
+        .map(|value| {
+            ipnet::IpNet::from(
+                value
+                    .try_cast::<crate::defs::ip::IpSubnet>()
+                    .expect("an IpSubnet"),
+            )
+        })
+        .collect();
     assert_eq!(
-        ipnet::IpNet::from(subnet),
-        "fd5e:1234:5678:ff00::/64".parse::<ipnet::IpNet>().unwrap()
+        subnets,
+        vec!["fd5e:1234:5678:ff00::/64".parse::<ipnet::IpNet>().unwrap()]
     );
 }
 

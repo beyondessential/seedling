@@ -1,15 +1,15 @@
-# P9: PROXY_SOURCE_SUBNET and the forwarding fields
+# P9: PROXY_SOURCE_SUBNETS and the forwarding fields
 
 ## Host constant
 
-- [x] A script reads `PROXY_SOURCE_SUBNET` as an IPv6 `IpSubnet` whose text is CIDR and whose `contains` works (verifies spec: CONST)
-- [x] On a host, the constant is the proxy network's /64 within the host prefix (verifies spec: PRX#proxy-addresses)
-- [x] `definitions check` defaults it to `fd5e:0:0:ff00::/64`, takes a value with `--const`, and refuses an IPv4 subnet, host bits set or text that is no subnet (verifies spec: CLI#check-host-constants)
+- [x] A script reads `PROXY_SOURCE_SUBNETS` as an array of `IpSubnet`, each of whose text is CIDR and whose `contains` works (verifies spec: CONST)
+- [x] On a host, the constant holds the proxy network's /64 within the host prefix, and nothing else (verifies spec: PRX#proxy-addresses)
+- [x] `definitions check` defaults it to `fd5e:0:0:ff00::/64`, takes several subnets with `--const`, of either family, and refuses host bits set or text that is no subnet (verifies spec: CLI#check-host-constants)
 
 ## Proxy source on traffic to pods
 
 - [x] The isolation table translates proxy-to-pod traffic's source to itself, in a chain ahead of the container network backend's masquerade (verifies spec: INFRA#forwarding-policy)
-- [ ] On a running host, a pod behind an HTTP ingress sees the peer of a proxied connection inside `PROXY_SOURCE_SUBNET`, both for a prefix a pod binds and for a fallback route through the service address (verifies spec: INFRA#forwarding-policy, PRX#proxy-addresses)
+- [ ] On a running host, a pod behind an HTTP ingress sees the peer of a proxied connection inside `PROXY_SOURCE_SUBNETS`, both for a prefix a pod binds and for a fallback route through the service address (verifies spec: INFRA#forwarding-policy, PRX#proxy-addresses)
 
 ## Forwarding fields
 

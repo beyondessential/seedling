@@ -418,7 +418,7 @@ fn a_bad_sample_value_option_checks_nothing() {
 fn host_constants_take_their_check_defaults() {
     let dir = dir_with(&[(
         "c.seed.rhai",
-        "if TIMEZONE != \"UTC\" || NODE_NAME != \"\" || HOST_HAS_IPV4 || HOST_HAS_IPV6 || NAT64_ACTIVE || HAS_SNAPSHOTS || `${PROXY_SOURCE_SUBNET}` != \"fd5e:0:0:ff00::/64\" { throw \"wrong defaults\"; }\nif AVAILABLE_THREADS < 1 || CPU_ARCHITECTURE == \"\" { throw \"no machine values\"; }\n",
+        "if TIMEZONE != \"UTC\" || NODE_NAME != \"\" || HOST_HAS_IPV4 || HOST_HAS_IPV6 || NAT64_ACTIVE || HAS_SNAPSHOTS || `${PROXY_SOURCE_SUBNETS}` != \"[fd5e:0:0:ff00::/64]\" { throw \"wrong defaults\"; }\nif AVAILABLE_THREADS < 1 || CPU_ARCHITECTURE == \"\" { throw \"no machine values\"; }\n",
     )]);
     let run = check(dir.path(), &["c.seed.rhai"]);
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -429,7 +429,7 @@ fn host_constants_take_their_check_defaults() {
 fn host_constants_take_the_values_given() {
     let dir = dir_with(&[(
         "c.seed.rhai",
-        "if CPU_ARCHITECTURE != \"aarch64\" || AVAILABLE_MEMORY != 2147483648 || !HOST_HAS_IPV6 || TIMEZONE != \"Pacific/Auckland\" || NODE_NAME != \"n1\" || AVAILABLE_THREADS != 3 || `${PROXY_SOURCE_SUBNET}` != \"fd5e:1234:5678:ff00::/64\" { throw \"not set\"; }\n",
+        "if CPU_ARCHITECTURE != \"aarch64\" || AVAILABLE_MEMORY != 2147483648 || !HOST_HAS_IPV6 || TIMEZONE != \"Pacific/Auckland\" || NODE_NAME != \"n1\" || AVAILABLE_THREADS != 3 || `${PROXY_SOURCE_SUBNETS}` != \"[fd5e:1234:5678:ff00::/64, 10.89.255.0/24]\" { throw \"not set\"; }\n",
     )]);
     let run = check(
         dir.path(),
@@ -448,7 +448,7 @@ fn host_constants_take_the_values_given() {
             "--const",
             "AVAILABLE_THREADS=3",
             "--const",
-            "PROXY_SOURCE_SUBNET=fd5e:1234:5678:ff00::/64",
+            "PROXY_SOURCE_SUBNETS=fd5e:1234:5678:ff00::/64,10.89.255.0/24",
         ],
     );
     assert_eq!(run.status, 0, "{}", run.stderr);
@@ -464,9 +464,10 @@ fn a_bad_host_constant_checks_nothing() {
         "HOST_HAS_IPV4=yes",
         "CPU_ARCHITECTURE=",
         "TIMEZONE=Mars/Olympus",
-        "PROXY_SOURCE_SUBNET=10.89.255.0/24",
-        "PROXY_SOURCE_SUBNET=fd5e::1/64",
-        "PROXY_SOURCE_SUBNET=proxy",
+        "PROXY_SOURCE_SUBNETS=fd5e::1/64",
+        "PROXY_SOURCE_SUBNETS=proxy",
+        "PROXY_SOURCE_SUBNETS=",
+        "PROXY_SOURCE_SUBNETS=fd5e:0:0:ff00::/64,",
         "IDLE_CMD=x",
         "NOT_A_CONSTANT=1",
         "TIMEZONE",

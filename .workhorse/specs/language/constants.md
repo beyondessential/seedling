@@ -32,7 +32,7 @@ A later evaluation MAY see a different value.
 | `NAT64_ACTIVE` | boolean | whether the host itself provides NAT64 for its workloads |
 | `HAS_SNAPSHOTS` | boolean | whether the host's volume storage supports copy-on-write snapshots |
 | `NODE_NAME` | string | the name of the host the app runs on |
-| `PROXY_SOURCE_SUBNET` | [`IpSubnet`](ip.md#subnet-values) | the subnet from which the proxy connects to the app's pods |
+| `PROXY_SOURCE_SUBNETS` | array of [`IpSubnet`](ip.md#subnet-values) | the subnets from which the proxy connects to the app's pods |
 | `TIMEZONE` | string | the IANA time zone name of the host's local time zone |
 
 `AVAILABLE_THREADS` and `AVAILABLE_MEMORY` MUST each be greater than zero.
@@ -64,13 +64,16 @@ If the host's routes cannot be read, whether the host has IPv4 egress is undeter
 It MAY be empty where the host's identity has no meaning, such as in a [definition check](../interface/client.md#definition-checks).
 If the name of the host is undetermined, the runtime MUST fail the evaluation.
 
-`PROXY_SOURCE_SUBNET` MUST be the IPv6 subnet of the [proxy network](../runtime/proxy.md#proxy-addresses), from within which the proxy opens every connection it makes toward a pod.
+`PROXY_SOURCE_SUBNETS` MUST NOT be empty, and every address from which the proxy opens a connection toward a pod MUST lie within a subnet it holds.
+It MUST hold the IPv6 subnet of the [proxy network](../runtime/proxy.md#proxy-addresses).
+Its subnets MUST be in a stable order across evaluations that see the same host.
 
 > [!NOTE]
-> A script hands `PROXY_SOURCE_SUBNET` to its software's list of trusted proxies, so that the software takes the [forwarding fields](../runtime/proxy.md#forwarding-fields) from the proxy and the host itself, and from nothing else.
-> The subnet converts to the CIDR text such lists take, as [text of a value](ip.md#text-of-a-value) specifies.
-> It is a subnet rather than a range because a range's text is not CIDR and no conversion turns a range back into subnets, while a script that wants a range gets one from the subnet's `to_range()`.
-> It holds no IPv4 subnet because pods have no IPv4.
+> A script hands `PROXY_SOURCE_SUBNETS` to its software's list of trusted proxies, so that the software takes the [forwarding fields](../runtime/proxy.md#forwarding-fields) from the proxy and the host itself, and from nothing else.
+> Each subnet converts to the CIDR text such lists take, as [text of a value](ip.md#text-of-a-value) specifies, and those lists hold several entries.
+> It is a list of subnets rather than one subnet or one range because a host whose proxy reached pods over both IPv4 and IPv6 would have no single value: a subnet and a range each hold one family.
+> A second entry is then a value a script already handles, where a change of type would be one it has to be rewritten for.
+> On a host whose pods have no IPv4, the list holds the one proxy network subnet.
 
 `TIMEZONE` MUST NOT be empty.
 While the runtime cannot determine the host's local time zone, `TIMEZONE` MUST be `UTC`.

@@ -315,7 +315,7 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
         has_snapshots: false,
         node_name: Ok(String::new()),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
-        proxy_source_subnet: sysconst::CHECK_PROXY_SOURCE_SUBNET,
+        proxy_source_subnets: vec![IpNet::V6(sysconst::CHECK_PROXY_SOURCE_SUBNET)],
         timezone: Some("UTC".to_owned()),
         undetermined: Undetermined::FailsRead,
     };
@@ -348,13 +348,17 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
             "NAT64_ACTIVE" => facts.nat64_active = boolean()?,
             "HAS_SNAPSHOTS" => facts.has_snapshots = boolean()?,
             "NODE_NAME" => facts.node_name = Ok(value.to_owned()),
-            "PROXY_SOURCE_SUBNET" => {
-                let subnet = IpSubnet::parse(value)
-                    .map_err(|e| format!("host constant {name} must be an IPv6 subnet: {e}"))?;
-                facts.proxy_source_subnet = match IpNet::from(subnet) {
-                    IpNet::V6(net) => net,
-                    IpNet::V4(_) => return Err(wrong("an IPv6 subnet")),
-                };
+            // spec: CLI#check-host-constants
+            "PROXY_SOURCE_SUBNETS" => {
+                let subnets = value
+                    .split(',')
+                    .map(|one| {
+                        IpSubnet::parse(one).map(IpNet::from).map_err(|e| {
+                            format!("host constant {name} must be subnets separated by commas: {e}")
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                facts.proxy_source_subnets = subnets;
             }
             "TIMEZONE" if jiff::tz::db().get(value).is_err() => {
                 return Err(wrong("an IANA time zone name"));

@@ -201,15 +201,16 @@ impl From<IpSubnet> for IpNet {
     }
 }
 
-impl From<IpNet> for IpSubnet {
-    /// The subnet `net` lies in, its host bits cleared.
-    fn from(net: IpNet) -> Self {
-        Self(net.trunc())
-    }
-}
-
 impl IpSubnet {
     const NAME: &str = "IpSubnet";
+
+    /// The subnet `net` lies in, its host bits cleared.
+    ///
+    /// Named rather than a `From`, since [`IpSubnet::parse`] refuses the
+    /// host bits this discards, and a caller should see which it gets.
+    pub fn truncated(net: IpNet) -> Self {
+        Self(net.trunc())
+    }
 
     // spec: IP#subnets
     pub fn parse(text: &str) -> Result<Self, String> {

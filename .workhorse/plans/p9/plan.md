@@ -1,6 +1,6 @@
-# P9: PROXY_SOURCE_SUBNET and the proxy's forwarding fields
+# P9: PROXY_SOURCE_SUBNETS and the proxy's forwarding fields
 
-Give scripts the proxy network's IPv6 /64 as the host constant `PROXY_SOURCE_SUBNET`, make sure pods actually see that address as the proxy's source, and have the proxy set a defined set of forwarding fields on every proxied request.
+Give scripts the proxy network's IPv6 /64 as the host constant `PROXY_SOURCE_SUBNETS`, make sure pods actually see that address as the proxy's source, and have the proxy set a defined set of forwarding fields on every proxied request.
 
 ## Notes
 
@@ -22,15 +22,15 @@ Give scripts the proxy network's IPv6 /64 as the host constant `PROXY_SOURCE_SUB
 
 ### Host constant
 
-- [x] `crates/core/src/sysconst.rs`: a `HostConstant` variant for an IPv6 subnet, `SystemFacts.proxy_source_subnet`, pushed in `host_constants()`. The `Default` is `fd5e:0:0:ff00::/64`
+- [x] `crates/core/src/sysconst.rs`: a `HostConstant` variant for a list of subnets, `SystemFacts.proxy_source_subnets`, pushed in `host_constants()`. The `Default` is `fd5e:0:0:ff00::/64`
 - [x] `crates/core/src/defs/ip.rs`: a constructor for `IpSubnet` from a network; `crates/core/src/defs.rs` converts the new variant into an `IpSubnet` dynamic
 - [x] `crates/daemon/src/main.rs`: set it from `caddy::proxy_network_prefix(&node_prefix)`
 - [x] `crates/core/src/tests/constants.rs`: a script reads it as an `IpSubnet` whose text is the /64, and `contains` works on it
 
 ### Definition checks
 
-- [x] `crates/ctl/src/definition/check.rs`: `--const PROXY_SOURCE_SUBNET=…` parsed by the `ip-subnet` parser's rules. Refuse an IPv4 subnet and host bits with the usual error. Default as above
-- [x] Check tests: the default, an override, IPv4 refused, a malformed value refused
+- [x] `crates/ctl/src/definition/check.rs`: `--const PROXY_SOURCE_SUBNETS=…` as subnets separated by commas, each parsed by the `ip-subnet` parser's rules. Refuse host bits with the usual error. Default as above
+- [x] Check tests: the default, an override of several subnets, host bits refused, a malformed value refused
 
 ### Forwarding fields
 

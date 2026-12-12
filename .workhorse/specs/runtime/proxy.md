@@ -286,7 +286,7 @@ A proxied route MUST set these fields before applying its request [header operat
 
 > [!NOTE]
 > The proxy trusts nothing in front of it, so a value a client wrote into a field the proxy sets or removes never reaches a pod.
-> A pod that trusts these fields from addresses within [`PROXY_SOURCE_SUBNET`](../language/constants.md#host-constants), and from nowhere else, learns the client's address from the proxy alone.
+> A pod that trusts these fields from addresses within [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants), and from nowhere else, learns the client's address from the proxy alone.
 > `X-Real-IP` is removed so that a value a client wrote cannot pass for one the proxy set.
 > An ingress that does not terminate HTTP carries no forwarding fields, so its pods see the proxy's address and not the client's.
 
@@ -335,7 +335,7 @@ The runtime MUST give the proxy network the addresses below, the IPv6 ones deriv
 The runtime MUST connect every proxy instance to the proxy network, and MUST NOT connect any other container to it.
 
 The proxy MUST open every connection and every flow it makes toward a pod from an address within the proxy network's IPv6 subnet.
-BSL gives that subnet to scripts as [`PROXY_SOURCE_SUBNET`](../language/constants.md#host-constants).
+BSL gives that subnet to scripts as the one entry of [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants).
 
 > [!NOTE]
 > Pod networks have no IPv4, so the proxy's IPv4 address never reaches a pod.

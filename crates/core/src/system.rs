@@ -69,11 +69,12 @@ pub fn proxy_bridge_gateway(node_prefix: &Ipv6Net) -> std::net::Ipv6Addr {
     first_host_v6(&caddy::proxy_network_prefix(node_prefix)).expect("the proxy network is a /64")
 }
 
-/// The subnet from which the proxy connects to pods: the proxy network's
-/// IPv6 prefix.
+/// The subnets from which the proxy connects to pods. Pod networks have no
+/// IPv4, so this is the proxy network's IPv6 prefix alone.
 // spec: PRX#proxy-addresses
-pub fn proxy_source_subnet(node_prefix: &Ipv6Net) -> Ipv6Net {
-    caddy::proxy_network_prefix(node_prefix)
+// spec: CONST#host-constants
+pub fn proxy_source_subnets(node_prefix: &Ipv6Net) -> Vec<ipnet::IpNet> {
+    vec![ipnet::IpNet::V6(caddy::proxy_network_prefix(node_prefix))]
 }
 
 /// The gateway of a bridge network the runtime creates: the first host
@@ -861,13 +862,11 @@ mod gateway_tests {
 
     // spec: PRX#proxy-addresses
     #[test]
-    fn the_proxy_source_subnet_is_the_proxy_networks_prefix() {
+    fn the_proxy_source_subnets_are_the_proxy_networks_prefix() {
         let node: ipnet::Ipv6Net = "fd5e:ed12:3456::/48".parse().unwrap();
         assert_eq!(
-            super::proxy_source_subnet(&node),
-            "fd5e:ed12:3456:ff00::/64"
-                .parse::<ipnet::Ipv6Net>()
-                .unwrap()
+            super::proxy_source_subnets(&node),
+            vec!["fd5e:ed12:3456:ff00::/64".parse::<ipnet::IpNet>().unwrap()]
         );
     }
 
