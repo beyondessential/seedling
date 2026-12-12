@@ -195,7 +195,8 @@ The runtime MUST write a declared path's contents where the record holds a diges
 The runtime MUST write a declared path's contents where the record holds no digest for the path and the path holds nothing.
 A path that is a regular file already holding its declared contents MUST be recorded as holding them, whoever wrote them.
 The runtime MUST leave every other declared path as it is, including a path that holds anything other than a regular file and a path beneath an entry that is not a directory, and such a path keeps its entry in the record.
-The runtime MUST write a file before recording its digest.
+Before a pass writes any declared path, the record MUST note the digest of the contents the pass is about to write at each, and the runtime MUST record a path's digest as the runtime's write only once it has written it.
+A path found holding the contents the record notes for it MUST be recorded as the runtime's, and the note is then dropped.
 
 Where a pass leaves a current declared path as it is and the path does not hold its declared contents, the runtime MUST write a `volume_write_withheld` [breadcrumb](#breadcrumbs) naming the volume and the path.
 That breadcrumb MUST NOT carry the declared contents nor the contents the path holds.
@@ -204,8 +205,8 @@ The runtime MUST leave every path that neither the record nor the current declar
 
 > [!NOTE]
 > A file a workload wrote at a declared path, or deleted from one, is the app's, and later declared writes leave it as the app left it.
-> A file left holding its declared contents by a write the runtime did not get to record is the runtime's, so a later change still reaches it.
-> Writing before recording, and deleting before forgetting, leave a pass that stops part way with a record the next pass completes from.
+> A file left by a write the runtime did not get to record holds the contents noted for it, and is the runtime's, so a later change still reaches it even if the declared writes changed again before the next pass.
+> Noting before writing, and deleting before forgetting, leave a pass that stops part way with a record the next pass completes from, while the record is committed only a few times a pass rather than once for each file.
 
 The runtime MUST replace each file so that a reader opening it finds either its previous contents or its declared contents in full.
 

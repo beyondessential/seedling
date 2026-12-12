@@ -187,6 +187,11 @@ pub struct Record {
     files: BTreeMap<String, Applied>,
     /// The directories the runtime created on the way to a declared path.
     dirs: BTreeSet<String>,
+    /// What a pass is about to write at each path, noted before it writes
+    /// any, so a file it wrote and did not get to record is still known as
+    /// its own.
+    #[serde(default)]
+    pending: BTreeMap<String, Applied>,
 }
 
 /// The digest and size of the contents the runtime applied at a path. The
@@ -284,6 +289,18 @@ pub struct PassReport {
     pub withheld: Vec<ConfinedPath>,
 }
 
+/// What a pass does with a declared path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    /// It already holds its declared contents.
+    Holding,
+    /// It holds the runtime's write, or nothing where the record holds
+    /// nothing, so it takes its declared contents.
+    Replace,
+    /// It is the app's.
+    Leave,
+}
+
 struct Pass<'a> {
     store: &'a VolumeStore,
     cipher: &'a Cipher,
@@ -319,6 +336,7 @@ impl Pass<'_> {
         record: &mut Record,
         writes: &Writes,
     ) -> Result<PassReport, TmpfsWriteError> {
+        self.settle_pending(record).await?;
         self.delete_dropped(record, writes).await?;
         self.remove_unneeded_dirs(record, writes).await?;
         let report = self.write(record, writes).await?;
@@ -331,6 +349,21 @@ impl Pass<'_> {
         record.set = Some(writes.set.clone());
         commit(self.record_path, record).await?;
         Ok(report)
+    }
+
+    /// Record as the runtime's each path holding the contents an earlier pass
+    /// noted for it and stopped before recording, and drop every note.
+    // spec: ACTU#bringing-a-directory-in-line
+    async fn settle_pending(&self, record: &mut Record) -> Result<(), TmpfsWriteError> {
+        for (name, noted) in std::mem::take(&mut record.pending) {
+            if let Some(path) = ConfinedPath::normalise(&name)
+                && let ConfinedEntry::File(held) = self.inspect(&path, &[noted.len]).await?
+                && digest(self.cipher, &held)? == noted.digest
+            {
+                record.files.insert(name, noted);
+            }
+        }
+        Ok(())
     }
 
     /// Delete each path the record holds a digest for and the writes no
@@ -356,12 +389,11 @@ impl Pass<'_> {
                     .await
                     .context(ConfinedSnafu)?;
             }
-            // Deleted before it is forgotten, so a pass that stops between
-            // the two finds the entry again and nothing at the path.
             record.files.remove(&name);
-            self.checkpoint(record).await?;
         }
-        Ok(())
+        // Deleted before they are forgotten, so a pass that stops between the
+        // two finds the entries again and nothing at their paths.
+        self.checkpoint(record).await
     }
 
     /// Remove each directory the runtime created that holds nothing and has
@@ -376,7 +408,6 @@ impl Pass<'_> {
         for name in dirs {
             let Some(path) = ConfinedPath::normalise(&name) else {
                 record.dirs.remove(&name);
-                self.checkpoint(record).await?;
                 continue;
             };
             if writes.lies_beneath(&path) {
@@ -391,11 +422,43 @@ impl Pass<'_> {
                 RmdirOutcome::NotEmpty => {}
                 RmdirOutcome::Removed | RmdirOutcome::NotADirectory => {
                     record.dirs.remove(&name);
-                    self.checkpoint(record).await?;
                 }
             }
         }
-        Ok(())
+        self.checkpoint(record).await
+    }
+
+    /// Whether `write` replaces what its path holds, given what the record
+    /// holds for the path.
+    async fn decide(
+        &self,
+        write: &Write,
+        recorded: Option<&Applied>,
+    ) -> Result<Decision, TmpfsWriteError> {
+        let sizes: Vec<u64> = std::iter::once(write.contents.len() as u64)
+            .chain(recorded.map(|r| r.len))
+            .collect();
+        Ok(match self.inspect(&write.path, &sizes).await? {
+            ConfinedEntry::File(held) => {
+                let held = digest(self.cipher, &held)?;
+                if held == write.digest {
+                    Decision::Holding
+                } else if recorded.is_some_and(|r| r.digest == held) {
+                    Decision::Replace
+                } else {
+                    Decision::Leave
+                }
+            }
+            ConfinedEntry::Absent if recorded.is_none() => Decision::Replace,
+            // Holding neither the declared contents nor the recorded ones,
+            // which are of other sizes, or nothing where something was
+            // recorded.
+            ConfinedEntry::Absent
+            | ConfinedEntry::FileOfOtherSize
+            | ConfinedEntry::Directory
+            | ConfinedEntry::Other
+            | ConfinedEntry::BeneathNonDirectory => Decision::Leave,
+        })
     }
 
     async fn write(
@@ -404,36 +467,39 @@ impl Pass<'_> {
         writes: &Writes,
     ) -> Result<PassReport, TmpfsWriteError> {
         let mut report = PassReport::default();
+        let mut to_write = Vec::new();
         for write in &writes.entries {
             let name = write.path.to_string();
-            let recorded = record.files.get(&name).cloned();
-            let applied = write.applied();
-            let sizes: Vec<u64> = std::iter::once(applied.len)
-                .chain(recorded.as_ref().map(|r| r.len))
-                .collect();
-            let replace = match self.inspect(&write.path, &sizes).await? {
-                ConfinedEntry::File(held) => {
-                    let held = digest(self.cipher, &held)?;
-                    if held == applied.digest {
-                        // Already holding its declared contents, whoever
-                        // wrote them, so a later change still reaches it.
-                        if recorded.as_ref() != Some(&applied) {
-                            record.files.insert(name, applied);
-                            self.checkpoint(record).await?;
-                        }
-                        continue;
-                    }
-                    recorded.is_some_and(|r| r.digest == held)
+            match self.decide(write, record.files.get(&name)).await? {
+                // Already holding its declared contents, whoever wrote them,
+                // so a later change still reaches it.
+                Decision::Holding => {
+                    record.files.insert(name, write.applied());
                 }
-                ConfinedEntry::Absent => recorded.is_none(),
-                // Holding neither the declared contents nor the recorded
-                // ones, which are of other sizes.
-                ConfinedEntry::FileOfOtherSize
-                | ConfinedEntry::Directory
-                | ConfinedEntry::Other
-                | ConfinedEntry::BeneathNonDirectory => false,
-            };
-            if !replace || !self.make_parents(record, &write.path).await? {
+                Decision::Replace => {
+                    self.note_parents(record, &write.path).await?;
+                    record.pending.insert(name, write.applied());
+                    to_write.push(write);
+                }
+                Decision::Leave => report.withheld.push(write.path.clone()),
+            }
+        }
+        // spec: ACTU#bringing-a-directory-in-line
+        // Noted before any is written, so a pass that stops part way finds
+        // what it wrote and records it then.
+        self.checkpoint(record).await?;
+        for write in to_write {
+            let name = write.path.to_string();
+            // Looked at again, as what was there may have changed since, and
+            // an earlier write may have put a directory or a file in its way.
+            let still = self.decide(write, record.files.get(&name)).await?;
+            if still == Decision::Holding {
+                record.pending.remove(&name);
+                record.files.insert(name, write.applied());
+                continue;
+            }
+            if still != Decision::Replace || !self.make_parents(record, &write.path).await? {
+                record.pending.remove(&name);
                 report.withheld.push(write.path.clone());
                 continue;
             }
@@ -441,12 +507,32 @@ impl Pass<'_> {
                 .replace_confined(self.dir, &write.path, &write.contents)
                 .await
                 .context(ConfinedSnafu)?;
-            // Written before it is recorded, so a pass that stops between the
-            // two finds the declared contents there and records them then.
-            record.files.insert(name, applied);
-            self.checkpoint(record).await?;
+            record.pending.remove(&name);
+            record.files.insert(name, write.applied());
         }
         Ok(report)
+    }
+
+    /// Record each missing directory above `path`, up to anything in the way,
+    /// for [`Self::make_parents`] to create.
+    async fn note_parents(
+        &self,
+        record: &mut Record,
+        path: &ConfinedPath,
+    ) -> Result<(), TmpfsWriteError> {
+        for dir in path.ancestors() {
+            match self.inspect(&dir, &[]).await? {
+                ConfinedEntry::Directory => {}
+                ConfinedEntry::Absent => {
+                    record.dirs.insert(dir.to_string());
+                }
+                ConfinedEntry::File(_)
+                | ConfinedEntry::FileOfOtherSize
+                | ConfinedEntry::Other
+                | ConfinedEntry::BeneathNonDirectory => break,
+            }
+        }
+        Ok(())
     }
 
     /// Create each missing directory above `path`, recording each before
@@ -461,8 +547,9 @@ impl Pass<'_> {
             match self.inspect(&dir, &[]).await? {
                 ConfinedEntry::Directory => {}
                 ConfinedEntry::Absent => {
-                    record.dirs.insert(dir.to_string());
-                    self.checkpoint(record).await?;
+                    if record.dirs.insert(dir.to_string()) {
+                        self.checkpoint(record).await?;
+                    }
                     self.store
                         .mkdir_confined(self.dir, &dir)
                         .await

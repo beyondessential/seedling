@@ -212,6 +212,34 @@ async fn a_write_not_yet_recorded_is_found_and_recorded_by_the_next_pass() {
     assert_eq!(f.read("key").as_deref(), Some("three"));
 }
 
+// spec: ACTU#bringing-a-directory-in-line
+#[tokio::test]
+async fn a_noted_write_not_yet_recorded_is_the_runtimes_after_another_change() {
+    let f = fixture();
+    f.create(&[("/key", "one")]).await;
+    // As a pass towards "two" leaves it when it stops after writing and
+    // before recording.
+    let path = record_path(&f.dir);
+    let Loaded::Present(mut record) = load(&path).await else {
+        panic!("a record");
+    };
+    record.set = None;
+    record.pending.insert(
+        "key".into(),
+        f.writes(&[("/key", "two")]).entries[0].applied(),
+    );
+    commit(&path, &record).await.unwrap();
+    f.put("key", "two");
+
+    // The writes have moved on again before the next pass.
+    assert!(withheld(f.update(&[("/key", "three")]).await).is_empty());
+    assert_eq!(f.read("key").as_deref(), Some("three"));
+    let Loaded::Present(record) = load(&path).await else {
+        panic!("a record");
+    };
+    assert!(record.pending.is_empty());
+}
+
 // spec: ACTU#in-line
 #[cfg(unix)]
 #[tokio::test]
