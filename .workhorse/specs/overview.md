@@ -121,6 +121,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [BTRFS](https://btrfs.readthedocs.io/) | the snapshotting volume store on Linux, under [LINUX](platform/linux.md) |
 | [nftables](https://wiki.nftables.org/) | the packet filter on Linux, under [LINUX](platform/linux.md) |
 | [TUN/TAP](https://docs.kernel.org/networking/tuntap.html) and [kernel_lockdown(7)](https://man7.org/linux/man-pages/man7/kernel_lockdown.7.html) | the NAT64 translator on Linux, under [LINUX](platform/linux.md) |
+| [user_namespaces(7)](https://man7.org/linux/man-pages/man7/user_namespaces.7.html) and [mount_setattr(2)](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) | user namespaces and ID-mapped mounts on Linux, under [LINUX](platform/linux.md) |
+| [systemd UID and GID ranges](https://systemd.io/UIDS-GIDS/), [nss-systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/nss-systemd.html), [JSON user records](https://systemd.io/USER_RECORD/) and [systemd user names](https://systemd.io/USER_NAMES/) | containers' ID ranges and their publication on Linux, under [LINUX](platform/linux.md) |
 
 ## Terminology
 
