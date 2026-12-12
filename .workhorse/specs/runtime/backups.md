@@ -56,7 +56,7 @@ It MUST also hold, for the host:
 - its authorised and revoked [keys](../interface/keys.md);
 - its [crash-loop settings](../interface/faults.md#crash-loop-settings);
 - its [Canopy DNS settings](canopy-dns.md#settings);
-- its [Postgres clusters](postgres/clusters.md#clusters), each with its major version, base image, budget weight and setting overrides, and the entries an operator added to its [extension catalog](postgres/clusters.md#extension-catalog).
+- its [Postgres clusters](postgres/clusters.md#clusters), each with its major version, base image, budget weight and setting overrides, and the entries an operator added to its [host catalog](postgres/clusters.md#host-catalog).
 
 For each registered app, it MUST also hold each of its [Postgres databases](../language/postgres.md#postgres-database)' recorded names, its roles' passwords and its mapping.
 

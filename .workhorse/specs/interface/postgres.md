@@ -4,7 +4,7 @@ id: PGM
 
 # Postgres methods
 
-Applies to the [Operator Interface](../overview.md#operator-interface) methods through which an operator manages a [host](../overview.md#host)'s [Postgres clusters](../overview.md#postgres-cluster), its extension catalog, apps' [Postgres databases](../overview.md#postgres-database) and their mappings, held databases, and database shells.
+Applies to the [Operator Interface](../overview.md#operator-interface) methods through which an operator manages a [host](../overview.md#host)'s [Postgres clusters](../overview.md#postgres-cluster), its [host catalog](../runtime/postgres/clusters.md#host-catalog), apps' [Postgres databases](../overview.md#postgres-database) and their mappings, held databases, and database shells.
 
 ## Requests
 
@@ -14,7 +14,7 @@ The server MUST reject with `not_found` a request naming a cluster, app, Postgre
 The server MUST reject with `operation_in_progress` a request that the runtime rejects because an [upgrade](../runtime/postgres/clusters.md#major-upgrades) of the cluster is in progress.
 Where the runtime rejects a request for any other reason [PGCL](../runtime/postgres/clusters.md) or [PGDA](../runtime/postgres/databases.md) gives, the server MUST answer with `requirements_invalid`, and its `message` MUST give the reason.
 
-A request the server answers with an error MUST leave the host's clusters, extension catalog, mappings and held databases, their records and their data, as they were before the request.
+A request the server answers with an error MUST leave the host's clusters, host catalog, mappings and held databases, their records and their data, as they were before the request.
 
 Every event a method below emits carries the request's [actor](wire.md#actor-attribution), and the runtime records it in the [audit log](../runtime/audit-log.md#entries).
 
@@ -30,8 +30,8 @@ Every event a method below emits carries the request's [actor](wire.md#actor-att
 | `key` | string | the cluster's [key](../runtime/postgres/clusters.md#cluster-key) |
 | `major` | integer | the cluster's major version |
 | `version` | string or null | the PostgreSQL version the cluster runs, `null` until the runtime has observed it |
-| `base_image` | string | the base image the operator set, or the shipped image for the major version |
-| `behind` | string or null | the shipped image's minor version where the cluster is [behind](../runtime/postgres/clusters.md#images) it, otherwise `null` |
+| `base_image` | string | the cluster's recorded base image |
+| `behind` | string or null | the later PostgreSQL version of the host catalog's image where the cluster is [behind](../runtime/postgres/clusters.md#images), otherwise `null` |
 | `state` | string | `running`, `stopped`, `starting`, `upgrading` or `failed` |
 | `budget_weight` | number | the cluster's [budget weight](../runtime/postgres/clusters.md#budget-weight) |
 | `overrides` | object | the operator's setting overrides, keyed by setting name |
@@ -50,12 +50,12 @@ If the server cannot read a cluster's record, it MUST answer with `internal`, an
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | the cluster's name |
-| `major` | integer | yes | the major version, 18 or later |
-| `base_image` | string | no, default the shipped image for `major` | the base image |
+| `major` | integer | no, default the latest major version the host catalog lists | the major version, 18 or later |
+| `base_image` | string | no, default the host catalog's image for the major version | the base image |
 | `budget_weight` | number | no, default 1 | the budget weight, greater than 0 |
 
 The server MUST reject a `name` another cluster has with `requirements_invalid`.
-The server MUST reject a `major` for which the runtime ships no base image with `requirements_invalid`.
+The server MUST reject a request with `requirements_invalid` where `base_image` is absent and the host catalog lists no image for the major version.
 On success the result is `{ "created": true }`, and the server MUST emit a `PostgresClusterCreated` event.
 
 ### Changing a cluster
@@ -65,7 +65,7 @@ On success the result is `{ "created": true }`, and the server MUST emit a `Post
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | the cluster's name |
-| `base_image` | string or null | no | the new base image, or `null` for the shipped image for the cluster's major version |
+| `base_image` | string or null | no | the new base image, or `null` for the host catalog's current image for the cluster's major version |
 | `budget_weight` | number | no | the new budget weight, greater than 0 |
 
 A member left out leaves its value as it was.
@@ -133,29 +133,31 @@ The server MUST reject the request with `requirements_invalid` while a Postgres 
 If the cluster's data cannot be held, the server MUST answer with `internal`.
 On success the result is `{ "deleted": true, "held_id": <string> }`, giving the held volume holding the cluster's data, and the server MUST emit a `PostgresClusterDeleted` event.
 
-## Extension catalog
+## Host catalog
 
-`/postgres/extensions/list` takes no parameters, and its result is an array with one record for each entry of the [extension catalog](../runtime/postgres/clusters.md#extension-catalog), ordered by `name`, then `major`.
+`/postgres/catalog/list` takes no parameters, and its result is `{ "fetched_at": <string or null>, "entries": [...] }`: when the published catalog was last fetched, `null` before any fetch has succeeded, and one record for each entry of the [host catalog](../runtime/postgres/clusters.md#host-catalog), ordered by `major`, then `kind`, then `name`.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `name` | string | the extension's name |
+| `kind` | string | `base` for a base image, `extension` for an extension image |
 | `major` | integer | the major version the image is for |
-| `image` | string | the extension image |
-| `source` | string | `shipped`, or `operator` for an entry an operator added |
-| `replaces` | string or null | for an operator's entry, the image of the shipped entry it replaces, otherwise `null` |
+| `name` | string or null | an extension image's name, `null` for a base image |
+| `image` | string | the image |
+| `source` | string | `fetched`, or `operator` for an entry an operator added or replaced |
+| `replaces` | string or null | for an operator's entry, the image of the fetched entry it replaces, otherwise `null` |
 
-`/postgres/extensions/add` adds an entry, replacing any operator's entry of the same `name` and `major`, and `/postgres/extensions/remove` removes an operator's entry.
+`/postgres/catalog/add` adds an entry, replacing any entry of the same `kind`, `major` and `name`, and `/postgres/catalog/remove` removes an operator's entry.
 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
-| `name` | string | yes | the extension's name |
+| `kind` | string | yes | `base` or `extension` |
 | `major` | integer | yes | the major version |
-| `image` | string | for `add` | the extension image |
+| `name` | string | for `extension` | the extension image's name |
+| `image` | string | for `add` | the image |
 
-The server MUST reject an extension name that breaks the [extension name rules](../language/postgres.md#builder-methods) with `requirements_invalid`.
+The server MUST reject an extension image name that breaks the [extension name rules](../language/postgres.md#builder-methods) with `requirements_invalid`.
 The server MUST reject a removal naming no operator's entry with `not_found`.
-On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresExtensionsChanged` event.
+On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresCatalogChanged` event.
 
 ## Databases
 

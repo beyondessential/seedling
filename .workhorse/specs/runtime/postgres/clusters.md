@@ -13,6 +13,7 @@ Applies to the PostgreSQL servers the [runtime](../../overview.md#runtime) runs 
 | major version, minor version | the first and second components of a PostgreSQL version number, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) defines |
 | superuser | a PostgreSQL role that bypasses every permission check, as [PostgreSQL](https://www.postgresql.org/docs/18/role-attributes.html) defines |
 | extension image | a container image holding one PostgreSQL extension's files, laid out as CloudNativePG's [image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) define |
+| image catalog | a list of PostgreSQL base images by major version, each with its extension images, in CloudNativePG's [`ClusterImageCatalog`](https://cloudnative-pg.io/docs/current/image_catalog) form |
 | backup source, instance | a backup type with an optional instance that a machine agent registers, as Canopy's [device backups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#capabilities) (BAK) define |
 
 ## Terminology
@@ -25,9 +26,9 @@ A PostgreSQL server the runtime runs on a host under a name an operator gives it
 
 `_postgres/` followed by the cluster's name, the name by which the runtime files a cluster's faults and reports it to Canopy.
 
-### Extension catalog
+### Host catalog
 
-The host's list of extension images, each naming an extension and a major version.
+The image catalog the runtime uses on a host: the published catalog it last fetched, with the entries an operator added or replaced laid over it.
 
 ### Budget weight
 
@@ -37,10 +38,11 @@ A positive number setting a cluster's part of the host's resources for PostgreSQ
 
 The runtime MUST create and delete clusters only on operator commands.
 
-An operator creates a cluster with a name, a major version, and optionally a base image and a budget weight.
+An operator creates a cluster with a name, and optionally a major version, a base image and a budget weight.
 A cluster's name follows the [name rules](../../language/overview.md#names), and no two clusters on a host share a name.
 A cluster's name MAY be the name of an app: the runtime MUST keep clusters apart from apps, listing and managing them through the [Postgres methods](../../interface/postgres.md) and never as apps.
 The major version MUST be 18 or later.
+A cluster created without a major version MUST take the latest major version the host catalog lists.
 A new cluster holds no Postgres databases.
 
 The runtime MUST keep each cluster running while it exists, restarting it after a failure as it restarts an app's [Deployment](../../language/deployment.md) instance, with the same [crash-loop detection](../autonomous.md#crash-loop-detection).
@@ -66,31 +68,40 @@ The cluster's [held databases](databases.md#held-databases) go with that data, a
 
 ## Images
 
-A cluster runs a base image, an image of PostgreSQL itself, at the version the operator sets.
-The runtime MUST ship, for each major version from 18, the image of the latest minor version it knows of, from the official PostgreSQL images or CloudNativePG's minimal images.
-A cluster created without a base image MUST run the shipped image for its major version.
-An operator MAY set a cluster's base image to another image of the same major version, such as a newer minor version or an image carrying extensions.
+A cluster runs a base image, an image of PostgreSQL itself, which the runtime records when the cluster is created and changes only on an operator's command or an [upgrade](#major-upgrades).
+A cluster created without a base image MUST run the host catalog's image for its major version, as the catalog lists it then.
+An operator MAY set a cluster's base image to another image of the same major version, such as the catalog's newer image for it, or an image of the operator's choosing.
 The runtime MUST reject a base image whose PostgreSQL major version is not the cluster's.
 After a base image changes, the runtime MUST restart the cluster on it.
 
-The runtime MUST report a cluster whose base image runs an older minor version than the shipped image for its major version as behind, naming the shipped minor version.
+The runtime MUST report a cluster as behind when the host catalog's image for its major version carries a later PostgreSQL version than its base image, naming that version.
 
-The runtime MUST check a cluster's base image and the extension images it runs against the [registry allowlist](../../language/container.md#registry-allowlist), as for an app's images, and MUST hold the [`disallowed_registry`](../faults.md#app-faults) fault against the cluster's key while any of them is outside it.
-[Pins](../images.md#pins) apply to a cluster's images as to an app's.
+> [!NOTE]
+> A cluster stays on its recorded image when the catalog moves on, so a minor update is the operator's to start, at a time that suits every app on the cluster.
+
+### Fetching the catalog
+
+The runtime MUST fetch CloudNativePG's published image catalog of minimal images with extensions, for the Debian release its images are built on, and MUST fetch it again at least once a day.
+The runtime MUST keep the catalog it last fetched durably, and MUST go on using it while a fetch fails.
+A failed fetch MUST NOT empty or shorten the host catalog.
+After a fetch fails, the runtime MUST retry with a wait that starts at one minute, doubles with each consecutive failure, and is capped at one hour, and MUST hold the [`postgres_catalog_fetch_failed`](../faults.md#host-faults) fault after 5 consecutive failures, until a fetch succeeds.
+Until a fetch has succeeded, the host catalog holds only the entries an operator added, and the runtime MUST reject creating a cluster that names no base image the catalog can supply.
+
+An operator MAY add an entry to the host catalog, as a base image for a major version or an extension image for a major version, or replace a fetched entry, and MAY remove an entry the operator added, which brings back the fetched entry it replaced, if any.
+The runtime MUST emit a `PostgresCatalogChanged` event and record an audit log entry for each such change.
+A change to the host catalog MUST NOT change the base image or the extension images of a running cluster; they take effect when the cluster next restarts with a need for them.
 
 ### Extensions
 
-The runtime MUST ship an extension catalog entry for each extension image it offers, from CloudNativePG's extension images, for each major version from 18.
-An operator MAY add an entry to the host's extension catalog, or replace a shipped one, and MAY remove an entry the operator added, which brings back the shipped entry it replaced, if any.
+An extension image supplies each extension whose control file it holds.
+A cluster has an extension when its base image holds the extension, or when the host catalog lists an extension image for the cluster's major version that supplies it.
+An extension image is the operator's to match to the base image's operating system distribution and the host's architecture; one that does not load leaves the databases that need it not ready, as [readiness](databases.md#readiness) specifies.
 
-A cluster has an extension when its base image holds the extension, or when the extension catalog names an image of the extension for the cluster's major version.
-The runtime MUST make available to a cluster each extension image a Postgres database mapped to it needs and its base image does not hold, and no other.
-An extension image MUST match the cluster's major version, the operating system distribution of its base image, and the host's architecture.
-
-When a Postgres database mapped to a running cluster needs an extension image the cluster does not run, the runtime MUST restart the cluster with that image added.
+The runtime MUST run a cluster with every extension image that supplies an extension some database on the cluster holds, held databases and extensions no longer declared included, or that a Postgres database mapped to it declares, and that its base image does not hold.
+When a Postgres database mapped to a running cluster declares an extension the cluster does not run, the runtime MUST NOT restart the cluster for it: the database stays not ready, naming the extension, and the runtime MUST report the cluster as awaiting a restart until an operator restarts it.
 
 > [!NOTE]
-> A restart interrupts every app on the cluster, which is why an app's extensions are made available when it is mapped rather than added to every cluster up front.
+> A restart interrupts every app on the cluster, so the operator chooses when one happens, and an extension an app no longer declares keeps working for the data that still uses it.
 
 ## Settings
 

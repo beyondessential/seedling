@@ -225,6 +225,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
 | `proxy_failed` | applying the proxy configuration fails | a proxy configuration is next applied | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
+| `postgres_catalog_fetch_failed` | 5 consecutive fetches of the published [image catalog](postgres/clusters.md#host-catalog) fail | a fetch succeeds | condition |
 | `reconciler_panic` | an iteration of the reconciliation loop panics | an operator clears it | event |
 
 The runtime MUST file `app_priorities_unreadable` and `scaling_decisions_unreadable` on the first failed read.
