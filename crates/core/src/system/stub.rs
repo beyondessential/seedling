@@ -89,8 +89,6 @@ pub struct StubContainerRuntime {
     pull_faults: Mutex<HashMap<String, PullFault>>,
     /// The shell session containers asked for, in order.
     execs: Mutex<Vec<ContainerSpec>>,
-    /// The containers run to completion, in order.
-    one_shot_runs: Mutex<Vec<ContainerSpec>>,
     /// What each container run to completion writes and exits with.
     one_shot_output: Mutex<ExecOutput>,
 }
@@ -146,7 +144,6 @@ impl StubContainerRuntime {
             refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
             execs: Mutex::default(),
-            one_shot_runs: Mutex::default(),
             // What a PostgreSQL 18 image answers the cluster's image probe
             // with, so a stub host can create clusters.
             one_shot_output: Mutex::new(ExecOutput {
@@ -155,11 +152,6 @@ impl StubContainerRuntime {
                 stderr: Vec::new(),
             }),
         }
-    }
-
-    /// The containers run to completion, in order.
-    pub fn one_shot_runs(&self) -> Vec<ContainerSpec> {
-        self.one_shot_runs.lock().clone()
     }
 
     /// Set what every later container run to completion writes and exits with.
@@ -630,13 +622,9 @@ impl ContainerRuntime for StubContainerRuntime {
 
     fn run_to_completion<'a>(
         &'a self,
-        spec: ContainerSpec,
+        _spec: ContainerSpec,
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
-        async move {
-            self.one_shot_runs.lock().push(spec);
-            Ok(self.one_shot_output.lock().clone())
-        }
-        .boxed()
+        async move { Ok(self.one_shot_output.lock().clone()) }.boxed()
     }
 }
 
