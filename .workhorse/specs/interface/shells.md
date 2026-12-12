@@ -73,7 +73,7 @@ A session stopped before its job runs MUST end without the job having started, a
 A session stopped while the shell's script runs MUST end only once the script has stopped, so that the script creates nothing after the session has ended.
 
 A session that fails after its handshake response MUST end with an `exit_code` of `-1`.
-Such a failure includes the shell's script failing, before or after its attachment ends, the script calling `shell.error`, the image failing to pull, and the job failing to start.
+Such a failure includes the shell's script failing, before or after its attachment ends, the script calling `shell.error`, the image failing to pull, the session's [ID range](../runtime/actuation.md#id-range) failing to be allocated or published, and the job failing to start.
 The server MUST write the reason for such a failure to the stderr stream before closing it.
 
 ## Session end
@@ -170,7 +170,7 @@ The server MUST allow shell sessions to run concurrently with lifecycle operatio
 
 The server MUST reject an empty `volumes` with `requirements_invalid`.
 The server MUST reject a request referencing a volume that does not exist, or whose storage does not exist, with `not_found`.
-If the server cannot prepare the volume shell's image or network, it MUST answer with `internal` in place of the handshake response.
+If the server cannot prepare the volume shell's image, network or [ID range](../runtime/actuation.md#id-range), it MUST answer with `internal` in place of the handshake response.
 
 The server MUST mount each volume at `/mnt/<display name>`.
 A site volume's display name is its `name`.
