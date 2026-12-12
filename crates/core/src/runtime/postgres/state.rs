@@ -50,10 +50,7 @@ pub fn observe(
         (Some(AppPhase::Installed), Ok(false)) => match reach() {
             Reach::Accepting { version, .. } => (ClusterState::Running, Some(version)),
             Reach::NotAccepting => (ClusterState::Starting, None),
-            Reach::Failed(reason) => {
-                tracing::debug!(%reason, "could not tell whether a cluster accepts connections");
-                (ClusterState::Unknown, None)
-            }
+            Reach::Failed(_) => (ClusterState::Unknown, None),
         },
     };
     Observed { state, version }

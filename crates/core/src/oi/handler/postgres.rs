@@ -135,9 +135,13 @@ fn observe(
     let key = record.key();
     let phase = phase_of(state, &key).map(|phase| phase.lock().clone());
     cluster_state::observe(phase, crash_looping(crash_looping_apps, &key), || {
-        block_on(probe::reach(
+        let reach = block_on(probe::reach(
             &state.driver.volume_store.postgres_socket_dir(&record.name),
-        ))
+        ));
+        if let probe::Reach::Failed(reason) = &reach {
+            tracing::debug!(cluster = %record.name, %reason, "could not tell whether the cluster accepts connections");
+        }
+        reach
     })
 }
 
