@@ -221,6 +221,10 @@ fn volume_summary_captures_writes_and_export() {
         *def = VolumeDef {
             read_only: true,
             tmpfs: false,
+            owner: crate::system::volume_store::VolumeOwner {
+                uid: 10001,
+                gid: 20,
+            },
             writes: vec![("/etc/motd".to_owned(), "hello".into())],
             exported: Some(ExportOptions {
                 description: Some("shared data".to_owned()),
@@ -233,6 +237,7 @@ fn volume_summary_captures_writes_and_export() {
     let summary = vol.summary();
     assert!(summary.readonly);
     assert!(!summary.tmpfs);
+    assert_eq!((summary.owner.uid, summary.owner.gid), (10001, 20));
     assert_eq!(
         summary.writes.get("/etc/motd").map(String::as_str),
         Some("hello")

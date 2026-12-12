@@ -130,6 +130,94 @@ fn volume_readonly() {
     }
 }
 
+fn owner_of(source: &str, name: &str) -> crate::system::volume_store::VolumeOwner {
+    let app = run_test_script_app(source);
+    let def = app.def.load();
+    let id = def
+        .resources
+        .keys()
+        .find(|id| id.kind == ResourceKind::Volume && &*id.name == name)
+        .unwrap();
+    match &def.resources[id] {
+        defs::resource::Resource::Volume(vol) => vol.def.lock().owner,
+        _ => panic!("expected Volume"),
+    }
+}
+
+fn script_err(source: &str) -> String {
+    let (engine, mut scope, _app) =
+        crate::setup_language(&crate::ScriptLimits::default(), Default::default())
+            .expect("the scope builds");
+    super::run_script(&engine, &mut scope, source)
+        .expect_err("the script throws")
+        .to_string()
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_defaults_to_root() {
+    let owner = owner_of(r#"app.volume("cfg");"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (0, 0));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_with_only_a_uid_takes_it_as_the_group() {
+    let owner = owner_of(r#"app.volume("cfg").owner(10001);"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (10001, 10001));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_with_a_uid_and_gid() {
+    let owner = owner_of(r#"app.volume("cfg").owner(10001, 20);"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (10001, 20));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_last_call_wins() {
+    let owner = owner_of(r#"app.volume("cfg").owner(1).owner(65535, 0);"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (65535, 0));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_outside_the_mapped_ids_throws() {
+    for call in [
+        "owner(65536)",
+        "owner(-1)",
+        "owner(1, 65536)",
+        "owner(1, -1)",
+        "owner(65536, 1)",
+    ] {
+        let err = script_err(&format!(r#"app.volume("cfg").{call};"#));
+        assert!(
+            err.contains("between 0 and 65535"),
+            "{call} should name the range, got: {err}"
+        );
+    }
+}
+
+// spec: VOL#ownership
+// spec: APP#static-resource-immutability
+#[test]
+fn frozen_static_volume_owner_cannot_be_changed_in_action() {
+    let msg = run_action_err(
+        r#"
+        let v = app.volume("data");
+        app.on_action("goo", |rt, _param| {
+            app.volume("data").owner(10001);
+        });
+    "#,
+        "goo",
+    );
+    assert!(
+        msg.contains("cannot modify") || msg.contains("static"),
+        "error should mention immutability, got: {msg}"
+    );
+}
+
 // spec: VOL#declared-file-writes
 #[test]
 fn volume_write() {

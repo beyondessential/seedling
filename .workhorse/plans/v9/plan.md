@@ -19,9 +19,9 @@ Specs: [Volumes](../../specs/language/volume.md#ownership) (VOL), [Actuation](..
 
 ### Definition
 
-- [ ] `crates/core/src/defs/volume.rs`: add `owner: VolumeOwner` to `VolumeDef`. Register `owner(uid: int)` and `owner(uid: int, gid: int)` on `Volume` through `defs::take`, throwing outside 0 to 65535 and on a frozen volume. Cite `VOL#ownership`
-- [ ] `crates/core/src/defs/summary.rs`: add `owner { uid, gid }` to `VolumeSummary`. Cite `APPS`
-- [ ] `crates/core/src/tests/volume.rs`: `owner(10001)` gives 10001:10001, `owner(10001, 20)`, the default 0:0, out-of-range and negative IDs throw, last call wins, frozen static volume refused in the action context
+- [x] `crates/core/src/defs/volume.rs`: add `owner: VolumeOwner` to `VolumeDef`. Register `owner(uid: int)` and `owner(uid: int, gid: int)` on `Volume` through `defs::take`, throwing outside 0 to 65535 and on a frozen volume. Cite `VOL#ownership`
+- [x] `crates/core/src/defs/summary.rs`: add `owner { uid, gid }` to `VolumeSummary`. Cite `APPS`
+- [x] `crates/core/src/tests/volume.rs`: `owner(10001)` gives 10001:10001, `owner(10001, 20)`, the default 0:0, out-of-range and negative IDs throw, last call wins, frozen static volume refused in the action context
 
 ### Storage layer
 

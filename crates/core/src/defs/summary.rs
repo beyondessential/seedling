@@ -273,6 +273,8 @@ pub struct ScaleSummary {
 pub struct VolumeSummary {
     pub readonly: bool,
     pub tmpfs: bool,
+    // spec: APPS#resources
+    pub owner: crate::system::volume_store::VolumeOwner,
     pub writes: BTreeMap<String, String>,
     pub exported: bool,
     pub export_description: Option<String>,
@@ -660,6 +662,7 @@ impl Volume {
         VolumeSummary {
             readonly: def.read_only,
             tmpfs: def.tmpfs,
+            owner: def.owner,
             writes,
             exported: def.exported.is_some(),
             export_description: def
