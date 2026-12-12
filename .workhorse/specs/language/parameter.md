@@ -60,10 +60,11 @@ A schema method MUST throw when called in the [action context](app.md#action-con
 | `secret(secret: bool)` | whether the value is [secret](#secret-parameters) | implied by `kind` |
 
 `default_value("")` MUST declare no default, and MUST remove any default declared before.
-Once `param.value()` or `param.parsed()` has been called for a parameter with no stored value in an evaluation, `default_value` MUST throw when it would change that parameter's default in the same evaluation.
+Once `param.value()` or `param.parsed()` has been called for a parameter in an evaluation, `default_value` MUST throw when it would change that parameter's default in the same evaluation, whether or not the parameter has a stored value.
 
 > [!NOTE]
-> A default declared after a read would leave the read with an answer the default contradicts, such as an image tag built from an empty version before the default version was declared.
+> A default declared after a read would leave the read with an answer the default contradicts, such as an image tag built from one default version before the definition declared another.
+> Throwing whatever is stored lets an author testing with values set see the mistake, rather than an operator who later unsets the parameter.
 
 `default_value` given a boolean, an integer or a `Duration` MUST declare its [canonical form](action.md#kind-parsers) as the default.
 
