@@ -169,16 +169,33 @@ impl From<&GcArgs> for InstanceGcConfig {
     }
 }
 
-/// Create the tmpfs-volume root if it is absent. Its contents are left as they
-/// are: a restart of the runtime while the host stays up must not lose them.
+/// Create the tmpfs-volume root if it is absent, traversable by its owner
+/// alone. Its contents are left as they are: a restart of the runtime while
+/// the host stays up must not lose them.
 // spec: ACTU#volume-storage
+// spec: ACTU#storage-confinement
 fn ensure_tmpfs_volumes_root(root: &std::path::Path) {
-    if let Err(e) = std::fs::create_dir_all(root) {
+    if let Err(e) = create_owner_only_dir(root) {
         tracing::warn!(
             path = %root.display(),
             "failed to create tmpfs-volumes root on startup: {e}"
         );
     }
+}
+
+/// Create the directory at `path` if it is absent, and narrow it to its owner
+/// alone if its group or others can reach it. Volume content beneath it is
+/// owned by low host IDs that can belong to real host accounts, which this
+/// keeps out.
+// spec: ACTU#storage-confinement
+fn create_owner_only_dir(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(path)?;
+    let mode = std::fs::metadata(path)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o700))?;
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -244,7 +261,7 @@ async fn main() {
 
     let data_dir = args.data_dir;
 
-    std::fs::create_dir_all(&data_dir)
+    create_owner_only_dir(&data_dir)
         .unwrap_or_else(|e| fatal!("cannot create data directory {}: {e}", data_dir.display()));
 
     let data_dir = std::fs::canonicalize(&data_dir).unwrap_or_else(|e| {
@@ -2057,5 +2074,24 @@ mod tmpfs_root_tests {
         let root = dir.path().join("run/tmpfs-volumes");
         ensure_tmpfs_volumes_root(&root);
         assert!(root.is_dir());
+    }
+
+    // spec: ACTU#storage-confinement
+    #[test]
+    fn a_storage_directory_is_narrowed_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tmpfs-volumes");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_tmpfs_volumes_root(&root);
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        let fresh = dir.path().join("data");
+        super::create_owner_only_dir(&fresh).unwrap();
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
     }
 }

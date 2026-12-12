@@ -28,7 +28,14 @@ sudo apt-get install seedling
 ```
 
 The package depends on `podman` (5.x — podman 4 is too old and 6 is not yet
-supported), `nftables`, `libsystemd0` and the tpm2-tss libraries, and recommends
+supported), `nftables`, `libsystemd0`, the tpm2-tss libraries, and
+`libnss-systemd` and `systemd-userdbd`. Every container runs in a user
+namespace of its own, mapped onto a block of host IDs the daemon publishes in
+the host's user database under a `seedling-` name; those two packages make the
+name service switch resolve them (their install adds `systemd` to the `passwd`
+and `group` lines of `/etc/nsswitch.conf`), so `ps` and the journal name a
+container's processes, and systemd's own allocators leave the blocks alone. It
+recommends
 `btrfs-progs` (for named-volume snapshots), `bestool` (the BES deployment CLI, which drives Tamanu through the
 daemon on a Seedling host — see [Host tooling](#host-tooling-bestool)), and
 `kopia` (for [backing up Seedling's own state](#backing-up-seedlings-own-state)
