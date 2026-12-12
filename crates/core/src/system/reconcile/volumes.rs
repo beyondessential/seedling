@@ -16,12 +16,11 @@ use crate::{
         identity::ResourceInstance,
         lifecycle::LifecycleState,
         redact::SensitiveValues,
-        secrets::Cipher,
     },
     system::{
         actuator::{Actuator, TmpfsUpdate},
         observer::Observer,
-        tmpfs_writes::{PassOutcome, Target, Writes, named_tmpfs_volumes},
+        tmpfs_writes::{PassOutcome, Target, TmpfsVolumes, named_tmpfs_volumes},
         types::ObservationFact,
     },
 };
@@ -344,7 +343,7 @@ pub(super) fn tmpfs_targets(
     app: &AppName,
     def: &AppDef,
     sensitive: impl FnOnce() -> SensitiveValues,
-    cipher: &Cipher,
+    tmpfs: &TmpfsVolumes,
 ) -> Vec<(String, Target)> {
     let volumes = named_tmpfs_volumes(app, def);
     if volumes.is_empty() {
@@ -353,11 +352,11 @@ pub(super) fn tmpfs_targets(
     let sensitive = sensitive();
     volumes
         .into_iter()
-        .filter_map(|(name, writes)| match Writes::new(cipher, &writes) {
+        .filter_map(|(name, writes)| match tmpfs.writes(&name, &writes) {
             Ok(writes) => Some((
                 name,
                 Target {
-                    writes: std::sync::Arc::new(writes),
+                    writes,
                     sensitive: sensitive.clone(),
                 },
             )),

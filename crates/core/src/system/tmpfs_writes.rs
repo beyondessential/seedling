@@ -538,14 +538,20 @@ pub fn named_tmpfs_volumes(
 /// be told.
 // spec: GRUN#initiating-runs
 pub async fn all_in_line(
-    cipher: &Cipher,
+    volumes: &TmpfsVolumes,
     volumes_root: &Path,
     app: &seedling_protocol::names::AppName,
     def: &crate::defs::app::AppDef,
 ) -> Result<bool, TmpfsWriteError> {
     for (name, declared) in named_tmpfs_volumes(app, def) {
-        let writes = Writes::new(cipher, &declared)?;
-        let dir = volumes_root.join(name);
+        let dir = volumes_root.join(&name);
+        if !owned_dir_async(&dir)
+            .await
+            .context(DirectorySnafu { path: dir.clone() })?
+        {
+            continue;
+        }
+        let writes = volumes.writes(&name, &declared)?;
         match standing(&dir, Some(writes.set_digest())).await {
             Standing::Absent | Standing::InLine => {}
             Standing::NotInLine | Standing::Unknown(_) => return Ok(false),
@@ -674,6 +680,24 @@ pub struct TmpfsVolumes {
     cipher: Arc<Cipher>,
     targets: Mutex<HashMap<String, Target>>,
     backoff: Mutex<HashMap<String, Backoff>>,
+    /// The writes last digested for each volume, so an unchanged definition
+    /// is not digested again.
+    digested: Mutex<HashMap<String, Digested>>,
+}
+
+/// A volume's writes, with the declarations they were digested from.
+struct Digested {
+    declared: Vec<(String, Bytes)>,
+    writes: Arc<Writes>,
+}
+
+/// Whether two declarations are the same, telling a clone of the same
+/// contents apart without reading them.
+fn same_declared(a: &[(String, Bytes)], b: &[(String, Bytes)]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((ap, ac), (bp, bc))| {
+            ap == bp && ((ac.as_ptr() == bc.as_ptr() && ac.len() == bc.len()) || ac == bc)
+        })
 }
 
 impl TmpfsVolumes {
@@ -682,6 +706,7 @@ impl TmpfsVolumes {
             cipher,
             targets: Mutex::default(),
             backoff: Mutex::default(),
+            digested: Mutex::default(),
         }
     }
 
@@ -689,10 +714,36 @@ impl TmpfsVolumes {
         &self.cipher
     }
 
+    /// The volume `name`'s `declared` writes, digested once for as long as
+    /// they stay the same.
+    pub fn writes(
+        &self,
+        name: &str,
+        declared: &[(String, Bytes)],
+    ) -> Result<Arc<Writes>, TmpfsWriteError> {
+        if let Some(digested) = self.digested.lock().get(name)
+            && same_declared(&digested.declared, declared)
+        {
+            return Ok(Arc::clone(&digested.writes));
+        }
+        let writes = Arc::new(Writes::new(&self.cipher, declared)?);
+        self.digested.lock().insert(
+            name.to_owned(),
+            Digested {
+                declared: declared.to_vec(),
+                writes: Arc::clone(&writes),
+            },
+        );
+        Ok(writes)
+    }
+
     /// Replace the current writes of every named tmpfs volume. A volume
     /// absent from `targets` has no known current writes until it is back.
     pub fn set_targets(&self, targets: HashMap<String, Target>) {
         self.backoff
+            .lock()
+            .retain(|name, _| targets.contains_key(name));
+        self.digested
             .lock()
             .retain(|name, _| targets.contains_key(name));
         *self.targets.lock() = targets;

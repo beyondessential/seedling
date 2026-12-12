@@ -1235,7 +1235,7 @@ impl Reconciler {
                 &name,
                 &app_def,
                 || entry.app.sensitive(),
-                self.driver.tmpfs.cipher(),
+                &self.driver.tmpfs,
             );
             snapshots.push(AppSnapshot {
                 name,

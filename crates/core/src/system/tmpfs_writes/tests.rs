@@ -368,6 +368,22 @@ fn failed_passes_back_off_until_the_writes_change() {
 }
 
 #[test]
+fn unchanged_writes_are_digested_once() {
+    let volumes = TmpfsVolumes::new(Arc::new(Cipher::for_tests()));
+    let one = declared(&[("/key", "one")]);
+
+    let first = volumes.writes("v", &one).unwrap();
+    assert!(Arc::ptr_eq(&first, &volumes.writes("v", &one).unwrap()));
+    assert!(Arc::ptr_eq(
+        &first,
+        &volumes.writes("v", &declared(&[("/key", "one")])).unwrap()
+    ));
+
+    let two = volumes.writes("v", &declared(&[("/key", "two")])).unwrap();
+    assert_ne!(first.set_digest(), two.set_digest());
+}
+
+#[test]
 fn record_paths_sit_beside_the_volumes_root() {
     assert_eq!(
         record_path(Path::new("/run/seedling/tmpfs-volumes/app-volume-keys")),
@@ -412,6 +428,7 @@ async fn a_parameter_change_holds_gate_runs_until_its_volume_is_in_line() {
     let root = f.dir.parent().unwrap();
     let before = definition_with_key("one");
     let after = definition_with_key("two");
+    let volumes_state = TmpfsVolumes::new(Arc::new(Cipher::for_tests()));
 
     let volumes = named_tmpfs_volumes(&app, &before);
     assert_eq!(
@@ -423,7 +440,9 @@ async fn a_parameter_change_holds_gate_runs_until_its_volume_is_in_line() {
         "only the tmpfs volume is kept in line"
     );
     assert!(
-        all_in_line(&f.cipher, root, &app, &after).await.unwrap(),
+        all_in_line(&volumes_state, root, &app, &after)
+            .await
+            .unwrap(),
         "a volume with no directory holds nothing back"
     );
 
@@ -433,13 +452,25 @@ async fn a_parameter_change_holds_gate_runs_until_its_volume_is_in_line() {
             .await
             .unwrap()
     );
-    assert!(all_in_line(&f.cipher, root, &app, &before).await.unwrap());
-    assert!(!all_in_line(&f.cipher, root, &app, &after).await.unwrap());
+    assert!(
+        all_in_line(&volumes_state, root, &app, &before)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !all_in_line(&volumes_state, root, &app, &after)
+            .await
+            .unwrap()
+    );
 
     let (_, changed) = &named_tmpfs_volumes(&app, &after)[0];
     let writes = Writes::new(&f.cipher, changed).unwrap();
     update(&f.store, &f.cipher, &f.dir, &writes).await.unwrap();
 
-    assert!(all_in_line(&f.cipher, root, &app, &after).await.unwrap());
+    assert!(
+        all_in_line(&volumes_state, root, &app, &after)
+            .await
+            .unwrap()
+    );
     assert_eq!(f.read("server.key").as_deref(), Some("two"));
 }
