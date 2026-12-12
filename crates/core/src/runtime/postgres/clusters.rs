@@ -55,9 +55,11 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClusterRecord> {
 // spec: PGCL#clusters
 pub fn insert(db: &Db, record: &ClusterRecord) -> rusqlite::Result<bool> {
     let written = db.conn.execute(
-        "INSERT INTO postgres_clusters (name, major, base_image, uid, gid, budget_weight, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-         ON CONFLICT(name) DO NOTHING",
+        &format!(
+            "INSERT INTO postgres_clusters ({COLUMNS}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT(name) DO NOTHING"
+        ),
         params![
             record.name,
             record.major,
