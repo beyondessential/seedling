@@ -21,13 +21,6 @@ use crate::system::{
 use crate::system::{journal::INFRA_FIELD, priority::UnitStanding};
 
 pub(crate) const CADDY_BLUE: &str = "seedling-caddy-blue";
-
-/// The spec-hash label a proxy container carries, naming the ID range it was
-/// started on; a proxy carrying another is on another range, or none.
-// spec: ACTU#user-namespaces
-fn id_range_marker(id_range: u32) -> String {
-    format!("id-range:{id_range}")
-}
 pub(crate) const CADDY_GREEN: &str = "seedling-caddy-green";
 // Prebuilt Caddy image, published to GHCR by the caddy-image workflow and
 // pulled at runtime — the daemon does not build it. The tag is the Caddy
@@ -40,6 +33,14 @@ pub(crate) const PROXY_NETWORK: &str = "seedling-proxy";
 
 /// Caddy JSON config that binds the admin API on the per-slot Unix socket.
 const CADDY_ADMIN_JSON: &str = r#"{"admin":{"listen":"unix//run/caddy-admin/admin.sock"}}"#;
+
+/// The value of the spec-hash label a proxy container carries, naming the ID
+/// range it was started on; a proxy carrying another is on another range, or
+/// none.
+// spec: ACTU#user-namespaces
+fn id_range_marker(id_range: u32) -> String {
+    format!("id-range:{id_range}")
+}
 
 /// Returns the host-side directory that is bind-mounted into the container
 /// as `/run/caddy-admin/`. The socket file (`admin.sock`) is created inside
