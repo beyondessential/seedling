@@ -87,6 +87,7 @@ The runtime MUST NOT give a cluster's superuser credentials to any app.
 The runtime MUST reject the deletion of a cluster while any [mapping](databases.md#mappings) names it, whether or not its Postgres database is live.
 Checking that no mapping names the cluster and deleting it MUST be one indivisible step.
 When it deletes a cluster, the runtime MUST stop it and [hold](../actuation.md#held-volumes) its data as a held volume, with the app name that is its cluster key and the volume name `data`.
+When it deletes a cluster, the runtime MUST clear every fault filed against the cluster's key and the `backup_failed` fault of its backup source, and MUST stop reporting it to Canopy.
 The cluster's [held databases](databases.md#held-databases) go with that data: the held volume's reason MUST name each of them, with its app and Postgres database, and the runtime MUST then discard their records.
 
 ## Images
