@@ -309,12 +309,16 @@ async fn process_one_volume(
     // Only a volume the desired state holds Ready is passed over, so while a
     // lifecycle operation steers the app, a volume outside the operation's
     // desired state waits until the operation names it or completes.
+    // Read apart from the condition, so the definition's lock is not held
+    // through the pass.
+    let named_tmpfs = matches!(
+        target.definition(),
+        Some(Resource::Volume(vol)) if vol.name.is_some() && vol.def.lock().tmpfs
+    );
     if target.desired() == LifecycleState::Ready
         && result.present
         && result.create_failure.is_none()
-        && let Some(Resource::Volume(vol)) = target.definition()
-        && vol.name.is_some()
-        && vol.def.lock().tmpfs
+        && named_tmpfs
     {
         match actuator.update_tmpfs_volume(instance).await {
             Ok(TmpfsUpdate::Pass(
