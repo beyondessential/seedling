@@ -1653,6 +1653,7 @@ impl Reconciler {
         // given out again only after the isolation install has cleared every
         // earlier session's translations.
         self.reconcile_stray_shells().await;
+        self.release_ended_session_ranges().await;
 
         if isolation.is_err() || metadata.is_err() {
             return true;
@@ -2348,6 +2349,60 @@ impl Reconciler {
                         &format!("seedling-{display_name}"),
                     )
                     .await;
+            }
+        }
+    }
+
+    /// Release the ID range of every shell session that is no longer
+    /// registered and whose container is established gone. A session ends by
+    /// many paths, some before its container exists; those that end without
+    /// releasing their range, and those a daemon restart ended, are released
+    /// here.
+    // spec: ACTU#user-namespaces
+    async fn release_ended_session_ranges(&self) {
+        use crate::{
+            runtime::id_ranges::{self, HolderKind},
+            system::types::{ContainerFilter, SESSION_ID_LABEL},
+        };
+
+        let ranges = match self.db.call(id_ranges::all) {
+            Ok((ranges, _)) => ranges,
+            Err(e) => {
+                warn!("cannot read the ID range records to release ended sessions' ranges: {e}");
+                return;
+            }
+        };
+        for range in ranges {
+            if range.holder.kind != HolderKind::Shell {
+                continue;
+            }
+            let session: Option<seedling_protocol::names::SessionId> = range.holder.id.parse().ok();
+            if session.is_some_and(|id| self.shells.contains(&id)) {
+                continue;
+            }
+            let containers = self
+                .driver
+                .container
+                .list(ContainerFilter {
+                    label: Some((SESSION_ID_LABEL, range.holder.id.as_str())),
+                    ..Default::default()
+                })
+                .await;
+            match containers {
+                Ok(containers) if containers.is_empty() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    warn!(holder = %range.holder, "cannot tell whether an ended session's container remains, so its ID range stays held: {e}");
+                    continue;
+                }
+            }
+            let users = Arc::clone(&self.driver.users);
+            let holder = range.holder.clone();
+            if let Err(e) = self
+                .db
+                .call(move |db| id_ranges::release(db, &*users, &holder))
+            {
+                warn!(holder = %range.holder, "cannot release an ended session's ID range: {e}");
             }
         }
     }
@@ -4517,6 +4572,52 @@ mod tests {
         ));
         oi.block_on(reconciler.tick());
         assert!(!filed(&oi), "cleared once the translations are replaced");
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn an_ended_sessions_range_is_released_once_its_container_is_gone() {
+        use crate::runtime::id_ranges::{Holder, ensure, recorded};
+
+        let (oi, containers, _dir) = with_stub_containers();
+        let reconciler = test_reconciler(&oi);
+        let ended = seedling_protocol::names::SessionId::generate();
+        let lingering = seedling_protocol::names::SessionId::generate();
+        for id in [ended, lingering] {
+            let users = Arc::clone(&oi.state.driver.users);
+            let holder = Holder::shell(id.to_string());
+            oi.state
+                .db
+                .call(move |db| ensure(db, &*users, &holder))
+                .unwrap();
+        }
+        let lingering_id = lingering.to_string();
+        containers.seed_container(
+            "demo-tools-2",
+            &[(
+                crate::system::types::SESSION_ID_LABEL,
+                lingering_id.as_str(),
+            )],
+        );
+
+        oi.block_on(reconciler.release_ended_session_ranges());
+
+        let held = |id: seedling_protocol::names::SessionId| {
+            let holder = Holder::shell(id.to_string());
+            oi.state
+                .db
+                .call(move |db| recorded(db, &holder))
+                .unwrap()
+                .is_some()
+        };
+        assert!(
+            !held(ended),
+            "no container remains, so the range is released"
+        );
+        assert!(
+            held(lingering),
+            "its container remains, so the range is kept"
+        );
     }
 
     // spec: INFRA#mount-endpoint-addressing

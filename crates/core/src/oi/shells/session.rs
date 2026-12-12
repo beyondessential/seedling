@@ -1174,6 +1174,10 @@ impl AppShellHost {
             crate::system::types::SESSION_LABEL.to_string(),
             "shell".to_string(),
         );
+        container_spec.labels.insert(
+            crate::system::types::SESSION_ID_LABEL.to_string(),
+            self.session_id.to_string(),
+        );
 
         // spec: SHL#session-startup
         if stop.is_requested() {
@@ -1195,6 +1199,17 @@ impl AppShellHost {
             super::remove_session_network(state, &net_name).await;
             return Ok(None);
         }
+        // spec: ACTU#user-namespaces
+        // spec: SHL#session-startup
+        container_spec.id_range = match super::ensure_session_range(state, &self.session_id) {
+            Ok(base) => Some(base),
+            Err(e) => {
+                tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+                state.shells.detach(&self.session_id);
+                super::remove_session_network(state, &net_name).await;
+                return Err(e);
+            }
+        };
         match state.container_runtime.exec(container_spec).await {
             Ok(exec) => Ok(Some(
                 run_attachment(
@@ -1214,6 +1229,7 @@ impl AppShellHost {
                 tracing::warn!(app = %app_name, shell = %shell_name, "exec failed: {e}");
                 state.shells.detach(&self.session_id);
                 super::remove_session_network(state, &net_name).await;
+                super::release_session_range(state, &self.session_id, &container_name).await;
                 Err(format!("exec failed: {e}"))
             }
         }
@@ -1335,6 +1351,7 @@ pub(super) async fn run_attachment(
     let _ = io.streams.stdout.finish();
     state.shells.detach(&session_id);
     super::remove_session_network(state, &live.net_name).await;
+    super::release_session_range(state, &session_id, &live.container_name).await;
     AttachmentEnd { exited, exit_code }
 }
 

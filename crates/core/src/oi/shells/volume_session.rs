@@ -277,6 +277,19 @@ pub(crate) async fn open_volume_shell_session(
         err!("internal", format!("create network failed: {e}"));
     }
 
+    let session_id = SessionId::generate();
+
+    // spec: ACTU#user-namespaces
+    // spec: SHL#volume-shells
+    let id_range = match super::ensure_session_range(&state, &session_id) {
+        Ok(base) => base,
+        Err(e) => {
+            super::remove_session_network(&state, &net_name).await;
+            tracing::warn!(%net_name, "volume shell: {e}");
+            err!("internal", e);
+        }
+    };
+
     // Open daemon stdout/stderr uni streams.
     let (stdout_send, stdout_stream_id) = match conn.open_uni().await {
         Ok(s) => {
@@ -302,8 +315,6 @@ pub(crate) async fn open_volume_shell_session(
             return;
         }
     };
-
-    let session_id = SessionId::generate();
 
     let stop = StopSignal::new();
     let volumes_app = AppName::new_unchecked("_volumes");
@@ -374,6 +385,10 @@ pub(crate) async fn open_volume_shell_session(
                 crate::system::types::SESSION_LABEL.into(),
                 "volume-shell".into(),
             );
+            m.insert(
+                crate::system::types::SESSION_ID_LABEL.into(),
+                session_id.to_string(),
+            );
             m
         },
         health: None,
@@ -401,7 +416,7 @@ pub(crate) async fn open_volume_shell_session(
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
-        id_range: None,
+        id_range: Some(id_range),
     };
 
     // spec: SHL#session-startup
@@ -435,6 +450,7 @@ pub(crate) async fn open_volume_shell_session(
             tracing::warn!("volume shell: exec failed: {e}");
             let failure = StartupFailure::failed(format!("exec failed: {e}"), Some(net_name));
             abort_startup(&state, &events, session_id, failure, streams).await;
+            super::release_session_range(&state, &session_id, &container_name).await;
             return;
         }
     };

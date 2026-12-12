@@ -29,6 +29,51 @@ pub(super) fn allocate_session_prefix(
         .map_err(|e| e.to_string())
 }
 
+/// The first ID of the range the session's container maps onto, allocated,
+/// recorded and published now if the session has none.
+// spec: ACTU#user-namespaces
+pub(super) fn ensure_session_range(
+    state: &crate::oi::state::OiState,
+    session_id: &seedling_protocol::names::SessionId,
+) -> Result<u32, String> {
+    let users = std::sync::Arc::clone(&state.driver.users);
+    let holder = crate::runtime::id_ranges::Holder::shell(session_id.to_string());
+    state
+        .db
+        .call(move |db| crate::runtime::id_ranges::ensure(db, &*users, &holder))
+        .map(|range| range.base)
+        .map_err(|e| format!("cannot allocate the session's ID range: {e}"))
+}
+
+/// Release the session's range once its container, named `container_name`, is
+/// established gone; a container that may remain keeps the range held.
+// spec: ACTU#user-namespaces
+pub(super) async fn release_session_range(
+    state: &crate::oi::state::OiState,
+    session_id: &seedling_protocol::names::SessionId,
+    container_name: &str,
+) {
+    match state.container_runtime.inspect(container_name).await {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            tracing::warn!(%session_id, container = container_name, "the session's container remains, so its ID range stays held");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(%session_id, container = container_name, "cannot tell whether the session's container remains, so its ID range stays held: {e}");
+            return;
+        }
+    }
+    let users = std::sync::Arc::clone(&state.driver.users);
+    let holder = crate::runtime::id_ranges::Holder::shell(session_id.to_string());
+    if let Err(e) = state
+        .db
+        .call(move |db| crate::runtime::id_ranges::release(db, &*users, &holder))
+    {
+        tracing::warn!(%session_id, "cannot release the session's ID range: {e}");
+    }
+}
+
 /// Remove a session's pod network and its mount translations, and free its
 /// prefix.
 // spec: INFRA#pod-networks
