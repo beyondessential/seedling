@@ -766,7 +766,9 @@ fn an_empty_secret_value_withholds_nothing() {
     let (_, found) = withheld(
         r#"
             let token = app.param("token").secret(true);
-            app.description(std::encode_hex("abc" + token.value()));
+            // An empty stored value is no value.
+            let value = if token.is_set() { token.value() } else { "" };
+            app.description(std::encode_hex("abc" + value));
         "#,
         &[("token", "")],
     );

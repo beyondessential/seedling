@@ -3548,7 +3548,7 @@ fn a_new_app_checks_kinds_against_the_declarations_it_reached() {
     oi.call(
         "/apps/create",
         json!({ "app": "demo", "script": r#"
-            let port = app.param("port").kind("integer").required(true).parsed();
+            let port = app.param("port").kind("integer").required(true).value();
             let host = app.param("host").required(true).value();
         "# }),
     )
