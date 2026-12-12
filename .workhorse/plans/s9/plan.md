@@ -56,7 +56,8 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters, Cluster states, Cl
 
 ### Deletion
 
-- `OiState::postgres_clusters` is held across every cluster change; the mapping card's map, remap and adoption take the same lock, which keeps "no mapping names it" and the delete one step.
+- A lock per cluster, from `OiState::postgres_cluster_lock`, is held across every change to that cluster; the mapping card's map, remap and adoption take the same cluster's lock, which keeps "no mapping names it" and the delete one step. It is per cluster rather than host-wide because the delete holds it while waiting up to five minutes for the containers to stop, and no other cluster waits on that. A name's lock is kept once made, so whoever waits on it meets whoever holds it.
+- Nothing that waits on a cluster runs under its lock: not the create's image pull or probe, not the restart's confirmation.
 - Order: move the entry to `Uninstalling` and wait (up to 5 minutes) for the reconciler's teardown to reach `NotInstalled`, hold the data with `VolumeStore::hold_as(.., "data", key, ..)`, then in one transaction delete the record and every piece of the key's state (`discard_app_state`, shared with app deregistration, which clears its faults), drop the entry and the socket directory. A timeout or a failed hold puts the cluster back to installed and answers `internal`.
 - ACTU lets an operator restore any held volume as a site volume, a cluster's data included, so nothing refuses it.
 
@@ -250,3 +251,11 @@ The adversarial review of round 2's commits found no behaviour change in any pro
 Totals against `origin/workhorse/r9`, `.workhorse/` and `Cargo.lock` excluded: prod 2,220 → 2,256 net, tests 383 → 479 net. The refactor took about 110 lines out across the two rounds; Review Hero's round and the portable-core break put about 145 prod lines and 96 test lines back, as ten issues fixed with the tests that pin them.
 
 The loop stops here: round 2's three surveys each judged the branch at or near its natural size, which is a clean survey at this rigour.
+
+### Review Hero round 2
+
+Eight suggestions, seven taken. The one of substance was mine: confirming a restart by the server's start time, with the first answering server as the baseline, meant a cluster that was not answering when the restart was asked for could never be confirmed. Its replacement became the baseline, no later start time arrived, and the request always timed out after five minutes though the restart had worked, which is to say restarting a cluster that is down never succeeded. A restart is now answered once a container carrying the generation the request recorded, or a later one, runs the deployment and its server answers. Only a container made since the bump can carry that generation, so no baseline is needed, and the containers read are those carrying the identity recorded for the deployment's instance.
+
+Also taken: the cluster lock is per cluster (above); the restart's baseline probe is gone, so nothing that waits on a cluster runs under its lock; the listing probes concurrently, behind one decision function that `observe` is itself defined in terms of, so the filter and the decision cannot disagree; `by_key` strips the prefix to a candidate name and matches that exactly against the name index; the definition owns its deployment's name, which the handler now reads from it; and the probe container's isolation is pinned by a test.
+
+Skipped: reading crash-loop faults in SQL. The ledger had recorded the opposite decision, and the ledger was what needed correcting (see round 1's U5).
