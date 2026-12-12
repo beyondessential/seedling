@@ -1,3 +1,3 @@
 -- An empty parameter value is no value, so a stored empty value is removed.
--- Secret values are encrypted here, and an empty one is read as no value.
+-- Secret storage cannot hold an empty value: encryption refuses one.
 DELETE FROM params WHERE value = '';
