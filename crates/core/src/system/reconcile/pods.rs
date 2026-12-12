@@ -357,15 +357,6 @@ async fn observe_one_pod<'a>(
         None
     };
 
-    result.observed = Some(dr.instance.clone());
-    for (fact, _ts) in &facts {
-        for (kind, payload) in fact.to_obs_kinds() {
-            result
-                .observations
-                .push((dr.instance.clone(), kind, payload));
-        }
-    }
-
     // spec: UPD#stale-instances
     let observed_spec_hash = facts.iter().find_map(|(f, _)| {
         if let ObservationFact::ContainerSpecHash(h) = f {
@@ -374,25 +365,33 @@ async fn observe_one_pod<'a>(
             None
         }
     });
-
-    // The spec is stale when the desired hash is known and either differs
-    // from the observed hash or the observed hash is absent (container
-    // predates the spec-hash label).
-    let mut spec_stale = match (&observed_spec_hash, &desired_spec_hash) {
-        (Some(observed), Some(desired)) => observed != desired,
-        (None, Some(_)) => true,
-        _ => false,
+    let spec_stale = match spec_stale(
+        observed_spec_hash.as_deref(),
+        desired_spec_hash.as_deref(),
+        matches!(dr.definition, Resource::Job(_)),
+        || actuator.spec_hash_without_id_range(&dr.instance, &dr.definition, gate_keys),
+    ) {
+        Ok(stale) => stale,
+        Err(e) => {
+            error!(
+                instance = %dr.instance.display_name,
+                error = %e,
+                "pods: cannot work out the spec hash in no user namespace, skipping instance"
+            );
+            result.observe_failure = Some((dr.instance.clone(), e.to_string()));
+            return PodObservation::Failed {
+                dr,
+                result: Box::new(result),
+            };
+        }
     };
-    // spec: ACTU#user-namespaces
-    // A running Job whose container is unfit only for being in no user
-    // namespace is left to finish, not restarted at once as a stale Job is.
-    if spec_stale && matches!(dr.definition, Resource::Job(_)) {
-        let unmapped = actuator
-            .spec_hash_without_id_range(&dr.instance, &dr.definition, gate_keys)
-            .ok()
-            .flatten();
-        if unfit_only_for_its_user_namespace(observed_spec_hash.as_deref(), unmapped.as_deref()) {
-            spec_stale = false;
+
+    result.observed = Some(dr.instance.clone());
+    for (fact, _ts) in &facts {
+        for (kind, payload) in fact.to_obs_kinds() {
+            result
+                .observations
+                .push((dr.instance.clone(), kind, payload));
         }
     }
 
@@ -1075,6 +1074,38 @@ fn image_ref_for_instance(definition: &Resource) -> Option<String> {
 /// stopped. An instance is stale for as long as a container of the old
 /// configuration exists, so this holds until the last of them is gone.
 // spec: UPD#replace-updates
+/// Whether a running instance's container is stale: the desired hash is known
+/// and the observed one differs or is absent (the container predates the
+/// spec-hash label). A Job's container unfit only for
+/// the user namespace it lacks is not stale, as it is left to finish.
+/// `unmapped` looks up the hash a Job's definition yields in no user namespace;
+/// its `Err` is returned, as staleness is then not known.
+// spec: UPD#stale-instances
+fn spec_stale<E>(
+    observed: Option<&str>,
+    desired: Option<&str>,
+    job: bool,
+    unmapped: impl FnOnce() -> Result<Option<String>, E>,
+) -> Result<bool, E> {
+    let stale = match (observed, desired) {
+        (Some(observed), Some(desired)) => observed != desired,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    // spec: ACTU#user-namespaces
+    // spec: ACTU#failures-to-start
+    // A running Job whose container is unfit only for being in no user
+    // namespace is left to finish, not restarted at once as a stale Job is.
+    if stale && job {
+        let unmapped = unmapped()?;
+        return Ok(!unfit_only_for_its_user_namespace(
+            observed,
+            unmapped.as_deref(),
+        ));
+    }
+    Ok(stale)
+}
+
 /// Whether a running container's spec hash is the one its current definition
 /// yields in no user namespace: unchanged but for the user namespace it lacks.
 // spec: ACTU#user-namespaces
@@ -1638,6 +1669,33 @@ mod update_tests {
         // Once the last stale instance is gone, nothing is held.
         let (oa, ob) = (observed(&a, false, false), observed(&b, false, false));
         assert!(starts_held_by_stale_instances(OnUpdate::Replace, &[&oa, &ob]).is_empty());
+    }
+
+    // spec: ACTU#failures-to-start
+    // spec: UPD#stale-instances
+    #[test]
+    fn a_jobs_staleness_is_not_known_while_its_unmapped_hash_cannot_be_looked_up() {
+        let failed = || Err::<Option<String>, _>("the record cannot be read");
+        assert_eq!(
+            spec_stale(Some("old"), Some("new"), true, failed),
+            Err("the record cannot be read"),
+            "a failed lookup is not a Job unfit for more than its user namespace"
+        );
+        assert_eq!(
+            spec_stale(Some("old"), Some("new"), false, failed),
+            Ok(true),
+            "a Deployment is not looked up"
+        );
+        assert_eq!(
+            spec_stale(Some("old"), Some("new"), true, || Ok::<_, &str>(Some(
+                "old".to_owned()
+            ))),
+            Ok(false)
+        );
+        assert_eq!(
+            spec_stale(Some("old"), Some("new"), true, || Ok::<_, &str>(None)),
+            Ok(true)
+        );
     }
 
     // spec: ACTU#user-namespaces
