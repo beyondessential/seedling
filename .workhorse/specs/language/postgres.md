@@ -10,7 +10,7 @@ Applies to the BSL `PostgresDatabase` and `PostgresRole` types, through which a 
 
 | term | meaning |
 | --- | --- |
-| role | a PostgreSQL role that can log in, as [PostgreSQL](https://www.postgresql.org/docs/18/user-manag.html) defines |
+| role | a PostgreSQL role, as [PostgreSQL](https://www.postgresql.org/docs/18/user-manag.html) defines |
 | extension | a PostgreSQL extension, named by its control file, as [PostgreSQL](https://www.postgresql.org/docs/18/extend-extensions.html) defines |
 | major version | the first component of a PostgreSQL version number, such as `18` in `18.2` |
 | connection URI | the `postgresql://` URI form of a connection string, as [PostgreSQL](https://www.postgresql.org/docs/18/libpq-connect.html#LIBPQ-CONNSTRING-URIS) defines |

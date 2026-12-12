@@ -50,7 +50,7 @@ The runtime MUST keep each cluster running while it exists, restarting it after 
 The runtime MUST store a cluster's data as a [snapshottable volume](../actuation.md#volume-storage) where the [data directory](../actuation.md#data-directory) is on the host's snapshotting volume store.
 
 The runtime MUST file each fault about a cluster against the app name that is its cluster key, as [FLT](../faults.md#fault-records) specifies.
-The runtime MUST emit an [event](../../interface/events.md#postgres-events) and record an [audit log](../audit-log.md#entries) entry when an operator creates, deletes, upgrades or restarts a cluster, or changes its version, base image, budget weight or settings.
+The runtime MUST emit an [event](../../interface/events.md#postgres-events) and record an [audit log](../audit-log.md#entries) entry when an operator creates, deletes, upgrades or restarts a cluster, or changes its base image, budget weight, app priority or settings.
 
 > [!NOTE]
 > A cluster's key holds a character no app name can, so a cluster named like an app never shares that app's faults or its Canopy application.
