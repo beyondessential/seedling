@@ -352,3 +352,42 @@ fn a_recorded_unpublished_range_is_published_on_the_next_ensure() {
             .contains_key(&range.record_name)
     );
 }
+
+// spec: ACTU#range-holder
+#[test]
+fn every_holder_is_recorded_under_its_stored_kind_and_id() {
+    let db = db();
+    let users = FakeUsers::default();
+    let cases = [
+        (
+            Holder::pod("app-web-1"),
+            "pod",
+            "app-web-1",
+            "pod app-web-1",
+        ),
+        (
+            Holder::shell("8f3c2a1e"),
+            "shell",
+            "8f3c2a1e",
+            "shell 8f3c2a1e",
+        ),
+        (Holder::proxy(), "proxy", "", "proxy"),
+        (Holder::resolver(), "resolver", "", "resolver"),
+    ];
+    for (holder, kind, id, shown) in &cases {
+        let range = ensure(&db, &users, holder).unwrap();
+        let stored: (String, String) = db
+            .conn
+            .query_row(
+                "SELECT holder_kind, holder_id FROM id_ranges WHERE base = ?1",
+                [i64::from(range.base)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((stored.0.as_str(), stored.1.as_str()), (*kind, *id));
+        assert_eq!(holder.to_string(), *shown);
+    }
+    let read: Vec<Holder> = all(&db).unwrap().0.into_iter().map(|r| r.holder).collect();
+    let expected: Vec<Holder> = cases.into_iter().map(|(holder, ..)| holder).collect();
+    assert_eq!(read, expected);
+}
