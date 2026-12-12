@@ -436,7 +436,7 @@ impl Actuator {
             .resolve_service_mounts(instance, raw_mounts)
             .context(RegistrySnafu)?;
         let mut spec = build_spec(net_name, net_prefix, &mounts);
-        self.check_mounts_mappable(&spec).await?;
+        check_mounts_mappable(&self.driver, &spec).await?;
 
         // spec: ACTU#user-namespaces
         // Recorded and published before the container is created, and kept
@@ -490,44 +490,6 @@ impl Actuator {
         .emit();
 
         Ok(bridge_name)
-    }
-
-    /// Refuse a container that mounts host storage on a filesystem that cannot
-    /// be ID-mapped, or whose filesystem cannot be probed.
-    // spec: ACTU#volume-mounts
-    pub(crate) async fn check_mounts_mappable(
-        &self,
-        spec: &ContainerSpec,
-    ) -> Result<(), ActuateError> {
-        for mount in &spec.mounts {
-            let MountSource::Bind(storage) = &mount.source else {
-                continue;
-            };
-            match self
-                .driver
-                .volume_store
-                .storage()
-                .id_mappable(storage)
-                .await
-            {
-                Ok(Mappability::Mappable) => {}
-                Ok(Mappability::NotMappable { fstype }) => {
-                    return VolumeNotMappableSnafu {
-                        target: mount.target.clone(),
-                        storage: storage.clone(),
-                        fstype,
-                    }
-                    .fail();
-                }
-                Err(source) => {
-                    return Err(source).context(VolumeMappabilityUndeterminedSnafu {
-                        target: mount.target.clone(),
-                        storage: storage.clone(),
-                    });
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Create the instance's pod network again where it is missing, on the
@@ -655,6 +617,38 @@ impl Actuator {
 
         Ok(())
     }
+}
+
+/// Refuse a container that mounts host storage on a filesystem that cannot be
+/// ID-mapped, or whose filesystem cannot be probed.
+// spec: ACTU#volume-mounts
+pub(crate) async fn check_mounts_mappable(
+    driver: &System,
+    spec: &ContainerSpec,
+) -> Result<(), ActuateError> {
+    for mount in &spec.mounts {
+        let MountSource::Bind(storage) = &mount.source else {
+            continue;
+        };
+        match driver.volume_store.storage().id_mappable(storage).await {
+            Ok(Mappability::Mappable) => {}
+            Ok(Mappability::NotMappable { fstype }) => {
+                return VolumeNotMappableSnafu {
+                    target: mount.target.clone(),
+                    storage: storage.clone(),
+                    fstype,
+                }
+                .fail();
+            }
+            Err(source) => {
+                return Err(source).context(VolumeMappabilityUndeterminedSnafu {
+                    target: mount.target.clone(),
+                    storage: storage.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Remove the storage of every anonymous volume created for the pod instance

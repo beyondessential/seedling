@@ -1121,6 +1121,115 @@ mod connection_tests {
         });
     }
 
+    // spec: ACTU#volume-mounts
+    // spec: SHL#session-startup
+    #[test]
+    fn an_app_shell_refuses_a_volume_on_an_unmappable_filesystem() {
+        use seedling_protocol::events::OiEvent;
+
+        use crate::{
+            runtime::site_volumes::{self, SiteVolumeDef, SiteVolumeKind},
+            system::{
+                System,
+                backends::Backends,
+                stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager},
+            },
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let system = System::for_tests(
+            Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(StubNetworkProxy),
+            dir.path(),
+        );
+        let oi = TestOi::with_driver(Arc::new(system));
+        let share = dir
+            .path()
+            .join(crate::system::stub::UNMAPPABLE_COMPONENT)
+            .join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        // Recorded as one made before the filesystem under it changed: creation
+        // itself refuses such a path.
+        let def = SiteVolumeDef {
+            name: seedling_protocol::names::SiteVolumeName::new("share").unwrap(),
+            kind: SiteVolumeKind::Bind {
+                host_path: share.display().to_string(),
+            },
+            created_at: jiff::Timestamp::now().to_string(),
+        };
+        oi.state
+            .db
+            .call(move |db| site_volumes::create(db, &def))
+            .unwrap();
+        oi.call(
+            "/apps/create",
+            json!({ "app": "demo", "script": r#"
+                let share = app.external_volume("share");
+                let tools = app.job("tools")
+                    .image("docker.io/library/busybox:1.37")
+                    .command("sh")
+                    .mount("/share", share);
+                app.on_shell("tools", |rt, shell, p| { shell.attach(tools); });
+            "# }),
+        )
+        .unwrap();
+        oi.call(
+            "/volumes/external/map",
+            json!({
+                "app": "demo",
+                "external_name": "share",
+                "target": { "kind": "site", "name": "share" },
+            }),
+        )
+        .unwrap();
+        oi.install("demo");
+        let reason = oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            oi.state
+                .container_runtime
+                .pull_image("docker.io/library/busybox:1.37")
+                .await
+                .unwrap();
+            let mut events = oi.state.event_tx.subscribe();
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let (mut send, _recv) = client.open_bi().await.expect("a stream");
+            let mut line = serde_json::to_vec(&json!({
+                "method": "/shells/start",
+                "params": { "app": "demo", "name": "tools", "rows": 24, "cols": 80 },
+            }))
+            .unwrap();
+            line.push(b'\n');
+            send.write_all(&line).await.expect("the request is sent");
+            let exit_code = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(OiEvent::ShellExited { exit_code, .. }) = events.recv().await {
+                        break exit_code;
+                    }
+                }
+            })
+            .await
+            .expect("a ShellExited event");
+            assert_eq!(exit_code, -1);
+            let _stdout = client.connection().accept_uni().await.expect("stdout");
+            let mut stderr = client.connection().accept_uni().await.expect("stderr");
+            let reason = tokio::time::timeout(Duration::from_secs(5), stderr.read_to_end(1 << 16))
+                .await
+                .expect("the reason")
+                .expect("read the reason");
+            String::from_utf8_lossy(&reason).into_owned()
+        });
+        assert!(reason.contains("nfs4"), "{reason}");
+        assert_eq!(container.exec_attempts(), 0);
+    }
+
     // spec: ACTU#user-namespace-facilities
     // spec: SHL#volume-shells
     #[test]

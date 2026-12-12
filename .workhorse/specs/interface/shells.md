@@ -73,8 +73,9 @@ A session stopped before its job runs MUST end without the job having started, a
 A session stopped while the shell's script runs MUST end only once the script has stopped, so that the script creates nothing after the session has ended.
 
 A session that fails after its handshake response MUST end with an `exit_code` of `-1`.
-Such a failure includes the shell's script failing, before or after its attachment ends, the script calling `shell.error`, the image failing to pull, the session's [ID range](../runtime/actuation.md#id-range) failing to be allocated or published, a [user namespace facility](../runtime/actuation.md#user-namespace-facilities) being missing or not established, and the job failing to start.
+Such a failure includes the shell's script failing, before or after its attachment ends, the script calling `shell.error`, the image failing to pull, the session's [ID range](../runtime/actuation.md#id-range) failing to be allocated or published, a [user namespace facility](../runtime/actuation.md#user-namespace-facilities) being missing or not established, the job mounting a volume whose storage cannot be [mounted through an ID mapping](../runtime/actuation.md#volume-mounts) or whose storage's filesystem cannot be established, and the job failing to start.
 The server MUST write the reason for such a failure to the stderr stream before closing it.
+A reason for a volume that cannot be mounted MUST name the volume's mount point and its storage, and, where the storage cannot be mounted through an ID mapping, the type of filesystem it is on.
 
 ## Session end
 
