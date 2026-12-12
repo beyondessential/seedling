@@ -98,3 +98,17 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters, Cluster states, Cl
 - [ ] Run the daemon on a btrfs dev host: create a cluster from a PostgreSQL 18 image, connect as superuser, restart, kill the postmaster to see crash-loop handling, read its logs, faults, restarts and metrics by key, delete and find the held volume.
 - [x] `docs/`: operator guide for clusters and the runtime overview's section.
 - [x] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.
+
+## Refactor ledger
+
+Base: `origin/workhorse/r9` (the card is based on R9). Counts are `git diff --numstat` against the merge base, `.workhorse/` excluded. "Prod" includes inline `#[cfg(test)]` modules in product files; "tests" is the separate test files.
+
+### Baseline
+
+- Prod: +2297 / -77 (Cargo.lock's +109 excluded), of which about 220 lines are inline test modules (`runtime/postgres/*`).
+- Tests (separate files): +385 / -2.
+- Docs: +34.
+- Largest: `oi/handler/postgres.rs` 703, `oi/handler/postgres/tests.rs` 349, `runtime/postgres/image.rs` 165, `ctl/src/postgres.rs` 163, `runtime/postgres/definition.rs` 158, `runtime/postgres/clusters.rs` 153, `protocol/src/events.rs` +143, `runtime/postgres/state.rs` 137, `runtime/postgres/probe.rs` 103.
+- New files: 11 (one module tree `runtime/postgres/` of 7 files, the OI handler and its tests, the CLI module, migration v94).
+
+### Round 1
