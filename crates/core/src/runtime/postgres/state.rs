@@ -43,25 +43,17 @@ pub fn observe(
     crash_looping: Result<bool, String>,
     reach: impl FnOnce() -> Reach,
 ) -> Observed {
-    let state = match (phase, crash_looping) {
-        (None, _) | (Some(AppPhase::Installed), Err(_)) => ClusterState::Unknown,
-        (Some(AppPhase::Uninstalling | AppPhase::NotInstalled), _) => ClusterState::Stopped,
-        (Some(AppPhase::Installed), Ok(true)) => ClusterState::Failed,
+    let (state, version) = match (phase, crash_looping) {
+        (None, _) | (Some(AppPhase::Installed), Err(_)) => (ClusterState::Unknown, None),
+        (Some(AppPhase::Uninstalling | AppPhase::NotInstalled), _) => (ClusterState::Stopped, None),
+        (Some(AppPhase::Installed), Ok(true)) => (ClusterState::Failed, None),
         (Some(AppPhase::Installed), Ok(false)) => match reach() {
-            Reach::Accepting { version, .. } => {
-                return Observed {
-                    state: ClusterState::Running,
-                    version: Some(version),
-                };
-            }
-            Reach::NotAccepting => ClusterState::Starting,
-            Reach::Failed(_) => ClusterState::Unknown,
+            Reach::Accepting { version, .. } => (ClusterState::Running, Some(version)),
+            Reach::NotAccepting => (ClusterState::Starting, None),
+            Reach::Failed(_) => (ClusterState::Unknown, None),
         },
     };
-    Observed {
-        state,
-        version: None,
-    }
+    Observed { state, version }
 }
 
 #[cfg(test)]
