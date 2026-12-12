@@ -173,8 +173,8 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 | `type` | members | emitted |
 | --- | --- | --- |
 | `PostgresClusterCreated` | `cluster`, `major` (integer), `base_image` (string) | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
-| `PostgresClusterUpdated` | `cluster` | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
-| `PostgresClusterRestarted` | `cluster` | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
+| `PostgresClusterUpdated` | `cluster`, `changes` (object) | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
+| `PostgresClusterRestarted` | `cluster`, `cause` (string) | as [clusters](../runtime/postgres/clusters.md#clusters) specifies |
 | `PostgresClusterUpgraded` | `cluster`, `major` (integer), `previous_major` (integer), `held_id` | as [major upgrades](../runtime/postgres/clusters.md#major-upgrades) specifies |
 | `PostgresClusterUpgradeFailed` | `cluster`, `major` (integer), `description` | as [major upgrades](../runtime/postgres/clusters.md#major-upgrades) specifies |
 | `PostgresClusterDeleted` | `cluster`, `held_id` | as [cluster deletion](../runtime/postgres/clusters.md#cluster-deletion) specifies |
@@ -185,6 +185,8 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 | `PostgresDatabaseHeld` | `held_database_id`, `app`, `database`, `cluster`, `description` | as [held databases](../runtime/postgres/databases.md#held-databases) specifies |
 | `PostgresHeldDatabaseDropped` | `held_database_id` | as [held databases](../runtime/postgres/databases.md#held-databases) specifies |
 
+In `PostgresClusterUpdated`, `changes` holds each member the change set, keyed as the [update](postgres.md#changing-a-cluster) and [settings](postgres.md#overriding-settings) requests name them, with its new value, and `null` for an override removed.
+In `PostgresClusterRestarted`, `cause` is `operator` for a restart an operator asked for, or `base_image` for one a change of base image made.
 In `PostgresCatalogChanged`, `name` is present for an extension image, and `image` is present where an entry was added, and absent where one was removed.
 In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a held database, giving that held database's identifier.
 

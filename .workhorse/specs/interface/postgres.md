@@ -196,9 +196,9 @@ No member carries a role's password.
 | `database` | string | yes | the Postgres database's name |
 | `cluster` | string | yes | the cluster |
 | `adopt` | boolean | no, default `false` | when `true`, the mapping [adopts](../runtime/postgres/databases.md#adoption-of-placed-databases) the database the cluster holds under the recorded name |
-| `held_id` | string | no | a held database on `cluster` to [restore](../runtime/postgres/databases.md#held-databases) |
+| `held_database_id` | string | no | a held database on `cluster` to [restore](../runtime/postgres/databases.md#held-databases) |
 
-The server MUST reject a request carrying both `adopt` `true` and `held_id` with `requirements_invalid`.
+The server MUST reject a request carrying both `adopt` `true` and `held_database_id` with `requirements_invalid`.
 The server MUST reject the request with `requirements_invalid` if the Postgres database already has a mapping, live or not.
 On success the result is `{ "mapped": true }`, and the server MUST emit a `PostgresDatabaseMapped` event.
 
@@ -213,7 +213,7 @@ On success the result is `{ "mapped": true }`, and the server MUST emit a `Postg
 | `cluster` | string | yes | the target cluster |
 
 The server MUST reject the request with `not_found` if the Postgres database has no mapping.
-On success the result is `{ "remapped": true, "held_id": <string> }`, giving the held database left on the previous cluster, and the server MUST emit a `PostgresDatabaseRemapped` event.
+On success the result is `{ "remapped": true, "held_database_id": <string> }`, giving the held database left on the previous cluster, and the server MUST emit a `PostgresDatabaseRemapped` event.
 
 ### Unmapping a database
 

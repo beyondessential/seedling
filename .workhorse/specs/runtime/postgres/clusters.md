@@ -96,7 +96,7 @@ A cluster runs a base image, an image of PostgreSQL itself, which the runtime re
 A cluster created without a base image MUST run the host catalog's image for its major version, as the catalog lists it then.
 An operator MAY set a cluster's base image to another image of the same major version, such as the catalog's newer image for it, or an image of the operator's choosing.
 The runtime MUST reject a base image whose PostgreSQL major version is not the cluster's, or whose major version it cannot determine.
-After a base image changes, the runtime MUST restart the cluster on it.
+After a base image changes, the runtime MUST restart the cluster on it, and MUST emit a `PostgresClusterRestarted` event for the restart.
 
 The runtime MUST report a cluster as behind when the host catalog's image for its major version carries a later PostgreSQL version than its base image, naming that version, and MUST report that it cannot tell where it cannot determine either version.
 
