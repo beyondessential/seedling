@@ -91,7 +91,7 @@ R9 is the tracking card for managed Postgres. It absorbs E5's Postgres entries (
 ### BSL sketch
 
 ```rhai
-let db = app.database("main")       // declared need, mapped by an operator
+let db = app.postgres("main")       // declared need, mapped by an operator
     .min_major(18)
     .extension("vector")
     .role("reporting");             // extra login role, granted by the app
