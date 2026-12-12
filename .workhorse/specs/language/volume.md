@@ -36,8 +36,8 @@ A tmpfs volume's contents do not survive a restart of the host.
 
 ## Declared file writes
 
-`volume.write(path: string, contents: string)` and `volume.write(path: string, contents: File)` declare a file write of `contents` at `path`.
-A [`File`](bundle.md#bundle-files) MUST be written byte for byte as the bundle holds it, and a string as its UTF-8 encoding.
+`volume.write(path: string, contents: string)`, `volume.write(path: string, contents: Blob)` and `volume.write(path: string, contents: File)` declare a file write of `contents` at `path`.
+A string MUST be written as its UTF-8 encoding, a Blob byte for byte, and a [`File`](bundle.md#bundle-files) byte for byte as the bundle holds it.
 
 `volume.write_dir(path: string, dir: Directory)` declares one file write for each file in the [`Directory`](bundle.md#bundle-files), at that file's path relative to the directory, beneath `path`.
 Each file MUST be written byte for byte as the bundle holds it.
