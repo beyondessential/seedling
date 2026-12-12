@@ -2,7 +2,8 @@
 
 use clap::Subcommand;
 use seedling_protocol::{client::OiClient, names::PostgresClusterName};
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use super::print_result;
 
@@ -84,6 +85,13 @@ fn refuse(notice: &str, doing: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Set `params[key]` to `value`, leaving it absent where `value` is `None`.
+fn set(params: &mut Value, key: &str, value: Option<impl Serialize>) {
+    if let Some(value) = value {
+        params[key] = json!(value);
+    }
+}
+
 // spec: CLI#postgres
 pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
     let PostgresCommand::Clusters { command } = cmd;
@@ -99,16 +107,10 @@ pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
             priority,
         } => {
             let mut params = json!({ "name": name });
-            for (key, value) in [
-                ("base_image", base_image.map(|v| json!(v))),
-                ("major", major.map(|v| json!(v))),
-                ("budget_weight", budget_weight.map(|v| json!(v))),
-                ("priority", priority.map(|v| json!(v))),
-            ] {
-                if let Some(value) = value {
-                    params[key] = value;
-                }
-            }
+            set(&mut params, "base_image", base_image);
+            set(&mut params, "major", major);
+            set(&mut params, "budget_weight", budget_weight);
+            set(&mut params, "priority", priority);
             print_result(client.request("/postgres/clusters/create", params).await);
         }
         ClustersCommand::Update {
@@ -117,12 +119,8 @@ pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
             priority,
         } => {
             let mut params = json!({ "name": name });
-            if let Some(w) = budget_weight {
-                params["budget_weight"] = json!(w);
-            }
-            if let Some(p) = priority {
-                params["priority"] = json!(p);
-            }
+            set(&mut params, "budget_weight", budget_weight);
+            set(&mut params, "priority", priority);
             print_result(client.request("/postgres/clusters/update", params).await);
         }
         ClustersCommand::Restart { name, yes } => {
