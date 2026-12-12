@@ -249,7 +249,7 @@ fn dial_strips_http_scheme() {
         renewal_ratios: Default::default(),
     };
     let json = build_caddy_config(&config);
-    let dial = &json["apps"]["http"]["servers"]["seedling_https_443"]["routes"][0]["handle"][1]["upstreams"]
+    let dial = &json["apps"]["http"]["servers"]["seedling_https_443"]["routes"][0]["handle"][3]["upstreams"]
         [0]["dial"];
     assert_eq!(dial, "[fd5e:ed12:3456:0100::3]:3000");
 }
@@ -1122,7 +1122,7 @@ fn reverse_proxy_routes_compress_ahead_of_the_proxy() {
 
     // encode must wrap the proxy, so it comes first in the chain.
     assert_eq!(handle[0]["handler"], "encode");
-    assert_eq!(handle[1]["handler"], "reverse_proxy");
+    assert_eq!(handle[3]["handler"], "reverse_proxy");
 
     assert!(handle[0]["encodings"]["zstd"].is_object());
     assert!(handle[0]["encodings"]["gzip"].is_object());
@@ -1144,7 +1144,7 @@ fn reverse_proxy_routes_carry_balancing_defaults() {
         ..Default::default()
     };
     let json = build_caddy_config(&config);
-    let lb = &json["apps"]["http"]["servers"]["seedling_http_80"]["routes"][0]["handle"][1]["load_balancing"];
+    let lb = &json["apps"]["http"]["servers"]["seedling_http_80"]["routes"][0]["handle"][3]["load_balancing"];
 
     assert_eq!(lb["selection_policy"]["policy"], "round_robin");
     // Caddy durations as nanoseconds: 5s and 250ms.
@@ -1223,13 +1223,13 @@ fn compression_can_be_switched_off_for_a_route() {
     let json = build_caddy_config(&config);
     let handle = &json["apps"]["http"]["servers"]["seedling_http_80"]["routes"][0]["handle"];
 
-    assert_eq!(handle[0]["handler"], "reverse_proxy");
+    assert_eq!(handle[2]["handler"], "reverse_proxy");
     assert_eq!(
-        handle[0]["load_balancing"]["selection_policy"]["policy"],
+        handle[2]["load_balancing"]["selection_policy"]["policy"],
         "least_conn"
     );
     assert_eq!(
-        handle[0]["load_balancing"]["try_duration"],
+        handle[2]["load_balancing"]["try_duration"],
         10_000_000_000i64
     );
 }
@@ -1292,7 +1292,7 @@ fn a_limited_route_carries_the_rate_limit_handler() {
 
     // First in the chain, so the excess never reaches the proxy.
     assert_eq!(handle[0]["handler"], "rate_limit");
-    assert_eq!(handle[1]["handler"], "reverse_proxy");
+    assert_eq!(handle[3]["handler"], "reverse_proxy");
 
     let zone = &handle[0]["rate_limits"]["demo/web/api"];
     assert_eq!(zone["max_events"], 1000);
@@ -1308,8 +1308,13 @@ fn an_unlimited_route_carries_no_rate_limit_handler() {
     let json = build_caddy_config(&config);
     let handle = &json["apps"]["http"]["servers"]["seedling_http_80"]["routes"][0]["handle"];
 
-    assert_eq!(handle[0]["handler"], "reverse_proxy");
-    assert!(handle[1].is_null());
+    assert!(
+        handle
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["handler"] != "rate_limit")
+    );
 }
 
 // spec: PRX#rate-limiting
@@ -1745,12 +1750,16 @@ fn each_operation_is_emitted_in_the_proxys_own_vocabulary() {
     );
     assert_eq!(headers["response"]["delete"], serde_json::json!(["Server"]));
 
-    // The upstream `Host` override travels as a request operation, which is
-    // what makes the pods observe the name the route set.
+    // The upstream `Host` override travels as a request operation on the
+    // proxy itself, which is what makes the pods observe the name the route
+    // set.
+    let proxy = handle.last().unwrap();
+    assert_eq!(proxy["handler"], "reverse_proxy");
     assert_eq!(
-        headers["request"]["set"]["Host"],
+        proxy["headers"]["request"]["set"]["Host"],
         serde_json::json!(["central.internal"])
     );
+    assert!(headers.get("request").is_none());
 }
 
 // spec: PRX#header-operations
@@ -1797,20 +1806,31 @@ fn a_direction_with_no_operations_is_left_out_entirely() {
         )],
     );
     let handle = handle_for(&config);
-    assert_eq!(handle[0]["handler"], "headers");
-    assert!(handle[0].get("response").is_none());
+    // No response operations, so no handler ahead of the proxy's own chain.
+    assert_eq!(
+        handle
+            .iter()
+            .map(|h| h["handler"].clone())
+            .collect::<Vec<_>>(),
+        ["map", "headers", "reverse_proxy"]
+    );
+    let request = &handle[2]["headers"]["request"];
     // Only the operation declared is named, so the emitted document says
     // nothing about the two that were not.
-    assert!(handle[0]["request"].get("set").is_none());
-    assert!(handle[0]["request"].get("add").is_none());
+    assert_eq!(request["delete"], serde_json::json!(["X-Internal"]));
+    assert!(request.get("set").is_none());
+    assert!(request.get("add").is_none());
 }
 
 // spec: PRX#header-operations
 #[test]
-fn a_route_declaring_no_headers_carries_no_handler() {
+fn a_route_declaring_no_headers_carries_no_operations_of_its_own() {
     let config = vhost_with("app.example.com", vec![limited_route("/", None)]);
     let handle = handle_for(&config);
-    assert_eq!(handle[0]["handler"], "reverse_proxy");
+    let proxy = handle.last().unwrap();
+    assert_eq!(proxy["handler"], "reverse_proxy");
+    assert!(proxy.get("headers").is_none());
+    assert!(handle.iter().all(|h| h["response"].is_null()));
 }
 
 // spec: PRX#proxy-upgrades
@@ -2172,7 +2192,7 @@ fn a_redirect_takes_its_place_in_the_longest_prefix_ordering() {
     // The redirect answers for its own path while the shorter proxied prefix
     // serves the rest, which is the whole of what this card is for.
     assert_eq!(handlers(&json, 0), vec!["static_response"]);
-    assert_eq!(handlers(&json, 1), vec!["reverse_proxy"]);
+    assert_eq!(handlers(&json, 1), vec!["map", "headers", "reverse_proxy"]);
 }
 
 // spec: PRX#redirect-routes
@@ -2724,4 +2744,134 @@ fn every_emitted_route_applies_the_host_port_check() {
         }
     }
     assert!(checked > 0);
+}
+
+/// The handler names of a chain, in order.
+fn chain_names(handle: &[serde_json::Value]) -> Vec<&str> {
+    handle
+        .iter()
+        .map(|h| h["handler"].as_str().unwrap_or_default())
+        .collect()
+}
+
+// spec: PRX#forwarding-fields
+#[test]
+fn a_proxied_route_sets_the_forwarding_fields_the_proxy_does_not_set_itself() {
+    let handle = handle_for(&vhost_with(
+        "app.example.com",
+        vec![limited_route("/", None)],
+    ));
+    assert_eq!(chain_names(&handle), ["map", "headers", "reverse_proxy"]);
+
+    let map = &handle[0];
+    assert_eq!(map["source"], "{http.request.remote.host}");
+    assert_eq!(
+        map["destinations"],
+        serde_json::json!(["{seedling.forwarded.for}"])
+    );
+
+    let request = &handle[1]["request"];
+    assert_eq!(
+        request["set"]["Forwarded"],
+        serde_json::json!([
+            "for={seedling.forwarded.for};proto=\"{http.request.scheme}\";host=\"{http.request.hostport}\""
+        ])
+    );
+    assert_eq!(
+        request["set"]["X-Forwarded-Port"],
+        serde_json::json!(["{http.request.local.port}"])
+    );
+    assert_eq!(request["delete"], serde_json::json!(["X-Real-IP"]));
+    // The proxy sets these three itself as it forwards, over whatever the
+    // client sent, so they are not set again here.
+    for field in ["X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"] {
+        assert!(request["set"].get(field).is_none(), "{field}");
+    }
+}
+
+// spec: PRX#forwarding-fields
+#[test]
+fn the_forwarded_for_parameter_brackets_an_ipv6_address_only() {
+    let handle = handle_for(&vhost_with(
+        "app.example.com",
+        vec![limited_route("/", None)],
+    ));
+    let mapping = &handle[0]["mappings"][0];
+    let regex =
+        regex_automata::meta::Regex::new(mapping["input_regexp"].as_str().unwrap()).unwrap();
+    assert!(regex.is_match("2001:db8::1"));
+    assert!(regex.is_match("::ffff:192.0.2.1"));
+    assert!(!regex.is_match("192.0.2.1"));
+    assert_eq!(mapping["outputs"], serde_json::json!(["\"[${1}]\""]));
+    assert_eq!(
+        handle[0]["defaults"],
+        serde_json::json!(["\"{http.request.remote.host}\""])
+    );
+}
+
+// spec: PRX#forwarding-fields
+// spec: PRX#header-operations
+#[test]
+fn an_apps_request_operation_on_a_forwarding_field_prevails() {
+    let handle = handle_for(&vhost_with(
+        "app.example.com",
+        vec![headed_route(
+            "/",
+            crate::system::types::RouteHeaders {
+                request: ops(
+                    &[("X-Forwarded-For", &["203.0.113.9"])],
+                    &[],
+                    &["Forwarded"],
+                ),
+                response: Default::default(),
+            },
+            None,
+        )],
+    ));
+    // The proxy applies its own request operations after setting its
+    // forwarding fields, and after every handler ahead of it, so the app's
+    // operations go there and are the last word.
+    let proxy = handle.last().unwrap();
+    assert_eq!(proxy["handler"], "reverse_proxy");
+    assert_eq!(
+        proxy["headers"]["request"]["set"]["X-Forwarded-For"],
+        serde_json::json!(["203.0.113.9"])
+    );
+    assert_eq!(
+        proxy["headers"]["request"]["delete"],
+        serde_json::json!(["Forwarded"])
+    );
+}
+
+// spec: PRX#forwarding-fields
+// spec: PRX#route-selection
+#[test]
+fn a_route_with_no_upstreams_forwards_nothing() {
+    let mut route = limited_route("/", None);
+    let ProxyRouteHandler::ReverseProxy { upstreams, .. } = &mut route.handler else {
+        panic!("expected a reverse proxy route")
+    };
+    upstreams.clear();
+    let handle = handle_for(&vhost_with("app.example.com", vec![route]));
+    assert_eq!(chain_names(&handle), ["static_response"]);
+}
+
+// spec: PRX#forwarding-fields
+// spec: PRX#proxy-upgrades
+#[test]
+fn a_configuration_persisted_before_the_forwarding_fields_renders_with_them() {
+    let old = r#"{
+      "listeners":[{"port":80,"proto":"Http"}],
+      "virtual_hosts":[{"hostname":"app.example.com","tls_acme":false,"redirect":null,
+        "routes":[{"prefix":"/","handler":{"ReverseProxy":{
+          "upstreams":["http://[fd5e::1]:3000"],
+          "proxy":{"compress":null,"balance":{"policy":"round_robin","try_duration_secs":5.0,"interval_secs":0.25}}
+        }}}]}],
+      "l4_routes":[],"warm_cert_hostnames":[],"cert_endpoint_url":null
+    }"#;
+    let cfg = super::startup::parse_cached_proxy_config(old).expect("the old config loads");
+    assert_eq!(
+        chain_names(&handle_for(&cfg)),
+        ["map", "headers", "reverse_proxy"]
+    );
 }
