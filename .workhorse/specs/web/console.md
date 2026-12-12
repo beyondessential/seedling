@@ -302,7 +302,8 @@ It MUST list each [Postgres cluster](../overview.md#postgres-cluster) with what 
 Under each cluster it MUST list the Postgres databases mapped to it, each with its app, its recorded database name and whether it is ready, with the reason where it is not, and the cluster's held databases.
 It MUST list apart the Postgres databases that are not mapped.
 
-The console MUST let the operator create, update, restart, upgrade, back up and delete clusters, override and remove a cluster's settings, add and remove host catalog entries, map, remap and unmap Postgres databases, and drop held databases, in the `write` [safety mode](#guarded-controls).
+The console MUST let the operator create, update, back up, restart, upgrade and delete clusters, set and remove a cluster's setting overrides, add and remove host catalog entries, map, remap and unmap Postgres databases, and drop held databases.
+Creating and updating a cluster, backing one up, setting an override, adding a catalog entry and mapping a Postgres database MUST require the `write` [safety mode](#guarded-controls); restarting, upgrading and deleting a cluster, removing an override or a catalog entry, remapping and unmapping a Postgres database and dropping a held database MUST require the `dangerous` mode.
 It MUST let the operator open a [database shell](../interface/shells.md#database-shells) on a cluster, as for an app's [shells](#shells).
 
 Before the console deletes a cluster, upgrades one, unmaps or remaps a Postgres database, or drops a held database, it MUST ask the operator to confirm, stating the consequence:
