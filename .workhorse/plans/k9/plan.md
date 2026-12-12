@@ -97,22 +97,23 @@ The VM carries the image's sysctls, AppArmor and lockdown settings, so what pass
 - [x] Verify ID-mapped overlay layers with explicit maps on the VM's kernel, and settle the image-mapping probe
 - [x] Verify a granted `SYS_PTRACE` works within a container's user namespace under `kernel.yama.ptrace_scope = 2`, and record the result in the CTR note if it doesn't
 - [ ] Check whether the NAT64 translator can run namespaced with a daemon-owned TUN device; if so, add it to the ACTU list (deferred: the spec keeps it outside, and nothing else depends on it)
-- [ ] Add `libnss-systemd` and `systemd-userdbd` to the deb's `Depends`, and to `docs/deploying.md`
-- [ ] Range table migration and allocator, with the undetermined variant split from "free"
-- [ ] userdb publication, republish at start, removal by recorded name; reserved `seedling-` prefix
-- [ ] Ranges per range holder (pod instance, shell session, proxy, resolver), kept while the holder's supervised unit or any container exists; password file lock held through publication
-- [ ] Release on established removal of every unit and container of the holder; publication recorded before written and removed before release; start-up republish and orphan sweep
-- [ ] Explicit ID maps on workload, proxy, resolver and shell session containers
-- [ ] ID-mapped, `nosuid,nodev` mounts for every volume kind and for infrastructure containers' own storage (the proxy's certificate store); per-filesystem probe, `volume_not_mappable`, undetermined kept apart
-- [ ] Bind site volume creation refuses an unmappable `host_path` (`requirements_invalid`) or an undetermined one (`internal`); volume shells refuse unmappable volumes likewise
-- [ ] Facility determination at start and each iteration (skipped while podman is unreachable); `user_namespaces_unavailable` and `user_namespaces_undetermined`; hold-back of every range holder's container
-- [ ] Failure reporting per holder: `start_failed`, `caddy_failed`, `resolver_failed`, shell session failure; exhaustion named
-- [ ] `id_ranges_unpublished` fault with back-off
-- [ ] Unfit-container detection on observation (no namespace, no recorded range, wrong mapping); replace, except the proxy through a proxy upgrade, running Jobs left to finish, live shell sessions left to end
-- [ ] Capability set trimmed (`LEASE` included); numeric user/group bound in `container.user`; out-of-range image user reported as `start_failed`
-- [ ] Data directory and tmpfs location at `0700`
-- [ ] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
-- [ ] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults
+- [x] Add `libnss-systemd` and `systemd-userdbd` to the deb's `Depends`, and to `docs/deploying.md`
+- [x] Range table migration and allocator, with the undetermined variant split from "free"
+- [x] userdb publication, republish at start, removal by recorded name; reserved `seedling-` prefix
+- [x] Ranges per range holder (pod instance, shell session, proxy, resolver), kept while the holder's supervised unit or any container exists; password file lock held through publication
+- [x] Release on established removal of every unit and container of the holder; publication recorded before written and removed before release; start-up republish and orphan sweep
+- [x] Explicit ID maps on workload, proxy, resolver and shell session containers
+- [x] ID-mapped, `nosuid,nodev` mounts for every volume kind and for infrastructure containers' own storage (the proxy's certificate store); per-filesystem probe, `volume_not_mappable`, undetermined kept apart
+- [x] Bind site volume creation refuses an unmappable `host_path` (`requirements_invalid`) or an undetermined one (`internal`); volume shells refuse unmappable volumes likewise
+- [x] Facility determination at start and each iteration (skipped while podman is unreachable); `user_namespaces_unavailable` and `user_namespaces_undetermined`; hold-back of every range holder's container
+- [x] Failure reporting per holder: `start_failed`, `caddy_failed`, `resolver_failed`, shell session failure; exhaustion named
+- [x] `id_ranges_unpublished` fault with back-off
+- [x] Unfit-container detection on observation (no namespace, no recorded range, wrong mapping); replace, except the proxy through a proxy upgrade, running Jobs left to finish, live shell sessions left to end
+- [x] Capability set trimmed (`LEASE` included); numeric user/group bound in `container.user`
+- [ ] An image-named user or group resolving outside 0 to 65535 is refused before start, with `start_failed` naming the ID (today podman's own start failure reports it, as `container_start_failed`)
+- [x] Data directory and tmpfs location at `0700`
+- [x] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
+- [ ] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults (deploying and threat model done)
 - [ ] Run the CIS compliance scan in the VM with workloads running
 
 ## Later (krun)
