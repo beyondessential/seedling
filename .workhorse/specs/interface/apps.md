@@ -29,7 +29,8 @@ The server MUST refuse a definition that cannot be fetched, breaks the bundle ru
 Otherwise the server MUST register the app with the status `not_installed` and the [generation](../overview.md#generation) 1, recorded with a `register` [history entry](#generation-history), and MUST emit an `AppRegistered` [event](events.md#app-events).
 The result is `{ "generation": 1 }`.
 
-The server MUST register an app whose definition fails to parse or evaluate, and MUST file a [`script_error`](../runtime/faults.md#app-faults) fault against it, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time).
+The server MUST register an app whose definition fails to parse or evaluate.
+Unless the evaluation [awaits a parameter](../language/parameter.md#awaiting-a-parameter), the server MUST file a [`script_error`](../runtime/faults.md#app-faults) fault against it, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time).
 
 A registration that fails for any reason MUST leave nothing observable behind.
 The app MUST NOT appear in listings, MUST NOT reappear after the daemon restarts, and a later registration under the same name MUST NOT be refused as a duplicate.
@@ -37,7 +38,7 @@ The app MUST NOT appear in listings, MUST NOT reappear after the daemon restarts
 ## Persistence
 
 The runtime MUST store every registered app, with each of its definitions and their [definition provenance](definitions.md#provenance-reporting), durably, and MUST load them again when the daemon starts.
-If a stored definition fails to evaluate when it is loaded, the runtime MUST file a `script_error` fault against the app, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time).
+If a stored definition fails to evaluate when it is loaded, other than by awaiting a parameter while the app is `NotInstalled`, the runtime MUST file a `script_error` fault against the app, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time).
 
 ## Generations
 
@@ -115,11 +116,12 @@ An app's status is the first of these that applies:
 
 1. `uninstalling`: the app is being torn down after an uninstall.
 2. `operating`: the lifecycle operation running on the host is one of the app's; a queued operation does not count.
-3. `not_installed`: the app is not installed.
-4. `faulted`: at least one active [withholding fault](../runtime/faults.md#withholding-faults) is filed against the app.
-5. `installing`: the app is installed and not yet [set up](../runtime/gates.md#set-up).
-6. `degraded`: at least one active fault is filed against the app, or at least one of the app's resources is not at its desired [lifecycle state](../overview.md#lifecycle-state).
-7. `running`: none of the above.
+3. `awaiting_params`: the app is not installed, and the latest evaluation of its current definition [awaits a parameter](../language/parameter.md#awaiting-a-parameter).
+4. `not_installed`: the app is not installed.
+5. `faulted`: at least one active [withholding fault](../runtime/faults.md#withholding-faults) is filed against the app.
+6. `installing`: the app is installed and not yet [set up](../runtime/gates.md#set-up).
+7. `degraded`: at least one active fault is filed against the app, or at least one of the app's resources is not at its desired [lifecycle state](../overview.md#lifecycle-state).
+8. `running`: none of the above.
 
 A resource's desired lifecycle state is `Ready`, except that a [stopped](app-control.md#resource-stop) resource, a resource a gate [holds](../runtime/reconciliation.md#gate-holds), and a deployment whose effective scale is zero, are desired at `Unscheduled`.
 The Job of a gate's [check](../language/gate.md#check) is always at its desired state.
@@ -151,6 +153,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | `dynamic_resources` | array | the [dynamic resources](#dynamic-resources) its lifecycle operations and shell sessions created |
 | `stopped_resources` | array | the app's stopped resources, as [resource stop](app-control.md#resource-stop) specifies |
 | `params` | array | the app's declared [parameters](#parameters) |
+| `awaiting_param` | string or null | while `status` is `awaiting_params`, the name of the parameter the evaluation awaits, and `null` otherwise |
 | `unknown_params` | array | its [unknown parameters](params.md#unknown-parameter) |
 | `actions` | array | its [actions](#actions) |
 | `gates` | array | its [gates](#gates) |
@@ -181,7 +184,7 @@ Each entry of `resources` has these members.
 It also lists each satisfied gate the resource is ordered directly after whose [check](../runtime/gates.md#checks) must pass before the resource starts, as `{ "kind": "check", "name": <the gate's name> }`.
 A satisfied gate is never listed with the kind `gate`.
 
-The server MUST report `instances` empty for an app whose status is `not_installed`.
+The server MUST report `instances` empty for an app whose status is `not_installed` or `awaiting_params`.
 
 Each instance has these members.
 
@@ -288,7 +291,7 @@ Its `balance` is the service's.
 ### Dynamic resources
 
 A dynamic resource is one a lifecycle operation's action closure or a [shell session](shells.md#shell-session)'s closure created, rather than one the definition declares.
-The server MUST report dynamic resources only for an app whose status is not `not_installed`.
+The server MUST report dynamic resources only for an app whose status is neither `not_installed` nor `awaiting_params`.
 
 | member | type | meaning |
 | --- | --- | --- |

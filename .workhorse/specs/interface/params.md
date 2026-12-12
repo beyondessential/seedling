@@ -19,9 +19,13 @@ A parameter with a stored value whose name the app's current definition does not
 ## Parameter storage
 
 The runtime MUST store parameter values durably, keyed by app name and parameter name.
-A parameter value is a string.
+A parameter value is a non-empty string.
 The runtime MUST store a value supplied as a boolean or an integer as its [canonical form](../language/action.md#kind-parsers).
 A parameter with no stored value is unset.
+Setting a parameter to an empty string MUST unset it, as `null` does.
+
+> [!NOTE]
+> An empty value means the same as no value everywhere a parameter is read, so a form saved with a field left blank falls back to the parameter's default rather than overriding it with nothing.
 
 Every evaluation of an app's definition MUST be given the app's stored parameter values.
 
@@ -36,15 +40,16 @@ The runtime MUST store it, and it takes effect once the app's definition declare
 The server MUST validate a definition update and a parameter change before it persists any part of the change.
 
 Validation [checks the kind](../language/parameter.md#kind-checks) of every parameter that is set in the proposed values.
+While the app is `Installed`, validation MUST also reject each [required](../language/parameter.md#required-parameters) parameter that would have no [value](../language/parameter.md#value), with the reason that it is required.
 A value supplied as a boolean for a parameter whose kind is not `boolean`, or as an integer for one whose kind is neither `integer` nor `quantity`, MUST fail validation, as MUST one supplied so for an unknown parameter.
 If every kind accepts its value, validation then runs the [validator](../language/parameter.md#validators) of each such parameter against the proposed values.
-The kinds and validators are those the proposed definition declares when evaluated with the proposed values.
-For a parameter change whose proposed values fail to evaluate, the kinds and validators are those of the app's most recent successful evaluation.
-If that evaluation fails too, no kind is checked and no validator runs.
+The kinds, required flags and validators are those the proposed definition declares when evaluated with the proposed values.
+For a parameter change whose proposed values fail to evaluate, the kinds, required flags and validators are those of the app's most recent successful evaluation.
+If that evaluation fails too, no kind or required flag is checked and no validator runs.
 
-If any kind check or validator rejects, the server MUST refuse the request with `validation_failed`, with a `message` naming each rejecting parameter and its reason, and MUST persist nothing.
+If any kind check, required check or validator rejects, the server MUST refuse the request with `validation_failed`, with a `message` naming each rejecting parameter and its reason, and MUST persist nothing.
 
-Registering an app and reloading a stored app check no kinds and run no validators.
+Registering an app and reloading a stored app check no kinds or required flags and run no validators.
 
 > [!NOTE]
 > A newly registered app has no set parameters, and a stored combination was validated when it was written.
@@ -56,7 +61,7 @@ Registering an app and reloading a stored app check no kinds and run no validato
 | parameter | type | required | meaning |
 | --- | --- | --- | --- |
 | `app` | string | yes | the app's name |
-| `params` | object | yes | one member per parameter to change, named for the parameter, whose value is a string, a boolean or a [JSON integer](actions.md#action-parameters) to set, or `null` to unset |
+| `params` | object | yes | one member per parameter to change, named for the parameter, whose value is a non-empty string, a boolean or a [JSON integer](actions.md#action-parameters) to set, or `null` or an empty string to unset |
 
 The result is `{ "generation": <integer> }`, the app's current [generation](../overview.md#generation) once the request completes.
 
@@ -64,7 +69,7 @@ The server MUST refuse the request with `requirements_invalid` if `params` has n
 It MUST refuse it with `not_found` if the app is not registered.
 It MUST refuse it with `operation_in_progress` if another change to the app is being applied.
 
-A member that gives a parameter's stored value, or `null` for a parameter with no stored value, changes nothing.
+A member that gives a parameter's stored value, or `null` or an empty string for a parameter with no stored value, changes nothing.
 If no member of `params` changes anything, the request is a no-op: the server MUST change nothing and MUST return the app's current generation.
 
 Otherwise the server MUST validate the proposed values before it persists anything.
@@ -72,7 +77,7 @@ It MUST then store every value the request sets, remove every value it unsets, a
 Once the change is durable, it MUST emit a `ParamsChanged` [event](events.md#app-events).
 
 The server MUST then evaluate the app's definition with its new values.
-If the evaluation fails, the server MUST file a [`script_error`](../runtime/faults.md#app-faults) fault against the app, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time), and the request still succeeds.
+If the evaluation fails, other than by [awaiting a parameter](../language/parameter.md#awaiting-a-parameter) while the app is `NotInstalled`, the server MUST file a [`script_error`](../runtime/faults.md#app-faults) fault against the app, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time), and the request still succeeds.
 
 A change that moves the key of one of the app's [gates](../language/gate.md) leaves it unsatisfied, and the runtime runs it as [gate runs](../runtime/gates.md) specify.
 
@@ -109,10 +114,11 @@ The result has these members.
 | `diff` | array | one entry per resource added, removed or modified |
 | `gates_would_run` | array of strings | where the app is installed, in ascending order, the names of the gates the evaluated definition declares that would be [unsatisfied](../runtime/gates.md#gate-state) under it and the proposed values |
 | `errors` | array of strings | the parse or evaluation errors, if the evaluated definition fails to parse or evaluate |
-| `rejections` | array | one `{ "name": <string>, "reason": <string> }` for each parameter whose kind check or validator rejects the proposed values, or whose validator is stopped at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time), with a `reason` saying so |
+| `rejections` | array | one `{ "name": <string>, "reason": <string> }` for each parameter whose kind check, required check or validator rejects the proposed values, or whose validator is stopped at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time), with a `reason` saying so |
 | `images` | object or null | present only when `discover_images` is `true`: the `per_handler` and `all_images` members [image discovery](images.md#image-discovery) reports in lenient mode for the evaluated definition under the proposed values, or `null` where its handlers could not be probed |
 
 If the evaluated definition fails to parse or evaluate, the result MUST carry `errors` and no other member.
+An evaluation that [awaits a parameter](../language/parameter.md#awaiting-a-parameter) fails to evaluate for this purpose, and its error names the parameter.
 Otherwise `errors` MUST be empty.
 If the request carries neither a proposed definition nor `proposed_params`, `diff` and `rejections` MUST be empty.
 
