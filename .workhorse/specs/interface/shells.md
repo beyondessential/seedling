@@ -11,6 +11,8 @@ Applies to interactive terminal sessions that operators open through the [Operat
 | term | meaning |
 | --- | --- |
 | bidirectional stream, unidirectional stream, stream ID | as defined by QUIC, [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) section 2 |
+| bestool's PostgreSQL client | [`bestool-psql`](https://github.com/beyondessential/bestool/tree/main/crates/psql), a PostgreSQL client that starts read-only and records every statement it runs |
+| bestool's audit log | the record `bestool-psql` keeps of the statements it runs, in the form its [audit log specification](https://github.com/beyondessential/bestool/blob/main/.workhorse/specs/psql/audit/overview.md) defines |
 
 ## Terminology
 
@@ -134,7 +136,7 @@ Without `app` the server MUST list every registered session on the host.
 | member | type | meaning |
 | --- | --- | --- |
 | `session_id` | string | the session's identifier |
-| `app` | string | the app the session belongs to, or `"_volumes"` for a [volume shell](#volume-shells) |
+| `app` | string | the app the session belongs to, `"_volumes"` for a [volume shell](#volume-shells), or a Postgres cluster's key for a [database shell](#database-shells) |
 | `name` | string | the shell's name, or for a volume shell its mounts' display names |
 | `opened_at` | string | when the session was opened, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 | `actor` | object | the [actor](wire.md#actor-attribution) the opening request is attributed to |
@@ -219,10 +221,10 @@ The server MUST reject a request carrying only one of `app` and `database`, or c
 The server MUST reject a request naming a Postgres database that is not mapped to `cluster` with `requirements_invalid`.
 The server MUST reject a request with `requirements_invalid` while the cluster is not running.
 
-The session MUST connect to the named Postgres database's database, or, where none is named, to the cluster's default database, as the chosen role.
+The session MUST connect to the named Postgres database's database, or, where none is named, to the cluster's `postgres` database, as the chosen role.
 
-A `psql` session MUST run PostgreSQL's own interactive client in a container on the cluster.
-A `bestool-psql` session MUST run bestool's PostgreSQL client within the runtime itself, with no container.
+A `psql` session MUST run PostgreSQL's own interactive client.
+A `bestool-psql` session MUST run bestool's PostgreSQL client.
 A `bestool-psql` session MUST start read-only, and MUST let the operator turn on write mode only on naming an over-the-shoulder supervisor, as bestool's client does.
 
 ### Database shell audit
@@ -238,4 +240,6 @@ The runtime MUST back up the database shell audit as [BKP](../runtime/backups.md
 ### Database shell sessions
 
 A database shell is a shell session in every other respect: its handshake response, streams, startup, end, `ShellStarted` and `ShellExited` events, listing, resizing and stopping are as for an app shell.
-The server MUST register a database shell under the app name that is the cluster's [key](../runtime/postgres/clusters.md#cluster-key), with the client, the role and the database name joined as `<client> <role>@<database name>` as its name.
+The server MUST register a database shell under the app name that is the cluster's [key](../runtime/postgres/clusters.md#cluster-key), with the client, the role and the database name joined as `<client> <role>@<database name>` as its name, the database name being `postgres` where no Postgres database is named.
+
+The server MUST stop every database shell on a cluster, as `/shells/stop` does, when the cluster is deleted, restarted or stopped for an upgrade, and every database shell connected to a Postgres database when that database is held.
