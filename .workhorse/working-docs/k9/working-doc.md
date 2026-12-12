@@ -2,158 +2,195 @@
 status: draft
 ---
 
-# Rootless podman and passt networking
+# User-namespaced workload containers
 
-Workload containers run under rootless podman, each app as a host user of its own, with per-pod pasta networking. This doc records the shape the interview settled and evaluates it against the current rootful architecture, to decide whether it is worth building.
+Workload containers stay under rootful podman but each runs in a user namespace of its own, with volumes reached through ID-mapped mounts, so that root in a container is an unprivileged, unmapped user on the host. Networking is unchanged. The card started as rootless podman with per-pod pasta networking. That design is set aside, and recorded under [Trade-offs](#trade-offs) for comparison.
 
 ## Decisions so far
 
-- Goal: hardening. Shrink what a container escape, or an exploit in the container runtime, its monitor or its network helper, gains on the host.
-- The daemon stays root. Only workloads move to rootless podman.
-- One host user per app, created when the app is installed and removed, with its subordinate ID range released, once its teardown completes. User names and ID ranges are allocated and recorded, never derived, and the names are reserved.
-- Per-pod pasta networking: each pod has its own network namespace, joined to the host by pasta. No pod bridges.
-- The proxy and the resolver also go rootless, each under a reserved user of its own. The NAT64 translator stays rootful.
-- Volume content is stored unshifted (the IDs on disk are the IDs a container sees). The daemon gives each app's containers ID-mapped mounts, so site, held and bind volumes stay shareable and portable.
-- One image store per host, read by every app. The mechanism is for the plan.
-- Pods stay IPv6-only, with NAT64 and DNS64 as today. Dual-stack is a separate decision.
-- Volume shells run rootless under one reserved user.
-- On upgrade, a workload container found under the root container runtime is unfit and is replaced under its app's user.
-- The app is the containment boundary. A workload that escapes to its app's user reaches whatever any of that app's pods can, including sibling pods' metadata identity, and nothing of another app's.
+- Goal: hardening. Shrink what a container escape, or an exploit reached from inside a container, gains on the host.
+- The daemon, podman and the network stack stay rootful, as today.
+- Every workload container runs in a user namespace with an ID range of its own, disjoint from every other container's and from the host's own users.
+- Volume content stays stored unshifted (the IDs on disk are the IDs a container sees), as it is today. Containers reach volumes through ID-mapped mounts, so site, held and bind volumes stay shareable and portable, and no existing data needs migrating.
+- One image store per host, as today.
+- Pods stay IPv6-only, with NAT64 and DNS64 as today.
+- On upgrade, a workload container found running without a user namespace is unfit and is replaced.
+- Capabilities that only act on the host as a whole are refused by the language: a script naming one throws. There is no opt-out from the user namespace.
+- A volume on a filesystem that cannot be ID-mapped is refused: the container is not started and a fault names the volume and its filesystem.
+- The runtime creates and records its own reserved subordinate ID pool, refusing one that overlaps another user's subordinate IDs.
+- A host whose image store cannot be ID-mapped starts no workload container and files a fault, until the support is there.
+- Whether the NAT64 translator runs in a user namespace is for the plan, after checking whether the daemon can hand it a TUN device it owns.
 
 ## Behaviour
 
-### What pods keep
+### What pods see
 
-The pod-facing contract is unchanged:
+Nothing in the pod-facing contract changes:
+- the network;
+- `localmount` and `localmeta`;
+- the metadata endpoint and its caller attribution;
+- NAT64;
+- the hardening defaults;
+- volume contents and their ownership as seen from inside.
 
-- `localmount` and `localmeta` resolve as today, and a pod mounts services at the ports it declares.
-- The metadata endpoint answers at TCP port 80.
-- The pod is IPv6-only, reaching IPv4 destinations through DNS64 and NAT64.
-- A pod reaches another app's ingress through the host's own addresses.
-- A pod reaches nothing else on the host.
+What changes is what a container's privileges mean:
+- A container's root, and every other user in it, is a host user that owns nothing on the host.
+- Capabilities a container is granted act only within its own namespaces: its network namespace, its mounts, its files reached through mapped mounts, its processes. A capability that acts on the host as a whole has no effect. Clear cases: loading kernel modules, setting the clock, raw I/O, creating device nodes, reading the kernel log, BPF and perf, audit control, setting immutable attributes. The exact set needs checking against the kernel.
 
-Whether the mount and metadata endpoint addresses (`<host prefix>:fffe::1` and `::2`) stay literally the same inside the pod is open. Nothing observable depends on the literal address apart from the hostnames.
+### Ranges
+
+- Each container's range covers container IDs 0 to 65535.
+  A file on a volume owned by an ID outside that range reads, inside the container, as the overflow user, and the container cannot take ownership of it or change it through its capabilities.
+- Ranges are drawn from a pool of subordinate IDs reserved for the runtime's containers.
+  A container keeps its range for its lifetime; a replacement may get a different one, which nothing observable depends on, since volumes are mapped.
+- The pool must be large enough for every container the host runs at once.
+
+### Volumes
+
+- Every volume mount (app volume, external volume, site volume of any kind, operation-scoped volume) is ID-mapped so that container ID N reads and writes on-disk ID N.
+- Volume storage stays under a directory only root can traverse.
+  On-disk IDs are low host IDs that may belong to real host accounts, so the directory permissions are what keep those accounts out.
+- A volume on a filesystem that cannot be ID-mapped (NFS and most FUSE filesystems, which only a bind site volume can be on) is refused: a container mounting it is not started, and a fault names the volume and its filesystem.
+
+### Shells
+
+- A job shell's container runs in a user namespace like the job's own containers.
+- A volume shell's container runs in a user namespace too.
+  Its restored capabilities (read and modify any file, change ownership and mode) act on every file whose ID falls within the range, through the mapped mount.
+  Files outside the range read as the overflow user and cannot be changed from the shell.
+
+### Infrastructure containers
+
+- The proxy and the resolver run in user namespaces like workloads.
+  The proxy is internet-facing and terminates TLS, so it benefits most.
+- The NAT64 translator works a TUN device in the host's network namespace that the daemon sets up.
+  Whether it can run in a user namespace (the daemon handing it a device it owns) or stays outside one is for the plan to settle.
+
+### Host requirements and checks
+
+- The kernel supports ID-mapped mounts on the volume store's filesystem and on the image store's.
+  Without the image store's support, every container start would copy its image's layers re-owned for its range, which costs disk and start time out of all proportion. On such a host the runtime fails the host check, files a fault, and starts no workload container until the support is there, as it holds workloads off while a backend is unavailable.
+- The subordinate ID pool exists, does not overlap any other user's subordinate IDs, and is large enough.
+  The runtime creates and records it, under a reserved name, and refuses to use one that overlaps another user's subordinate IDs.
+
+### Upgrade
+
+A workload or infrastructure container found without a user namespace, where it should have one, is unfit and is replaced, as the runtime already replaces unfit pod networks. Volume data needs nothing, since it is already unshifted.
 
 ### What changes in the specs
 
-- Host infrastructure (INFRA):
-  - "Pod network" stops being a bridge with a /64 on the host and becomes the pod's own namespace.
-  - Pod network cleanup, pod network sources (anti-spoofing), forwarding policy and pod traffic to the host are rewritten around host-side identity: the socket's owning user, not the packet's source prefix.
-  - Mount and metadata endpoint addressing become forwards out of the pod's namespace.
-- Metadata endpoint (META): caller attribution comes from which per-instance forward a connection arrives on, gated to the app's user. The source address no longer identifies the caller.
-- Actuation: container hardening gains the host user (the app's user) and ID-mapped volume mounts. An unfit-container rule covers workloads found under the root runtime.
-- Linux platform:
-  - Host facilities add a per-user container runtime and the user and ID-range databases.
-  - Packet filter tables change their contents.
-  - Metrics take pod traffic from the pod's own interface.
-- Proxy, resolver: addresses become host-side listeners reached through forwards.
-- Shells: job shells run as the job's app user; volume shells run as the volume shell user.
-- Images, garbage collection: stay host-wide, provided the shared store holds up.
-- Faults: user and ID-range allocation failures, and per-user runtime unavailability.
-
-## Implementation options
-
-### Per-pod networking with pasta
-
-- **Egress.** Pasta opens host sockets as the app's user. Host nftables, in the output path, match the socket's owner:
-  - Destinations off the host pass.
-  - The host's own addresses are dropped, apart from the forwards below and ingress ports, which are redirected to the proxy as host-originated traffic is today.
-  - `64:ff9b::/96` routes to the rootful translator as today.
-- **Mounts.** Pasta forwards the pod's mount endpoint and port out of the namespace (`-T`) to a host loopback port the daemon allocates for that instance and mount. Host nftables:
-  - accept that port only from the app's user;
-  - translate it to a backend's inbound host port, distributing across backends as mount translation does today.
-
-  Forwards are fixed when the pod starts. Mounts are declared on the pod, so that's fine; scaling a backend changes only the host-side translation. Pasta's experimental control socket could make forwards live later.
-- **Metadata endpoint.** Pasta forwards `localmeta:80` out to a per-instance host port. The daemon listens there and attributes the connection by port. Host nftables accept the port only from the app's user.
-- **Inbound to a backend.** Pasta forwards a host loopback port into the pod (`-t`). Only the proxy's user and mounting apps' users may connect, enforced by owner match.
-- **Proxy.**
-  - Ingress ports are redirected to the proxy's pasta listener on the host. Pasta keeps the client's source address for non-loopback sources (to verify).
-  - The proxy reaches backends through its mapped host-loopback address and the backends' inbound ports.
-  - Service addresses may disappear as a host concept, since the proxy targets host ports.
-- **Resolver.** Pods' DNS goes through pasta's DNS forward to the resolver's host-side listener.
-- **Shell sessions.** Shell sessions get the same pasta set-up, with their job's forwards.
-
-### Image store
-
-Rootless podman can read additional read-only image stores. What's open is whether layers owned by the root side read correctly inside each app's user namespace, and how pins, warming and GC address that store. If it doesn't hold up, the fallback is one store per app, which multiplies disk use and pulls.
-
-### Per-app container runtime
-
-Each app user needs a podman API service, supervised by the daemon, with runtime and storage directories. Operators then need to target an app's user to inspect its containers (`podman ps` as root shows nothing of workloads).
+- Actuation, container hardening: add the user namespace row, ID-mapped volume mounts, and the unfit-container replacement.
+- Container language, privileges: what a granted capability acts on; the capabilities that only act on the host leave the accepted set.
+- Volume language and site resources: ID-mapped mounts, the range rule, and the rule for filesystems that cannot be mapped.
+- Shells: volume shell privileges hold within the range.
+- Host checks: ID-mapped mount support, and the subordinate ID pool.
+- Linux platform: where the pool comes from.
+- Unchanged: host infrastructure, NAT64, the resolver and proxy addressing, and the metadata endpoint.
 
 ## Evaluation against the current architecture
 
 ### Complexity
 
-Removed:
-- per-pod bridges and their naming;
-- netavark's own isolation and the unfit-network replacement;
-- the anti-spoofing chain;
-- inter-pod forwarding rules;
-- source-address caller attribution.
+Small, and contained in container creation:
+- a user namespace option per container;
+- an ID-mapping option per volume mount;
+- the subordinate ID pool (one reserved entry);
+- two host checks;
+- the unfit-container rule;
+- the capability semantics.
 
-Added:
-- host user and subordinate ID allocation, recording, reservation, cleanup and faults;
-- a podman service per app, plus two infrastructure users;
-- a shared image store across user namespaces (feasibility unknown);
-- ID-mapped mounts on every volume mount, with a fallback for filesystems that don't support them (NFS and most FUSE filesystems, so some bind site volumes);
-- per-instance host port allocation for every mount, metadata endpoint and backend, recorded for replay after a restart;
-- a pasta process per pod;
-- owner-keyed nftables on the output path alongside the remaining forward-path rules;
-- two container runtimes to reason about (root for the translator, rootless for everything else).
-
-Net: clearly more. The networking rules get simpler in places, but identity, storage and port bookkeeping grow by more, and on-call loses the single `podman ps` view.
+No networking, address, rule, image store, supervision or operator tooling changes. `podman ps` as root still shows every container, and inspecting files on disk shows the IDs the container sees. The largest unknowns are the translator's placement and the rule for filesystems that cannot be mapped.
 
 ### Security
 
-Gained:
-- An exploit in conmon, crun or the network helper lands as an unprivileged user, not root. Under per-container user namespaces with rootful podman, those components still run as root.
-- No shared L2, no forwarding of pod packets, no spoofing. Pasta handles only L4 (plus ICMP echo), runs sandboxed, and drops raw traffic.
-- Cross-app separation rests on distinct host uids and on rules in the host namespace that app users can't change.
+Gained over today:
+- Container root is no longer host root. A process that breaks out through the runtime or the kernel interfaces it exposes lands as an unmapped user that owns no host file and holds no capability on the host.
+  This covers the common class of runtime breakouts:
+  - overwriting the host runtime binary through `/proc/self/exe`;
+  - leaked host file descriptors or working directories;
+  - writes through `/proc` and `/sys`.
 
-Lost or at risk:
-- Hosts must allow unprivileged user namespaces for the app users. That widens the kernel attack surface reachable from those users, and many user-namespace CVEs are only reachable that way. Some distributions restrict them by default (Ubuntu's AppArmor restriction, for example), and per-container user namespaces under rootful podman don't need that.
-- Host loopback becomes the interconnect for mounts, metadata and backends. Every such port is reachable by any host process unless the owner-match rules are complete; today those paths sit on pod bridges.
-- Metadata attribution moves from a network fact (source prefix on its own bridge, protected by anti-spoofing) to a port plus owner match. It's the same strength between apps and weaker within one.
-- NAT64-translated traffic comes back into the host from the translator with the socket owner lost. The rule that drops pod traffic translated to the host's own IPv4 addresses can no longer tell a pod's connection from the host's own. That needs a design (marking before translation, or a translator per user) or it's a regression.
-- Within an app, an escape reaches sibling pods' mounts and identity. Today an escape from a pod lands as root on the host, so this is still a net gain, but per-pod separation is gone.
+  The process can reach host resources, but only as nobody.
+- Every container is separated from every other at the user level, so an escape from one pod cannot touch another pod's processes or files on the host, within an app or across apps. This is stronger than the per-app user of the set-aside design.
+- Granted capabilities lose their host-wide reach, so a definition granting one is far less dangerous if its container is compromised.
+- Unprivileged user namespaces don't need to be open to ordinary host users. Rootful podman creates the namespaces itself.
+
+Not gained:
+- conmon, crun and netavark still run as root. They are reached from inside a container only through the container's stdio and the runtime's set-up, a narrow surface, and the payload of an exploit lands in the namespace. The set-aside design would have made them unprivileged too.
+- Kernel exploits from inside a container are not stopped by a user namespace. Namespaced capabilities do widen what a container can reach in the kernel (for example network configuration in its own namespace). That's no wider than granting the capability does today, but it adds to the default for a container that is given capabilities.
+
+Risks:
+- On-disk volume IDs are low host IDs. Volume storage has to stay behind root-only directory permissions, as the data directory already is.
+- Definitions that grant a capability expecting a host-wide effect stop loading. The language refuses those capabilities, so this is visible, not silent.
 
 ### Performance
 
-- Pasta moves pod traffic through a userspace process. Loopback forwards are spliced, and throughput is good for typical HTTP and database traffic. Every hop still costs per-packet CPU and latency that kernel forwarding over a bridge doesn't.
-- Proxy to backend goes through two pasta processes, as does a pod reaching a mounted service (for example an app server reaching its database across pods). Today both are a kernel DNAT, so chatty database traffic across pods is where this would show.
-- Small per-pod memory (a pasta process) and a podman service per app.
-- With a working shared store, no image cost. Without one, disk and pull time scale with the number of apps.
-- Install gains user creation; container start gains mapped mounts. Both cheap.
+- Networking is untouched, so there's no change on any traffic path.
+- With ID-mapped overlay support, image layers are mapped, not copied: no disk or start-time cost. Without it, the cost is large, hence the host check.
+- Range allocation happens once per container creation. Negligible.
+- ID-mapped volume mounts cost nothing measurable on access.
 
 ### krun workloads
 
-- A krun container runs its workload in a microVM, with crun's krun handler as the container's process. The VM's networking lives inside the container's network namespace, through either transparent socket impersonation (the VMM opens the guest's sockets) or a virtio-net device backed by passt. So krun is indifferent to bridge vs pasta outside the namespace, and works under either architecture.
-- Pasta and krun fit well, in that libkrun can use passt directly as the VM's network backend. Per-pod passt is already the krun shape, which saves the tap-in-namespace layer.
-- Rootless and krun are complementary. Under rootless the VMM runs as the app's user, so a VMM escape lands unprivileged. Under rootful podman with per-container user namespaces, the VMM also runs as the mapped unprivileged uid, so most of that gain is available without rootless.
-- krun needs `/dev/kvm` for whichever host identity runs the VMM: per-app users need a grant each; rootful needs nothing extra.
-- ID-mapped volumes reach a krun guest through the VMM's virtio-fs server. That needs verifying under both architectures.
-- For workloads that opt in, krun delivers a much stronger boundary (a VM) than uid separation does. If krun is where hardening is heading, rootless plus pasta adds less on top of it than it costs.
-
-### Cheaper alternative
-
-Rootful podman with a user namespace per container (`--userns=auto`) and ID-mapped volume mounts. This needs no networking change and no host users. It gets the main escape benefit: container root is an unprivileged, unmapped uid on the host. It leaves conmon, crun and netavark as root, and keeps today's bridge model, whose spoofing risk the anti-spoofing chain already covers. krun can be added on top for workloads that want a VM boundary.
+- krun runs on top of this unchanged. The krun handler's VMM is the container's process, so it runs in the container's user namespace as an unmapped user. A VMM escape lands where a container escape does.
+- Networking is unchanged too. The VM's sockets are opened from inside the pod's network namespace (transparent socket impersonation), or through passt inside it. Pod addresses, isolation rules and metadata caller attribution keep working.
+- Capability semantics line up: under krun, a capability acts on the guest kernel only, which is also "not on the host". A definition that works user-namespaced keeps working when moved to krun.
+- To verify:
+  - `/dev/kvm` must be usable by the container's unmapped user (some distributions make it group-only).
+  - Volumes reach the guest through the VMM's virtio-fs server over an ID-mapped mount, and that combination needs checking.
+- krun then becomes the opt-in stronger boundary, a VM per workload, for workloads that warrant it, on the same foundation.
 
 ### Assessment
 
-As shaped, rootless plus per-pod pasta costs substantially more complexity than the current architecture. Its main security gain over rootful with per-container user namespaces is unprivileged runtime components. It brings new risks (unprivileged user namespaces, the loopback interconnect, the NAT64 owner gap) and a performance cost on cross-pod traffic. Rootful with per-container user namespaces now, and krun as the opt-in strong boundary later, gets most of the hardening for a fraction of the work. Rootless plus pasta is worth it only if runtime-component exploits are an explicit part of the threat model.
+Most of the hardening the card set out for, for a small and contained change, with no performance cost and no operational change. It also gives a sound foundation for krun. The one thing it gives up against the set-aside design (unprivileged runtime components) sits on a narrow surface, and a user-namespaced payload already blunts it.
+
+## Trade-offs
+
+### Set aside: rootless podman with per-pod pasta
+
+Shape:
+- One host user per app, allocated and recorded.
+- Rootless podman for workloads, the proxy and the resolver.
+- Each pod in its own network namespace joined to the host by pasta.
+- Host nftables keyed on the socket's owning user.
+- Mounts, the metadata endpoint and proxy-to-backend traffic go through pasta port forwards on host loopback.
+- Unshifted volumes through ID-mapped mounts.
+- A shared read-only image store.
+
+Why it was set aside:
+- **Complexity, much higher:**
+  - user and ID-range lifecycle;
+  - a podman service per app;
+  - a shared image store across user namespaces, of unknown feasibility;
+  - host port allocation for every mount, metadata endpoint and backend;
+  - a pasta process per pod;
+  - two container runtimes;
+  - the loss of a single `podman ps` view.
+- **Security, mixed:**
+  - Gained: unprivileged runtime components, and no shared L2 or packet forwarding.
+  - Risks:
+    - unprivileged user namespaces opened to the app users;
+    - host loopback as the path between pods;
+    - weaker metadata caller attribution within an app;
+    - NAT64-translated traffic losing its owner, which leaves the rule against pods reaching the host's own IPv4 addresses without a way to tell a pod's traffic from the host's own.
+
+  Separation was per app, not per pod.
+- **Performance:** the proxy reaching a backend, and a pod reaching a mounted service, cross two userspace pasta hops where today it's one kernel address rewrite.
+- **krun:** compatible, but adds little over user-namespaced rootful podman, which already runs the VMM unprivileged.
 
 ## Open questions
 
-- [ ] Is the evaluation enough to decide, or does it need a spike (shared image store under user namespaces, pasta throughput across two hops, pasta source preservation)?
-- [ ] If going ahead: how NAT64-translated pod traffic to the host's own IPv4 addresses is told apart once the socket owner is lost.
-- [ ] If going ahead: whether bind site volumes on filesystems without ID-mapped mount support are refused, or mounted shifted.
-- [ ] If going ahead: whether the mount and metadata endpoint addresses stay literally the same inside the pod.
-- [ ] If not going ahead: whether this card becomes rootful with per-container user namespaces and ID-mapped volumes, or closes in favour of a krun card.
+- [ ] The exact set of capabilities that only act on the host, checked against the kernel, for the language's accepted set.
 
 ## Testing notes
 
-- An escaped process as one app's user cannot reach another app's mount, metadata or backend ports, nor the host's own addresses.
-- A pod still reaches `localmount`, `localmeta`, other apps' ingresses through the host's addresses, and IPv4 destinations through NAT64.
-- A volume written by one app is read with the same ownership when mapped into another app, held and restored, and through a volume shell.
-- An upgrade from a host with rootful workload containers replaces them under app users without operator action.
+- A process running as root in a workload container shows on the host as an unmapped ID, and cannot read a root-owned host file reached through a leaked path.
+- Two containers, in the same app and in different apps, have disjoint ranges.
+- A file written by one app's container as ID 999 reads as 999 on disk and as 999 in another app's container through a site volume, after a hold and restore, and in a volume shell.
+- A volume shell can modify a file owned by any ID in range, and reports a file outside the range as unmodifiable.
+- A container granted `NET_ADMIN` can configure its own network namespace and nothing on the host.
+- An upgrade from a host with containers lacking a user namespace replaces them without operator action and without touching volume data.
+- A host whose image store lacks ID-mapped mount support fails the host check, and does not fall back to copying layers.
+- A script granting a host-only capability throws.
+- A container mounting a bind site volume on NFS is not started, and the fault names the volume and filesystem.
+- The runtime refuses a subordinate ID pool that overlaps another user's entry.
