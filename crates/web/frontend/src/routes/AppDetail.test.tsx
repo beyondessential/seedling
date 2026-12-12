@@ -236,6 +236,46 @@ describe("AppDetail page", () => {
     );
   });
 
+  // spec: UI#app-status
+  describe("app awaiting a parameter", () => {
+    const version = {
+      name: "version",
+      value: null,
+      is_set: false,
+      secret: false,
+      kind: "text",
+      range: null,
+      options: null,
+      family: null,
+      precision: null,
+      required: true,
+      description: null,
+      default_value: null,
+    };
+    const awaiting = () =>
+      makeDetail({
+        status: "awaiting_params",
+        awaiting_param: "version",
+        resources: [],
+        params: [version],
+        actions: [],
+      });
+
+    it("names the awaited parameter and offers to set it", async () => {
+      mount(baseFixtures(awaiting()), "write");
+      expect(await screen.findByText(/Needs a value for/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Set value" }));
+      expect(screen.queryByRole("button", { name: "Set value" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Stage this change" })).toBeTruthy();
+    });
+
+    it("can still be deregistered", async () => {
+      mount(baseFixtures(awaiting()), "write");
+      expect(await screen.findByRole("button", { name: "Deregister" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Uninstall" })).toBeNull();
+    });
+  });
+
   describe("not-installed app", () => {
     const notInstalled = () =>
       makeDetail({

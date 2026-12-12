@@ -73,6 +73,7 @@ fn make_entry(name: &str, script_error: Option<&str>) -> AppEntry {
         bundle: Arc::default(),
         source: Source::unknown_push(),
         app: crate::defs::app::App::default(),
+        provisional: false,
         phase: Arc::new(parking_lot::Mutex::new(AppPhase::NotInstalled)),
         active_progress: Arc::new(parking_lot::RwLock::new(None)),
         sessions: Default::default(),
@@ -96,6 +97,7 @@ fn sync_clears_fault_on_successful_reload() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     assert_eq!(
         crate::runtime::faults::list_active_faults(&db, Some(&app("myapp")))
@@ -109,6 +111,7 @@ fn sync_clears_fault_on_successful_reload() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     assert!(
         crate::runtime::faults::list_active_faults(&db, Some(&app("myapp")))
@@ -128,6 +131,7 @@ fn sync_replaces_fault_when_error_changes() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let faults = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(faults.len(), 1);
@@ -139,6 +143,7 @@ fn sync_replaces_fault_when_error_changes() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let faults = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(
@@ -160,6 +165,7 @@ fn sync_is_idempotent_for_same_error() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let first = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(first.len(), 1);
@@ -169,6 +175,7 @@ fn sync_is_idempotent_for_same_error() {
         &db,
         &entry.name,
         entry.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let second = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert_eq!(second.len(), 1);
@@ -530,7 +537,7 @@ fn replace_definition_installs_bundle_and_source() {
         reference: "ghcr.io/acme/api-def:1".into(),
         digest: "sha256:abc".into(),
     };
-    assert!(reg.replace_definition(&app("myapp"), bundle, source.clone(), evaluated, 2));
+    assert!(reg.replace_definition(&app("myapp"), bundle, source.clone(), evaluated, None, 2));
     let entry = reg.get("myapp").unwrap();
     assert_eq!(script_text(&entry.bundle), new_script);
     assert_eq!(entry.source, source);
@@ -919,6 +926,7 @@ fn a_stored_definition_that_no_longer_evaluates_is_faulted_on_reload() {
         &db,
         &loaded.name,
         loaded.script_error.as_ref().map(|(e, _)| e),
+        &AppPhase::NotInstalled,
     );
     let faults = crate::runtime::faults::list_active_faults(&db, Some(&app("myapp"))).unwrap();
     assert!(

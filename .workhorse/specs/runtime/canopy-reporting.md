@@ -96,7 +96,7 @@ Every active fault is counted in `health/faults` except [`canopy_unreachable`](c
 > Both faults are still active when the report that ends them is put together, so counting them would fail the check for one report after every outage or failed report, describing a problem that has already passed.
 
 App statuses, and their names in a report, are those of [app status](../interface/apps.md#status-derivation).
-An app that is `not_installed`, `installing`, `uninstalling` or `operating` MUST NOT affect the result of `health/apps`.
+An app that is `awaiting_params`, `not_installed`, `installing`, `uninstalling` or `operating` MUST NOT affect the result of `health/apps`.
 
 ### Seedling detail
 
@@ -175,10 +175,10 @@ The runtime MUST grade each application's `health/app` check from the applicatio
 | `degraded` | `warning` |
 | `faulted` | `failed` |
 | `operating` | the result last graded for the application before the operation began, or `skipped` if there is none |
-| `not_installed`, `installing`, `uninstalling` | `skipped` |
+| `awaiting_params`, `not_installed`, `installing`, `uninstalling` | `skipped` |
 
 The runtime MUST record each `passed`, `warning` or `failed` result durably, so that a restart during an operation does not change the result the operation reports.
-When an app becomes `not_installed`, the runtime MUST discard the recorded results of all its applications.
+When an app moves to the `NotInstalled` [install phase](../overview.md#install-phase), the runtime MUST discard the recorded results of all its applications.
 When an application stops being one of the app's Canopy applications, the runtime MUST discard its recorded result.
 
 > [!NOTE]

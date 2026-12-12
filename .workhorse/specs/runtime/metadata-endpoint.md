@@ -217,7 +217,7 @@ The runtime MUST keep an expired report until a later report replaces it, and MU
 
 The runtime MUST record each report it accepts durably before answering, with the time it was accepted, so that a restart neither discards a report nor renews its lifetime.
 
-The runtime MUST discard every report of an app when the app becomes `not_installed` or is deregistered.
+The runtime MUST discard every report of an app when the app moves to the `NotInstalled` [install phase](../overview.md#install-phase) or is deregistered.
 The runtime MUST discard a pod's report once it has expired, where the pod does not [declare check reports](#governing-declaration).
 
 > [!NOTE]

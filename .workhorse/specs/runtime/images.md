@@ -134,6 +134,7 @@ The runtime MUST resolve each of a handler's parameters from the first of these 
 2. the app's persisted parameter value;
 3. the parameter's declared default.
 
+A supplied empty string is no value.
 A parameter with no value from any source is unresolved.
 
 The runtime MUST check each resolved value against its parameter's [kind](../language/action.md#kind-parsers), and MUST pass the closure the param map as [param delivery](../language/action.md#param-delivery) specifies.

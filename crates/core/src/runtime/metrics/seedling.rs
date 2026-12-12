@@ -13,7 +13,8 @@ use crate::{
 };
 
 const RESULTS: [&str; 5] = ["passed", "warning", "failed", "broken", "skipped"];
-const STATUSES: [&str; 7] = [
+const STATUSES: [&str; 8] = [
+    "awaiting_params",
     "not_installed",
     "installing",
     "uninstalling",

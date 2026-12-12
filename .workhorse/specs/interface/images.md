@@ -146,7 +146,8 @@ The server MUST reject a request naming an app that is not registered with `not_
 A request MUST carry at most one of `proposed_script`, `proposed_bundle` and `proposed_reference`, and the server MUST refuse one that carries more with `requirements_invalid`.
 Where a proposed definition is given, the runtime MUST evaluate it with the app's stored parameter values, and probe the result.
 The server MUST refuse a proposed definition that cannot be fetched, breaks the bundle rules, or does not support the running Seedling version, with the error [`/apps/update`](apps.md#update) would give, before probing anything.
-The server MUST reject a script that fails to compile or evaluate with `script_error`.
+The server MUST reject a script that fails to compile or evaluate with `script_error`, whether it is the current definition or a proposed one.
+For an evaluation that [awaits a parameter](../language/parameter.md#awaiting-a-parameter), the `message` MUST name the parameter.
 
 A value in `action_params` MUST take precedence over the handler's stored and default values, as [probe parameters](../runtime/images.md#probe-parameters) specifies.
 A handler with a required parameter that resolves to no value, or with a parameter whose resolved value its kind rejects, MUST NOT be probed.

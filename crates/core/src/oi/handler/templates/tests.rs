@@ -326,3 +326,27 @@ fn a_preview_withholds_what_holds_a_sensitive_value() {
     assert_eq!(env["PLAIN"], json!("visible"), "{env}");
     assert!(!preview.to_string().contains("Moa-Kettle-12"), "{preview}");
 }
+
+// spec: TPL#preview
+#[test]
+fn template_preview_reports_an_awaited_parameter_rather_than_an_error() {
+    let oi = TestOi::new();
+    let preview = oi
+        .call(
+            "/templates/preview",
+            json!({ "body": r#"
+                app.param("first");
+                let v = app.param("version").required(true).value();
+                app.param("later");
+            "# }),
+        )
+        .unwrap();
+    assert_eq!(preview["script_error"], json!(null), "{preview}");
+    assert_eq!(preview["awaiting_param"], "version");
+    assert_eq!(preview["params"].as_array().unwrap().len(), 2);
+
+    let preview = oi
+        .call("/templates/preview", json!({ "body": TEMPLATE_BODY }))
+        .unwrap();
+    assert_eq!(preview["awaiting_param"], json!(null));
+}

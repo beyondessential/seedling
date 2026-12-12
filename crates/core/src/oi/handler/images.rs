@@ -401,13 +401,22 @@ pub(crate) fn discover_images(
     let name = AppName::new(&params.app)
         .map_err(|e| OiError::new(ErrorCode::RequirementsInvalid, format!("invalid app: {e}")))?;
 
-    let (stored_app, registered_bundle, seed) = {
+    let (stored_app, registered_bundle, seed, provisional_failure) = {
         let reg = state.registry.read();
         match reg.get(name.as_str()) {
             Some(entry) => (
                 entry.app.clone(),
                 std::sync::Arc::clone(&entry.bundle),
                 entry.seed.clone(),
+                // spec: PARAM#provisional-declarations
+                // An app whose definition has never evaluated holds only what
+                // its latest evaluation reached, which is no definition to
+                // probe.
+                entry
+                    .script_error
+                    .as_ref()
+                    .filter(|_| entry.provisional)
+                    .map(|(e, _)| e.clone()),
             ),
             None => return Err(OiError::not_found(format!("app not registered: {name}"))),
         }
@@ -455,6 +464,13 @@ pub(crate) fn discover_images(
         }
         proposed_app
     } else {
+        // spec: IMGM#image-discovery
+        if let Some(e) = provisional_failure {
+            return Err(super::apps::evaluation_error(
+                "the app's definition failed to evaluate: ",
+                &e,
+            ));
+        }
         stored_app.clone()
     };
 

@@ -4,7 +4,7 @@ use std::{
 };
 
 use parking_lot::{Mutex, RwLock};
-use seedling_protocol::names::{AppName, GateName};
+use seedling_protocol::names::{AppName, GateName, ParamName};
 
 use super::{AppEntry, AppPhase, AppRegistry, AppStatus};
 use crate::{
@@ -207,6 +207,8 @@ fn fault_standing<'f>(
 struct Snapshot {
     name: AppName,
     phase: AppPhase,
+    /// The parameter the app's latest evaluation awaits, where it awaits one.
+    awaiting: Option<ParamName>,
     resources: Vec<Declared>,
     /// The definition, which says what each gate's hold covers.
     def: Arc<crate::defs::app::AppDef>,
@@ -224,6 +226,10 @@ impl Snapshot {
         Self {
             name: entry.name.clone(),
             phase,
+            awaiting: entry
+                .script_error
+                .as_ref()
+                .and_then(|(e, _)| e.awaited().cloned()),
             resources,
             def: entry.app.def.load_full(),
         }
@@ -300,7 +306,13 @@ fn settled(snapshot: &Snapshot, active: Option<&ActiveOperation>) -> Option<AppS
         });
     }
     match snapshot.phase {
-        AppPhase::NotInstalled => Some(AppStatus::NotInstalled),
+        // spec: APPS#status-derivation
+        AppPhase::NotInstalled => Some(match &snapshot.awaiting {
+            Some(param) => AppStatus::AwaitingParams {
+                param: param.clone(),
+            },
+            None => AppStatus::NotInstalled,
+        }),
         _ => None,
     }
 }

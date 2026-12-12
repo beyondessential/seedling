@@ -38,6 +38,14 @@ export function PlanDiff({ plan, unwarmedHandlerImages }: Props) {
             {e}
           </Alert>
         ))}
+      {plan.awaiting_param && (
+        <Alert severity="warning">
+          Needs a value for{" "}
+          <Box component="span" sx={{ fontFamily: "monospace" }}>
+            {plan.awaiting_param}
+          </Box>
+        </Alert>
+      )}
       {/* spec: UI#app-definitions */}
       {rejections.map((r) => (
         <Alert key={r.name} severity="error">

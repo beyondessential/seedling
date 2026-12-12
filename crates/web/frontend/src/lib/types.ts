@@ -1,4 +1,5 @@
 export type AppStatus =
+  | "awaiting_params"
   | "not_installed"
   | "installing"
   | "uninstalling"
@@ -405,6 +406,9 @@ export interface AppDetail {
   dynamic_resources: AppResource[];
   stopped_resources: StoppedResource[];
   params: AppParam[];
+  /** While `status` is `awaiting_params`, the parameter the app's latest
+   *  evaluation awaits; null otherwise. */
+  awaiting_param?: string | null;
   unknown_params: AppParam[];
   actions: AppAction[];
   gates: AppGate[];
@@ -772,6 +776,8 @@ export interface PlanResponse {
   diff?: PlanDiffEntry[];
   gates_would_run?: string[];
   errors?: string[];
+  /** The parameter the evaluated definition awaits, or null. */
+  awaiting_param?: string | null;
   /** Parameters whose validators reject the proposed values. */
   rejections?: PlanRejection[];
   /** Present when the plan was asked to discover images: what the evaluated
@@ -819,6 +825,8 @@ export interface TemplatePreview {
   params: AppParam[];
   actions: AppAction[];
   script_error: string | null;
+  /** The parameter the evaluation awaits, or null. */
+  awaiting_param?: string | null;
 }
 
 /**

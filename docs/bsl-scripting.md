@@ -219,11 +219,24 @@ cache.parsed()              // 268435456, an integer of bytes
 canary.is_set() && canary.parsed()  // a boolean, without comparing against "true"
 ```
 
-A range with no start, such as `..10`, starts at 0, so give the start of a range that takes negative values. `default_value("")` removes a default. A default the kind refuses fails the evaluation once the script has finished, since `kind` and `default_value` can be called in either order. A `boolean` or `choice` parameter cannot be secret, since the definition lists every value it can take; the same goes for action and shell params.
+A range with no start, such as `..10`, starts at 0, so give the start of a range that takes negative values. `default_value("")` removes a default, and a default cannot change once the parameter's value has been read: the read has already been answered, so `default_value` throws. A default the kind refuses fails the evaluation once the script has finished, since `kind` and `default_value` can be called in either order. A `boolean` or `choice` parameter cannot be secret, since the definition lists every value it can take; the same goes for action and shell params.
 
-Every set value is first checked against its kind, by the kind's [parser](#parsing-a-kind): `text` and every kind but `multiline` hold a single line with no control characters, `email` needs an address, `password` a strong one, `boolean` exactly `true` or `false`, `integer` a whole number in plain decimal form within its range, `quantity` a [quantity](#quantities) within its range, `choice` one of its options, matched case-sensitively, and `duration` a [duration](#durations) within its bounds. A value its kind refuses is rejected with the parser's reason, and while any value is refused no validator runs. An empty stored value is checked like any other; unset a parameter to clear it.
+Every set value is first checked against its kind, by the kind's [parser](#parsing-a-kind): `text` and every kind but `multiline` hold a single line with no control characters, `email` needs an address, `password` a strong one, `boolean` exactly `true` or `false`, `integer` a whole number in plain decimal form within its range, `quantity` a [quantity](#quantities) within its range, `choice` one of its options, matched case-sensitively, and `duration` a [duration](#durations) within its bounds. A value its kind refuses is rejected with the parser's reason, and while any value is refused no validator runs. An empty value is no value: setting a parameter to `""` unsets it, so its default applies.
 
 Operator interfaces offer a toggle for a `boolean` parameter, a number input for an `integer` one, a text input showing the resolved amount for a `quantity` one, and a selection for a `choice` one. Clients setting parameters through `/apps/params/set` may send a JSON boolean for a `boolean` parameter and a JSON integer for an `integer` or `quantity` one; it is stored as its text.
+
+#### Required parameters
+
+`value()` and `parsed()` throw for a parameter with neither a stored value nor a default. Read a required parameter directly, with no `try`/`catch` around it. A newly registered app has no values, so its evaluation stops at that read: the app reports `awaiting_params`, names the parameter in `/apps/show`, and files no fault. It cannot be installed until every required parameter has a value, and once installed, a change that would leave one without a value is refused with `validation_failed`. Until the definition first evaluates in full, the app's parameters are the ones declared before the stop, so declare every parameter before reading any:
+
+```rhai
+let version = app.param("version").required(true).description("Release to run");
+let domain = app.param("domain").kind("hostname").required(true);
+
+app.deployment("web").image(`ghcr.io/example/web:${version.value()}`);
+```
+
+Reading an optional parameter that has no value or default is a script error: check `is_set()` first, or give it a default.
 
 A validator decides whether a proposed value is acceptable. It runs before any definition update or parameter change is stored, against the values the app would hold if the request went through, so it sees the new definition's rules alongside the new values. A rejection refuses the request with `validation_failed` and the thrown value as the reason; nothing changes. A validator runs only while its param is set (use `required` for presence), gets no `rt`, and may not define resources. Call `validate` at most once per param, at the top level.
 

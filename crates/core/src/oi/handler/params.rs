@@ -113,7 +113,10 @@ impl ParamChanges {
                 while let Some(key) = map.next_key::<String>()? {
                     let name = ParamName::new(&key).map_err(A::Error::custom)?;
                     let value = match map.next_value::<Value>()? {
+                        // spec: PRM#parameter-storage
+                        // An empty string unsets the parameter, as null does.
                         Value::Null => None,
+                        Value::String(text) if text.is_empty() => None,
                         value => Some(SuppliedValue::from_json(&value).ok_or_else(|| {
                             A::Error::custom(format!(
                                 "parameter '{key}' must be a string, a boolean, an integer, or \
@@ -202,6 +205,10 @@ impl StoredEdit {
 
 /// Store each edit's value, in the caller's transaction, and read whether the
 /// value it replaces was held in secret storage before the write moves it.
+///
+/// `is_secret` is what the declarations in force say of each parameter. Where
+/// they are `provisional`, a value already stored stays in the storage it is
+/// in.
 // spec: SEC#generation-history
 // spec: GEN#generation-numbers
 pub(crate) fn store_edits(
@@ -210,13 +217,19 @@ pub(crate) fn store_edits(
     app: &AppName,
     edits: Vec<ParamEdit>,
     is_secret: impl Fn(&ParamName) -> bool,
+    provisional: bool,
 ) -> rusqlite::Result<Vec<StoredEdit>> {
     edits
         .into_iter()
         .map(|edit| {
             let previous_is_secret =
                 crate::runtime::apps::secret_params::is_stored_secret(db, app, &edit.name)?;
-            let is_secret = is_secret(&edit.name);
+            // spec: PARAM#provisional-declarations
+            let is_secret = if provisional && edit.previous.is_some() {
+                previous_is_secret
+            } else {
+                is_secret(&edit.name)
+            };
             crate::runtime::apps::store_param_value(
                 db,
                 cipher,
@@ -372,53 +385,126 @@ pub(crate) fn reevaluate_current(state: &OiState, app: &AppName) -> Result<(), O
     Ok(())
 }
 
+/// The last evaluation of the app's definition that succeeded, as the bundle
+/// and values it came from, which validation falls back to when the proposed
+/// values fail to evaluate.
+pub(crate) type LastGood = (Arc<seedling_bundle::Bundle>, BTreeMap<String, String>);
+
+/// What validating `proposed` rejects, given `evaluated`, the evaluation of
+/// the proposed definition with them.
+///
+/// Where that evaluation fails, the kinds and validators are those of
+/// `last_good`, where there is one, or else the provisional declarations of
+/// an evaluation that awaits a parameter. Unless the app is not installed, a
+/// required parameter left with no value, and one the evaluation awaits, are
+/// rejected too.
+// spec: PRM#validation
+pub(crate) fn rejections_of(
+    state: &OiState,
+    app: &AppName,
+    evaluated: (&crate::defs::app::App, &crate::runtime::apps::Validation),
+    proposed: &BTreeMap<String, SuppliedValue>,
+    last_good: Option<LastGood>,
+    seed: &crate::runtime::seeds::AppSeed,
+    not_installed: bool,
+) -> Vec<crate::runtime::apps::Rejection> {
+    let (proposed_app, validation) = evaluated;
+    let awaited = validation
+        .failure
+        .as_ref()
+        .and_then(|e| e.awaited())
+        .cloned();
+    let (declared, mut rejections) = match (&validation.failure, last_good) {
+        (None, _) => (
+            proposed_app.def.load().params.clone(),
+            validation.rejections.clone(),
+        ),
+        (Some(_), Some((bundle, values))) => {
+            let (last_app, fallback) = crate::runtime::apps::evaluate_validated(
+                app,
+                &bundle,
+                &values,
+                proposed,
+                seed,
+                &state.script_limits,
+            );
+            if fallback.failure.is_some() {
+                (BTreeMap::new(), Vec::new())
+            } else {
+                (last_app.def.load().params.clone(), fallback.rejections)
+            }
+        }
+        // spec: PARAM#provisional-declarations
+        (Some(_), None) if awaited.is_some() => (
+            proposed_app.def.load().params.clone(),
+            validation.rejections.clone(),
+        ),
+        // With no evaluation that succeeds there is nothing to check; the
+        // failure surfaces as `script_error`, as it would without validation.
+        (Some(_), None) => (BTreeMap::new(), Vec::new()),
+    };
+    // spec: PRM#validation
+    if !not_installed {
+        let has_value = |name: &str| proposed.get(name).is_some_and(|v| !v.is_empty());
+        rejections.extend(crate::runtime::apps::unvalued_required(
+            &declared, has_value,
+        ));
+        if let Some(param) = awaited
+            && !rejections.iter().any(|r| r.name == param.as_str())
+        {
+            rejections.push(crate::runtime::apps::Rejection {
+                name: param.as_str().to_owned(),
+                reason: crate::runtime::apps::REQUIRED_REASON.to_owned(),
+                runaway: false,
+            });
+        }
+    }
+    rejections.sort_by(|a, b| a.name.cmp(&b.name));
+    rejections
+}
+
 /// Validate the values a parameter change would leave the app with, before
 /// anything is persisted.
-///
-/// The validators are those of the current definition evaluated with the
-/// proposed values; when that evaluation fails, those of the app's most
-/// recent successful evaluation, which the registry holds as its running
-/// `App` together with the bundle and values it came from.
 // spec: PRM#validation
 fn validate_proposed(
     state: &OiState,
     app: &AppName,
     proposed: &BTreeMap<String, SuppliedValue>,
 ) -> Result<(), OiError> {
-    let (bundle, seed, last_good) = {
+    let (bundle, seed, last_good, not_installed) = {
         let reg = state.registry.read();
         let entry = reg.get(app.as_str()).expect("confirmed registered");
         (
             Arc::clone(&entry.bundle),
             entry.seed.clone(),
-            (
-                Arc::clone(&entry.app.bundle),
-                entry.app.stored.lock().clone(),
-            ),
+            // spec: PARAM#provisional-declarations
+            (!entry.provisional).then(|| {
+                (
+                    Arc::clone(&entry.app.bundle),
+                    entry.app.stored.lock().clone(),
+                )
+            }),
+            *entry.phase.lock() == crate::runtime::apps::AppPhase::NotInstalled,
         )
     };
-    let limits = &state.script_limits;
     let values = crate::runtime::apps::canonical_values(proposed);
-    let (_, result) =
-        crate::runtime::apps::evaluate_validated(app, &bundle, &values, proposed, &seed, limits);
-    let rejections = match result {
-        Ok(r) => r,
-        Err(_) => {
-            let (last_bundle, last_values) = last_good;
-            let (_, fallback) = crate::runtime::apps::evaluate_validated(
-                app,
-                &last_bundle,
-                &last_values,
-                proposed,
-                &seed,
-                limits,
-            );
-            // With no evaluation that succeeds there are no validators to
-            // run; the value is stored and the failure surfaces as
-            // `script_error`, as it would without validation.
-            fallback.unwrap_or_default()
-        }
-    };
+    let (proposed_app, validation) = crate::runtime::apps::evaluate_validated(
+        app,
+        &bundle,
+        &values,
+        proposed,
+        &seed,
+        &state.script_limits,
+    );
+    let rejections = rejections_of(
+        state,
+        app,
+        (&proposed_app, &validation),
+        proposed,
+        last_good,
+        &seed,
+        not_installed,
+    );
     if rejections.is_empty() {
         Ok(())
     } else {
@@ -463,6 +549,11 @@ pub(crate) fn set_params(
         .iter()
         .map(|e| (e.name.clone(), param_is_secret(state, app, &e.name)))
         .collect();
+    let provisional = state
+        .registry
+        .read()
+        .get(app.as_str())
+        .is_some_and(|e| e.provisional);
     let app_owned = app.clone();
     let cipher = Arc::clone(&state.cipher);
 
@@ -471,7 +562,14 @@ pub(crate) fn set_params(
         .call(move |db| -> rusqlite::Result<_> {
             // spec: GEN#generation-numbers — the stored values commit with their bump.
             db.atomically(|db| {
-                let stored = store_edits(db, &cipher, &app_owned, edits, |name| secret[name])?;
+                let stored = store_edits(
+                    db,
+                    &cipher,
+                    &app_owned,
+                    edits,
+                    |name| secret[name],
+                    provisional,
+                )?;
                 let generation = {
                     let records: Vec<_> = stored.iter().map(StoredEdit::record).collect();
                     generations::bump_param_change(db, &app_owned, &records, &cipher)?
