@@ -74,10 +74,12 @@ A container whose definition [names a user](../language/container.md#privileges)
 
 The runtime MUST run every container of a [range holder](#range-holder) (every workload container, the proxy, the resolver, and the container of every [shell session](../interface/shells.md#shell-session)) in a user namespace of its own.
 The user namespace MUST map the container's user and group IDs 0 to 65535 onto its holder's [ID range](#id-range), and no other IDs.
+The runtime MUST create the container's network, mount, IPC, UTS and PID namespaces owned by its user namespace.
 
 > [!NOTE]
 > A process that breaks out of its container lands as a host user that owns no host file and holds no capability on the host, rather than as root.
 > Each holder having a range of its own keeps an escape from one pod away from every other pod's processes, in the same app or another.
+> A capability granted to a container acts on the namespaces its user namespace owns, so a network namespace owned elsewhere would leave a granted `NET_ADMIN` or `NET_BIND_SERVICE` with nothing to act on.
 
 The runtime MUST allocate each range holder's ID range, and MUST record the allocation before the holder's first container is created.
 The runtime MUST NOT allocate a range any ID of which another holder's range holds, or which the host's user database holds for any user or group.
