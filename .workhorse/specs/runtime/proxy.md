@@ -276,17 +276,18 @@ Every proxied route MUST set these fields on each request it forwards, replacing
 | --- | --- |
 | `X-Forwarded-For` | the address the request is attributed to |
 | `X-Forwarded-Proto` | `https` for a request that arrived over TLS or QUIC, and `http` otherwise |
-| `X-Forwarded-Host` | the host the request named, with any port it named |
-| `Forwarded` | a single element whose `for`, `proto` and `host` parameters carry the same three values |
+| `X-Forwarded-Host` | the authority the client sent: the request's `:authority` on HTTP/2 and HTTP/3 where it carries one, and its `Host` otherwise |
+| `Forwarded` | a single element whose `for`, `proto` and `host` parameters carry the values of `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` |
 
-The `for` parameter MUST carry an IPv6 address in brackets and quoted, as [RFC 7239 §6](https://www.rfc-editor.org/rfc/rfc7239#section-6) requires.
+In `Forwarded`, an IPv6 address in `for` MUST be enclosed in brackets, and a parameter value that is not a token MUST be written as a quoted string, as [RFC 7239 §4 and §6](https://www.rfc-editor.org/rfc/rfc7239#section-4) require.
 Every proxied route MUST remove any `X-Real-IP` field from each request it forwards.
 A proxied route MUST set these fields before applying its request [header operations](#header-operations), so that an operation the app declares on one of them prevails.
 
 > [!NOTE]
-> The proxy trusts nothing in front of it, so a value a client wrote into one of these fields never reaches a pod.
+> The proxy trusts nothing in front of it, so a value a client wrote into a field the proxy sets or removes never reaches a pod.
 > A pod that trusts these fields from addresses within [`PROXY_SOURCE_SUBNET`](../language/constants.md#host-constants), and from nowhere else, learns the client's address from the proxy alone.
 > `X-Real-IP` is removed so that a value a client wrote cannot pass for one the proxy set.
+> An ingress that does not terminate HTTP carries no forwarding fields, so its pods see the proxy's address and not the client's.
 
 ## Header operations
 
@@ -337,7 +338,7 @@ BSL gives that subnet to scripts as [`PROXY_SOURCE_SUBNET`](../language/constant
 
 > [!NOTE]
 > Pod networks have no IPv4, so the proxy's IPv4 address never reaches a pod.
-> The subnet is the narrowest range that holds every instance's address, since an [upgrade](#proxy-upgrades) runs two instances at once.
+> An instance may take any address in the subnet, and an [upgrade](#proxy-upgrades) runs two instances at once, so the subnet as a whole is where the proxy connects from.
 > Besides the proxy instances, it holds only the host's side of the proxy network, and the [pod network source](infrastructure.md#pod-network-sources) rule keeps a pod from sending from it.
 
 ## Proxy lifecycle
