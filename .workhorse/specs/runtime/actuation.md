@@ -34,7 +34,11 @@ The preserved data of a volume the runtime would otherwise have deleted, kept un
 
 ### ID range
 
-The block of 65536 host user and group IDs onto which a container's user namespace maps the container's own IDs 0 to 65535.
+The block of 65536 host user and group IDs onto which the user namespace of each of a range holder's containers maps the container's own IDs 0 to 65535.
+
+### Range holder
+
+A pod instance, a shell session, the proxy or the resolver: that which an ID range is allocated to, whose containers all map that range.
 
 ## Deployment and Job instances
 
@@ -68,29 +72,29 @@ A container whose definition [names a user](../language/container.md#privileges)
 
 ## User namespaces
 
-The runtime MUST run every workload container, the proxy, the resolver, and the container of every [shell session](../interface/shells.md#shell-session) in a user namespace of its own.
-The user namespace MUST map the container's user and group IDs 0 to 65535 onto the container's [ID range](#id-range), and no other IDs.
+The runtime MUST run every container of a [range holder](#range-holder) (every workload container, the proxy, the resolver, and the container of every [shell session](../interface/shells.md#shell-session)) in a user namespace of its own.
+The user namespace MUST map the container's user and group IDs 0 to 65535 onto its holder's [ID range](#id-range), and no other IDs.
 
 > [!NOTE]
 > A process that breaks out of its container lands as a host user that owns no host file and holds no capability on the host, rather than as root.
-> Each container having a range of its own keeps an escape from one pod away from every other pod's processes, in the same app or another.
+> Each holder having a range of its own keeps an escape from one pod away from every other pod's processes, in the same app or another.
 
-The runtime MUST allocate each container's ID range, and MUST record the allocation before the container is created.
-The runtime MUST NOT allocate a range any ID of which another container's range holds, or which the host's user database holds for any user or group.
+The runtime MUST allocate each range holder's ID range, and MUST record the allocation before the holder's first container is created.
+The runtime MUST NOT allocate a range any ID of which another holder's range holds, or which the host's user database holds for any user or group.
 If it cannot establish which IDs the host's user database holds, the runtime MUST NOT allocate a range, and MUST NOT start the container; for a workload container it MUST file [`start_failed`](faults.md#workload-faults) for the instance.
-The runtime MUST publish each range it holds in the host's user database, from before the container is created until the range is released, and MUST publish them again when it starts.
+The runtime MUST publish each range it holds in the host's user database, from before its holder's first container is created until the range is released, and MUST publish them again when it starts.
 The runtime MUST NOT start a container whose range it has not published.
 If publishing a range, or removing the publication of a released one, fails, the runtime MUST file [`id_ranges_unpublished`](faults.md#host-faults), and MUST try again with successive attempts spaced by an increasing delay up to a fixed maximum, for as long as it fails.
 The [Linux platform](../platform/linux.md#container-id-ranges) settles where ranges are drawn from and how they are published.
 
-A container MUST keep its range for as long as it exists.
-The runtime MUST release a range only once it has established that the container holding it no longer exists, and MUST then remove its publication.
+A holder MUST keep its range while any supervised unit or container of the holder exists, including between a container's exit and its supervisor's restart of it.
+The runtime MUST release a range only once it has established that no supervised unit and no container of its holder exists, and MUST then remove its publication.
 The runtime MUST remove only the publications it recorded making.
 
 A container whose process would run as a user or group outside 0 to 65535 cannot run in its user namespace.
 The runtime MUST NOT start such a container, and MUST file [`start_failed`](faults.md#workload-faults) for its instance, naming the ID.
 
-When the runtime finds a container it runs that is not in a user namespace this section requires, or whose user namespace maps a range other than the one recorded for it, it MUST replace the container.
+When the runtime finds a container it runs that is not in a user namespace this section requires, or whose user namespace maps a range other than the one recorded for its holder, it MUST replace the container.
 
 The runtime MUST NOT start a container this section places in a user namespace while the container runtime cannot give a user-namespaced container its image without copying the image's content, or while the host's user database does not resolve the ranges the runtime publishes.
 While either holds, the runtime MUST file [`user_namespaces_unavailable`](faults.md#host-faults), and MUST check again on each later reconciliation iteration.
