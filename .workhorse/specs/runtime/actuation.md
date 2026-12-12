@@ -82,13 +82,16 @@ The user namespace MUST map the container's user and group IDs 0 to 65535 onto i
 The runtime MUST allocate each range holder's ID range, and MUST record the allocation before the holder's first container is created.
 The runtime MUST NOT allocate a range any ID of which another holder's range holds, or which the host's user database holds for any user or group.
 If it cannot establish which IDs the host's user database holds, the runtime MUST NOT allocate a range, and MUST NOT start the container; for a workload container it MUST file [`start_failed`](faults.md#workload-faults) for the instance.
-The runtime MUST publish each range it holds in the host's user database, from before its holder's first container is created until the range is released, and MUST publish them again when it starts.
+The runtime MUST publish each range it holds in the host's user database, from before its holder's first container is created until the range is released.
+The runtime MUST record each publication before making it.
+When it starts, the runtime MUST publish again every range it holds, and MUST remove every publication it recorded for a range it no longer holds.
 The runtime MUST NOT start a container whose range it has not published.
 If publishing a range, or removing the publication of a released one, fails, the runtime MUST file [`id_ranges_unpublished`](faults.md#host-faults), and MUST try again with successive attempts spaced by an increasing delay up to a fixed maximum, for as long as it fails.
 The [Linux platform](../platform/linux.md#container-id-ranges) settles where ranges are drawn from and how they are published.
 
 A holder MUST keep its range while any supervised unit or container of the holder exists, including between a container's exit and its supervisor's restart of it.
-The runtime MUST release a range only once it has established that no supervised unit and no container of its holder exists, and MUST then remove its publication.
+The runtime MUST release a range only once it has established that no supervised unit and no container of its holder exists, including for a holder whose first container was never created.
+The runtime MUST remove a range's publication before it releases the range.
 The runtime MUST remove only the publications it recorded making.
 
 A container whose process would run as a user or group outside 0 to 65535 cannot run in its user namespace.
