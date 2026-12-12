@@ -955,12 +955,7 @@ async fn actuate_one_pod(
                 // spec: ACTU#failures-to-start
                 // A user database that cannot be read is a user namespace
                 // facility not established, reported against the host alone.
-                Err(
-                    ref e @ crate::system::actuator::ActuateError::IdRange {
-                        source: crate::runtime::id_ranges::RangeError::Undetermined(_),
-                        ..
-                    },
-                ) => {
+                Err(ref e) if e.is_facility_failure() => {
                     tracing::warn!(
                         instance = %dr.instance.display_name,
                         error = %e,

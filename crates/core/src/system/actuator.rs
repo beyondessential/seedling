@@ -157,6 +157,22 @@ pub enum ActuateError {
     },
 }
 
+impl ActuateError {
+    /// Whether allocating an ID range failed because the host's user database
+    /// could not be read: a user namespace facility not established, which is
+    /// reported against the host alone rather than against the holder.
+    // spec: ACTU#failures-to-start
+    pub(crate) fn is_facility_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::IdRange {
+                source: crate::runtime::id_ranges::RangeError::Undetermined(_),
+                ..
+            }
+        )
+    }
+}
+
 /// Why the spec hash an instance would start with could not be worked out.
 ///
 /// It is never "nothing to compare": the instance's drift is unknown, not
@@ -1141,6 +1157,23 @@ mod tests {
         )
         .unwrap();
         (data, store)
+    }
+
+    // spec: ACTU#failures-to-start
+    #[test]
+    fn only_an_unreadable_user_database_is_a_facility_failure() {
+        use crate::runtime::id_ranges::RangeError;
+
+        let failure = |source| IdRangeSnafu.into_error(source);
+        assert!(failure(RangeError::Undetermined("unreadable".to_owned())).is_facility_failure());
+        assert!(!failure(RangeError::Exhausted).is_facility_failure());
+        assert!(
+            !failure(RangeError::Publish {
+                name: "seedling-pod".to_owned(),
+                source: std::io::Error::other("refused"),
+            })
+            .is_facility_failure()
+        );
     }
 
     // spec: ACTU#volume-creation-and-seeding

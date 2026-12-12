@@ -1311,20 +1311,6 @@ fn ensure_action(
     }
 }
 
-/// Whether allocating an ID range failed because the host's user database
-/// could not be read: a user namespace facility not established, which is
-/// reported against the host alone rather than against the holder.
-// spec: ACTU#failures-to-start
-fn is_facility_failure(e: &crate::system::actuator::ActuateError) -> bool {
-    matches!(
-        e,
-        crate::system::actuator::ActuateError::IdRange {
-            source: crate::runtime::id_ranges::RangeError::Undetermined(_),
-            ..
-        }
-    )
-}
-
 /// What to do with `caddy_failed` once an iteration has a proxy serving.
 #[derive(Debug, PartialEq, Eq)]
 enum CaddyFaultAction {
@@ -1781,7 +1767,7 @@ impl Reconciler {
             Ok(base) => base,
             Err(e) => {
                 error!(error = %e, "cannot allocate the resolver's ID range; no workload is started");
-                if !is_facility_failure(&e) {
+                if !e.is_facility_failure() {
                     self.file_system_fault(
                         "resolver_failed",
                         &format!("cannot allocate the resolver's ID range: {e}"),
@@ -1894,7 +1880,7 @@ impl Reconciler {
             (Some(result), _) => Some(result),
             (None, Err(e)) => {
                 error!(error = %e, "cannot allocate the proxy's ID range; skipping nftables and proxy this tick");
-                if !is_facility_failure(&e) {
+                if !e.is_facility_failure() {
                     self.file_system_fault(
                         "caddy_failed",
                         &format!("cannot allocate the proxy's ID range: {e}"),
