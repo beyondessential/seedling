@@ -225,7 +225,7 @@ On success the result is `{ "remapped": true, "held_id": <string> }`, giving the
 | `database` | string | yes | the Postgres database's name |
 
 The server MUST reject the request with `not_found` if the Postgres database has no mapping.
-On success the result is `{ "unmapped": true, "held_id": <string or null> }`, giving the held database made, or `null` where there was no database to hold, and the server MUST emit a `PostgresDatabaseUnmapped` event.
+On success the result is `{ "unmapped": true, "held_database_id": <string or null> }`, giving the held database made, or `null` where the runtime established that the cluster held no database to hold, and the server MUST emit a `PostgresDatabaseUnmapped` event.
 
 ## Held databases
 

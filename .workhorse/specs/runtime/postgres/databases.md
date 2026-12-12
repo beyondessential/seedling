@@ -92,8 +92,9 @@ A role of an app's Postgres database MUST NOT be able to create roles or databas
 
 ### Removing a mapping
 
-The runtime MUST reject the removal of a mapping while any instance of a pod that mounts the Postgres database is running.
-Removing a mapping MUST hold the database.
+The runtime MUST reject the removal or the change of a mapping while any instance of a pod that mounts the Postgres database is running.
+Removing a mapping MUST hold the database, where one exists on the cluster.
+The runtime MUST determine whether one exists before it removes the mapping, and MUST reject the removal while it cannot.
 
 ### Remapping
 
@@ -123,10 +124,16 @@ On adoption, the runtime MUST:
 
 ## Held databases
 
-The runtime MUST hold a mapped Postgres database's database when its app is [uninstalled](../app-teardown.md), when an operator removes or changes its mapping, and when the app is deregistered.
+The runtime MUST hold a Postgres database's database on its cluster when its app is [uninstalled](../app-teardown.md#teardown), when an operator removes or changes its mapping, and when the app is [deregistered](../app-teardown.md#deregistration).
 The runtime MUST NOT hold it when the app's definition merely stops declaring it, but MUST stop each of its roles from logging in until the definition declares it again.
 
-To hold a database, the runtime MUST stop each of its roles from logging in, MUST rename the database and each role to names allocated for the held database, and MUST record the held database with the app, the Postgres database's name and the cluster it came from.
+To hold a database, the runtime MUST first record the held database durably, with the app, the Postgres database's name, the cluster it is on and the names allocated for it, and only then stop each of its roles from logging in, end the sessions connected to it, and rename the database and each role to the held database's names.
+A hold MUST fail while the cluster is not running.
+Where the renaming fails, the runtime MUST rename back what it renamed, let the roles log in again, remove the held database's record, and fail the operation that needed the hold, leaving it as it was.
+When the runtime starts and finds a held database recorded whose renaming it did not record as finished, it MUST finish the renaming.
+
+A failed hold fails an unmapping, a remapping or a deregistration, which the runtime MUST reject or leave undone.
+An uninstall MUST NOT complete while a hold it needs has not succeeded: the runtime MUST retry the hold, with a wait that starts at one minute, doubles with each consecutive failure and is capped at one hour, and MUST hold the [`postgres_hold_failed`](../faults.md#app-faults) fault for the Postgres database until it succeeds.
 Should the app declare the Postgres database again, or be installed again, it gets a new database under its unchanged recorded names.
 The runtime MUST NOT drop a held database until an operator confirms it.
 
