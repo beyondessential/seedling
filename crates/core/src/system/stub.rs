@@ -85,6 +85,8 @@ pub struct StubContainerRuntime {
     refuse_volume_removal: std::sync::atomic::AtomicBool,
     /// Whether listing networks fails, as an unreadable listing does.
     refuse_network_listing: std::sync::atomic::AtomicBool,
+    /// Whether creating a network fails.
+    refuse_network_creation: std::sync::atomic::AtomicBool,
     /// Images whose pulls do not succeed, and how each goes instead.
     pull_faults: Mutex<HashMap<String, PullFault>>,
     /// The shell session containers asked for, in order.
@@ -140,6 +142,7 @@ impl StubContainerRuntime {
             volumes_root,
             refuse_volume_removal: std::sync::atomic::AtomicBool::new(false),
             refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
+            refuse_network_creation: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
             execs: Mutex::default(),
         }
@@ -166,6 +169,13 @@ impl StubContainerRuntime {
     #[cfg(test)]
     pub(crate) fn refuse_network_listing(&self, refuse: bool) {
         self.refuse_network_listing
+            .store(refuse, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Make every later network creation fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn refuse_network_creation(&self, refuse: bool) {
+        self.refuse_network_creation
             .store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -475,6 +485,12 @@ impl ContainerRuntime for StubContainerRuntime {
         _ipv4: Option<Ipv4Net>,
     ) -> BoxFuture<'a, Result<String, BoxError>> {
         async move {
+            if self
+                .refuse_network_creation
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(format!("creating network {name} refused").into());
+            }
             self.insert_network(name, bridge_name, false);
             Ok(bridge_name.to_owned())
         }

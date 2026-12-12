@@ -5017,11 +5017,11 @@ mod tests {
         assert!(!filed(ISOLATION_FAULT_SUBJECT));
     }
 
-    // spec: DNS#resolver-lifecycle
+    // spec: ACTU#user-namespace-facilities
     #[test]
-    fn no_workload_is_started_while_the_resolver_is_not_up() {
-        // Reachable backends that cannot bring a resolver up: its container
-        // runtime fails every call, as one that has gone away mid-run does.
+    fn a_container_runtime_gone_mid_run_holds_starts_as_facilities_undetermined() {
+        // Reachable backends whose container runtime fails every call, as one
+        // that has gone away mid-run does.
         let dir = tempfile::tempdir().unwrap();
         let container: Arc<dyn crate::system::ContainerRuntime> =
             Arc::new(crate::system::unavailable::UnavailableContainerRuntime);
@@ -5035,6 +5035,35 @@ mod tests {
             dir.path(),
         ));
         let oi = crate::oi::test_support::TestOi::with_driver(system);
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "demo",
+                "script": r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#,
+            }),
+        )
+        .unwrap();
+        *oi.state.registry.read().get("demo").unwrap().phase.lock() = AppPhase::Installed;
+        let mut reconciler = test_reconciler(&oi);
+
+        assert!(oi.block_on(reconciler.tick()));
+        let held = active_kinds(&oi, "_system");
+        assert!(
+            held.iter()
+                .any(|(k, _)| k == "user_namespaces_undetermined"),
+            "{held:?}"
+        );
+        assert!(!held.iter().any(|(k, _)| k == "user_namespaces_unavailable"));
+        assert!(active_kinds(&oi, "demo").is_empty());
+    }
+
+    // spec: DNS#resolver-lifecycle
+    #[test]
+    fn no_workload_is_started_while_the_resolver_is_not_up() {
+        // Reachable backends that cannot bring a resolver up: its network
+        // cannot be created.
+        let (oi, containers, _dir) = with_stub_containers();
+        containers.refuse_network_creation(true);
         oi.call(
             "/apps/create",
             serde_json::json!({
