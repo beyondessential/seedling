@@ -81,14 +81,23 @@ The kernel-level checks run on a qemu VM booted from the latest BES Linux images
 
 The VM carries the image's sysctls, AppArmor and lockdown settings, so what passes there passes on a deployed host.
 
+### Verification results (BES cloud image 2026.12.10: kernel 7.0.0-48, podman 5.7.0, systemd 259)
+
+- **Namespace ownership.** `--uidmap 0:B:65536 --gidmap 0:B:65536` on rootful podman creates the net, mnt, ipc, uts, pid and cgroup namespaces owned by the container's user namespace. Root binds port 80 with `NET_BIND_SERVICE`, and `NET_ADMIN` adds a dummy link. `podman inspect` exposes `HostConfig.IDMappings`, which is what unfit detection reads.
+- **Image layers.** Mapped, not copied: storage size is unchanged, and the overlay lowerdir is a `mapped/` idmapped view. `podman info` reports `store.graphStatus["Supports shifting"] = "true"`, which is the image-facility probe, through the existing `system_info_libpod` call.
+- **Volumes.** `-v SRC:DST:idmap,nosuid,nodev` gives the identity view (on-disk N is container N) on BTRFS and tmpfs; both show `idmapped,nosuid,nodev` in `/proc/mounts`. NFS4 fails in crun's `mount_setattr` with `EINVAL`, so the daemon's probe is `open_tree(OPEN_TREE_CLONE)` + `mount_setattr(MOUNT_ATTR_IDMAP)` against a throwaway user namespace: `EINVAL` means cannot be mapped, any other error is undetermined.
+- **userdb.** The BES image ships neither `libnss-systemd` nor `systemd-userdbd`, and `nsswitch.conf` reads `files` only, so the user-database facility is missing as shipped. Installing both packages makes their postinst add `systemd` to the `passwd` and `group` lines. The drop-ins (`NAME.user`, `NAME.group`, `ID.user` and `ID.group` links, `NAME:NAME.membership`, all world-readable) then resolve through `getent` by name and ID, and `ps` shows the container's process by name. The deb gains both as dependencies.
+- **`SYS_PTRACE`.** Under `ptrace_scope = 2`, a granted `SYS_PTRACE` attaches strace to a process in the same container; without it the attach is refused. No CTR change.
+
 ## Checklist
 
-- [ ] Stand up the verification VM
-- [ ] Verify the userdb drop-in record shape and file naming, and that `ps`, `top` and the journal resolve a published block by name, in the VM
-- [ ] Verify rootful podman with explicit ID maps creates the container's network, mount, IPC, UTS and PID namespaces owned by its user namespace (a granted `NET_BIND_SERVICE` binds port 80, `NET_ADMIN` configures the pod network); if not, create the network namespace from inside the user namespace
-- [ ] Verify ID-mapped overlay layers with explicit maps on the VM's kernel, and settle the image-mapping probe
-- [ ] Verify a granted `SYS_PTRACE` works within a container's user namespace under `kernel.yama.ptrace_scope = 2`, and record the result in the CTR note if it doesn't
-- [ ] Check whether the NAT64 translator can run namespaced with a daemon-owned TUN device; if so, add it to the ACTU list
+- [x] Stand up the verification VM
+- [x] Verify the userdb drop-in record shape and file naming, and that `ps`, `top` and the journal resolve a published block by name, in the VM
+- [x] Verify rootful podman with explicit ID maps creates the container's network, mount, IPC, UTS and PID namespaces owned by its user namespace (a granted `NET_BIND_SERVICE` binds port 80, `NET_ADMIN` configures the pod network); if not, create the network namespace from inside the user namespace
+- [x] Verify ID-mapped overlay layers with explicit maps on the VM's kernel, and settle the image-mapping probe
+- [x] Verify a granted `SYS_PTRACE` works within a container's user namespace under `kernel.yama.ptrace_scope = 2`, and record the result in the CTR note if it doesn't
+- [ ] Check whether the NAT64 translator can run namespaced with a daemon-owned TUN device; if so, add it to the ACTU list (deferred: the spec keeps it outside, and nothing else depends on it)
+- [ ] Add `libnss-systemd` and `systemd-userdbd` to the deb's `Depends`, and to `docs/deploying.md`
 - [ ] Range table migration and allocator, with the undetermined variant split from "free"
 - [ ] userdb publication, republish at start, removal by recorded name; reserved `seedling-` prefix
 - [ ] Ranges per range holder (pod instance, shell session, proxy, resolver), kept while the holder's supervised unit or any container exists; password file lock held through publication
