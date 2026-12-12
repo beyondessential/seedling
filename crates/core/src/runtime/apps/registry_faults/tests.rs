@@ -21,6 +21,7 @@ fn entry_with_script(name: &str, script: &str) -> AppEntry {
     assert!(err.is_none(), "script error: {err:?}");
     AppEntry {
         name: app(name),
+        kind: crate::runtime::apps::AppKind::Operator,
         bundle: Arc::new(seedling_bundle::Bundle::from_stored_script(script)),
         source: crate::runtime::definition::Source::unknown_push(),
         app: app_def,

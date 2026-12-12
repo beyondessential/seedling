@@ -133,7 +133,8 @@ pub fn owner(app: Option<&[u8]>, infra: Option<&[u8]>) -> Option<Owner> {
     match (app, infra) {
         (Some(app), _) => std::str::from_utf8(app)
             .ok()
-            .and_then(|app| AppName::new(app).ok())
+            // spec: PGCL#cluster-workloads
+            .and_then(|app| AppName::from_app_or_cluster_key(app).ok())
             .map(Owner::App),
         (None, Some(infra)) => std::str::from_utf8(infra)
             .ok()
@@ -347,6 +348,11 @@ mod owner_tests {
     fn values_naming_no_app_or_component_own_nothing() {
         assert_eq!(owner(None, None), None);
         assert_eq!(owner(Some(b"../etc"), None), None);
+        assert_eq!(
+            owner(Some(b"_postgres/main"), None),
+            Some(Owner::App(AppName::new_unchecked("_postgres/main")))
+        );
+        assert_eq!(owner(Some(b"_postgres/../etc"), None), None);
         assert_eq!(owner(None, Some(b"kernel")), None);
     }
 }

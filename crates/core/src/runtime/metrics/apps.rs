@@ -55,7 +55,7 @@ impl AppSource {
     /// The instances of every registered app that are running at this tick,
     /// each with its unit and the bridge of its pod network.
     async fn running(&self) -> Vec<Running> {
-        let apps = self.state.registry.read().names();
+        let apps = self.state.registry.read().all_names();
         let records = self.state.db.call(move |db| {
             apps.into_iter()
                 .map(|app| {
@@ -210,7 +210,7 @@ impl AppSource {
     }
 
     async fn volumes(&self) -> Vec<Reading> {
-        let apps = self.state.registry.read().names();
+        let apps = self.state.registry.read().all_names();
         let store = &self.state.driver.volume_store;
         let records = self
             .state

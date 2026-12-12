@@ -70,6 +70,7 @@ fn upsert_param_replaces_existing_value() {
 fn make_entry(name: &str, script_error: Option<&str>) -> AppEntry {
     AppEntry {
         name: app(name),
+        kind: crate::runtime::apps::AppKind::Operator,
         bundle: Arc::default(),
         source: Source::unknown_push(),
         app: crate::defs::app::App::default(),

@@ -232,6 +232,13 @@ pub trait ContainerRuntime: Send + Sync + 'static {
         argv: &'a [String],
         extra_env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>>;
+
+    /// Run a container from `spec` to completion and return what it wrote and
+    /// its exit code. The container is removed once it exits.
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>>;
 }
 
 pub trait ProcessManager: Send + Sync + 'static {
@@ -718,7 +725,8 @@ impl System {
         let data_plane_arc: Arc<dyn DataPlane> = Arc::new(stub::StubDataPlane::default());
         let proxy: Arc<dyn NetworkProxy> = Arc::new(stub::StubNetworkProxy);
 
-        let volume_store = volume_store::VolumeStore::new(data_dir, storage)?;
+        let volume_store = volume_store::VolumeStore::new(data_dir, storage)?
+            .with_postgres_sockets(data_dir.join("postgres-run"));
 
         // The caddy_admin_client field on Reconciler holds the live HTTP
         // client used during blue/green Caddy upgrades. Stub mode never
@@ -760,7 +768,8 @@ impl System {
     /// answer, rather than only what it does when the world agrees.
     pub fn setup_unavailable(data_dir: &Path) -> Result<SystemSetup, BoxError> {
         let volume_store =
-            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?;
+            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?
+                .with_postgres_sockets(data_dir.join("postgres-run"));
         let placeholder_client = reqwest::Client::builder()
             .build()
             .expect("default reqwest client builds");
@@ -803,7 +812,8 @@ impl System {
                 data_dir,
                 Arc::new(stub::StubVolumeStorage),
             )
-            .expect("the volume store opens"),
+            .expect("the volume store opens")
+            .with_postgres_sockets(data_dir.join("postgres-run")),
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,

@@ -1,0 +1,862 @@
+//! The Postgres methods for clusters.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use parking_lot::Mutex;
+use seedling_protocol::{
+    error::{ErrorCode, HandlerResult, OiError},
+    names::{AppName, PostgresClusterName},
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::definition::block_on;
+use crate::{
+    defs::resource::ResourceKind,
+    oi::{handler::RequestCtx, state::OiState},
+    runtime::{
+        apps::{AppKind, AppPhase, AppRegistry, seeds::store_app_seed, transition_phase},
+        definition::Source,
+        faults::{self, FaultScope},
+        gates, generations, history,
+        postgres::{
+            clusters::{self, ClusterRecord},
+            definition, image, paths,
+            probe::{self, Reach},
+            state::{self as cluster_state, Observed},
+        },
+        priority::{self, AppPriority},
+        restart_gens,
+        seeds::{AppSeed, Seed},
+    },
+    system::types::{ContainerFilter, INSTANCE_LABEL, RESTART_GEN_LABEL},
+};
+
+/// The major version below which a cluster is refused.
+const MIN_MAJOR: u32 = 18;
+
+/// How long a restart is waited on before the request answers `internal`.
+// spec: PGM#restarting-a-cluster
+const RESTART_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a deletion waits for the cluster to stop.
+const STOP_WAIT: Duration = Duration::from_secs(5 * 60);
+
+const POLL: Duration = Duration::from_millis(500);
+
+fn invalid(message: impl Into<String>) -> OiError {
+    OiError::new(ErrorCode::RequirementsInvalid, message.into())
+}
+
+// spec: PGM#requests
+fn cluster_name(name: &str) -> Result<PostgresClusterName, OiError> {
+    PostgresClusterName::new(name).map_err(|e| invalid(format!("invalid cluster name: {e}")))
+}
+
+// spec: PGM#requests
+fn existing(state: &OiState, name: &PostgresClusterName) -> Result<ClusterRecord, OiError> {
+    let lookup = name.clone();
+    state
+        .db
+        .call(move |db| clusters::get(db, &lookup))
+        .map_err(|e| OiError::internal(format!("reading the cluster's record: {e}")))?
+        .ok_or_else(|| OiError::not_found(format!("no cluster named {name}")))
+}
+
+fn budget_weight(weight: f64) -> Result<f64, OiError> {
+    if weight.is_finite() && weight > 0.0 {
+        Ok(weight)
+    } else {
+        Err(invalid(format!(
+            "budget_weight must be a number greater than 0, got {weight}"
+        )))
+    }
+}
+
+fn app_priority(priority: &str) -> Result<AppPriority, OiError> {
+    priority.parse().map_err(|e| invalid(format!("{e}")))
+}
+
+// ---------------------------------------------------------------------------
+// /postgres/clusters/list
+// ---------------------------------------------------------------------------
+
+/// The apps holding a `crash_loop` fault, read once for every cluster a
+/// request observes.
+fn crash_looping_apps(state: &OiState) -> Result<BTreeSet<AppName>, String> {
+    state
+        .db
+        .call(|db| {
+            faults::list_active_faults_in_scope(db, &FaultScope::Kind("crash_loop".to_owned()))
+        })
+        .map(|faults| faults.into_iter().map(|f| f.app).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// Whether a cluster of that name is already recorded.
+fn taken_name(state: &OiState, name: &PostgresClusterName) -> Result<bool, OiError> {
+    let lookup = name.clone();
+    state
+        .db
+        .call(move |db| clusters::get(db, &lookup))
+        .map(|found| found.is_some())
+        .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))
+}
+
+/// Whether the app `key` holds a `crash_loop` fault, by `crash_looping_apps`'
+/// answer. A failed read stays a failure for every cluster.
+fn crash_looping(apps: &Result<BTreeSet<AppName>, String>, key: &AppName) -> Result<bool, String> {
+    apps.as_ref()
+        .map(|apps| apps.contains(key))
+        .map_err(Clone::clone)
+}
+
+/// The phase of the cluster's app, `None` where it has no registry entry.
+fn phase_of(state: &OiState, key: &AppName) -> Option<Arc<Mutex<AppPhase>>> {
+    state
+        .registry
+        .read()
+        .get(key.as_str())
+        .map(|entry| Arc::clone(&entry.phase))
+}
+
+/// Whether the cluster accepts connections, as one connection attempt found.
+async fn reach_of(state: &OiState, name: &PostgresClusterName) -> Reach {
+    let reach = probe::reach(&state.driver.volume_store.postgres_socket_dir(name)).await;
+    if let Reach::Failed(reason) = &reach {
+        tracing::debug!(cluster = %name, %reason, "could not tell whether the cluster accepts connections");
+    }
+    reach
+}
+
+/// What the runtime can observe of one cluster now, given which apps
+/// `crash_looping_apps` found crash looping.
+fn observe(
+    state: &OiState,
+    record: &ClusterRecord,
+    crash_looping_apps: &Result<BTreeSet<AppName>, String>,
+) -> Observed {
+    let key = record.key();
+    let phase = phase_of(state, &key).map(|phase| phase.lock().clone());
+    cluster_state::observe(phase, crash_looping(crash_looping_apps, &key), || {
+        block_on(reach_of(state, &record.name))
+    })
+}
+
+/// What a cluster's observation rests on besides the connection: its key, its
+/// app's phase, and whether it is crash looping.
+struct Standing {
+    key: AppName,
+    phase: Option<AppPhase>,
+    crash_looping: Result<bool, String>,
+}
+
+/// What each record stands at, read before any connection is attempted so
+/// that the clusters connected to and the clusters the answers are given to
+/// are decided from the same reading.
+fn standings(
+    state: &OiState,
+    records: &[ClusterRecord],
+    crash_looping_apps: &Result<BTreeSet<AppName>, String>,
+) -> Vec<Standing> {
+    records
+        .iter()
+        .map(|record| {
+            let key = record.key();
+            let phase = phase_of(state, &key).map(|phase| phase.lock().clone());
+            let crash_looping = crash_looping(crash_looping_apps, &key);
+            Standing {
+                key,
+                phase,
+                crash_looping,
+            }
+        })
+        .collect()
+}
+
+/// Connect to every cluster whose state no reading settles, all at once, and
+/// return what each attempt found by the record's position.
+///
+/// Which clusters those are is `cluster_state::warrants_connection`'s to say,
+/// the same decision `cluster_state::observe` makes of each answer below.
+fn reach_all(
+    state: &OiState,
+    records: &[ClusterRecord],
+    standings: &[Standing],
+) -> BTreeMap<usize, Reach> {
+    let wanted: Vec<usize> = standings
+        .iter()
+        .enumerate()
+        .filter(|(_, standing)| {
+            cluster_state::warrants_connection(standing.phase.clone(), &standing.crash_looping)
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let reaches = block_on(futures_util::future::join_all(
+        wanted.iter().map(|&at| reach_of(state, &records[at].name)),
+    ));
+    wanted.into_iter().zip(reaches).collect()
+}
+
+// spec: PGM#listing-clusters
+pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
+    let (records, priorities) = state
+        .db
+        .call(|db| {
+            Ok::<_, rusqlite::Error>((clusters::list(db)?, priority::load_all_app_priorities(db)?))
+        })
+        .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
+
+    let crash_loops = crash_looping_apps(state);
+    let standings = standings(state, &records, &crash_loops);
+    // spec: PGM#listing-clusters
+    // One connection window for the listing rather than one per cluster: a
+    // cluster whose server never answers holds up only itself.
+    let mut reaches = reach_all(state, &records, &standings);
+    let mut out = Vec::with_capacity(records.len());
+    for (at, (record, standing)) in records.iter().zip(standings).enumerate() {
+        let key = standing.key;
+        // spec: PRIO#unreadable-priorities
+        // A cluster without a stored priority stands at the default every app
+        // does, which is what the reconciler applies to it.
+        let priority = match priorities.get(&key) {
+            Some(Ok(p)) => *p,
+            Some(Err(e)) => {
+                return Err(OiError::internal(format!(
+                    "reading cluster {}'s priority: {e}",
+                    record.name
+                )));
+            }
+            None => AppPriority::default(),
+        };
+        let observed = cluster_state::observe(standing.phase, standing.crash_looping, || {
+            // Only a cluster `reach_all` connected to reaches here, and it
+            // connected to every cluster this decision asks about. A missing
+            // answer is no answer, never a definite one.
+            reaches.remove(&at).unwrap_or_else(|| {
+                Reach::Failed("the cluster was not among those connected to".to_owned())
+            })
+        });
+        out.push(json!({
+            "name": record.name,
+            "key": key,
+            "major": record.major,
+            "version": observed.version,
+            "base_image": record.base_image,
+            // The host catalog arrives with its own card; until then no
+            // cluster can be judged behind it.
+            "behind": Value::Null,
+            "behind_known": false,
+            "state": observed.state.as_str(),
+            "budget_weight": record.budget_weight,
+            "priority": priority.as_str(),
+            "overrides": {},
+            "awaiting_restart": false,
+            "extensions": [],
+            "databases": 0,
+            "held_databases": 0,
+            "backup": {
+                "running": Value::Null,
+                "last_run": Value::Null,
+                "last_success": Value::Null,
+                "retry_after": Value::Null,
+            },
+        }));
+    }
+    Ok(Value::Array(out))
+}
+
+// ---------------------------------------------------------------------------
+// /postgres/clusters/create
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateParams {
+    name: String,
+    #[serde(default)]
+    major: Option<u32>,
+    #[serde(default)]
+    base_image: Option<String>,
+    #[serde(default)]
+    budget_weight: Option<f64>,
+    #[serde(default)]
+    priority: Option<String>,
+}
+
+/// Create the cluster's data volume and socket directory, owned by the user
+/// its base image runs PostgreSQL as.
+// spec: PGCL#clusters
+fn prepare_storage(state: &OiState, record: &ClusterRecord) -> Result<(), OiError> {
+    let store = &state.driver.volume_store;
+    let data = paths::data_volume(&record.name);
+    let created = block_on(store.create(&data))
+        .map_err(|e| OiError::internal(format!("creating the cluster's data volume: {e}")))?;
+    if !created {
+        // Storage the runtime has no record of is nobody's to adopt.
+        return Err(OiError::internal(format!(
+            "storage already stands where the cluster's data would go: {}",
+            store.path(&data).display()
+        )));
+    }
+    let socket = store.postgres_socket_dir(&record.name);
+    let prepared = block_on(async {
+        store
+            .give_to(&store.path(&data), record.uid, record.gid)
+            .await?;
+        tokio::fs::create_dir_all(&socket).await?;
+        store.give_to(&socket, record.uid, record.gid).await
+    });
+    if let Err(e) = prepared {
+        discard_storage(state, record);
+        return Err(OiError::internal(format!(
+            "preparing the cluster's storage: {e}"
+        )));
+    }
+    Ok(())
+}
+
+/// Remove storage a create made before it failed.
+fn discard_storage(state: &OiState, record: &ClusterRecord) {
+    let data = paths::data_volume(&record.name);
+    if let Err(e) = block_on(state.driver.volume_store.remove(&data)) {
+        tracing::error!(cluster = %record.name, "removing the data volume of a failed create: {e}");
+    }
+    remove_socket_dir(state, &record.name);
+}
+
+fn remove_socket_dir(state: &OiState, name: &PostgresClusterName) {
+    let socket = state.driver.volume_store.postgres_socket_dir(name);
+    if let Err(e) = std::fs::remove_dir_all(&socket)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(cluster = %name, "removing the cluster's socket directory: {e}");
+    }
+}
+
+// spec: PGM#creating-a-cluster
+// spec: PGCL#clusters
+pub(crate) fn create_cluster(
+    state: &OiState,
+    params: CreateParams,
+    ctx: &RequestCtx,
+) -> HandlerResult {
+    let name = cluster_name(&params.name)?;
+    if let Some(major) = params.major
+        && major < MIN_MAJOR
+    {
+        return Err(invalid(format!(
+            "the major version must be {MIN_MAJOR} or later, got {major}"
+        )));
+    }
+    let weight = budget_weight(params.budget_weight.unwrap_or(1.0))?;
+    // spec: PRIO#priority-setting
+    let priority = match params.priority.as_deref() {
+        Some(p) => app_priority(p)?,
+        None => AppPriority::High,
+    };
+    // spec: PGM#creating-a-cluster
+    // The host catalog lists no images until it is fetched, so a cluster
+    // needs a base image named.
+    let base_image = match params.base_image.as_deref().map(str::trim) {
+        Some(image) if !image.is_empty() => image.to_owned(),
+        _ => {
+            return Err(invalid(
+                "base_image is required: the host catalog lists no image to default to",
+            ));
+        }
+    };
+
+    // Refuse a name already taken before pulling anything. The check that
+    // decides is the one under the lock below.
+    if taken_name(state, &name)? {
+        return Err(invalid(format!("a cluster named {name} already exists")));
+    }
+
+    // spec: PGCL#images
+    block_on(state.container_runtime.pull_image(&base_image)).map_err(|e| {
+        invalid(format!(
+            "the base image could not be pulled, so its major version cannot be determined: {e}"
+        ))
+    })?;
+    let output = block_on(
+        state
+            .container_runtime
+            .run_to_completion(image::probe_spec(&base_image)),
+    )
+    .map_err(|e| OiError::internal(format!("running the base image: {e}")))?;
+    let facts = image::parse_probe(&output)
+        .map_err(|e| invalid(format!("the base image is refused: {e}")))?;
+    if facts.major < MIN_MAJOR {
+        return Err(invalid(format!(
+            "the base image runs PostgreSQL {}, and the major version must be {MIN_MAJOR} or later",
+            facts.version
+        )));
+    }
+    if let Some(major) = params.major
+        && major != facts.major
+    {
+        return Err(invalid(format!(
+            "the base image runs PostgreSQL {}, not major version {major}",
+            facts.version
+        )));
+    }
+
+    let record = ClusterRecord {
+        name: name.clone(),
+        major: facts.major,
+        base_image: base_image.clone(),
+        uid: facts.uid,
+        gid: facts.gid,
+        budget_weight: weight,
+        created_at: jiff::Timestamp::now().to_string(),
+    };
+    let key = record.key();
+
+    let bundle = definition::bundle(&record);
+    let seed =
+        Seed::draw().map_err(|e| OiError::internal(format!("no seed could be drawn: {e:?}")))?;
+    let app_seed = AppSeed::Ready(seed.clone());
+    let (app, script_error) = crate::runtime::apps::evaluate(
+        &key,
+        &bundle,
+        &BTreeMap::new(),
+        &app_seed,
+        &state.script_limits,
+    );
+    if let Some(e) = script_error {
+        return Err(OiError::internal(format!(
+            "the built-in cluster definition does not evaluate: {e}"
+        )));
+    }
+
+    // spec: PGCL#cluster-deletion
+    // Held from the check that decides the name is free to the commit that
+    // takes it, and no longer: pulling the image and running the probe would
+    // otherwise block this cluster's every other change.
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
+    if taken_name(state, &name)? {
+        return Err(invalid(format!("a cluster named {name} already exists")));
+    }
+
+    prepare_storage(state, &record)?;
+
+    let source = Source::Pushed {
+        pushed_by: Some((*ctx.events.actor).clone()),
+        reported_origin: None,
+    };
+    let (record_owned, key_owned, bundle_owned, source_owned, cipher) = (
+        record.clone(),
+        key.clone(),
+        Arc::clone(&bundle),
+        source.clone(),
+        Arc::clone(&state.cipher),
+    );
+    // spec: APPS#registration
+    // The record, the cluster's registration and its install commit together,
+    // and only then does the cluster's app appear in the registry.
+    let committed = state.db.call(move |db| {
+        db.atomically(|db| {
+            if !clusters::insert(db, &record_owned)? {
+                return Err(rusqlite::Error::StatementChangedRows(0));
+            }
+            super::apps::persist_app_fields(db, &key_owned, 0, false, false)?;
+            store_app_seed(db, &cipher, &key_owned, &seed)?;
+            let generation =
+                generations::bump_register(db, &key_owned, &bundle_owned, &source_owned)?;
+            super::apps::persist_app_fields(db, &key_owned, generation, true, false)?;
+            priority::save_app_priority(db, &key_owned, priority)?;
+            let install_seq = AppRegistry::record_install_completed(db, &key_owned)?;
+            // spec: GRUN#app-setup
+            gates::store::mark_set_up(db, &key_owned)?;
+            Ok((generation, install_seq))
+        })
+    });
+    let (generation, install_seq) = match committed {
+        Ok(v) => v,
+        Err(e) => {
+            discard_storage(state, &record);
+            return Err(OiError::internal(format!("recording the cluster: {e}")));
+        }
+    };
+
+    super::apps::record_initial_run(state, &key, &bundle, &app_seed, generation, &app, None);
+
+    {
+        let mut reg = state.registry.write();
+        let entry = reg.insert_registered(
+            key.clone(),
+            bundle,
+            source,
+            app,
+            None,
+            Arc::clone(&state.tick_notify),
+            generation,
+            app_seed,
+        );
+        entry.kind = AppKind::PostgresCluster(name.clone());
+        *entry.phase.lock() = AppPhase::Installed;
+        entry.install_seq = Some(install_seq);
+    }
+    if let Some(entry) = state.registry.read().get(key.as_str()) {
+        super::apps::sync_fault_state(&state.db, entry);
+    }
+
+    tracing::info!(cluster = %name, major = facts.major, image = %base_image, "created Postgres cluster");
+    // spec: PGCL#clusters
+    ctx.events
+        .postgres_cluster_created(&name, facts.major, &base_image);
+    state.tick_notify.notify_one();
+    Ok(json!({ "created": true }))
+}
+
+// ---------------------------------------------------------------------------
+// /postgres/clusters/update
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateParams {
+    name: String,
+    #[serde(default)]
+    budget_weight: Option<f64>,
+    #[serde(default)]
+    priority: Option<String>,
+}
+
+// spec: PGM#changing-a-cluster
+pub(crate) fn update_cluster(
+    state: &OiState,
+    params: UpdateParams,
+    ctx: &RequestCtx,
+) -> HandlerResult {
+    let name = cluster_name(&params.name)?;
+    let weight = params.budget_weight.map(budget_weight).transpose()?;
+    let priority = params.priority.as_deref().map(app_priority).transpose()?;
+
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
+    let record = existing(state, &name)?;
+    let key = record.key();
+
+    let mut changes = Map::new();
+    if let Some(w) = weight {
+        changes.insert("budget_weight".to_owned(), json!(w));
+    }
+    if let Some(p) = priority {
+        changes.insert("priority".to_owned(), json!(p.as_str()));
+    }
+    if changes.is_empty() {
+        return Err(invalid("the request changes nothing"));
+    }
+
+    let name_owned = name.clone();
+    state
+        .db
+        .call(move |db| {
+            db.atomically(|db| {
+                if let Some(w) = weight {
+                    clusters::set_budget_weight(db, &name_owned, w)?;
+                }
+                // spec: PRIO#priority-setting
+                if let Some(p) = priority {
+                    priority::save_app_priority(db, &key, p)?;
+                }
+                Ok(())
+            })
+        })
+        .map_err(|e| OiError::internal(format!("recording the change: {e}")))?;
+
+    // spec: PGCL#clusters
+    ctx.events.postgres_cluster_updated(&name, changes);
+    state.tick_notify.notify_one();
+    Ok(json!({ "updated": true }))
+}
+
+// ---------------------------------------------------------------------------
+// /postgres/clusters/restart
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NameParams {
+    name: String,
+}
+
+/// Whether the cluster's server answers.
+fn answering(state: &OiState, record: &ClusterRecord) -> bool {
+    let reach = block_on(probe::reach(
+        &state.driver.volume_store.postgres_socket_dir(&record.name),
+    ));
+    if let Reach::Failed(reason) = &reach {
+        tracing::debug!(cluster = %record.name, %reason, "could not tell whether the cluster answers");
+    }
+    matches!(reach, Reach::Accepting { .. })
+}
+
+/// The restart generation the container running the cluster was started with,
+/// where that can be told.
+enum StartedWith {
+    /// The container carries this generation. One started before any restart
+    /// was recorded carries no generation, which is generation 0.
+    Generation(u64),
+    /// No container runs the cluster: the reconciler has not created one yet,
+    /// or has taken the old one away to put its replacement in its place.
+    NoContainer,
+    /// Which generation the container carries could not be told, which is
+    /// neither a container at a generation nor no container at all.
+    Unknown(String),
+}
+
+/// The restart generation the container running the cluster's deployment was
+/// started with.
+///
+/// The containers it reads are those carrying the identity recorded for the
+/// deployment's instance, rather than any container whose name is shaped like
+/// the cluster's. Where a replaced container still stands beside its
+/// replacement, the generation is the latest of theirs.
+// spec: CTL#deployment-restart
+fn started_with(state: &OiState, key: &AppName) -> StartedWith {
+    let lookup = key.clone();
+    let recorded = state
+        .db
+        .call(move |db| history::instances_for_app(db, &lookup));
+    let instance = match recorded {
+        Ok(instances) => instances.into_iter().find(|instance| {
+            instance.kind == ResourceKind::Deployment
+                && instance.name.as_deref() == Some(definition::DEPLOYMENT)
+        }),
+        Err(e) => {
+            return StartedWith::Unknown(format!("reading the cluster's instances: {e}"));
+        }
+    };
+    // The reconciler records the instance before it creates the container, so
+    // an instance it has not recorded has no container either.
+    let Some(instance) = instance else {
+        return StartedWith::NoContainer;
+    };
+
+    let id = instance.id.to_hex();
+    let listed = block_on(state.container_runtime.list(ContainerFilter {
+        label: Some((INSTANCE_LABEL, &id)),
+        ..ContainerFilter::default()
+    }));
+    let containers = match listed {
+        Ok(containers) => containers,
+        Err(e) => {
+            return StartedWith::Unknown(format!("listing the cluster's containers: {e}"));
+        }
+    };
+    let mut latest: Option<u64> = None;
+    for container in containers {
+        let generation = match container.labels.get(RESTART_GEN_LABEL) {
+            // A container started before any restart was recorded for the
+            // deployment carries no generation, which is generation 0.
+            None => 0,
+            Some(generation) => match generation.parse() {
+                Ok(generation) => generation,
+                Err(e) => {
+                    return StartedWith::Unknown(format!(
+                        "the restart generation {generation:?} of container {}: {e}",
+                        container.name
+                    ));
+                }
+            },
+        };
+        latest = Some(latest.map_or(generation, |latest: u64| latest.max(generation)));
+    }
+    match latest {
+        Some(generation) => StartedWith::Generation(generation),
+        None => StartedWith::NoContainer,
+    }
+}
+
+/// Whether the restart recorded as generation `wanted` has been applied: the
+/// container running the cluster was started with that generation or a later
+/// one, which only a container created since the restart was recorded can
+/// carry.
+///
+/// What could not be told is not an applied restart, and neither is a cluster
+/// with no container: the wait goes on until one of them answers for itself.
+// spec: CTL#deployment-restart
+fn replaced(started_with: &StartedWith, wanted: u64) -> bool {
+    match started_with {
+        StartedWith::Generation(generation) => *generation >= wanted,
+        StartedWith::NoContainer | StartedWith::Unknown(_) => false,
+    }
+}
+
+// spec: PGM#restarting-a-cluster
+// spec: PGCL#settings
+pub(crate) fn restart_cluster(
+    state: &OiState,
+    params: NameParams,
+    ctx: &RequestCtx,
+) -> HandlerResult {
+    let name = cluster_name(&params.name)?;
+    // Nothing that waits on the cluster itself runs under the lock, which
+    // this cluster's every other change waits on.
+    let (record, key, generation) = {
+        let cluster = state.postgres_cluster_lock(&name);
+        let _cluster = cluster.lock();
+        let record = existing(state, &name)?;
+        let key = record.key();
+        let installed = phase_of(state, &key).is_some_and(|p| *p.lock() == AppPhase::Installed);
+        if !installed {
+            return Err(invalid(format!(
+                "cluster {name} is not running its workloads"
+            )));
+        }
+
+        // spec: CTL#deployment-restart
+        // The cluster's container is respecified, which replaces it.
+        let key_owned = key.clone();
+        let generation = state
+            .db
+            .call(move |db| restart_gens::bump_restart_gen(db, &key_owned, definition::DEPLOYMENT))
+            .map_err(|e| OiError::internal(format!("recording the restart: {e}")))?;
+        state.tick_notify.notify_one();
+        (record, key, generation)
+    };
+
+    let deadline = Instant::now() + RESTART_WAIT;
+    loop {
+        let started_with = started_with(state, &key);
+        if let StartedWith::Unknown(reason) = &started_with {
+            tracing::debug!(cluster = %name, %reason, "could not tell whether the cluster's container has been replaced");
+        }
+        // spec: PGM#restarting-a-cluster
+        // The restart is answered once the container the restart replaces is
+        // gone and its replacement's server answers, so a cluster that was
+        // down when the restart was asked for is answered for too, and the
+        // answer still means the cluster is running again.
+        if replaced(&started_with, generation) && answering(state, &record) {
+            // spec: PGCL#clusters
+            ctx.events.postgres_cluster_restarted(&name, "operator");
+            return Ok(json!({ "restarted": true }));
+        }
+        if Instant::now() >= deadline {
+            let observed = observe(state, &record, &crash_looping_apps(state)).state;
+            return Err(OiError::internal(format!(
+                "cluster {name} is not running again yet; it is {}, and the restart goes on",
+                observed.as_str()
+            )));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// /postgres/clusters/delete
+// ---------------------------------------------------------------------------
+
+/// Set the cluster's app back to installed after a deletion that cannot go on.
+fn reinstall(state: &OiState, key: &AppName, phase: &Arc<Mutex<AppPhase>>) {
+    let (key_owned, phase_owned) = (key.clone(), Arc::clone(phase));
+    if let Err(e) = state
+        .db
+        .call(move |db| transition_phase(&phase_owned, AppPhase::Installed, db, &key_owned))
+    {
+        tracing::error!(app = %key, "starting a cluster again after a failed deletion: {e}");
+    }
+    state.tick_notify.notify_one();
+}
+
+// spec: PGM#deleting-a-cluster
+// spec: PGCL#cluster-deletion
+pub(crate) fn delete_cluster(
+    state: &OiState,
+    params: NameParams,
+    ctx: &RequestCtx,
+) -> HandlerResult {
+    let name = cluster_name(&params.name)?;
+    // spec: PGCL#cluster-deletion
+    // Held from the check that no mapping names the cluster through to its
+    // record being gone, so no mapping can arrive in between. It is this
+    // cluster's alone, so the wait for its containers to stop, up to five
+    // minutes, holds up nothing else.
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
+    let record = existing(state, &name)?;
+    let key = record.key();
+    let phase = phase_of(state, &key).ok_or_else(|| {
+        OiError::internal(format!(
+            "cluster {name}'s workloads are not registered, so it cannot be stopped"
+        ))
+    })?;
+
+    // Stop the cluster: its app's teardown stops its instances.
+    if *phase.lock() == AppPhase::Installed {
+        let (key_owned, phase_owned) = (key.clone(), Arc::clone(&phase));
+        state
+            .db
+            .call(move |db| transition_phase(&phase_owned, AppPhase::Uninstalling, db, &key_owned))
+            .map_err(|e| OiError::internal(format!("recording the cluster's stop: {e}")))?;
+        state.tick_notify.notify_one();
+    }
+    let deadline = Instant::now() + STOP_WAIT;
+    while *phase.lock() != AppPhase::NotInstalled {
+        if Instant::now() >= deadline {
+            reinstall(state, &key, &phase);
+            return Err(OiError::internal(format!(
+                "cluster {name} did not stop in time, and is being started again"
+            )));
+        }
+        std::thread::sleep(POLL);
+    }
+
+    // spec: ACTU#held-volumes
+    let reason = format!("Postgres cluster {name} deleted");
+    let held = match block_on(state.driver.volume_store.hold_as(
+        &paths::data_volume(&name),
+        paths::DATA_VOLUME,
+        key.as_str(),
+        &reason,
+    )) {
+        Ok(held) => held,
+        Err(e) => {
+            reinstall(state, &key, &phase);
+            return Err(OiError::internal(format!(
+                "the cluster's data could not be held, so it is kept: {e}"
+            )));
+        }
+    };
+    if let Some(meta) = &held {
+        ctx.events
+            .held_volume_created(meta.id, &key, &meta.volume_name, &meta.reason);
+    }
+
+    // spec: TRD#deregistration
+    // spec: PGCL#cluster-deletion
+    // Every fault filed against the key goes with the rest of its state.
+    let (name_owned, key_owned) = (name.clone(), key.clone());
+    state
+        .db
+        .call(move |db| {
+            db.atomically(|db| {
+                clusters::delete(db, &name_owned)?;
+                super::apps::discard_app_state(db, &key_owned)
+            })
+        })
+        .map_err(|e| {
+            OiError::internal(format!(
+                "the cluster's data is held, but its record could not be removed: {e}"
+            ))
+        })?;
+    state.registry.write().deregister(key.as_str());
+    remove_socket_dir(state, &name);
+
+    let held_id = held.map(|meta| meta.id);
+    tracing::info!(cluster = %name, ?held_id, "deleted Postgres cluster");
+    // spec: PGCL#clusters
+    ctx.events.postgres_cluster_deleted(&name, held_id);
+    Ok(json!({ "deleted": true, "held_id": held_id }))
+}
+
+#[cfg(test)]
+mod tests;

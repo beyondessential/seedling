@@ -967,13 +967,32 @@ pub fn try_resolve_external_volumes(
     use crate::system::types::{MountSource, ResolvedExternalMount};
 
     let app_owned = app.clone();
-    let (mappings, site_vols) = db.call(move |db| {
+    let (mappings, site_vols, cluster) = db.call(move |db| {
         let mappings = external_volume_mappings::list_for_app(db, &app_owned)?;
         let site_vols = site_volumes::list(db)?;
-        Ok::<_, rusqlite::Error>((mappings, site_vols))
+        let cluster = crate::runtime::postgres::clusters::by_key(db, &app_owned)?;
+        Ok::<_, rusqlite::Error>((mappings, site_vols, cluster))
     })?;
 
     let mut resolved = HashMap::new();
+    // spec: PGCL#clusters
+    // spec: PGCL#reaching-a-cluster
+    // A cluster's data and socket directory are bound by the runtime from the
+    // cluster's record. No operator mapping can name a cluster's key.
+    if let Some(cluster) = &cluster {
+        use crate::runtime::postgres::paths;
+        let data = vol_store.path(&paths::data_volume(&cluster.name));
+        let socket = vol_store.postgres_socket_dir(&cluster.name);
+        for (volume, path) in [(paths::DATA_VOLUME, data), (paths::SOCKET_VOLUME, socket)] {
+            resolved.insert(
+                ExternalVolumeName::new_unchecked(volume),
+                ResolvedExternalMount {
+                    source: MountSource::Bind(path),
+                    read_only: false,
+                },
+            );
+        }
+    }
     for mapping in mappings {
         let mount = match &mapping.target {
             VolumeRef::Site { name } => {

@@ -289,6 +289,7 @@ impl TestOi {
         );
         let state = Arc::new(OiState {
             registry: Arc::clone(&engine.registry),
+            postgres_clusters: parking_lot::Mutex::default(),
             spki_fingerprint: OnceLock::new(),
             start_time: Instant::now(),
             started_at: jiff::Timestamp::now(),
@@ -385,6 +386,12 @@ impl TestOi {
     /// which panics inside an async context.
     pub fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
         self.rt.block_on(f)
+    }
+
+    /// Enter the harness's own runtime, as a dispatch does, so that a piece of
+    /// a handler called on its own may await what the handler awaits.
+    pub fn entered(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.rt.enter()
     }
 
     /// Dispatch `method` with `params` and return the parsed `result` value,

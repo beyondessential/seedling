@@ -35,6 +35,7 @@ pub mod nat64_prefix;
 pub mod operations;
 pub mod param_map;
 pub mod pod_networks;
+pub mod postgres;
 pub mod priority;
 pub(crate) mod private_files;
 pub mod probe;

@@ -207,6 +207,52 @@ bsl_name_newtype! {
     AppName
 }
 
+/// The prefix of a Postgres cluster's key: the app name its workloads run,
+/// and its faults are filed, under.
+// spec: PGCL#cluster-key
+pub const POSTGRES_CLUSTER_KEY_PREFIX: &str = "_postgres/";
+
+impl AppName {
+    /// `raw` as an app name, or as the key of a validly named Postgres
+    /// cluster. On the cluster branch the error is the cluster name's own.
+    // spec: PGCL#cluster-key
+    pub fn from_app_or_cluster_key(raw: &str) -> Result<AppName, InvalidName> {
+        match raw.strip_prefix(POSTGRES_CLUSTER_KEY_PREFIX) {
+            Some(cluster) => PostgresClusterName::new(cluster).map(|c| c.key()),
+            None => AppName::new(raw),
+        }
+    }
+
+    /// This name as it appears inside unit, network, slice and volume names.
+    ///
+    /// An operator app's name is used as it is. A Postgres cluster's key holds
+    /// a `/`, which none of those names may, so it becomes a `.`. No app name
+    /// holds `_` or `.`, so no cluster's component equals any app's.
+    pub fn name_component(&self) -> std::borrow::Cow<'_, str> {
+        let s = self.as_str();
+        if s.contains('/') {
+            std::borrow::Cow::Owned(s.replace('/', "."))
+        } else {
+            std::borrow::Cow::Borrowed(s)
+        }
+    }
+}
+
+bsl_name_newtype! {
+    /// Name of a Postgres cluster, as an operator gives it.
+    PostgresClusterName
+}
+
+impl PostgresClusterName {
+    /// The cluster's key, the app name its workloads, faults, logs and metrics
+    /// carry. It begins with `_`, which no app name may, so it is never an
+    /// operator app's name.
+    // spec: PGCL#cluster-key
+    pub fn key(&self) -> AppName {
+        AppName::new_unchecked(format!("{POSTGRES_CLUSTER_KEY_PREFIX}{self}"))
+    }
+}
+
 bsl_name_newtype! {
     /// Canonical name of a BSL action within an app.
     ///
@@ -468,6 +514,32 @@ impl ServiceRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: PGCL#cluster-key
+    #[test]
+    fn a_cluster_key_is_not_an_app_name() {
+        let key = PostgresClusterName::new("main").unwrap().key();
+        assert_eq!(key.as_str(), "_postgres/main");
+        assert!(AppName::new(key.as_str()).is_err());
+    }
+
+    #[test]
+    fn an_app_name_component_is_the_name() {
+        let app = AppName::new("my-app").unwrap();
+        assert_eq!(app.name_component(), "my-app");
+    }
+
+    #[test]
+    fn a_cluster_component_holds_no_slash_and_matches_no_app() {
+        let component = PostgresClusterName::new("pg-main")
+            .unwrap()
+            .key()
+            .name_component()
+            .into_owned();
+        assert_eq!(component, "_postgres.pg-main");
+        assert!(!component.contains('/'));
+        assert!(AppName::new(component.as_str()).is_err());
+    }
 
     #[test]
     fn accepts_canonical_app_names() {

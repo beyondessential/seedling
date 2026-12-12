@@ -994,7 +994,7 @@ impl Reconciler {
                          persists. Error: {e}"
                     ),
                 );
-                return (Vec::new(), reg.names().len().max(1));
+                return (Vec::new(), reg.all_names().len().max(1));
             }
         };
         // spec: AUTO#scale
@@ -1028,11 +1028,11 @@ impl Reconciler {
                          advances while this persists. Error: {e}"
                     ),
                 );
-                return (Vec::new(), reg.names().len().max(1));
+                return (Vec::new(), reg.all_names().len().max(1));
             }
         };
 
-        for name in reg.names() {
+        for name in reg.all_names() {
             let entry = match reg.get(name.as_str()) {
                 Some(e) => e,
                 None => continue,

@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{OptionalExtension as _, types::ValueRef};
-use seedling_protocol::names::AppName;
+use seedling_protocol::names::{AppName, POSTGRES_CLUSTER_KEY_PREFIX};
 use serde_json::{Map, Value, json};
 
 use crate::runtime::{
@@ -233,7 +233,14 @@ fn apps(db: &Db, tree: &mut Tree) -> Result<(), ExportError> {
     let names = rows(
         db,
         "the registered apps",
-        "SELECT name FROM registered_apps ORDER BY name",
+        // spec: PGCL#clusters
+        // A Postgres cluster's workloads are registered under its key, and
+        // are not an app.
+        &format!(
+            "SELECT name FROM registered_apps \
+             WHERE name NOT IN (SELECT '{POSTGRES_CLUSTER_KEY_PREFIX}' || name FROM postgres_clusters) \
+             ORDER BY name"
+        ),
         &[],
     )?;
     for row in names {
