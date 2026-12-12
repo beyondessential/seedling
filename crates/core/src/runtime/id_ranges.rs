@@ -172,6 +172,9 @@ pub struct IdRange {
     pub holder: Holder,
     pub record_name: String,
     pub published: bool,
+    /// The holder is gone and the range is being released: its publication
+    /// is removed, then its record.
+    pub released: bool,
 }
 
 /// IDs the host already holds, as ranges of `(first, count)`.
@@ -243,6 +246,12 @@ pub trait UserDatabase: Send + Sync + 'static {
     /// The name the user with ID `uid` resolves to, if any.
     fn uid_name(&self, uid: u32) -> Result<Option<String>, String>;
 
+    /// Whether lookups of users and groups consult the records [`publish`]
+    /// writes.
+    ///
+    /// [`publish`]: UserDatabase::publish
+    fn consults_published_records(&self) -> Result<bool, String>;
+
     /// Publish a range of `base` under `name`, replacing any publication of
     /// the same name.
     fn publish(&self, name: &str, base: u32) -> std::io::Result<()>;
@@ -300,6 +309,7 @@ fn row_to_range(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<IdRange>> {
     let id: String = row.get(2)?;
     let record_name: String = row.get(3)?;
     let published: bool = row.get(4)?;
+    let released: bool = row.get(5)?;
     let (Ok(base), Some(kind)) = (u32::try_from(base), HolderKind::parse(&kind)) else {
         return Ok(None);
     };
@@ -308,10 +318,11 @@ fn row_to_range(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<IdRange>> {
         holder: Holder { kind, id },
         record_name,
         published,
+        released,
     }))
 }
 
-const COLUMNS: &str = "base, holder_kind, holder_id, record_name, published";
+const COLUMNS: &str = "base, holder_kind, holder_id, record_name, published, released";
 
 /// The range recorded for `holder`, if it has one.
 // spec: ACTU#user-namespaces
@@ -371,6 +382,14 @@ fn set_published(db: &Db, base: u32, published: bool) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn set_released(db: &Db, base: u32) -> rusqlite::Result<()> {
+    db.conn.execute(
+        "UPDATE id_ranges SET released = 1 WHERE base = ?1",
+        params![i64::from(base)],
+    )?;
+    Ok(())
+}
+
 fn delete(db: &Db, base: u32) -> rusqlite::Result<()> {
     db.conn.execute(
         "DELETE FROM id_ranges WHERE base = ?1",
@@ -390,11 +409,17 @@ fn delete(db: &Db, base: u32) -> rusqlite::Result<()> {
 // spec: LINUX#container-id-ranges
 pub fn ensure(db: &Db, users: &dyn UserDatabase, holder: &Holder) -> Result<IdRange, RangeError> {
     if let Some(mut range) = recorded(db, holder)? {
-        if !range.published {
-            publish(db, users, &range)?;
-            range.published = true;
+        if range.released {
+            // The holder's earlier range was being released when it came
+            // back: finish that, and give it a fresh one.
+            finish_release(db, users, &range)?;
+        } else {
+            if !range.published {
+                publish(db, users, &range)?;
+                range.published = true;
+            }
+            return Ok(range);
         }
-        return Ok(range);
     }
 
     let _lock = users.lock().map_err(RangeError::Lock)?;
@@ -415,6 +440,7 @@ pub fn ensure(db: &Db, users: &dyn UserDatabase, holder: &Holder) -> Result<IdRa
             holder: holder.clone(),
             record_name: name,
             published: false,
+            released: false,
         };
         insert(db, &range)?;
         if let Err(e) = publish(db, users, &range) {
@@ -452,6 +478,12 @@ pub fn release(db: &Db, users: &dyn UserDatabase, holder: &Holder) -> Result<(),
     let Some(range) = recorded(db, holder)? else {
         return Ok(());
     };
+    set_released(db, range.base)?;
+    finish_release(db, users, &range)
+}
+
+/// Remove a released range's publication, then its record.
+fn finish_release(db: &Db, users: &dyn UserDatabase, range: &IdRange) -> Result<(), RangeError> {
     users
         .unpublish(&range.record_name, range.base)
         .map_err(|source| RangeError::Publish {
@@ -463,25 +495,55 @@ pub fn release(db: &Db, users: &dyn UserDatabase, holder: &Holder) -> Result<(),
     Ok(())
 }
 
-/// Publish every recorded range again, as the runtime does when it starts.
-/// Returns the ranges whose publication failed, with why.
+/// Note every held range as not yet published, as the runtime does when it
+/// starts: the host's user database may have lost its publications with a
+/// restart of the host, so [`settle`] publishes each again.
 // spec: ACTU#user-namespaces
-pub fn republish_all(
-    db: &Db,
-    users: &dyn UserDatabase,
-) -> rusqlite::Result<Vec<(IdRange, std::io::Error)>> {
+pub fn mark_all_unpublished(db: &Db) -> rusqlite::Result<()> {
+    db.conn
+        .execute("UPDATE id_ranges SET published = 0 WHERE released = 0", [])?;
+    Ok(())
+}
+
+/// Bring every recorded range's publication to where its record says it
+/// should be: a held range not yet published is published, and a released
+/// one has its publication removed, then its record. Returns each range that
+/// could not be settled, with why.
+// spec: ACTU#user-namespaces
+pub fn settle(db: &Db, users: &dyn UserDatabase) -> rusqlite::Result<Vec<(IdRange, RangeError)>> {
     let (ranges, _) = all(db)?;
     let mut failed = Vec::new();
     for range in ranges {
-        match users.publish(&range.record_name, range.base) {
-            Ok(()) => set_published(db, range.base, true)?,
-            Err(e) => {
-                set_published(db, range.base, false)?;
-                failed.push((range, e));
-            }
+        let outcome = if range.released {
+            finish_release(db, users, &range)
+        } else if !range.published {
+            publish(db, users, &range)
+        } else {
+            Ok(())
+        };
+        match outcome {
+            Ok(()) => {}
+            Err(RangeError::Db(e)) => return Err(e),
+            Err(e) => failed.push((range, e)),
         }
     }
     Ok(failed)
+}
+
+/// Whether the host's user database can be read and resolves the ranges
+/// this runtime publishes: it consults the published records, and a published
+/// range's first ID resolves to its record's name. An `Err` is a database that
+/// could not be asked, never a "no".
+// spec: ACTU#user-namespace-facilities
+pub fn user_database_resolves(db: &Db, users: &dyn UserDatabase) -> Result<bool, String> {
+    if !users.consults_published_records()? {
+        return Ok(false);
+    }
+    let (ranges, _) = all(db).map_err(|e| format!("reading the ID range records: {e}"))?;
+    let Some(sample) = ranges.iter().find(|r| r.published && !r.released) else {
+        return Ok(true);
+    };
+    Ok(users.uid_name(sample.base)?.as_deref() == Some(sample.record_name.as_str()))
 }
 
 #[cfg(test)]

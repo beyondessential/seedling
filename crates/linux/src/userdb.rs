@@ -45,6 +45,7 @@ pub struct HostUserDatabase {
     dir: PathBuf,
     subuid: PathBuf,
     subgid: PathBuf,
+    nsswitch: PathBuf,
 }
 
 impl Default for HostUserDatabase {
@@ -53,6 +54,7 @@ impl Default for HostUserDatabase {
             dir: PathBuf::from(USERDB_DIR),
             subuid: PathBuf::from("/etc/subuid"),
             subgid: PathBuf::from("/etc/subgid"),
+            nsswitch: PathBuf::from("/etc/nsswitch.conf"),
         }
     }
 }
@@ -60,11 +62,12 @@ impl Default for HostUserDatabase {
 impl HostUserDatabase {
     /// A user database publishing into `dir` and reading subordinate IDs from
     /// `subuid` and `subgid`, for tests.
-    pub fn at(dir: PathBuf, subuid: PathBuf, subgid: PathBuf) -> Self {
+    pub fn at(dir: PathBuf, subuid: PathBuf, subgid: PathBuf, nsswitch: PathBuf) -> Self {
         Self {
             dir,
             subuid,
             subgid,
+            nsswitch,
         }
     }
 
@@ -125,6 +128,27 @@ pub fn parse_subordinate_ids(contents: &str) -> Vec<(u32, u32)> {
             Some((first, count))
         })
         .collect()
+}
+
+/// Whether the name service switch configuration has both the `passwd` and
+/// the `group` database consult systemd's user database (the `systemd`
+/// service), through which the records in [`USERDB_DIR`] resolve.
+// spec: LINUX#user-namespace-facilities
+pub fn nsswitch_consults_systemd(contents: &str) -> bool {
+    let consults = |database: &str| {
+        contents.lines().any(|line| {
+            let line = line.split('#').next().unwrap_or_default();
+            let Some((name, services)) = line.split_once(':') else {
+                return false;
+            };
+            name.trim() == database
+                && services
+                    .split_whitespace()
+                    .filter(|service| !service.starts_with('['))
+                    .any(|service| service == "systemd")
+        })
+    };
+    consults("passwd") && consults("group")
 }
 
 fn read_subordinate_ids(path: &Path, taken: &mut TakenIds) -> Result<(), String> {
@@ -217,6 +241,13 @@ impl UserDatabase for HostUserDatabase {
         User::from_uid(uid.into())
             .map(|user| user.map(|u| u.name))
             .map_err(|e| format!("looking up user {uid}: {e}"))
+    }
+
+    // spec: LINUX#user-namespace-facilities
+    fn consults_published_records(&self) -> Result<bool, String> {
+        let contents = fs::read_to_string(&self.nsswitch)
+            .map_err(|e| format!("reading {}: {e}", self.nsswitch.display()))?;
+        Ok(nsswitch_consults_systemd(&contents))
     }
 
     // spec: LINUX#container-id-ranges

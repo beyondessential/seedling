@@ -1290,6 +1290,10 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
         self.published.lock().remove(name);
         Ok(())
     }
+
+    fn consults_published_records(&self) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// Stub volume storage: plain directories, none of them snapshottable.

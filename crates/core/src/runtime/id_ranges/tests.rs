@@ -18,7 +18,9 @@ struct FakeUsers {
     locked: std::sync::Arc<AtomicBool>,
     published_unlocked: AtomicBool,
     fail_publish: AtomicBool,
+    fail_unpublish: AtomicBool,
     fail_taken: AtomicBool,
+    unconsulted: AtomicBool,
 }
 
 struct Guard(std::sync::Arc<AtomicBool>);
@@ -65,8 +67,15 @@ impl UserDatabase for FakeUsers {
     }
 
     fn unpublish(&self, name: &str, _base: u32) -> std::io::Result<()> {
+        if self.fail_unpublish.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("read-only /run"));
+        }
         self.published.lock().unwrap().remove(name);
         Ok(())
+    }
+
+    fn consults_published_records(&self) -> Result<bool, String> {
+        Ok(!self.unconsulted.load(Ordering::SeqCst))
     }
 }
 
@@ -220,6 +229,9 @@ fn ensure_publishes_under_the_lock() {
         fn unpublish(&self, name: &str, base: u32) -> std::io::Result<()> {
             self.0.unpublish(name, base)
         }
+        fn consults_published_records(&self) -> Result<bool, String> {
+            self.0.consults_published_records()
+        }
     }
     let db = db();
     let users = Checking(FakeUsers::default());
@@ -248,16 +260,77 @@ fn release_removes_the_publication_then_the_record() {
 
 // spec: ACTU#user-namespaces
 #[test]
-fn republish_all_publishes_every_recorded_range_again() {
+fn settle_publishes_every_range_marked_unpublished_at_start() {
     let db = db();
     let users = FakeUsers::default();
     let a = ensure(&db, &users, &Holder::proxy()).unwrap();
     let b = ensure(&db, &users, &Holder::resolver()).unwrap();
     let fresh = FakeUsers::default();
-    assert!(republish_all(&db, &fresh).unwrap().is_empty());
+    mark_all_unpublished(&db).unwrap();
+    assert!(settle(&db, &fresh).unwrap().is_empty());
     let published = fresh.published.lock().unwrap();
     assert_eq!(published.get(&a.record_name), Some(&a.base));
     assert_eq!(published.get(&b.record_name), Some(&b.base));
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn a_release_whose_unpublish_fails_is_finished_by_settle() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    let range = ensure(&db, &users, &holder).unwrap();
+    users.fail_unpublish.store(true, Ordering::SeqCst);
+    assert!(release(&db, &users, &holder).is_err());
+    let kept = recorded(&db, &holder).unwrap().unwrap();
+    assert!(kept.released, "the record stays, marked released");
+
+    let failed = settle(&db, &users).unwrap();
+    assert_eq!(failed.len(), 1);
+    users.fail_unpublish.store(false, Ordering::SeqCst);
+    assert!(settle(&db, &users).unwrap().is_empty());
+    assert!(recorded(&db, &holder).unwrap().is_none());
+    assert!(
+        !users
+            .published
+            .lock()
+            .unwrap()
+            .contains_key(&range.record_name)
+    );
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn a_holder_back_while_its_range_was_released_gets_a_fresh_one() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    ensure(&db, &users, &holder).unwrap();
+    users.fail_unpublish.store(true, Ordering::SeqCst);
+    let _ = release(&db, &users, &holder);
+    users.fail_unpublish.store(false, Ordering::SeqCst);
+    let fresh = ensure(&db, &users, &holder).unwrap();
+    assert!(!fresh.released);
+    assert!(fresh.published);
+}
+
+// spec: ACTU#user-namespace-facilities
+#[test]
+fn the_user_database_resolves_only_when_it_consults_and_finds_a_published_range() {
+    let db = db();
+    let users = FakeUsers::default();
+    assert_eq!(user_database_resolves(&db, &users), Ok(true));
+    let range = ensure(&db, &users, &Holder::proxy()).unwrap();
+    assert_eq!(user_database_resolves(&db, &users), Ok(true));
+    users.published.lock().unwrap().remove(&range.record_name);
+    assert_eq!(user_database_resolves(&db, &users), Ok(false));
+    users
+        .published
+        .lock()
+        .unwrap()
+        .insert(range.record_name.clone(), range.base);
+    users.unconsulted.store(true, Ordering::SeqCst);
+    assert_eq!(user_database_resolves(&db, &users), Ok(false));
 }
 
 // spec: ACTU#user-namespaces
