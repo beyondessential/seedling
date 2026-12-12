@@ -198,8 +198,8 @@ This applies to every volume, of whatever kind, and to whatever an external volu
 The runtime MUST mount every volume into a container so that set-user-ID and set-group-ID bits and device files on it take no effect.
 
 > [!NOTE]
-> A file container root creates is stored as owned by host root, so a set-user-ID executable left on a volume would run as host root for anyone on the host able to reach it.
-> Managed volume storage sits beneath directories only root can traverse; a bind site volume's host path is as reachable on the host as the operator makes it.
+> A file container root creates is stored as owned by host root, so a set-user-ID executable or a device file left on a volume keeps that ownership on the host.
+> No container gains from one through its mounts; on the host, managed volume storage sits beneath directories only root can traverse, and a bind site volume's host path is as reachable as the operator makes it.
 
 A file stored as owned by an ID outside 0 to 65535 appears in a container as the overflow user, and the container's capabilities do not extend to it.
 
