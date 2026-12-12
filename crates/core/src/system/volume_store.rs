@@ -27,6 +27,89 @@ pub enum ConfinedWriteError {
     },
 }
 
+/// A path beneath a confined root made only of plain names, so that
+/// resolving it never goes up a level or stays where it is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConfinedPath(Vec<String>);
+
+impl ConfinedPath {
+    /// Resolve `rel` by its text alone: a leading `/` is ignored, `.` is
+    /// dropped and `..` takes back the name before it. `None` when nothing
+    /// is left, or a `..` would go above the root.
+    pub fn normalise(rel: &str) -> Option<Self> {
+        let mut names: Vec<String> = Vec::new();
+        for segment in rel.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    names.pop()?;
+                }
+                name => names.push(name.to_owned()),
+            }
+        }
+        (!names.is_empty()).then_some(Self(names))
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+
+    /// The last name, the one the path itself is known by in its parent.
+    pub fn file_name(&self) -> &str {
+        self.0
+            .last()
+            .expect("a confined path holds at least one name")
+    }
+
+    /// The names above the last one, empty for a path directly beneath the
+    /// root.
+    pub fn parent_names(&self) -> &[String] {
+        &self.0[..self.0.len() - 1]
+    }
+
+    /// Each directory above this path, from the top down.
+    pub fn ancestors(&self) -> impl Iterator<Item = ConfinedPath> + '_ {
+        (1..self.0.len()).map(|n| Self(self.0[..n].to_vec()))
+    }
+
+    /// Whether this path lies beneath `dir`.
+    pub fn is_beneath(&self, dir: &ConfinedPath) -> bool {
+        self.0.len() > dir.0.len() && self.0.starts_with(&dir.0)
+    }
+}
+
+impl std::fmt::Display for ConfinedPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.join("/"))
+    }
+}
+
+/// What a [`ConfinedPath`] holds, resolved without following a symlink at
+/// any name along it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfinedEntry {
+    /// No entry of any kind is there, nor is one of the directories above.
+    Absent,
+    /// A regular file, with its contents.
+    File(Vec<u8>),
+    Directory,
+    /// A symlink, device, socket or anything else that is not a regular file
+    /// or a directory.
+    Other,
+    /// A name above the path is something other than a directory, a symlink
+    /// included.
+    BeneathNonDirectory,
+}
+
+/// What removing an empty directory found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RmdirOutcome {
+    Removed,
+    NotEmpty,
+    /// Nothing is there, or it is not a directory.
+    NotADirectory,
+}
+
 /// How the host stores volumes: as snapshottable volumes when the data
 /// directory is on the host's snapshotting volume store, and as plain
 /// directories otherwise.
@@ -65,6 +148,52 @@ pub trait VolumeStorage: Send + Sync + 'static {
         rel_path: &'a str,
         contents: &'a [u8],
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
+
+    /// What `rel` beneath `root` holds, without following a symlink at any
+    /// name along it.
+    // spec: ACTU#storage-confinement
+    fn inspect_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<ConfinedEntry, ConfinedWriteError>>;
+
+    /// Replace the file at `rel` beneath `root` with `contents`, so that a
+    /// reader opening it finds either what it held before or `contents` in
+    /// full. The directory above it must exist.
+    // spec: ACTU#bringing-a-directory-in-line
+    // spec: ACTU#storage-confinement
+    fn replace_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+        contents: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
+
+    /// Create the directory `rel` beneath `root`. The directory above it
+    /// must exist.
+    // spec: ACTU#storage-confinement
+    fn mkdir_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
+
+    /// Delete the file at `rel` beneath `root`. A directory there is refused.
+    // spec: ACTU#storage-confinement
+    fn unlink_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
+
+    /// Remove the directory at `rel` beneath `root` if it is empty.
+    // spec: ACTU#storage-confinement
+    fn rmdir_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<RmdirOutcome, ConfinedWriteError>>;
 }
 
 /// Whether `path` is a directory the daemon may act on as its own
@@ -599,6 +728,52 @@ impl VolumeStore {
         contents: &[u8],
     ) -> Result<(), ConfinedWriteError> {
         self.storage.write_confined(root, rel_path, contents).await
+    }
+
+    /// See [`VolumeStorage::inspect_confined`].
+    pub async fn inspect_confined(
+        &self,
+        root: &Path,
+        rel: &ConfinedPath,
+    ) -> Result<ConfinedEntry, ConfinedWriteError> {
+        self.storage.inspect_confined(root, rel).await
+    }
+
+    /// See [`VolumeStorage::replace_confined`].
+    pub async fn replace_confined(
+        &self,
+        root: &Path,
+        rel: &ConfinedPath,
+        contents: &[u8],
+    ) -> Result<(), ConfinedWriteError> {
+        self.storage.replace_confined(root, rel, contents).await
+    }
+
+    /// See [`VolumeStorage::mkdir_confined`].
+    pub async fn mkdir_confined(
+        &self,
+        root: &Path,
+        rel: &ConfinedPath,
+    ) -> Result<(), ConfinedWriteError> {
+        self.storage.mkdir_confined(root, rel).await
+    }
+
+    /// See [`VolumeStorage::unlink_confined`].
+    pub async fn unlink_confined(
+        &self,
+        root: &Path,
+        rel: &ConfinedPath,
+    ) -> Result<(), ConfinedWriteError> {
+        self.storage.unlink_confined(root, rel).await
+    }
+
+    /// See [`VolumeStorage::rmdir_confined`].
+    pub async fn rmdir_confined(
+        &self,
+        root: &Path,
+        rel: &ConfinedPath,
+    ) -> Result<RmdirOutcome, ConfinedWriteError> {
+        self.storage.rmdir_confined(root, rel).await
     }
 
     pub fn site_path(&self, name: &str) -> PathBuf {

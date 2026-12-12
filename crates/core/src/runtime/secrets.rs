@@ -17,6 +17,7 @@ pub struct Cipher {
     key: aead::SecretKey,
     digest_key: auth::SecretKey,
     breaker_digest_key: auth::SecretKey,
+    volume_write_digest_key: auth::SecretKey,
 }
 
 /// The context the key digests' subkey is derived under, so that no other use
@@ -27,6 +28,11 @@ const KEY_DIGEST_CONTEXT: &[u8] = b"seedling gate key digest v1";
 /// digests a breaker is compared by and the digests a gate key is compared
 /// by cannot be made equal by their bytes.
 const BREAKER_DIGEST_CONTEXT: &[u8] = b"seedling breaker digest v1";
+
+/// The context the subkey for digests of a tmpfs volume's declared writes is
+/// derived under, so that those digests and the gate key digests cannot be
+/// made equal by their bytes.
+const VOLUME_WRITE_DIGEST_CONTEXT: &[u8] = b"seedling volume write digest v1";
 
 /// A digest of a gate key under the secret key, which tells keys apart
 /// without holding them.
@@ -183,10 +189,12 @@ impl Cipher {
         };
         let digest_key = subkey(KEY_DIGEST_CONTEXT)?;
         let breaker_digest_key = subkey(BREAKER_DIGEST_CONTEXT)?;
+        let volume_write_digest_key = subkey(VOLUME_WRITE_DIGEST_CONTEXT)?;
         Ok(Self {
             key,
             digest_key,
             breaker_digest_key,
+            volume_write_digest_key,
         })
     }
 
@@ -209,6 +217,14 @@ impl Cipher {
     // spec: LIM#breakers
     pub fn breaker_digest(&self, canonical: &[u8]) -> Result<KeyDigest, Error> {
         let tag = auth::authenticate(&self.breaker_digest_key, canonical)?;
+        KeyDigest::from_bytes(tag.unprotected_as_ref()).ok_or(Error::BadEncoding)
+    }
+
+    /// The digest of `bytes` under the subkey for a tmpfs volume's applied
+    /// write record, as [`key_digest`](Self::key_digest) does under its own.
+    // spec: ACTU#applied-write-record
+    pub fn volume_write_digest(&self, bytes: &[u8]) -> Result<KeyDigest, Error> {
+        let tag = auth::authenticate(&self.volume_write_digest_key, bytes)?;
         KeyDigest::from_bytes(tag.unprotected_as_ref()).ok_or(Error::BadEncoding)
     }
 

@@ -6,7 +6,7 @@ use std::path::Path;
 use futures_util::FutureExt;
 use seedling_core::system::{
     BoxFuture,
-    volume_store::{ConfinedWriteError, VolumeStorage},
+    volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeStorage},
 };
 
 /// Volumes as BTRFS subvolumes or plain directories.
@@ -100,6 +100,51 @@ impl VolumeStorage for HostVolumeStorage {
         contents: &'a [u8],
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
         crate::confined::write_async(root, rel_path, contents).boxed()
+    }
+
+    fn inspect_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<ConfinedEntry, ConfinedWriteError>> {
+        crate::confined::blocking(root, rel, crate::confined::inspect).boxed()
+    }
+
+    fn replace_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+        contents: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        let contents = contents.to_vec();
+        crate::confined::blocking(root, rel, move |root, rel| {
+            crate::confined::replace(root, rel, &contents)
+        })
+        .boxed()
+    }
+
+    fn mkdir_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        crate::confined::blocking(root, rel, crate::confined::mkdir).boxed()
+    }
+
+    fn unlink_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        crate::confined::blocking(root, rel, crate::confined::unlink).boxed()
+    }
+
+    fn rmdir_confined<'a>(
+        &'a self,
+        root: &'a Path,
+        rel: &'a ConfinedPath,
+    ) -> BoxFuture<'a, Result<RmdirOutcome, ConfinedWriteError>> {
+        crate::confined::blocking(root, rel, crate::confined::rmdir).boxed()
     }
 }
 
