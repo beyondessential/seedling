@@ -107,4 +107,4 @@ Mounting a Postgres database whose port matches a port the pod already mounts MU
 The runtime MUST NOT let a pod reach a Postgres database it does not mount, whatever credentials the pod holds.
 What a role can reach on the cluster is limited as [roles](../runtime/postgres/databases.md#roles) specifies.
 
-The runtime MUST NOT start an instance of a pod that mounts a Postgres database that is not [ready](../runtime/postgres/databases.md#readiness), and MUST hold the [`postgres_database_unavailable`](../runtime/faults.md#workload-faults) fault for it.
+The runtime MUST NOT start an instance of a pod that mounts a Postgres database that is not mapped, or not [ready](../runtime/postgres/databases.md#readiness), and MUST hold the [`postgres_database_unavailable`](../runtime/faults.md#workload-faults) fault for it.
