@@ -105,6 +105,21 @@ mod tests {
 
     // spec: PGCL#images
     #[test]
+    fn the_probe_container_reaches_nothing_and_adds_no_privilege() {
+        let spec = probe_spec("postgres:18");
+
+        assert_eq!(spec.network, "none");
+        assert!(spec.extra_caps.is_empty());
+        assert!(!spec.writable_rootfs);
+        assert!(spec.mounts.is_empty());
+        assert!(spec.env.is_empty());
+        assert!(spec.hosts.is_empty());
+        assert!(spec.dns_servers.is_empty());
+        assert_eq!(spec.pids_limit, 64);
+    }
+
+    // spec: PGCL#images
+    #[test]
     fn a_debian_build_is_read() {
         let facts = parse_probe(&ExecOutput::ok(
             "postgres (PostgreSQL) 18.1 (Debian 18.1-1.pgdg13+2)\n26\n26\n",
