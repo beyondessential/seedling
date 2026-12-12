@@ -110,6 +110,21 @@ describe("DefinitionSection", () => {
     expect(screen.getByText("(reported by client)")).toBeTruthy();
   });
 
+  // spec: DEFN#provenance-reporting
+  it("shows a built-in definition's Seedling version and hash", () => {
+    mount({
+      kind: "built_in",
+      seedling_version: "0.15.0",
+      content_hash: "sha256:51e3a0c2",
+      seedling_versions: null,
+      metadata: {},
+    });
+    expect(screen.getByText(/Built into Seedling/)).toBeTruthy();
+    expect(screen.getByText("0.15.0")).toBeTruthy();
+    expect(screen.getByText("sha256:51e3a0c2")).toBeTruthy();
+    expect(screen.queryByText(/Pushed by/)).toBeNull();
+  });
+
   // spec: UI#app-definitions
   it("flags a moved tag and offers it as the one to update to", () => {
     function LocationProbe() {

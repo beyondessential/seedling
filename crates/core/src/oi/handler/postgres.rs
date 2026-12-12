@@ -545,10 +545,8 @@ pub(crate) fn create_cluster(
 
     prepare_storage(state, &record, ctx)?;
 
-    let source = Source::Pushed {
-        pushed_by: Some((*ctx.events.actor).clone()),
-        reported_origin: None,
-    };
+    // spec: PGCL#clusters
+    let source = Source::built_in();
     let (record_owned, key_owned, bundle_owned, source_owned, cipher) = (
         record.clone(),
         key.clone(),

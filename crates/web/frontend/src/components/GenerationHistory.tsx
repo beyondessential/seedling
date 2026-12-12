@@ -34,9 +34,14 @@ const KIND_LABEL: Record<GenerationEntry["kind"], string> = {
 };
 
 function provenanceLabel(def: DefinitionProvenance): string {
-  return def.kind === "fetched"
-    ? def.reference
-    : `pushed ${def.content_hash.slice(0, 12)}`;
+  switch (def.kind) {
+    case "fetched":
+      return def.reference;
+    case "pushed":
+      return `pushed ${def.content_hash.slice(0, 12)}`;
+    case "built_in":
+      return `built into Seedling ${def.seedling_version}`;
+  }
 }
 
 function shown(value: string | null | undefined): string {

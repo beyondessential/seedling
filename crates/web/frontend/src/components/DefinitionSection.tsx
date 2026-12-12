@@ -79,7 +79,7 @@ export function DefinitionSection({
                   </Box>
                 </Row>
               </>
-            ) : (
+            ) : definition.kind === "pushed" ? (
               <>
                 <Row label="Source">
                   Pushed by <strong>{actorLabel(definition.pushed_by)}</strong>
@@ -102,6 +102,20 @@ export function DefinitionSection({
                     </Typography>
                   </Row>
                 )}
+              </>
+            ) : (
+              <>
+                <Row label="Source">
+                  Built into Seedling{" "}
+                  <Box component="span" sx={mono}>
+                    {definition.seedling_version}
+                  </Box>
+                </Row>
+                <Row label="Content hash">
+                  <Box component="span" sx={mono}>
+                    {definition.content_hash}
+                  </Box>
+                </Row>
               </>
             )}
             {definition.seedling_versions && (

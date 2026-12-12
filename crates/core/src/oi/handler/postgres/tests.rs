@@ -9,7 +9,8 @@ use crate::{
     oi::test_support::TestOi,
     runtime::{
         apps::AppPhase,
-        history,
+        definition::Source,
+        generations, history,
         identity::{InstanceId, ResourceInstance},
     },
     system::{
@@ -650,6 +651,31 @@ fn a_cluster_is_reloaded_as_a_cluster() {
     assert_eq!(*entry.phase.lock(), AppPhase::Installed);
     assert_eq!(reloaded.names(), ["demo"]);
     assert_eq!(reloaded.all_names().len(), 2);
+}
+
+// spec: PGCL#clusters
+// spec: DEFN#provenance-reporting
+#[test]
+fn a_clusters_definition_is_recorded_as_built_in() {
+    let oi = TestOi::new();
+    created(&oi);
+    let (key, generation, source) = {
+        let reg = oi.state.registry.read();
+        let entry = reg.get(KEY).unwrap();
+        (
+            entry.name.clone(),
+            entry.current_generation,
+            entry.source.clone(),
+        )
+    };
+    let built_in = Source::built_in();
+    assert_eq!(source, built_in);
+    let (_, recorded) = oi
+        .state
+        .db
+        .call(move |db| generations::definition_at(db, &key, generation))
+        .unwrap();
+    assert_eq!(recorded, built_in);
 }
 
 /// Restart the cluster `main` on a thread of its own, once nothing will
