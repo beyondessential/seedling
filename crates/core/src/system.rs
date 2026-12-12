@@ -725,7 +725,8 @@ impl System {
         let data_plane_arc: Arc<dyn DataPlane> = Arc::new(stub::StubDataPlane::default());
         let proxy: Arc<dyn NetworkProxy> = Arc::new(stub::StubNetworkProxy);
 
-        let volume_store = volume_store::VolumeStore::new(data_dir, storage)?;
+        let volume_store = volume_store::VolumeStore::new(data_dir, storage)?
+            .with_postgres_sockets(data_dir.join("postgres-run"));
 
         // The caddy_admin_client field on Reconciler holds the live HTTP
         // client used during blue/green Caddy upgrades. Stub mode never

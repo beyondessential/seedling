@@ -13,3 +13,10 @@ CREATE TABLE IF NOT EXISTS postgres_clusters (
     budget_weight REAL NOT NULL,
     created_at    TEXT NOT NULL
 );
+
+-- A configuration snapshot reads which registered apps are clusters'.
+CREATE TRIGGER backup_config_postgres_clusters_insert AFTER INSERT ON postgres_clusters
+BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
+
+CREATE TRIGGER backup_config_postgres_clusters_delete AFTER DELETE ON postgres_clusters
+BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;

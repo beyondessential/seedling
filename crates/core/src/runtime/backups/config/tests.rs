@@ -490,6 +490,13 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
                 "ari_window_start",
             ],
         ),
+        // A snapshot reads only which registered apps are Postgres clusters',
+        // to leave them out of the apps; the clusters themselves are not yet
+        // in the snapshot.
+        (
+            "postgres_clusters",
+            &["base_image", "budget_weight", "created_at", "gid", "major", "uid"],
+        ),
         // The key of a table holding one row.
         ("restart_settings", &["singleton"]),
         ("canopy_dns_settings", &["singleton"]),
