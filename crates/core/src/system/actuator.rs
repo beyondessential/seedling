@@ -981,16 +981,9 @@ pub fn try_resolve_external_volumes(
     // cluster's record. No operator mapping can name a cluster's key.
     if let Some(cluster) = &cluster {
         use crate::runtime::postgres::paths;
-        for (volume, path) in [
-            (
-                paths::DATA_VOLUME,
-                vol_store.path(&paths::data_volume(&cluster.name)),
-            ),
-            (
-                paths::SOCKET_VOLUME,
-                vol_store.postgres_socket_dir(&cluster.name),
-            ),
-        ] {
+        let data = vol_store.path(&paths::data_volume(&cluster.name));
+        let socket = vol_store.postgres_socket_dir(&cluster.name);
+        for (volume, path) in [(paths::DATA_VOLUME, data), (paths::SOCKET_VOLUME, socket)] {
             resolved.insert(
                 ExternalVolumeName::new_unchecked(volume),
                 ResolvedExternalMount {
