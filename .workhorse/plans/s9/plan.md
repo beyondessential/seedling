@@ -238,3 +238,15 @@ Left: `name_component` returning `String` (it would allocate on a naming path th
 Refactor net under `crates/`: +64 / -103, so 39 lines fewer.
 
 The branch's totals moved the other way over the same stretch, because Review Hero's round landed in between: prod 2149 → 2221 net and tests 408 → 479 net. That is ten issues fixed, two of them critical (clusters' containers swept at every daemon start; a restart answered before the container was replaced), each with the test that pins it. Fix work, not refactor work.
+
+#### Round 2 proof and close
+
+The adversarial review of round 2's commits found no behaviour change in any production path: it checked the state decision arm by arm (including which arms reach for the probe), both `insert_registered` call sites' lock scopes, the side-effect order in create, update and delete, and every `ExecOutput` field. Four suggestions, three acted on:
+
+- `delete` and `set_budget_weight` had lost the row count that said whether anything was written, so a delete could answer `deleted` for a record that was not there. The weakness predates the refactor, since both callers already discarded the bool. Both statements now refuse a write that changes no row, and the caller's existing error path surfaces it.
+- The failed-probe log moved from the pure state decision, which has no cluster name and whose unit tests then logged, to the handler's probe closure, which has both.
+- The runtime registry and the apps handler were both reachable as `apps::` in the handler, 43 lines apart in create. Each call now says where it comes from.
+
+Totals against `origin/workhorse/r9`, `.workhorse/` and `Cargo.lock` excluded: prod 2,220 → 2,256 net, tests 383 → 479 net. The refactor took about 110 lines out across the two rounds; Review Hero's round and the portable-core break put about 145 prod lines and 96 test lines back, as ten issues fixed with the tests that pin them.
+
+The loop stops here: round 2's three surveys each judged the branch at or near its natural size, which is a clean survey at this rigour.
