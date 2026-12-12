@@ -417,7 +417,7 @@ pub(crate) fn create_cluster(
 
     {
         let mut reg = state.registry.write();
-        reg.insert_registered(
+        let entry = reg.insert_registered(
             key.clone(),
             bundle,
             source,
@@ -427,11 +427,9 @@ pub(crate) fn create_cluster(
             generation,
             app_seed,
         );
-        if let Some(entry) = reg.get_mut(key.as_str()) {
-            entry.kind = AppKind::PostgresCluster(name.clone());
-            *entry.phase.lock() = AppPhase::Installed;
-            entry.install_seq = Some(install_seq);
-        }
+        entry.kind = AppKind::PostgresCluster(name.clone());
+        *entry.phase.lock() = AppPhase::Installed;
+        entry.install_seq = Some(install_seq);
     }
     if let Some(entry) = state.registry.read().get(key.as_str()) {
         super::apps::sync_fault_state(&state.db, entry);

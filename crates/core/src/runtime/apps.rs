@@ -420,14 +420,14 @@ impl AppRegistry {
         tick_notify: Arc<Notify>,
         generation: u64,
         seed: crate::runtime::seeds::AppSeed,
-    ) {
+    ) -> &mut AppEntry {
         let script_error = script_error.map(|e| {
             tracing::warn!(app = %name, error = %e, "script has errors at registration; params may need to be set");
             (e, Timestamp::now())
         });
-        self.entries.insert(
-            name.as_str().to_owned(),
-            AppEntry {
+        self.entries
+            .entry(name.as_str().to_owned())
+            .insert_entry(AppEntry {
                 name,
                 kind: AppKind::Operator,
                 bundle,
@@ -442,8 +442,8 @@ impl AppRegistry {
                 current_generation: generation,
                 install_seq: None,
                 seed,
-            },
-        );
+            })
+            .into_mut()
     }
 
     /// The id of every shell session and gate check that has a slot on any
