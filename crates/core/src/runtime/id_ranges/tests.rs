@@ -1,0 +1,281 @@
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use super::*;
+
+/// A user database held in memory, recording publications and whether the
+/// lock was held while each was made.
+#[derive(Default)]
+struct FakeUsers {
+    taken: Mutex<TakenIds>,
+    names: Mutex<Vec<String>>,
+    published: Mutex<BTreeMap<String, u32>>,
+    locked: std::sync::Arc<AtomicBool>,
+    published_unlocked: AtomicBool,
+    fail_publish: AtomicBool,
+    fail_taken: AtomicBool,
+}
+
+struct Guard(std::sync::Arc<AtomicBool>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl UserDatabase for FakeUsers {
+    fn lock(&self) -> std::io::Result<Box<dyn std::any::Any>> {
+        self.locked.store(true, Ordering::SeqCst);
+        Ok(Box::new(Guard(self.locked.clone())))
+    }
+
+    fn taken(&self) -> Result<TakenIds, String> {
+        if self.fail_taken.load(Ordering::SeqCst) {
+            return Err("nss unreachable".into());
+        }
+        Ok(self.taken.lock().unwrap().clone())
+    }
+
+    fn name_resolves(&self, name: &str) -> Result<bool, String> {
+        Ok(self.names.lock().unwrap().iter().any(|n| n == name))
+    }
+
+    fn uid_name(&self, uid: u32) -> Result<Option<String>, String> {
+        Ok(self
+            .published
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|&(_, &b)| b == uid)
+            .map(|(n, _)| n.clone()))
+    }
+
+    fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
+        if self.fail_publish.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("read-only /run"));
+        }
+        self.published.lock().unwrap().insert(name.to_owned(), base);
+        Ok(())
+    }
+
+    fn unpublish(&self, name: &str, _base: u32) -> std::io::Result<()> {
+        self.published.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+impl FakeUsers {
+    fn note_lock_state(&self) {
+        if !self.locked.load(Ordering::SeqCst) {
+            self.published_unlocked.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+fn db() -> Db {
+    Db::open_in_memory().unwrap()
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn choose_block_starts_at_the_pool_and_skips_held_and_taken_blocks() {
+    let mut taken = TakenIds::new();
+    assert_eq!(choose_block(&taken, &[]), Some(POOL_FIRST));
+    assert_eq!(
+        choose_block(&taken, &[POOL_FIRST]),
+        Some(POOL_FIRST + RANGE_SIZE)
+    );
+    taken.add_id(POOL_FIRST + RANGE_SIZE + 17);
+    assert_eq!(
+        choose_block(&taken, &[POOL_FIRST]),
+        Some(POOL_FIRST + 2 * RANGE_SIZE)
+    );
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn choose_block_never_overlaps_a_subordinate_range() {
+    let mut taken = TakenIds::new();
+    taken.add(POOL_FIRST - 10, 100_000);
+    let base = choose_block(&taken, &[]).unwrap();
+    assert_eq!(base % RANGE_SIZE, 0);
+    assert!(!taken.overlaps(base, RANGE_SIZE));
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn choose_block_reports_exhaustion() {
+    let mut taken = TakenIds::new();
+    taken.add(POOL_FIRST, POOL_LAST - POOL_FIRST + 1);
+    assert_eq!(choose_block(&taken, &[]), None);
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn record_names_are_prefixed_short_and_valid() {
+    let holders = [
+        Holder::pod("a-very-long-application-name-web-deployment-0123456789"),
+        Holder::pod("Ünïcode/App:web"),
+        Holder::shell("8f3c2a1e-4b5d-4c6e-9f70-123456789abc"),
+        Holder::proxy(),
+        Holder::resolver(),
+    ];
+    for holder in holders {
+        let name = record_name(&holder, POOL_LAST - RANGE_SIZE + 1);
+        assert!(name.starts_with(RECORD_PREFIX), "{name}");
+        assert!(name.len() <= RECORD_NAME_MAX, "{name}");
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+            "{name}"
+        );
+        assert!(!name.contains("--"), "{name}");
+    }
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn ensure_records_publishes_and_returns_the_same_range_again() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("app-web-1");
+    let range = ensure(&db, &users, &holder).unwrap();
+    assert_eq!(range.base, POOL_FIRST);
+    assert!(range.published);
+    assert_eq!(
+        users.published.lock().unwrap().get(&range.record_name),
+        Some(&POOL_FIRST)
+    );
+    assert_eq!(ensure(&db, &users, &holder).unwrap(), range);
+
+    let other = ensure(&db, &users, &Holder::pod("app-web-2")).unwrap();
+    assert_eq!(other.base, POOL_FIRST + RANGE_SIZE);
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn ensure_skips_a_block_whose_name_already_resolves() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    users
+        .names
+        .lock()
+        .unwrap()
+        .push(record_name(&holder, POOL_FIRST));
+    let range = ensure(&db, &users, &holder).unwrap();
+    assert_eq!(range.base, POOL_FIRST + RANGE_SIZE);
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn ensure_allocates_nothing_when_the_user_database_cannot_be_read() {
+    let db = db();
+    let users = FakeUsers::default();
+    users.fail_taken.store(true, Ordering::SeqCst);
+    let err = ensure(&db, &users, &Holder::proxy()).unwrap_err();
+    assert!(matches!(err, RangeError::Undetermined(_)), "{err}");
+    assert!(all(&db).unwrap().0.is_empty());
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn ensure_abandons_an_allocation_whose_publication_fails() {
+    let db = db();
+    let users = FakeUsers::default();
+    users.fail_publish.store(true, Ordering::SeqCst);
+    let err = ensure(&db, &users, &Holder::resolver()).unwrap_err();
+    assert!(matches!(err, RangeError::Publish { .. }), "{err}");
+    assert!(all(&db).unwrap().0.is_empty());
+    assert!(!users.locked.load(Ordering::SeqCst));
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn ensure_publishes_under_the_lock() {
+    struct Checking(FakeUsers);
+    impl UserDatabase for Checking {
+        fn lock(&self) -> std::io::Result<Box<dyn std::any::Any>> {
+            self.0.lock()
+        }
+        fn taken(&self) -> Result<TakenIds, String> {
+            self.0.taken()
+        }
+        fn name_resolves(&self, name: &str) -> Result<bool, String> {
+            self.0.name_resolves(name)
+        }
+        fn uid_name(&self, uid: u32) -> Result<Option<String>, String> {
+            self.0.uid_name(uid)
+        }
+        fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
+            self.0.note_lock_state();
+            self.0.publish(name, base)
+        }
+        fn unpublish(&self, name: &str, base: u32) -> std::io::Result<()> {
+            self.0.unpublish(name, base)
+        }
+    }
+    let db = db();
+    let users = Checking(FakeUsers::default());
+    ensure(&db, &users, &Holder::pod("web")).unwrap();
+    assert!(!users.0.published_unlocked.load(Ordering::SeqCst));
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn release_removes_the_publication_then_the_record() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::shell("8f3c2a1e-4b5d-4c6e-9f70-123456789abc");
+    let range = ensure(&db, &users, &holder).unwrap();
+    release(&db, &users, &holder).unwrap();
+    assert!(recorded(&db, &holder).unwrap().is_none());
+    assert!(
+        !users
+            .published
+            .lock()
+            .unwrap()
+            .contains_key(&range.record_name)
+    );
+    release(&db, &users, &holder).unwrap();
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn republish_all_publishes_every_recorded_range_again() {
+    let db = db();
+    let users = FakeUsers::default();
+    let a = ensure(&db, &users, &Holder::proxy()).unwrap();
+    let b = ensure(&db, &users, &Holder::resolver()).unwrap();
+    let fresh = FakeUsers::default();
+    assert!(republish_all(&db, &fresh).unwrap().is_empty());
+    let published = fresh.published.lock().unwrap();
+    assert_eq!(published.get(&a.record_name), Some(&a.base));
+    assert_eq!(published.get(&b.record_name), Some(&b.base));
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn a_recorded_unpublished_range_is_published_on_the_next_ensure() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    let range = ensure(&db, &users, &holder).unwrap();
+    set_published(&db, range.base, false).unwrap();
+    users.published.lock().unwrap().clear();
+    let again = ensure(&db, &users, &holder).unwrap();
+    assert_eq!(again.base, range.base);
+    assert!(
+        users
+            .published
+            .lock()
+            .unwrap()
+            .contains_key(&range.record_name)
+    );
+}

@@ -25,6 +25,7 @@ pub mod generations;
 pub mod health;
 pub mod history;
 pub mod host;
+pub mod id_ranges;
 pub mod identity;
 pub mod images;
 pub mod lifecycle;
