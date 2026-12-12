@@ -2540,7 +2540,7 @@ impl Reconciler {
     // spec: ACTU#user-namespaces
     async fn release_ended_ranges(&self, running_pods: Option<&HashSet<String>>) {
         use crate::{
-            runtime::id_ranges::{self, HolderKind},
+            runtime::id_ranges::{self, Holder},
             system::types::{ContainerFilter, SESSION_ID_LABEL},
         };
 
@@ -2552,10 +2552,10 @@ impl Reconciler {
             }
         };
         for range in ranges {
-            match range.holder.kind {
-                HolderKind::Shell => {
+            match &range.holder {
+                Holder::Shell(session_id) => {
                     let session: Option<seedling_protocol::names::SessionId> =
-                        range.holder.id.parse().ok();
+                        session_id.parse().ok();
                     if session.is_some_and(|id| self.shells.contains(&id)) {
                         continue;
                     }
@@ -2563,7 +2563,7 @@ impl Reconciler {
                         .driver
                         .container
                         .list(ContainerFilter {
-                            label: Some((SESSION_ID_LABEL, range.holder.id.as_str())),
+                            label: Some((SESSION_ID_LABEL, session_id.as_str())),
                             ..Default::default()
                         })
                         .await;
@@ -2576,17 +2576,17 @@ impl Reconciler {
                         }
                     }
                 }
-                HolderKind::Pod => {
+                Holder::Pod(display_name) => {
                     let Some(running_pods) = running_pods else {
                         continue;
                     };
-                    if running_pods.contains(&range.holder.id)
-                        || !self.actuator.pod_holder_gone(&range.holder.id).await
+                    if running_pods.contains(display_name)
+                        || !self.actuator.pod_holder_gone(display_name).await
                     {
                         continue;
                     }
                 }
-                HolderKind::Proxy | HolderKind::Resolver => continue,
+                Holder::Proxy | Holder::Resolver => continue,
             }
             if let Err(e) = self.actuator.release_id_range(range.holder.clone()) {
                 warn!(holder = %range.holder, "cannot release an ended holder's ID range: {e}");
