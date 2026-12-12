@@ -27,7 +27,7 @@ pub const POOL_LAST: u32 = 0x6FFF_FFFF;
 
 /// The prefix every published record's name begins with.
 // spec: LINUX#container-id-ranges
-pub const RECORD_PREFIX: &str = "seedling-";
+pub const RECORD_PREFIX: &str = crate::reserved::ID_RANGE_RECORD_PREFIX;
 
 /// The longest name a published record is given, so that host tools which keep
 /// a fixed-width login name show it whole.
