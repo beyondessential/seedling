@@ -767,7 +767,8 @@ impl System {
     /// answer, rather than only what it does when the world agrees.
     pub fn setup_unavailable(data_dir: &Path) -> Result<SystemSetup, BoxError> {
         let volume_store =
-            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?;
+            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?
+                .with_postgres_sockets(data_dir.join("postgres-run"));
         let placeholder_client = reqwest::Client::builder()
             .build()
             .expect("default reqwest client builds");
@@ -810,7 +811,8 @@ impl System {
                 data_dir,
                 Arc::new(stub::StubVolumeStorage),
             )
-            .expect("the volume store opens"),
+            .expect("the volume store opens")
+            .with_postgres_sockets(data_dir.join("postgres-run")),
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
             backends,

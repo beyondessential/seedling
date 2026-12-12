@@ -65,6 +65,15 @@ pub trait VolumeStorage: Send + Sync + 'static {
         rel_path: &'a str,
         contents: &'a [u8],
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
+
+    /// Give the directory at `path` to the user `uid` and group `gid`, with
+    /// access for that user alone.
+    fn give_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>>;
 }
 
 /// Whether `path` is a directory the daemon may act on as its own
@@ -121,6 +130,8 @@ pub struct VolumeStore {
     /// only while a caller holds or waits on it.
     // spec: ACTU#volume-creation-and-seeding
     creating: parking_lot::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    /// Where Postgres clusters' socket directories are kept.
+    postgres_sockets: PathBuf,
 }
 
 /// The right to create and seed the storage at one path, released on drop.
@@ -157,7 +168,26 @@ impl VolumeStore {
             storage,
             site_name_claim: parking_lot::Mutex::new(()),
             creating: parking_lot::Mutex::new(HashMap::new()),
+            postgres_sockets: PathBuf::from(crate::runtime::postgres::paths::SOCKET_ROOT),
         })
+    }
+
+    /// Keep Postgres clusters' socket directories under `root` rather than the
+    /// host's run directory, for a store that is not the host's.
+    pub fn with_postgres_sockets(mut self, root: PathBuf) -> Self {
+        self.postgres_sockets = root;
+        self
+    }
+
+    /// The host directory holding the Postgres cluster `name`'s socket.
+    // spec: PGCL#reaching-a-cluster
+    pub fn postgres_socket_dir(&self, name: &seedling_protocol::names::PostgresClusterName) -> PathBuf {
+        self.postgres_sockets.join(name.as_str())
+    }
+
+    /// Give the directory at `path` to `uid` and `gid` alone.
+    pub async fn give_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        self.storage.give_to(path, uid, gid).await
     }
 
     /// Wait for the right to create and seed the storage at `path`, and
