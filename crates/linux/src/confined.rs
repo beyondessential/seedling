@@ -257,9 +257,15 @@ pub fn inspect(root: &Path, rel: &ConfinedPath) -> Result<ConfinedEntry, Confine
             if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile {
                 return Ok(ConfinedEntry::Other);
             }
+            // Read to the size it had when opened, so a file something keeps
+            // appending to is read once rather than followed.
+            let size = u64::try_from(opened.st_size).unwrap_or(0);
             let mut contents = Vec::new();
-            std::io::Read::read_to_end(&mut std::fs::File::from(fd), &mut contents)
-                .map_err(|e| IoSnafu { path }.into_error(e))?;
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(std::fs::File::from(fd), size),
+                &mut contents,
+            )
+            .map_err(|e| IoSnafu { path }.into_error(e))?;
             Ok(ConfinedEntry::File(contents))
         }
         _ => Ok(ConfinedEntry::Other),
