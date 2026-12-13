@@ -185,6 +185,8 @@ let keys = app.volume("keys")
 
 A tmpfs volume follows a change of owner on its next pass; any other volume keeps the owner it was created with.
 
+A volume with no `owner` belongs to root, its own directory included, and stays that way whichever container mounts it first. A container running as a non-root user cannot create files in such a volume, so give the volumes it writes to the `owner` its image runs as, whether or not anything is declared in them.
+
 ### Parameter
 
 ```rhai

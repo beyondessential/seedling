@@ -142,9 +142,11 @@ A tmpfs volume's directory and contents MUST survive a restart of the runtime wh
 ## Volume ownership
 
 The runtime MUST give a volume's root directory the volume's [owner](../language/volume.md#ownership) as part of the step that creates its storage, before any container mounts it.
+A container mounting a volume MUST NOT change the owner of the volume's root directory or of anything in it.
 A non-tmpfs volume's storage MUST keep the owner the runtime gave its root directory, declared files and the directories created for them when it created the storage, whatever owner the app declares later.
 
 > [!NOTE]
+> A container runtime may of its own accord re-own a volume it finds empty to the user the first container to mount it runs as, which would decide the owner by which workload started first rather than by what the app declared.
 > An app owns its non-tmpfs volume's contents once it has them, as [volume creation and seeding](#volume-creation-and-seeding) sets out, and a workload with the capability to can change their owners itself.
 
 A named tmpfs volume's owner is part of the app's current declared writes for the volume, so a change of owner brings its directory [in line](#in-line) as a change to its declared writes does.
