@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt;
 use parking_lot::Mutex;
 use seedling_protocol::{
     error::{ErrorCode, HandlerResult, OiError},
@@ -42,6 +43,11 @@ const MIN_MAJOR: u32 = 18;
 /// How long a restart is waited on before the request answers `internal`.
 // spec: PGM#restarting-a-cluster
 const RESTART_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// Most clusters a listing connects to at once. Each connection can take the
+/// probe's whole timeout against a server that accepts and never answers, so
+/// a host with many clusters waits a few windows rather than opening them all.
+const REACHES_AT_ONCE: usize = 8;
 
 /// How long a deletion waits for the cluster to stop.
 const STOP_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -207,10 +213,15 @@ fn reach_all(
         })
         .map(|(at, _)| at)
         .collect();
-    let reaches = block_on(futures_util::future::join_all(
-        wanted.iter().map(|&at| reach_of(state, &records[at].name)),
-    ));
-    wanted.into_iter().zip(reaches).collect()
+    block_on(
+        futures_util::stream::iter(
+            wanted
+                .into_iter()
+                .map(|at| async move { (at, reach_of(state, &records[at].name).await) }),
+        )
+        .buffer_unordered(REACHES_AT_ONCE)
+        .collect(),
+    )
 }
 
 // spec: PGM#listing-clusters
