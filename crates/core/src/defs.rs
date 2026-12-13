@@ -275,6 +275,13 @@ pub fn constants(
                 crate::sysconst::HostConstant::Int(n) => Dynamic::from(n),
                 crate::sysconst::HostConstant::Bool(b) => Dynamic::from(b),
                 crate::sysconst::HostConstant::Text(t) => Dynamic::from(t),
+                crate::sysconst::HostConstant::Subnets(nets) => {
+                    let subnets: rhai::Array = nets
+                        .into_iter()
+                        .map(|net| Dynamic::from(ip::IpSubnet::truncated(net)))
+                        .collect();
+                    Dynamic::from(subnets)
+                }
             },
         );
     }

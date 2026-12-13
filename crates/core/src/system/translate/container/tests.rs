@@ -484,7 +484,7 @@ fn a_volume_declared_read_only_is_mounted_read_only() {
         &("seedling-myapp-web".to_string(), prefix),
         &[],
         &[],
-        None,
+        roots(None),
         &std::collections::HashMap::new(),
         &ConfigStamp::default(),
     );
@@ -536,7 +536,7 @@ fn volume_mount_uses_app_prefixed_display_name() {
         &network,
         &[],
         &[],
-        None,
+        roots(None),
         &std::collections::HashMap::new(),
         &ConfigStamp::default(),
     );
@@ -717,6 +717,13 @@ fn make_instance(app: &str, name: &str) -> ResourceInstance {
     }
 }
 
+fn roots(named: Option<&Path>) -> VolumeRoots<'_> {
+    VolumeRoots {
+        named,
+        tmpfs: Path::new(crate::system::actuator::TMPFS_VOLUMES_DIR),
+    }
+}
+
 fn network() -> (String, Ipv6Net) {
     (
         "seedling-myapp-web".to_string(),
@@ -757,7 +764,7 @@ fn spec_for_deployment_stamped(
         &network(),
         mounts,
         &[],
-        volumes_dir,
+        roots(volumes_dir),
         external_volumes,
         stamp,
     )
@@ -957,7 +964,7 @@ fn the_spec_hash_moves_with_the_key_of_a_gate_the_workload_is_ordered_after() {
             &network(),
             &[],
             &[],
-            None,
+            roots(None),
             &HashMap::new(),
             &ConfigStamp {
                 restart_gen: 0,

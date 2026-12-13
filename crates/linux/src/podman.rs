@@ -27,6 +27,7 @@ use seedling_core::system::{
         ContainerFilter, ContainerHealth, ContainerSpec, ContainerState, ContainerStatus,
         ContainerSummary, ExecHandle, ExecOutput, ImageSummary, NetworkSummary, SPEC_HASH_LABEL,
     },
+    volume_store::VolumeOwner,
 };
 use snafu::{IntoError, Snafu};
 use tokio::{
@@ -483,7 +484,24 @@ impl PodmanRuntime {
         }
     }
 
-    async fn create_volume_impl(&self, name: &str, tmpfs: bool) -> Result<(), PodmanError> {
+    async fn create_volume_impl(
+        &self,
+        name: &str,
+        tmpfs: bool,
+        owner: Option<VolumeOwner>,
+    ) -> Result<(), PodmanError> {
+        let mut options = std::collections::HashMap::new();
+        if tmpfs {
+            options.insert("type".to_string(), "tmpfs".to_string());
+        }
+        // An explicit owner also stops podman re-owning an empty volume to
+        // the first container that mounts it.
+        if let Some(owner) = owner {
+            options.insert(
+                "o".to_string(),
+                format!("uid={},gid={}", owner.uid, owner.gid),
+            );
+        }
         let body = VolumeCreateOptions {
             name: Some(name.to_string()),
             driver: if tmpfs {
@@ -491,14 +509,7 @@ impl PodmanRuntime {
             } else {
                 None
             },
-            options: if tmpfs {
-                Some(std::collections::HashMap::from([(
-                    "type".to_string(),
-                    "tmpfs".to_string(),
-                )]))
-            } else {
-                None
-            },
+            options: (!options.is_empty()).then_some(options),
             ..Default::default()
         };
         self.client
@@ -1150,9 +1161,10 @@ impl ContainerRuntime for PodmanRuntime {
         &'a self,
         name: &'a str,
         tmpfs: bool,
+        owner: Option<VolumeOwner>,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move {
-            self.create_volume_impl(name, tmpfs)
+            self.create_volume_impl(name, tmpfs, owner)
                 .await
                 .map_err(Into::into)
         })

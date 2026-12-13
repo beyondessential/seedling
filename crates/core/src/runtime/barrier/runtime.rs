@@ -2274,6 +2274,21 @@ impl CustomType for RuntimeInstance {
                 |this: &mut Self,
                  target: Dynamic,
                  path: &str,
+                 contents: rhai::Blob|
+                 -> Result<(), Box<EvalAltResult>> {
+                    if !is_in_action_closure() {
+                        return Err("rt.write may only be called inside an action closure".into());
+                    }
+                    let (write_target, instance) = resolve_volume_write_target(this, target)?;
+                    this.do_write(write_target, instance, path, &contents)
+                },
+            )
+            // spec: RT#volume-writes
+            .with_fn(
+                "write",
+                |this: &mut Self,
+                 target: Dynamic,
+                 path: &str,
                  file: crate::defs::file::File|
                  -> Result<(), Box<EvalAltResult>> {
                     if !is_in_action_closure() {
@@ -2455,7 +2470,7 @@ fn resolve_volume_write_target(
     if let Some(vol) = target.clone().try_cast::<Volume>() {
         let (tmpfs, read_only, writes) = {
             let def = vol.def.lock();
-            (def.tmpfs, def.read_only, def.writes.clone())
+            (def.tmpfs, def.read_only, def.declared())
         };
         // spec: RT#volume-writes
         if read_only {
@@ -2490,6 +2505,7 @@ fn resolve_volume_write_target(
                 VolumeWriteTarget::AnonymousVolume {
                     anon_id: anon_id.to_owned(),
                     tmpfs,
+                    owner: writes.owner,
                 },
                 instance,
             ));

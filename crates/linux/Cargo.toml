@@ -15,6 +15,7 @@ jiff.workspace = true
 libc = "0.2.191"
 nftables = { version = "0.6.3", features = ["tokio"] }
 nix = { version = "0.32.0", features = ["signal", "term"] }
+rand.workspace = true
 podman-rest-client = { version = "0.13.0", default-features = false, features = ["uds", "v5"] }
 reqwest.workspace = true
 rtnetlink = "0.24.0"

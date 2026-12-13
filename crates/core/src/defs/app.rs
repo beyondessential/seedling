@@ -607,6 +607,11 @@ pub(crate) fn take_canopy_type(value: Dynamic) -> Result<String, Box<rhai::EvalA
 thread_local! {
     static GATE_SELECTIONS: RefCell<BTreeMap<(EvaluationId, GateName), Collection>> =
         const { RefCell::new(BTreeMap::new()) };
+    /// The error value each evaluation's last awaiting read threw, held on
+    /// the evaluating thread since the value is not `Send`.
+    // spec: PARAM#awaiting-a-parameter
+    static AWAITING_THROWS: RefCell<BTreeMap<EvaluationId, rhai::ImmutableString>> =
+        const { RefCell::new(BTreeMap::new()) };
 }
 
 /// One evaluation of a script, never shared with another, so that what an
@@ -632,6 +637,7 @@ pub(crate) struct EvaluationGuard {
 impl Drop for EvaluationGuard {
     fn drop(&mut self) {
         drop(take_gate_selections(self.evaluation));
+        AWAITING_THROWS.with(|t| t.borrow_mut().remove(&self.evaluation));
     }
 }
 
@@ -647,6 +653,16 @@ fn take_gate_selections(evaluation: EvaluationId) -> BTreeMap<GateName, Collecti
             .filter_map(|key| held.remove(&key).map(|c| (key.1, c)))
             .collect()
     })
+}
+
+/// The error a script raised, looking through the calls and modules it was
+/// raised inside.
+pub(crate) fn innermost_error(e: &EvalAltResult) -> &EvalAltResult {
+    match e {
+        EvalAltResult::ErrorInFunctionCall(_, _, inner, _)
+        | EvalAltResult::ErrorInModule(_, inner, _) => innermost_error(inner),
+        _ => e,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -672,6 +688,18 @@ pub struct App {
     /// The evaluation this app is declared by, which holds the selections
     /// its script gives its gates.
     evaluation: EvaluationId,
+    /// What the script has read of its parameters.
+    pub(crate) reads: super::Holder<ParamReads>,
+}
+
+/// What an evaluation's script has read of its parameters.
+#[derive(Debug, Default)]
+pub(crate) struct ParamReads {
+    /// The parameters whose value the script has asked for.
+    pub(crate) read: BTreeSet<ParamName>,
+    /// The required parameter whose read last threw for want of a value.
+    // spec: PARAM#awaiting-a-parameter
+    pub(crate) awaiting: Option<ParamName>,
 }
 
 impl App {
@@ -682,7 +710,36 @@ impl App {
             bundle,
             seed: None,
             evaluation: EvaluationId::fresh(),
+            reads: Arc::default(),
         }
+    }
+
+    /// The required parameter the evaluation awaits, where the error that
+    /// ended it is the very value a read of that parameter threw.
+    // spec: PARAM#awaiting-a-parameter
+    pub(crate) fn awaited_by(&self, ended_by: &EvalAltResult) -> Option<ParamName> {
+        let param = self.reads.lock().awaiting.clone()?;
+        let EvalAltResult::ErrorRuntime(value, _) = innermost_error(ended_by) else {
+            return None;
+        };
+        let value = value.clone().into_immutable_string().ok()?;
+        // The value is told apart by identity, so a script throwing an equal
+        // message of its own does not pass for the read's.
+        AWAITING_THROWS
+            .with(|t| {
+                t.borrow()
+                    .get(&self.evaluation)
+                    .is_some_and(|v| v.ptr_eq(&value))
+            })
+            .then_some(param)
+    }
+
+    /// Record that a read of the required parameter `param` threw `thrown`
+    /// for want of a value.
+    // spec: PARAM#awaiting-a-parameter
+    pub(crate) fn hold_awaiting_throw(&self, param: ParamName, thrown: rhai::ImmutableString) {
+        self.reads.lock().awaiting = Some(param);
+        AWAITING_THROWS.with(|t| t.borrow_mut().insert(self.evaluation, thrown));
     }
 
     /// Hold the selection the script gave gate `name`, to be resolved once its

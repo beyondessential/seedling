@@ -112,7 +112,7 @@ The lifecycle states of a volume instance have these meanings.
 
 | state | meaning |
 | --- | --- |
-| `Ready` | The volume exists on the host, any declared writes have been applied, and it is available for mounting. |
+| `Ready` | The volume exists on the host, its declared writes were applied when its storage was created, and it is available for mounting. |
 | `Terminated` | The volume has been removed. |
 | `Unscheduled` | The volume has been cleaned up. |
 

@@ -167,10 +167,25 @@ app.job("migrate")
 let vol = app.volume("data")
     .exported(#{ description: "App data" })  // advertise to control plane
     .readonly()                              // read-only mount
-    .tmpfs()                                 // RAM-backed; does not survive reboot
-    .write("/config.json", contents)         // pre-populate a file (string or File)
+    .tmpfs()                                 // RAM-backed; does not survive reboot; writes follow param changes
+    .owner(10001)                            // uid, or (uid, gid); default 0:0
+    .write("/config.json", contents)         // pre-populate a file (string, Blob or File)
     .write_dir("/errors", app.dir("pages")); // copy a bundle folder in
 ```
+
+Declared files are written mode `0640` (directories `0750`), so a container running as a non-root user reads them only when the volume is owned by that user or its group. `owner` sets who owns the volume's root, its declared files, the files `rt.write` puts in it, and the directories created for them. The IDs are numeric and are those the container sees, 0 to 65535; `owner(uid)` uses `uid` as the group too.
+
+```rhai
+let keys = app.volume("keys")
+    .tmpfs()
+    .readonly()
+    .owner(10001)                            // the image runs as uid 10001
+    .write("/crypto.key", std::decode_hex(key.value()));
+```
+
+A tmpfs volume follows a change of owner on its next pass; any other volume keeps the owner it was created with.
+
+A volume with no `owner` belongs to root, its own directory included, and stays that way whichever container mounts it first. A container running as a non-root user cannot create files in such a volume, so give the volumes it writes to the `owner` its image runs as, whether or not anything is declared in them.
 
 ### Parameter
 
@@ -219,11 +234,24 @@ cache.parsed()              // 268435456, an integer of bytes
 canary.is_set() && canary.parsed()  // a boolean, without comparing against "true"
 ```
 
-A range with no start, such as `..10`, starts at 0, so give the start of a range that takes negative values. `default_value("")` removes a default. A default the kind refuses fails the evaluation once the script has finished, since `kind` and `default_value` can be called in either order. A `boolean` or `choice` parameter cannot be secret, since the definition lists every value it can take; the same goes for action and shell params.
+A range with no start, such as `..10`, starts at 0, so give the start of a range that takes negative values. `default_value("")` removes a default, and a default cannot change once the parameter's value has been read: the read has already been answered, so `default_value` throws. A default the kind refuses fails the evaluation once the script has finished, since `kind` and `default_value` can be called in either order. A `boolean` or `choice` parameter cannot be secret, since the definition lists every value it can take; the same goes for action and shell params.
 
-Every set value is first checked against its kind, by the kind's [parser](#parsing-a-kind): `text` and every kind but `multiline` hold a single line with no control characters, `email` needs an address, `password` a strong one, `boolean` exactly `true` or `false`, `integer` a whole number in plain decimal form within its range, `quantity` a [quantity](#quantities) within its range, `choice` one of its options, matched case-sensitively, and `duration` a [duration](#durations) within its bounds. A value its kind refuses is rejected with the parser's reason, and while any value is refused no validator runs. An empty stored value is checked like any other; unset a parameter to clear it.
+Every set value is first checked against its kind, by the kind's [parser](#parsing-a-kind): `text` and every kind but `multiline` hold a single line with no control characters, `email` needs an address, `password` a strong one, `boolean` exactly `true` or `false`, `integer` a whole number in plain decimal form within its range, `quantity` a [quantity](#quantities) within its range, `choice` one of its options, matched case-sensitively, and `duration` a [duration](#durations) within its bounds. A value its kind refuses is rejected with the parser's reason, and while any value is refused no validator runs. An empty value is no value: setting a parameter to `""` unsets it, so its default applies.
 
 Operator interfaces offer a toggle for a `boolean` parameter, a number input for an `integer` one, a text input showing the resolved amount for a `quantity` one, and a selection for a `choice` one. Clients setting parameters through `/apps/params/set` may send a JSON boolean for a `boolean` parameter and a JSON integer for an `integer` or `quantity` one; it is stored as its text.
+
+#### Required parameters
+
+`value()` and `parsed()` throw for a parameter with neither a stored value nor a default. Read a required parameter directly, with no `try`/`catch` around it. A newly registered app has no values, so its evaluation stops at that read: the app reports `awaiting_params`, names the parameter in `/apps/show`, and files no fault. It cannot be installed until every required parameter has a value, and once installed, a change that would leave one without a value is refused with `validation_failed`. Until the definition first evaluates in full, the app's parameters are the ones declared before the stop, so declare every parameter before reading any:
+
+```rhai
+let version = app.param("version").required(true).description("Release to run");
+let domain = app.param("domain").kind("hostname").required(true);
+
+app.deployment("web").image(`ghcr.io/example/web:${version.value()}`);
+```
+
+Reading an optional parameter that has no value or default is a script error: check `is_set()` first, or give it a default.
 
 A validator decides whether a proposed value is acceptable. It runs before any definition update or parameter change is stored, against the values the app would hold if the request went through, so it sees the new definition's rules alongside the new values. A rejection refuses the request with `validation_failed` and the thrown value as the reason; nothing changes. A validator runs only while its param is set (use `required` for presence), gets no `rt`, and may not define resources. Call `validate` at most once per param, at the top level.
 
@@ -256,7 +284,7 @@ rt.restart(deployment)          // rotate a Deployment's instances per on_update
 rt.signal(target, "SIGHUP")     // deliver a POSIX signal to PID 1 of every running instance
 rt.warm_certs(resources)        // pre-provision TLS certs for ingresses
 rt.warm_images(resources)       // pre-pull container images without starting them
-rt.write(volume, path, contents)         // write a file (string or File) into a volume at action time
+rt.write(volume, path, contents)         // write a file (string, Blob or File) into a volume at action time
 rt.exec(target, argv, options?)          // run argv inside a running container, returns Executed
 
 // Started methods — all block until state is reached (deadline a duration in whole seconds, not zero):
@@ -301,6 +329,7 @@ Constants and enums can be read anywhere in a script, including inside the funct
 | `NAT64_ACTIVE` | bool | Whether the node itself is providing NAT64 translation |
 | `HAS_SNAPSHOTS` | bool | Whether volume storage supports copy-on-write snapshots |
 | `NODE_NAME` | string | Identifier of the node running the application; while undetermined every evaluation fails, with a `host_constant_undetermined` fault on `_system` |
+| `PROXY_SOURCE_SUBNETS` | array of IpSubnet | The subnets the ingress proxy connects to pods from, which today is the one IPv6 proxy network. Give them to an app's trusted-proxies setting so the app takes forwarding headers from the proxy alone; each converts to CIDR text in a string |
 | `TIMEZONE` | string | IANA timezone of the host (e.g. `Pacific/Auckland`); `UTC` while undetermined, with a `timezone_undetermined` fault on `_system` |
 | `IDLE_CMD` | array | A no-op long-running command, `sleep infinity` under a shell that exits on SIGTERM or SIGINT, for containers whose only purpose is to host `rt.exec` calls |
 
@@ -922,7 +951,7 @@ Common signals: `SIGHUP` (reload config — postgres, nginx), `SIGUSR1` (log rot
 
 ## Writing files at action time: `rt.write`
 
-Static `Volume.write(...)` declares files that the runtime writes into the volume when it creates it: once for a named volume, whose existing contents are never overwritten, and each time a tmpfs volume's directory is created. `rt.write(volume, path, contents)` is its action-time sibling: a one-shot write performed during the action, useful for seeding parameter-derived configuration, dropping a marker file, or staging input for a follow-up command:
+Static `Volume.write(...)` declares files that the runtime writes into the volume when it creates it: once for a non-tmpfs volume, whose existing contents are never overwritten, and each time a tmpfs volume's directory is created. A named tmpfs volume also follows changes to its declared writes, such as a parameter they are built from changing: each declared file the app has not changed is replaced with its new contents, a file the app has changed is left alone (with a `volume_write_withheld` breadcrumb in the app's log), a file no longer declared is deleted if the app has not changed it, and everything else in the volume is untouched. Nothing is restarted for it; to have a workload pick up the change, declare a gate keyed on the same values, and order the workload after it, hold it in the gate's exclusive selection, or signal it from the gate's body. `rt.write(volume, path, contents)` is its action-time sibling: a one-shot write performed during the action, useful for seeding parameter-derived configuration, dropping a marker file, or staging input for a follow-up command:
 
 ```rhai
 let cfg = app.volume("config");
@@ -939,7 +968,7 @@ Behaviour:
 - The call throws for an `ExternalVolume` that resolves to nothing, for one whose binding or mapping is read-only, and for a `Volume` declared read-only.
 - Path validation matches static `Volume.write`: absolute, no `..`, must not be the volume root.
 - The call is at-most-once across replays.
-- Unlike static `Volume.write`, which lands when the volume is created, `rt.write` lands once, when it is called. For tmpfs volumes the file is wiped at the next container start; that's allowed and is up to the script author to reason about.
+- Unlike static `Volume.write`, which lands when the volume is created, `rt.write` lands once, when it is called. In a tmpfs volume the file lasts until the host restarts, and is not written again afterwards; at a declared path it counts as the app's own edit, so later changes to that declared write leave it alone.
 - Calling `rt.write` outside an action closure is a script error.
 
 ## Reporting to Canopy: `app.canopy_type`
@@ -1092,7 +1121,7 @@ let banner = app.file("banner.txt").text();       // throws if the file is not U
 
 - `app.file(path)` returns a `File`; `app.dir(path)` returns a `Directory` of every file beneath `path`. Paths are relative to the bundle root and cannot escape it; a missing file, or a folder with nothing in it, throws.
 - Both read the bundle the app was evaluated from, in any context.
-- `volume.write` and `rt.write` accept a `File` as well as a string. `volume.write_dir(path, dir)` writes a whole directory, and may target the volume root.
+- `volume.write` and `rt.write` accept a `File` or a Blob as well as a string, writing either byte for byte. A Blob carries bytes a definition computes, such as `std::decode_hex(key.value())`, which no string can hold when they are not valid UTF-8. `volume.write_dir(path, dir)` writes a whole directory, and may target the volume root.
 
 Bundles are limited to regular files and folders, 2 MiB in total. The [bundle-tour demo](../demos/bundle-tour/) uses every field of `seedling.toml`, sidecar files and includes. See [Deploying](deploying.md#app-definitions) for pushing a folder and publishing a bundle to a registry.
 
@@ -1123,7 +1152,7 @@ seedling-ctl definitions check deploy/seedling \
 It takes any source `apps create` takes, including `--ref`, which it fetches itself with the container engine's registry credentials. It stops at the first of these that fails: the `seedling` version requirement, the bundle rules, evaluating the script, and validating the sample values. Gates and actions are declared but never run.
 
 - `--set name=value` gives a sample parameter value. The values are the only ones set, and are validated as an update's would be; a value for a parameter the definition does not declare is rejected.
-- `--const NAME=value` sets a host constant. Otherwise `NODE_NAME` is empty, `TIMEZONE` is `UTC`, the egress, NAT64 and snapshot constants are `false`, and `AVAILABLE_THREADS` and `CPU_ARCHITECTURE` are the machine's own. `AVAILABLE_MEMORY` has no default, so a script that reads it fails at that line until it is given.
+- `--const NAME=value` sets a host constant. Otherwise `NODE_NAME` is empty, `TIMEZONE` is `UTC`, `PROXY_SOURCE_SUBNETS` is `fd5e:0:0:ff00::/64`, the egress, NAT64 and snapshot constants are `false`, and `AVAILABLE_THREADS` and `CPU_ARCHITECTURE` are the machine's own. `AVAILABLE_MEMORY` has no default, so a script that reads it fails at that line until it is given.
 - The daemon's `--script-max-*` options set the engine limits, with the daemon's defaults.
 
 Each error is printed to standard error as `file:line: message`, naming the file the CLI read: for an included file, its source. An error takes one line, with any line break or other control character in it escaped. `--json` prints `{"errors": [...]}` to standard output instead, each error with its `kind` (`source`, `version`, `bundle`, `script` or `validation`), `message`, `file`, `line` and, for a rejected value, `parameter`. The check exits 1 when it fails, and 2, having checked nothing, when an option is wrong.

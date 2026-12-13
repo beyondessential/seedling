@@ -296,7 +296,8 @@ fn a_validator_derives_what_the_top_level_derives() {
         &seed(1),
         &crate::ScriptLimits::default(),
     );
-    let rejections = outcome.expect("evaluates");
+    assert_eq!(outcome.failure, None, "evaluates");
+    let rejections = outcome.rejections;
     assert!(
         rejections.is_empty(),
         "{:?}",
@@ -765,7 +766,9 @@ fn an_empty_secret_value_withholds_nothing() {
     let (_, found) = withheld(
         r#"
             let token = app.param("token").secret(true);
-            app.description(std::encode_hex("abc" + token.value()));
+            // An empty stored value is no value.
+            let value = if token.is_set() { token.value() } else { "" };
+            app.description(std::encode_hex("abc" + value));
         "#,
         &[("token", "")],
     );

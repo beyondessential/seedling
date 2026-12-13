@@ -130,6 +130,94 @@ fn volume_readonly() {
     }
 }
 
+fn owner_of(source: &str, name: &str) -> crate::defs::volume::VolumeOwner {
+    let app = run_test_script_app(source);
+    let def = app.def.load();
+    let id = def
+        .resources
+        .keys()
+        .find(|id| id.kind == ResourceKind::Volume && *id.name == name)
+        .unwrap();
+    match &def.resources[id] {
+        defs::resource::Resource::Volume(vol) => vol.def.lock().owner,
+        _ => panic!("expected Volume"),
+    }
+}
+
+fn script_err(source: &str) -> String {
+    let (engine, mut scope, _app) =
+        crate::setup_language(&crate::ScriptLimits::default(), Default::default())
+            .expect("the scope builds");
+    super::run_script(&engine, &mut scope, source)
+        .expect_err("the script throws")
+        .to_string()
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_defaults_to_root() {
+    let owner = owner_of(r#"app.volume("cfg");"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (0, 0));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_with_only_a_uid_takes_it_as_the_group() {
+    let owner = owner_of(r#"app.volume("cfg").owner(10001);"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (10001, 10001));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_with_a_uid_and_gid() {
+    let owner = owner_of(r#"app.volume("cfg").owner(10001, 20);"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (10001, 20));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_last_call_wins() {
+    let owner = owner_of(r#"app.volume("cfg").owner(1).owner(65535, 0);"#, "cfg");
+    assert_eq!((owner.uid, owner.gid), (65535, 0));
+}
+
+// spec: VOL#ownership
+#[test]
+fn volume_owner_outside_the_mapped_ids_throws() {
+    for call in [
+        "owner(65536)",
+        "owner(-1)",
+        "owner(1, 65536)",
+        "owner(1, -1)",
+        "owner(65536, 1)",
+    ] {
+        let err = script_err(&format!(r#"app.volume("cfg").{call};"#));
+        assert!(
+            err.contains("between 0 and 65535"),
+            "{call} should name the range, got: {err}"
+        );
+    }
+}
+
+// spec: VOL#ownership
+// spec: APP#static-resource-immutability
+#[test]
+fn frozen_static_volume_owner_cannot_be_changed_in_action() {
+    let msg = run_action_err(
+        r#"
+        let v = app.volume("data");
+        app.on_action("goo", |rt, _param| {
+            app.volume("data").owner(10001);
+        });
+    "#,
+        "goo",
+    );
+    assert!(
+        msg.contains("cannot modify") || msg.contains("static"),
+        "error should mention immutability, got: {msg}"
+    );
+}
+
 // spec: VOL#declared-file-writes
 #[test]
 fn volume_write() {
@@ -854,12 +942,63 @@ fn rt_write_anonymous_volume_invokes_writer() {
     let writes = writer.writes.lock().clone();
     assert_eq!(writes.len(), 1);
     match &writes[0].target {
-        VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs } => {
+        VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs, .. } => {
             assert!(anon_id.starts_with("seedling-anon-"));
             assert!(!tmpfs);
         }
         other => panic!("expected AnonymousVolume, got {other:?}"),
     }
+}
+
+/// The owner each `rt.write` in `script`'s `seed` action is told to give
+/// its file, in the order of the writes.
+fn rt_write_owners(script: &str) -> Vec<(u32, u32)> {
+    use crate::runtime::barrier::replay::{InMemoryActionLog, OperationResult};
+
+    let writer = Arc::new(RecordingVolumeWriter::default());
+    writer.mappings.lock().insert(
+        "incoming".to_owned(),
+        crate::runtime::barrier::ResolvedExternalWrite {
+            host_path: "/srv/incoming".into(),
+            read_only: false,
+        },
+    );
+    let result = run_action_with_writer(
+        script,
+        "seed",
+        Arc::clone(&writer),
+        &InMemoryActionLog::new(),
+    );
+    assert!(matches!(result, OperationResult::Completed), "{result:?}");
+    writer
+        .writes
+        .lock()
+        .iter()
+        .map(|w| {
+            let owner = w.target.owner();
+            (owner.uid, owner.gid)
+        })
+        .collect()
+}
+
+// spec: RT#volume-writes
+// spec: VOL#ownership
+#[test]
+fn rt_write_gives_the_file_its_volumes_owner() {
+    let owners = rt_write_owners(
+        r#"
+        let cfg = app.volume("cfg").owner(10001, 20);
+        let plain = app.volume("plain");
+        let incoming = app.external_volume("incoming");
+        app.on_action("seed", |rt, _param| {
+            rt.write(cfg, "/a", "x");
+            rt.write(app.volume().owner(10002), "/b", "x");
+            rt.write(plain, "/c", "x");
+            rt.write(incoming, "/d", "x");
+        });
+        "#,
+    );
+    assert_eq!(owners, [(10001, 20), (10002, 10002), (0, 0), (0, 0)]);
 }
 
 // spec: RT#volume-writes

@@ -44,7 +44,7 @@ While it cannot read a gate's record, the runtime MUST hold a `gate_state_unread
 
 ## Initiating runs
 
-The runtime MUST initiate a run of a gate of an installed app when the gate is unsatisfied, is not [paused](#pauses), has no run in progress or queued, each of its [targets](../language/gate.md#start-order) is ready, and its [retry](#retries) is due.
+The runtime MUST initiate a run of a gate of an installed app when the gate is unsatisfied, is not [paused](#pauses), has no run in progress or queued, each of its [targets](../language/gate.md#start-order) is ready, each named tmpfs volume of the app whose directory exists is [in line](actuation.md#in-line) with the app's current declared writes, and its [retry](#retries) is due.
 The run has the trigger `gate`, and runs against the generation current when it is dispatched, as [initiating events](operations.md#initiating-events) specify.
 
 Where several gates of an app are due at once, the runtime MUST initiate them in the order the script declared them.

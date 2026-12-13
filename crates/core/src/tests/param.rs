@@ -786,8 +786,9 @@ fn rejections(
         &crate::runtime::seeds::AppSeed::for_tests(),
         &crate::ScriptLimits::default(),
     );
+    assert_eq!(outcome.failure, None, "evaluates");
     outcome
-        .expect("evaluates")
+        .rejections
         .into_iter()
         .map(|r| (r.name, r.reason))
         .collect()
@@ -1278,4 +1279,169 @@ fn a_native_value_fails_validation_for_a_kind_that_is_not_its_own() {
             ),
         ]
     );
+}
+
+// -----------------------------------------------------------------------
+// awaiting a parameter and late defaults
+// -----------------------------------------------------------------------
+
+/// Evaluate `script` with `stored`, giving the evaluation's failure, if any.
+fn evaluation_failure(
+    script: &str,
+    stored: &[(&str, &str)],
+) -> Option<crate::runtime::apps::ScriptError> {
+    let stored = stored
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    crate::runtime::apps::evaluate_script(
+        &seedling_protocol::names::AppName::new_unchecked("demo"),
+        script,
+        &stored,
+        &crate::ScriptLimits::default(),
+    )
+    .1
+}
+
+fn awaited(script: &str, stored: &[(&str, &str)]) -> Option<String> {
+    evaluation_failure(script, stored).and_then(|e| e.awaited().map(|p| p.as_str().to_owned()))
+}
+
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn reading_a_required_parameter_with_no_value_awaits_it() {
+    let script = r#"
+        let version = app.param("version").required(true).value();
+        app.param("later").kind("text");
+    "#;
+    assert_eq!(awaited(script, &[]).as_deref(), Some("version"));
+    assert_eq!(evaluation_failure(script, &[("version", "1.0")]), None);
+}
+
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn awaiting_reports_the_declarations_made_before_the_stop() {
+    let (app, err) = crate::runtime::apps::evaluate_script(
+        &seedling_protocol::names::AppName::new_unchecked("demo"),
+        r#"
+            app.param("first").kind("text");
+            let version = app.param("version").required(true).value();
+            app.param("later").kind("text");
+        "#,
+        &std::collections::BTreeMap::new(),
+        &crate::ScriptLimits::default(),
+    );
+    assert!(err.is_some_and(|e| e.awaited().is_some()));
+    let def = app.def.load();
+    let names: Vec<_> = def.params.keys().map(|p| p.as_str()).collect();
+    assert_eq!(names, ["first", "version"]);
+}
+
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn reading_an_optional_parameter_with_no_value_is_a_script_error() {
+    let script = r#"let v = app.param("version").value();"#;
+    let failure = evaluation_failure(script, &[]).expect("fails");
+    assert_eq!(failure.awaited(), None);
+}
+
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn a_parameter_made_required_after_the_read_is_not_awaited() {
+    let script = r#"
+        let p = app.param("version");
+        let v = p.value();
+        p.required(true);
+    "#;
+    assert_eq!(awaited(script, &[]), None);
+}
+
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn a_caught_read_does_not_await() {
+    let completes = r#"
+        let v = "";
+        try { v = app.param("version").required(true).value(); } catch { }
+    "#;
+    assert_eq!(evaluation_failure(completes, &[]), None);
+    let fails_otherwise = r#"
+        let v = "";
+        try { v = app.param("version").required(true).value(); } catch { }
+        throw "something else";
+    "#;
+    let failure = evaluation_failure(fails_otherwise, &[]).expect("fails");
+    assert_eq!(failure.awaited(), None);
+    let throws_its_like = r#"
+        let v = "";
+        try { v = app.param("version").required(true).value(); } catch { }
+        throw "param 'version' is not set";
+    "#;
+    let failure = evaluation_failure(throws_its_like, &[]).expect("fails");
+    assert_eq!(
+        failure.awaited(),
+        None,
+        "an equal message is not the read's"
+    );
+    let rethrows = r#"
+        let v = "";
+        try { v = app.param("version").required(true).value(); } catch (e) { throw e; }
+    "#;
+    assert_eq!(awaited(rethrows, &[]).as_deref(), Some("version"));
+}
+
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn a_read_inside_a_function_awaits_too() {
+    let script = r#"
+        fn version(app) { app.param("version").required(true).value() }
+        let v = version(app);
+    "#;
+    assert_eq!(awaited(script, &[]).as_deref(), Some("version"));
+}
+
+// spec: PARAM#awaiting-a-parameter
+#[test]
+fn parsed_awaits_like_value() {
+    let script = r#"let n = app.param("count").kind("integer").required(true).parsed();"#;
+    assert_eq!(awaited(script, &[]).as_deref(), Some("count"));
+}
+
+// spec: PRM#parameter-storage
+#[test]
+fn an_empty_stored_value_is_no_value() {
+    let script = r#"
+        let p = app.param("version").default_value("2.0");
+        if p.is_set() { throw "set"; }
+        if p.value() != "2.0" { throw "not the default"; }
+    "#;
+    assert_eq!(evaluation_error(script, &[("version", "")]), None);
+}
+
+// spec: PARAM#schema
+#[test]
+fn a_default_changed_after_a_read_throws_whatever_is_stored() {
+    let script = r#"
+        let p = app.param("version").default_value("1.0");
+        let v = p.value();
+        p.default_value("2.0");
+    "#;
+    for stored in [&[][..], &[("version", "3.0")][..]] {
+        let error = evaluation_error(script, stored).expect("throws");
+        assert!(
+            error.contains("cannot change once its value has been read"),
+            "{error}"
+        );
+    }
+}
+
+// spec: PARAM#schema
+#[test]
+fn a_default_restated_after_a_read_does_not_throw() {
+    let script = r#"
+        let p = app.param("version").default_value("1.0");
+        let v = p.value();
+        p.default_value("1.0");
+        app.param("other").default_value("x");
+    "#;
+    assert_eq!(evaluation_error(script, &[]), None);
 }

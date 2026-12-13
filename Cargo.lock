@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "seedling"
-version = "0.15.0"
+version = "0.19.0"
 dependencies = [
  "clap",
  "futures-util",
@@ -5402,7 +5402,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-bundle"
-version = "0.15.0"
+version = "0.19.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -5423,7 +5423,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-core"
-version = "0.15.0"
+version = "0.19.0"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -5513,7 +5513,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-ctl"
-version = "0.15.0"
+version = "0.19.0"
 dependencies = [
  "algae-cli",
  "base64 0.23.1",
@@ -5522,6 +5522,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "futures-util",
+ "ipnet",
  "jiff 1.1.1",
  "lloggs",
  "pathdiff",
@@ -5544,7 +5545,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-linux"
-version = "0.15.0"
+version = "0.19.0"
 dependencies = [
  "bestool-alertd",
  "bytes",
@@ -5556,6 +5557,7 @@ dependencies = [
  "nftables",
  "nix 0.32.0",
  "podman-rest-client",
+ "rand 0.10.4",
  "reqwest",
  "rtnetlink",
  "rustix",
@@ -5576,7 +5578,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-protocol"
-version = "0.15.0"
+version = "0.19.0"
 dependencies = [
  "compact_str",
  "dirs",
@@ -5598,7 +5600,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-web"
-version = "0.15.0"
+version = "0.19.0"
 dependencies = [
  "argon2",
  "axum",

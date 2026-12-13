@@ -59,7 +59,7 @@ fn grade(status: &AppStatus, before_operation: Option<Result_>) -> Graded {
         // Held until the uninstall finishes, so an operation during one still
         // re-sends the result the app had going into it.
         AppStatus::Installing | AppStatus::Uninstalling => skipped(Hold::Unchanged),
-        AppStatus::NotInstalled => skipped(Hold::Dropped),
+        AppStatus::AwaitingParams { .. } | AppStatus::NotInstalled => skipped(Hold::Dropped),
     }
 }
 

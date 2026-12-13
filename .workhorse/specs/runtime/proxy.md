@@ -19,6 +19,8 @@ Applies to the proxy through which the [runtime](../overview.md#runtime) serves 
 | redirect | An HTTP response with a 3xx status code, [RFC 9110 §15.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.4). |
 | SNI | The TLS Server Name Indication extension, [RFC 6066 §3](https://www.rfc-editor.org/rfc/rfc6066#section-3). |
 | connection ID | An identifier carried in DTLS records that associates them with a session independently of the sender's address, [RFC 9146](https://www.rfc-editor.org/rfc/rfc9146) for DTLS 1.2 and [RFC 9147 §9](https://www.rfc-editor.org/rfc/rfc9147#section-9) for DTLS 1.3. |
+| `Forwarded` | The HTTP field by which a proxy discloses the request it forwards, [RFC 7239](https://www.rfc-editor.org/rfc/rfc7239). |
+| `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port` | The unstandardised fields carrying the client's address, and the protocol, host and port of a forwarded request, as [MDN describes them](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For). |
 
 ## Terminology
 
@@ -247,7 +249,7 @@ A limit declared on a route MUST be one budget for that route.
 A limit declared on a service and inherited by several of its routes MUST be one budget shared by those routes.
 A budget MUST NOT be divided by the hostname, port, ingress or site ingress a request arrived through.
 
-A client MUST be identified by the IP address the proxy attributes to the request.
+A client MUST be identified by the address the proxy [attributes the request to](#forwarding-fields).
 All IPv6 addresses within one /64 MUST be counted as one client.
 Each IPv4 address MUST be counted as one client.
 
@@ -262,6 +264,32 @@ A request MUST be counted only against the budget of the route that serves it, a
 > [!NOTE]
 > A tighter limit on a longer prefix therefore governs its own traffic independently of a looser limit on a shorter prefix covering the rest.
 > The proxy's normalisation may be broader than a backend's, and where the two disagree a request is counted against the more specific prefix while the backend treats it as belonging to a less specific one, which over-applies the stricter limit rather than escaping it.
+
+## Forwarding fields
+
+The proxy MUST attribute each request to the address of the peer of the connection the request arrived on.
+The proxy MUST NOT take the address a request is attributed to from any field the request carries.
+
+Every proxied route MUST set these fields on each request it forwards, replacing any the request carried:
+
+| field | value |
+| --- | --- |
+| `X-Forwarded-For` | the address the request is attributed to |
+| `X-Forwarded-Proto` | `https` for a request that arrived over TLS or QUIC, and `http` otherwise |
+| `X-Forwarded-Host` | the authority the client sent: the request's `:authority` on HTTP/2 and HTTP/3 where it carries one, and its `Host` otherwise |
+| `X-Forwarded-Port` | the port the request arrived on |
+| `Forwarded` | a single element whose `for`, `proto` and `host` parameters carry the values of `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` |
+
+In `Forwarded`, an IPv6 address in `for` MUST be enclosed in brackets, and a parameter value that is not a token MUST be written as a quoted string, as [RFC 7239 §4 and §6](https://www.rfc-editor.org/rfc/rfc7239#section-4) require.
+Every proxied route MUST remove any `X-Real-IP` field from each request it forwards.
+A proxied route MUST set these fields before applying its request [header operations](#header-operations), so that an operation the app declares on one of them prevails.
+
+> [!NOTE]
+> The proxy trusts nothing in front of it, so a value a client wrote into a field the proxy sets or removes never reaches a pod.
+> A pod that trusts these fields from addresses within [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants), and from nowhere else, learns the client's address from the proxy alone.
+> `X-Real-IP` is removed so that a value a client wrote cannot pass for one the proxy set.
+> A proxied route serves only its own [hostname](../language/ingress.md#hostnames), which holds no double quote or backslash, so a client cannot close the quoted `host` value and add `Forwarded` parameters of its own.
+> An ingress that does not terminate HTTP carries no forwarding fields, so its pods see the proxy's address and not the client's.
 
 ## Header operations
 
@@ -306,6 +334,14 @@ The runtime MUST give the proxy network the addresses below, the IPv6 ones deriv
 | host side of the proxy network | `<host prefix>:ff00::1` and `10.89.255.1` |
 
 The runtime MUST connect every proxy instance to the proxy network, and MUST NOT connect any other container to it.
+
+The proxy MUST open every connection and every flow it makes toward a pod from an address within the proxy network's IPv6 subnet.
+BSL gives that subnet to scripts as the one entry of [`PROXY_SOURCE_SUBNETS`](../language/constants.md#host-constants).
+
+> [!NOTE]
+> Pod networks have no IPv4, so the proxy's IPv4 address never reaches a pod.
+> An instance may take any address in the subnet, and an [upgrade](#proxy-upgrades) runs two instances at once, so the subnet as a whole is where the proxy connects from.
+> Besides the proxy instances, it holds only the host's side of the proxy network, and the [pod network source](infrastructure.md#pod-network-sources) rule keeps a pod from sending from it.
 
 ## Proxy lifecycle
 

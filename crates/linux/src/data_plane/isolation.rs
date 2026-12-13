@@ -30,9 +30,9 @@ use seedling_core::{
 };
 
 use super::nft::{
-    NFPROTO_IPV4, PRIO_SRCNAT, base_chain, match_ct_translated, match_eq, match_meta_eq,
-    match_metadata_endpoint, match_metadata_port, match_nfproto, match_not_pod_bridge,
-    match_pod_bridge, meta, payload_expr, prefix_expr, rule_obj, table,
+    NFPROTO_IPV4, NFPROTO_IPV6, PRIO_SRCNAT, base_chain, match_ct_translated, match_eq,
+    match_meta_eq, match_metadata_endpoint, match_metadata_port, match_nfproto,
+    match_not_pod_bridge, match_pod_bridge, meta, payload_expr, prefix_expr, rule_obj, table,
 };
 
 pub(super) const TABLE: &str = "seedling_isolation";
@@ -41,9 +41,14 @@ pub(super) const CHAIN_NAT64_SOURCES: &str = "nat64_sources";
 pub(super) const CHAIN_FORWARD: &str = "forwarding";
 pub(super) const CHAIN_TO_HOST: &str = "to_host";
 pub(super) const CHAIN_NAT64_DROPS: &str = "nat64_drops";
+pub(super) const CHAIN_PROXY_SOURCES: &str = "proxy_sources";
 
 const PRIO_RAW: i32 = -300;
 const PRIO_FILTER: i32 = 0;
+/// Ahead of the container network backend's own source translation, which
+/// masquerades whatever leaves a network's subnet at the standard srcnat
+/// priority.
+const PRIO_BEFORE_SRCNAT: i32 = PRIO_SRCNAT - 1;
 
 /// A base chain: its name, type, hook, priority and rules.
 type ChainSpec = (
@@ -60,7 +65,7 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
     let mut batch = Batch::new();
     batch.add(NfListObject::Table(table(TABLE)));
     batch.add_cmd(NfCmd::Flush(FlushObject::Table(table(TABLE))));
-    let chains: [ChainSpec; 5] = [
+    let chains: [ChainSpec; 6] = [
         (
             CHAIN_SOURCES,
             NfChainType::Filter,
@@ -95,6 +100,13 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
             NfHook::Postrouting,
             PRIO_SRCNAT,
             nat64_source_rules(host_prefix),
+        ),
+        (
+            CHAIN_PROXY_SOURCES,
+            NfChainType::NAT,
+            NfHook::Postrouting,
+            PRIO_BEFORE_SRCNAT,
+            proxy_source_rules(),
         ),
     ];
     for (name, kind, hook, prio, rules) in chains {
@@ -219,6 +231,26 @@ pub(super) fn nat64_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'st
             Statement::Masquerade(None),
         ],
     ]
+}
+
+/// Proxy traffic into a pod network keeps the proxy's own address.
+///
+/// The first source translation a connection meets is the one it keeps, so
+/// translating the source to itself here, ahead of the container network
+/// backend's masquerade, leaves the source as the proxy sent it.
+// spec: INFRA#forwarding-policy
+pub(super) fn proxy_source_rules() -> Vec<Vec<Statement<'static>>> {
+    vec![vec![
+        match_nfproto(NFPROTO_IPV6),
+        match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
+        match_pod_bridge(MetaKey::Oifname),
+        Statement::SNAT(Some(NAT {
+            addr: Some(payload_expr("ip6", "saddr")),
+            family: Some(NATFamily::IP6),
+            port: None,
+            flags: None,
+        })),
+    ]]
 }
 
 pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {

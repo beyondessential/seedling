@@ -141,9 +141,10 @@ impl ContainerRuntime for Switchable<dyn ContainerRuntime> {
         &'a self,
         name: &'a str,
         tmpfs: bool,
+        owner: Option<super::volume_store::VolumeOwner>,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         let inner = self.get();
-        async move { inner.create_volume(name, tmpfs).await }.boxed()
+        async move { inner.create_volume(name, tmpfs, owner).await }.boxed()
     }
 
     fn remove_volume<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {

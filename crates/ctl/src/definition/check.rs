@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use ipnet::IpNet;
 use seedling_bundle::{
     Bundle, BundleError, METADATA_FILE, Place,
     source::{
@@ -18,6 +19,7 @@ use seedling_bundle::{
 };
 use seedling_core::{
     ScriptLimits,
+    defs::ip::IpSubnet,
     runtime::{
         apps::{self, Rejection, ScriptError},
         definition::{
@@ -313,6 +315,7 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
         has_snapshots: false,
         node_name: Ok(String::new()),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
+        proxy_source_subnets: vec![IpNet::V6(sysconst::CHECK_PROXY_SOURCE_SUBNET)],
         timezone: Some("UTC".to_owned()),
         undetermined: Undetermined::FailsRead,
     };
@@ -345,6 +348,18 @@ pub(super) fn host_constants(set: &[String]) -> Result<SystemFacts, String> {
             "NAT64_ACTIVE" => facts.nat64_active = boolean()?,
             "HAS_SNAPSHOTS" => facts.has_snapshots = boolean()?,
             "NODE_NAME" => facts.node_name = Ok(value.to_owned()),
+            // spec: CLI#check-host-constants
+            "PROXY_SOURCE_SUBNETS" => {
+                let subnets = value
+                    .split(',')
+                    .map(|one| {
+                        IpSubnet::parse(one).map(IpNet::from).map_err(|e| {
+                            format!("host constant {name} must be subnets separated by commas: {e}")
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                facts.proxy_source_subnets = subnets;
+            }
             "TIMEZONE" if jiff::tz::db().get(value).is_err() => {
                 return Err(wrong("an IANA time zone name"));
             }
@@ -491,9 +506,9 @@ fn evaluate(
         &AppSeed::throwaway(),
         limits,
     );
-    let mut rejections = match evaluated {
-        Ok(rejections) => rejections,
-        Err(ScriptError::Failed { message, at }) => {
+    let mut rejections = match evaluated.failure {
+        None => evaluated.rejections,
+        Some(ScriptError::Failed { message, at }) => {
             let error = CheckError::new(Kind::Script, message);
             return vec![match at {
                 Some((file, line)) => error.at(origin.file(&file), Some(line)),
@@ -501,7 +516,14 @@ fn evaluate(
             }];
         }
         // spec: LIM#measuring-evaluation-time
-        Err(ScriptError::Runaway(message) | ScriptError::BreakerUnreadable(message)) => {
+        // spec: PARAM#awaiting-a-parameter
+        // A definition awaiting a parameter has not evaluated, and its
+        // message names the parameter a sample value would supply.
+        Some(
+            ScriptError::Runaway(message)
+            | ScriptError::BreakerUnreadable(message)
+            | ScriptError::Awaiting { message, .. },
+        ) => {
             return vec![CheckError::new(Kind::Script, message)];
         }
     };

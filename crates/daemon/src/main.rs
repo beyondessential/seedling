@@ -21,7 +21,7 @@ use seedling_core::{
         Platform, System,
         host_probes::{Fact, HostConstants, HostProbes},
         nat64::should_activate_nat64,
-        node_prefix_from_machine_id,
+        node_prefix_from_machine_id, proxy_source_subnets,
         reconcile::Reconciler,
         resolver::{resolver_addr, resolver_gateway_addr, spawn_dns_forwarder},
     },
@@ -369,6 +369,7 @@ async fn main() {
         has_snapshots: use_btrfs,
         node_name: constants.node_name.clone().into_result(),
         cpu_architecture: std::env::consts::ARCH.to_owned(),
+        proxy_source_subnets: proxy_source_subnets(&node_prefix),
         timezone: timezone_fact.determined(),
         undetermined: seedling_core::sysconst::Undetermined::FailsEvaluation,
     });
@@ -429,7 +430,7 @@ async fn main() {
     let (driver, caddy_admin_client) = if args.stub_backends {
         tracing::info!("booting with stubbed system backends (no podman/systemd/nftables)");
         drop(inherited_sockets);
-        System::setup_stubbed(&data_dir, storage, journal)
+        System::setup_stubbed(&data_dir, storage, journal, Arc::clone(&cipher))
             .unwrap_or_else(|e| fatal!("stubbed system setup failed: {e}"))
     } else {
         let data_plane = seedling_linux::data_plane::NftablesDataPlane::new(node_prefix)
@@ -444,6 +445,7 @@ async fn main() {
             translator: Arc::new(seedling_linux::tayga::TaygaHost),
             metadata_sockets: Arc::new(seedling_linux::fd_store::SystemdMetadataSockets),
             inherited_sockets,
+            cipher: Arc::clone(&cipher),
         };
         let recorded_pod_prefixes = match seedling_core::runtime::pod_networks::recorded_prefixes(
             &db,
@@ -475,6 +477,7 @@ async fn main() {
                         &db,
                         &entry.name,
                         entry.script_error.as_ref().map(|(e, _)| e),
+                        &entry.phase.lock(),
                     );
                 }
             },
@@ -491,6 +494,10 @@ async fn main() {
     if !args.stub_backends {
         ensure_tmpfs_volumes_root(std::path::Path::new(
             seedling_core::system::actuator::TMPFS_VOLUMES_DIR,
+        ));
+        // spec: ACTU#applied-write-record
+        ensure_tmpfs_volumes_root(&seedling_core::system::tmpfs_writes::records_root(
+            std::path::Path::new(seedling_core::system::actuator::TMPFS_VOLUMES_DIR),
         ));
     }
 
@@ -1828,8 +1835,9 @@ mod tests {
         let data_dir = tempfile::tempdir().expect("temp data dir");
         let (driver, _caddy_admin) = System::setup_stubbed(
             data_dir.path(),
-            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage),
+            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage::default()),
             std::sync::Arc::new(seedling_core::system::stub::StubJournal),
+            std::sync::Arc::new(seedling_core::runtime::secrets::Cipher::ephemeral()),
         )
         .expect("stub system");
         let db = DbHandle::open_in_memory().expect("in-memory db");
@@ -1868,8 +1876,9 @@ mod tests {
         let data_dir = tempfile::tempdir().expect("temp data dir");
         let (driver, _caddy_admin) = System::setup_stubbed(
             data_dir.path(),
-            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage),
+            std::sync::Arc::new(seedling_core::system::stub::StubVolumeStorage::default()),
             std::sync::Arc::new(seedling_core::system::stub::StubJournal),
+            std::sync::Arc::new(seedling_core::runtime::secrets::Cipher::ephemeral()),
         )
         .expect("stub system");
         let db = DbHandle::open_in_memory().expect("in-memory db");
@@ -1891,7 +1900,7 @@ mod tests {
             .expect("record the volume");
         driver
             .container
-            .create_volume(&volume.name, false)
+            .create_volume(&volume.name, false, None)
             .await
             .expect("create the volume");
 
@@ -1922,8 +1931,11 @@ mod tests {
         use seedling_core::system::System;
 
         let data_dir = tempfile::tempdir().expect("temp data dir");
-        let (driver, _caddy_admin) =
-            System::setup_unavailable(data_dir.path()).expect("unavailable system");
+        let (driver, _caddy_admin) = System::setup_unavailable(
+            data_dir.path(),
+            std::sync::Arc::new(seedling_core::runtime::secrets::Cipher::ephemeral()),
+        )
+        .expect("unavailable system");
         let db = DbHandle::open_in_memory().expect("in-memory db");
 
         insert_dynamic_resources(&db, &[(INST_A, "op-abandoned"), (INST_B, "op-abandoned")]);

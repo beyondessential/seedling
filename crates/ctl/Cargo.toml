@@ -18,6 +18,7 @@ clap.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
 futures-util.workspace = true
+ipnet.workspace = true
 jiff.workspace = true
 lloggs.workspace = true
 quinn.workspace = true

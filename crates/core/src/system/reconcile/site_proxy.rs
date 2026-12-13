@@ -972,6 +972,7 @@ mod tests {
             gate_keys: Default::default(),
             gates: Default::default(),
             install_seq: Some(1),
+            tmpfs_targets: Vec::new(),
         }
     }
 

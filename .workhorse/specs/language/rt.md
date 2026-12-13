@@ -160,8 +160,8 @@ Each call MUST run its command at most once, including when the action closure i
 
 ### Volume writes
 
-`rt.write(target, path: string, contents: string)` and `rt.write(target, path: string, contents: File)` write a file into a volume, and return no value.
-A string `contents` MUST be written as its UTF-8 bytes, and a [`File`](bundle.md#bundle-files) byte for byte as the bundle holds it.
+`rt.write(target, path: string, contents: string)`, `rt.write(target, path: string, contents: Blob)` and `rt.write(target, path: string, contents: File)` write a file into a volume, and return no value.
+A string `contents` MUST be written as its UTF-8 bytes, a Blob byte for byte, and a [`File`](bundle.md#bundle-files) byte for byte as the bundle holds it.
 
 `target` is one of:
 
@@ -173,6 +173,8 @@ Any other `target` MUST make `rt.write` throw, including an ExternalVolume that 
 A Volume declared [read-only](volume.md#storage-options) MUST make `rt.write` throw.
 `path` MUST be validated as a [volume write path](volume.md#write-paths) is, and an invalid `path` MUST make `rt.write` throw.
 
+The file, and each directory created on the way to it, MUST have a Volume's [owner](volume.md#ownership), and an ExternalVolume's file and directories MUST have the owner 0 and group 0, as a container mounting the volume sees them.
+
 If a named Volume's storage does not exist, the runtime MUST create it and apply its declared file writes, as [volume creation and seeding](../runtime/actuation.md#volume-creation-and-seeding) specifies, before writing the file.
 
 The runtime MUST NOT write the file again when a container using the volume restarts.
@@ -181,6 +183,7 @@ Each call MUST write at most once, including when the action closure is replayed
 
 > [!NOTE]
 > A file written into a tmpfs volume is lost when the host restarts, and the runtime does not write it again, whereas it reapplies a tmpfs volume's [declared file writes](volume.md#declared-file-writes).
+> A file written at a declared path of a named tmpfs volume is the app's, so a later change to that path's declared write leaves it as it is until the host restarts.
 
 ## Waiting on resource state
 

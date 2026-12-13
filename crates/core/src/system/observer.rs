@@ -96,7 +96,7 @@ impl Observer {
                     // spec: ACTU#volume-storage
                     // Presence is the directory containers mount, not a
                     // container-runtime volume standing in for it.
-                    let exists = crate::system::actuator::tmpfs_volume_path(name).exists();
+                    let exists = self.driver.tmpfs.volume_path(name).exists();
                     facts.push((
                         if exists {
                             ObservationFact::VolumePresent
@@ -153,7 +153,7 @@ impl Observer {
         let vol_name = crate::runtime::identity::VolumeName::of_instance(instance);
         let mut present = false;
         for path in [
-            crate::system::actuator::tmpfs_volume_path(&instance.display_name),
+            self.driver.tmpfs.volume_path(&instance.display_name),
             self.driver.volume_store.path(&vol_name),
         ] {
             // A path that cannot be looked at is not one with nothing there.

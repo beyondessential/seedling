@@ -40,6 +40,7 @@ pub mod resolver;
 pub mod session_mounts;
 pub mod startup_cleanup;
 pub mod stub;
+pub mod tmpfs_writes;
 pub mod translator;
 pub(crate) mod unavailable;
 pub mod volume_store;
@@ -67,6 +68,14 @@ pub fn is_infra_network(network_name: &str) -> bool {
 /// this address so that workload pods on other /64s cannot route to them.
 pub fn proxy_bridge_gateway(node_prefix: &Ipv6Net) -> std::net::Ipv6Addr {
     first_host_v6(&caddy::proxy_network_prefix(node_prefix)).expect("the proxy network is a /64")
+}
+
+/// The subnets from which the proxy connects to pods. Pod networks have no
+/// IPv4, so this is the proxy network's IPv6 prefix alone.
+// spec: PRX#proxy-addresses
+// spec: CONST#host-constants
+pub fn proxy_source_subnets(node_prefix: &Ipv6Net) -> Vec<ipnet::IpNet> {
+    vec![ipnet::IpNet::V6(caddy::proxy_network_prefix(node_prefix))]
 }
 
 /// The gateway of a bridge network the runtime creates: the first host
@@ -189,10 +198,14 @@ pub trait ContainerRuntime: Send + Sync + 'static {
 
     // Volumes
     fn volume_exists<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, BoxError>>;
+    /// Create a container-runtime volume. Given an `owner`, its root is
+    /// created owned by it and the container runtime does not re-own it when
+    /// a container first mounts it.
     fn create_volume<'a>(
         &'a self,
         name: &'a str,
         tmpfs: bool,
+        owner: Option<volume_store::VolumeOwner>,
     ) -> BoxFuture<'a, Result<(), BoxError>>;
     fn remove_volume<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>>;
     /// Returns the host filesystem path where the named volume is mounted.
@@ -467,6 +480,10 @@ pub struct System {
     pub metadata: metadata_endpoint::MetadataEndpoint,
     /// The mount translations of live shell sessions.
     pub session_mounts: session_mounts::SessionMounts,
+    /// The current declared writes of the named tmpfs volumes, and the keyed
+    /// digests their records are compared by.
+    // spec: ACTU#tmpfs-declared-write-changes
+    pub tmpfs: tmpfs_writes::TmpfsVolumes,
     /// Whether this run has checked the existing networks and replaced each
     /// one unfit to keep. Until it has, a network created before an upgrade
     /// may be on a bridge the isolation rules do not match, so a pod can be on
@@ -476,6 +493,14 @@ pub struct System {
 }
 
 impl System {
+    /// Where the host keeps the storage containers' volumes are bound from.
+    pub fn volume_roots(&self) -> translate::container::VolumeRoots<'_> {
+        translate::container::VolumeRoots {
+            named: Some(self.volume_store.volumes_dir()),
+            tmpfs: self.tmpfs.root(),
+        }
+    }
+
     /// Whether the existing networks have been checked; see
     /// [`startup_cleanup::replace_unfit_networks`].
     pub fn networks_checked(&self) -> bool {
@@ -577,6 +602,8 @@ pub struct Platform {
     /// The sockets the service manager handed back at start, which an
     /// earlier run kept.
     pub inherited_sockets: Vec<crate::runtime::metadata::listener::InheritedSocket>,
+    /// The cipher under the host's secret key.
+    pub cipher: Arc<crate::runtime::secrets::Cipher>,
 }
 
 /// Result of `System::setup` / `System::setup_stubbed`: the assembled system
@@ -693,6 +720,7 @@ impl System {
             ));
 
         let system = Arc::new(Self {
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(platform.cipher, TMPFS_VOLUMES_DIR.into()),
             container,
             process,
             proxy,
@@ -724,6 +752,7 @@ impl System {
         data_dir: &Path,
         storage: Arc<dyn volume_store::VolumeStorage>,
         journal: Arc<dyn journal::JournalSource>,
+        cipher: Arc<crate::runtime::secrets::Cipher>,
     ) -> Result<SystemSetup, BoxError> {
         let volumes_root = data_dir.join("stub-volumes");
         std::fs::create_dir_all(&volumes_root)?;
@@ -748,6 +777,9 @@ impl System {
             process as Arc<dyn ProcessManager>,
         );
         let system = Arc::new(Self {
+            // Beside the stub volumes rather than in /run, so a stubbed
+            // runtime keeps nothing outside its data directory.
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher, data_dir.join("tmpfs-volumes")),
             container: backends.container(),
             process: backends.process(),
             proxy,
@@ -773,9 +805,12 @@ impl System {
     /// The counterpart to [`Self::setup_stubbed`], which fakes success: this
     /// one lets a test exercise what the daemon does when the world will not
     /// answer, rather than only what it does when the world agrees.
-    pub fn setup_unavailable(data_dir: &Path) -> Result<SystemSetup, BoxError> {
+    pub fn setup_unavailable(
+        data_dir: &Path,
+        cipher: Arc<crate::runtime::secrets::Cipher>,
+    ) -> Result<SystemSetup, BoxError> {
         let volume_store =
-            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage))?;
+            volume_store::VolumeStore::new(data_dir, Arc::new(stub::StubVolumeStorage::default()))?;
         let placeholder_client = reqwest::Client::builder()
             .build()
             .expect("default reqwest client builds");
@@ -783,6 +818,7 @@ impl System {
 
         let backends = backends::Backends::unreachable("backends unavailable");
         let system = Arc::new(Self {
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(cipher, TMPFS_VOLUMES_DIR.into()),
             container: backends.container(),
             process: backends.process(),
             proxy: Arc::new(stub::StubNetworkProxy),
@@ -810,13 +846,17 @@ impl System {
         data_dir: &Path,
     ) -> Self {
         Self {
+            tmpfs: tmpfs_writes::TmpfsVolumes::new(
+                Arc::new(crate::runtime::secrets::Cipher::for_tests()),
+                data_dir.join("tmpfs-volumes"),
+            ),
             container: backends.container(),
             process: backends.process(),
             proxy,
             data_plane: Arc::new(stub::StubDataPlane::default()),
             volume_store: volume_store::VolumeStore::new(
                 data_dir,
-                Arc::new(stub::StubVolumeStorage),
+                Arc::new(stub::StubVolumeStorage::default()),
             )
             .expect("the volume store opens"),
             journal: Arc::new(stub::StubJournal),
@@ -865,6 +905,16 @@ mod gateway_tests {
         assert_eq!(first_host_v6(&"fd5e::1/128".parse().unwrap()), None);
         assert_eq!(first_host_v6(&"fd5e::/127".parse().unwrap()), None);
         assert_eq!(first_host_v4(&"10.0.0.0/31".parse().unwrap()), None);
+    }
+
+    // spec: PRX#proxy-addresses
+    #[test]
+    fn the_proxy_source_subnets_are_the_proxy_networks_prefix() {
+        let node: ipnet::Ipv6Net = "fd5e:ed12:3456::/48".parse().unwrap();
+        assert_eq!(
+            super::proxy_source_subnets(&node),
+            vec!["fd5e:ed12:3456:ff00::/64".parse::<ipnet::IpNet>().unwrap()]
+        );
     }
 
     // The proxy and resolver bridges are created like any pod network, so the

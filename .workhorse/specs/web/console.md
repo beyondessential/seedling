@@ -154,6 +154,8 @@ While the app has an active `definition_source_moved` fault, the console MUST sh
 The apps list MUST show, for each app with active faults, how many there are, beside the app's status and in the colour the console uses for faults.
 It MUST NOT show a fault count for an app with none.
 
+For an app whose status is `awaiting_params`, the app detail view MUST name the parameter the app [awaits](../language/parameter.md#awaiting-a-parameter) and offer to set it.
+
 The app detail view MUST show the app's [Canopy application type](../language/app.md#canopy-type) when its definition declares one, and beside each resource that [declares a type](../language/app.md#resource-canopy-types) of another application, that type.
 
 The apps list MUST show, beneath each app relying on Canopy, the types of the app's [Canopy applications](../runtime/canopy-reporting.md#canopy-applications-of-an-app), the app's own type first, each in the colour the console uses for its [application status](../runtime/canopy-reporting.md#application-health).

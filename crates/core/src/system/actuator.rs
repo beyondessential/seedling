@@ -30,7 +30,9 @@ use crate::{
         System,
         priority::WorkloadStanding,
         translate::container::{ConfigStamp, deployment_spec, job_spec, podman_args, spec_hash},
-        volume_store::{ConfinedWriteError, VolumeStore, owned_dir_async},
+        volume_store::{
+            ConfinedWriteError, DeclaredWrites, VolumeOwner, VolumeStore, owned_dir_async,
+        },
     },
 };
 
@@ -39,7 +41,7 @@ mod pod;
 pub(crate) use pod::{pod_network_name, pod_network_name_of, unit_name};
 mod pull;
 
-pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes, tmpfs_volume_path};
+pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes};
 use pod::{anonymous_volumes, collect_container_volumes, map_on_exit};
 use pull::PullState;
 
@@ -140,6 +142,20 @@ pub enum ActuateError {
         source: crate::defs::gate::MissingGateKey,
         backtrace: snafu::Backtrace,
     },
+    /// Told with the app's sensitive values masked, as a declared path can
+    /// carry one.
+    #[snafu(display("tmpfs volume: {message}"))]
+    TmpfsWrites {
+        message: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: ACTU#ordering-and-workloads
+    #[snafu(display("tmpfs volume '{name}' is not in line with its declared writes: {why}"))]
+    TmpfsVolumeNotInLine {
+        name: String,
+        why: String,
+        backtrace: snafu::Backtrace,
+    },
 }
 
 /// Why the spec hash an instance would start with could not be worked out.
@@ -184,22 +200,45 @@ async fn remove_tmpfs_dir(host_path: &Path) -> Result<(), ActuateError> {
 }
 
 // spec: VOL#write-paths
-/// Write a file into a volume, confined beneath the volume's storage.
+/// Write a file into a volume, confined beneath the volume's storage, owned
+/// by `owner` along with each directory created on the way to it.
 pub(crate) async fn safe_volume_write(
     vol_store: &VolumeStore,
     mountpoint: &Path,
     rel_path: &str,
     contents: &[u8],
+    owner: VolumeOwner,
 ) -> Result<(), ActuateError> {
     vol_store
-        .write_confined(mountpoint, rel_path, contents)
+        .write_confined(mountpoint, rel_path, contents, owner)
         .await
-        .map_err(|e| match e {
-            ConfinedWriteError::Escape { path, .. } => VolumePathEscapeSnafu { path }.build(),
-            ConfinedWriteError::Io { path, source, .. } => {
-                VolumeWriteSnafu { path }.into_error(source)
-            }
-        })
+        .map_err(confined_error)
+}
+
+fn confined_error(e: ConfinedWriteError) -> ActuateError {
+    match e {
+        ConfinedWriteError::Escape { path, .. } => VolumePathEscapeSnafu { path }.build(),
+        ConfinedWriteError::Io { path, source, .. } => VolumeWriteSnafu { path }.into_error(source),
+    }
+}
+
+/// Give a volume's freshly created root its owner, then apply its declared
+/// writes, stopping at the first that fails.
+// spec: ACTU#volume-ownership
+// spec: ACTU#volume-creation-and-seeding
+async fn seed(
+    vol_store: &VolumeStore,
+    mountpoint: &Path,
+    writes: &DeclaredWrites,
+) -> Result<(), ActuateError> {
+    vol_store
+        .own_root(mountpoint, writes.owner)
+        .await
+        .map_err(confined_error)?;
+    for (path, contents) in &writes.files {
+        safe_volume_write(vol_store, mountpoint, path, contents, writes.owner).await?;
+    }
+    Ok(())
 }
 
 /// Bring a named non-tmpfs volume's storage into existence and seed it with
@@ -224,7 +263,7 @@ pub(crate) async fn safe_volume_write(
 pub(crate) async fn ensure_named_volume(
     vol_store: &VolumeStore,
     name: &VolumeName,
-    writes: &[(String, bytes::Bytes)],
+    writes: &DeclaredWrites,
 ) -> Result<bool, ActuateError> {
     let mountpoint = vol_store.path(name);
     let _creating = vol_store.hold_creation(&mountpoint).await;
@@ -238,18 +277,16 @@ pub(crate) async fn ensure_named_volume(
         return Ok(false);
     }
 
-    for (path, contents) in writes {
-        if let Err(e) = safe_volume_write(vol_store, &mountpoint, path, contents).await {
-            if let Err(cleanup) = vol_store.remove(name).await {
-                tracing::error!(
-                    volume = %name,
-                    path = %mountpoint.display(),
-                    "seeding failed and the storage it created could not be removed, \
-                     so the volume will stay unseeded: {cleanup}"
-                );
-            }
-            return Err(e);
+    if let Err(e) = seed(vol_store, &mountpoint, writes).await {
+        if let Err(cleanup) = vol_store.remove(name).await {
+            tracing::error!(
+                volume = %name,
+                path = %mountpoint.display(),
+                "seeding failed and the storage it created could not be removed, \
+                 so the volume will stay unseeded: {cleanup}"
+            );
         }
+        return Err(e);
     }
 
     Ok(true)
@@ -267,7 +304,7 @@ pub(crate) async fn ensure_named_volume_storage(
     vol_store: &VolumeStore,
     app: &str,
     name: &str,
-    writes: &[(String, bytes::Bytes)],
+    writes: &DeclaredWrites,
 ) -> Result<std::path::PathBuf, ActuateError> {
     let vol_name = VolumeName::for_app(app, name);
     let legacy = format!("{app}-{name}");
@@ -284,8 +321,36 @@ pub(crate) async fn ensure_named_volume_storage(
     Ok(vol_store.path(&vol_name))
 }
 
-/// Create a tmpfs volume's directory if it is absent, and seed it with the
-/// volume's declared writes when this call created it.
+/// Create a named tmpfs volume's directory if it is absent, seeding it and
+/// committing its applied write record as one step.
+// spec: ACTU#volume-creation-and-seeding
+// spec: ACTU#applied-write-record
+pub(crate) async fn ensure_named_tmpfs_volume_dir(
+    driver: &System,
+    host_path: &Path,
+    writes: &DeclaredWrites,
+) -> Result<(), ActuateError> {
+    crate::system::tmpfs_writes::ensure_dir(
+        &driver.volume_store,
+        driver.tmpfs.cipher(),
+        host_path,
+        writes,
+    )
+    .await
+    .map_err(|e| {
+        let name = host_path.file_name().unwrap_or_default().to_string_lossy();
+        let target = driver.tmpfs.target(&name);
+        // spec: SEC#withheld-values
+        TmpfsWritesSnafu {
+            message: e.describe(target.as_ref().map(|t| &t.sensitive)),
+        }
+        .build()
+    })?;
+    Ok(())
+}
+
+/// Create an anonymous tmpfs volume's directory if it is absent, and seed it
+/// with the volume's declared writes when this call created it.
 ///
 /// A directory already present is left as it is: whoever created it seeded
 /// it, and writes the app made since are its own. A seed that fails takes
@@ -296,7 +361,7 @@ pub(crate) async fn ensure_named_volume_storage(
 pub(crate) async fn ensure_tmpfs_volume_dir(
     vol_store: &VolumeStore,
     host_path: &Path,
-    writes: &[(String, bytes::Bytes)],
+    writes: &DeclaredWrites,
 ) -> Result<(), ActuateError> {
     let _creating = vol_store.hold_creation(host_path).await;
     // spec: ACTU#storage-confinement
@@ -324,19 +389,27 @@ pub(crate) async fn ensure_tmpfs_volume_dir(
             .into_error(e));
         }
     }
-    for (path, contents) in writes {
-        if let Err(e) = safe_volume_write(vol_store, host_path, path, contents).await {
-            if let Err(cleanup) = tokio::fs::remove_dir_all(host_path).await {
-                tracing::error!(
-                    path = %host_path.display(),
-                    "seeding failed and the directory it created could not be removed, \
-                     so the volume will stay unseeded: {cleanup}"
-                );
-            }
-            return Err(e);
+    if let Err(e) = seed(vol_store, host_path, writes).await {
+        if let Err(cleanup) = tokio::fs::remove_dir_all(host_path).await {
+            tracing::error!(
+                path = %host_path.display(),
+                "seeding failed and the directory it created could not be removed, \
+                 so the volume will stay unseeded: {cleanup}"
+            );
         }
+        return Err(e);
     }
     Ok(())
+}
+
+/// What [`Actuator::update_tmpfs_volume`] did.
+#[derive(Debug)]
+pub enum TmpfsUpdate {
+    /// The app's current declared writes for the volume are not known.
+    NoCurrentWrites,
+    /// A pass failed a short while ago, and the next is not due yet.
+    NotDue,
+    Pass(crate::system::tmpfs_writes::PassOutcome),
 }
 
 // ---------------------------------------------------------------------------
@@ -420,11 +493,8 @@ impl Actuator {
                         })
                         .collect();
                     drop(container);
-                    let vols = collect_container_volumes(
-                        &pod,
-                        instance,
-                        Some(self.driver.volume_store.volumes_dir()),
-                    );
+                    let vols =
+                        collect_container_volumes(&pod, instance, self.driver.volume_roots());
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -478,7 +548,7 @@ impl Actuator {
                             &(net_name, net_prefix),
                             mounts,
                             &self.dns_servers,
-                            Some(self.driver.volume_store.volumes_dir()),
+                            self.driver.volume_roots(),
                             &external_vols,
                             &stamp,
                         );
@@ -508,11 +578,8 @@ impl Actuator {
                         })
                         .collect();
                     drop(container);
-                    let vols = collect_container_volumes(
-                        &pod,
-                        instance,
-                        Some(self.driver.volume_store.volumes_dir()),
-                    );
+                    let vols =
+                        collect_container_volumes(&pod, instance, self.driver.volume_roots());
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -560,7 +627,7 @@ impl Actuator {
                             &(net_name, net_prefix),
                             mounts,
                             &self.dns_servers,
-                            Some(self.driver.volume_store.volumes_dir()),
+                            self.driver.volume_roots(),
                             &external_vols,
                             &stamp,
                         );
@@ -587,7 +654,7 @@ impl Actuator {
             Resource::Volume(vol) => {
                 let (tmpfs, writes) = {
                     let def = vol.def.lock();
-                    (def.tmpfs, def.writes.clone())
+                    (def.tmpfs, def.declared())
                 };
                 if tmpfs {
                     // spec: ACTU#volume-storage
@@ -595,8 +662,13 @@ impl Actuator {
                     // it is what gets created and seeded here. Routing this
                     // through the container runtime's tmpfs driver instead
                     // would seed a mountpoint nothing ever mounts.
-                    let host_path = tmpfs_volume_path(&instance.display_name);
-                    ensure_tmpfs_volume_dir(&self.driver.volume_store, &host_path, &writes).await?;
+                    let host_path = self.driver.tmpfs.volume_path(&instance.display_name);
+                    if vol.name.is_some() {
+                        ensure_named_tmpfs_volume_dir(&self.driver, &host_path, &writes).await?;
+                    } else {
+                        ensure_tmpfs_volume_dir(&self.driver.volume_store, &host_path, &writes)
+                            .await?;
+                    }
                 } else {
                     // spec: ACTU#volume-storage
                     let vol_store = &self.driver.volume_store;
@@ -664,7 +736,7 @@ impl Actuator {
                     anonymous_volumes(&collect_container_volumes(
                         &pod,
                         instance,
-                        Some(self.driver.volume_store.volumes_dir()),
+                        self.driver.volume_roots(),
                     ))
                 };
                 self.stop_pod_instance(instance, &declared).await
@@ -676,7 +748,7 @@ impl Actuator {
                     anonymous_volumes(&collect_container_volumes(
                         &pod,
                         instance,
-                        Some(self.driver.volume_store.volumes_dir()),
+                        self.driver.volume_roots(),
                     ))
                 };
                 self.stop_pod_instance(instance, &declared).await
@@ -693,6 +765,72 @@ impl Actuator {
             Resource::Service(_) => Ok(()),
             Resource::Ingress(_) => Ok(()),
         }
+    }
+
+    /// Bring a named tmpfs volume's existing directory in line with the
+    /// app's current declared writes, when a pass over it is due. A failed
+    /// pass is told with the app's sensitive values masked, as a declared
+    /// path can carry one.
+    // spec: ACTU#tmpfs-declared-write-changes
+    pub async fn update_tmpfs_volume(
+        &self,
+        instance: &ResourceInstance,
+    ) -> Result<TmpfsUpdate, String> {
+        use crate::system::tmpfs_writes::{PassOutcome, update};
+
+        let tmpfs = &self.driver.tmpfs;
+        let name = instance.display_name.as_str();
+        // spec: ACTU#applied-write-record
+        // Writes that cannot be determined leave the directory as it is.
+        let Some(target) = tmpfs.target(name) else {
+            return Ok(TmpfsUpdate::NoCurrentWrites);
+        };
+        let set = target.writes.set_digest();
+        let now = std::time::Instant::now();
+        // spec: ACTU#failed-passes
+        if !tmpfs.due(name, set, now) {
+            return Ok(TmpfsUpdate::NotDue);
+        }
+        let host_path = self.driver.tmpfs.volume_path(name);
+        let outcome = match update(
+            &self.driver.volume_store,
+            tmpfs.cipher(),
+            &host_path,
+            &target.writes,
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                let delay = tmpfs.failed(name, set, now);
+                let e = e.describe(Some(&target.sensitive));
+                tracing::error!(
+                    instance = %name,
+                    retry_in = ?delay,
+                    "a pass bringing a tmpfs volume in line with its declared writes failed: {e}"
+                );
+                return Err(e);
+            }
+        };
+        tmpfs.completed(name);
+        if let PassOutcome::Completed(report) = &outcome {
+            let volume = instance.name.as_deref().unwrap_or(name);
+            for path in &report.withheld {
+                let path = path.to_string();
+                // spec: ACTU#breadcrumbs
+                let path = target.sensitive.mask(&path);
+                crate::system::breadcrumb::Breadcrumb {
+                    app: Some(&instance.app),
+                    kind: crate::system::breadcrumb::BreadcrumbKind::VolumeWriteWithheld {
+                        volume,
+                        path: &path,
+                    },
+                    script_pos: None,
+                }
+                .emit();
+            }
+        }
+        Ok(TmpfsUpdate::Pass(outcome))
     }
 
     /// Stop a volume instance nothing declares, which leaves nothing to say
@@ -716,7 +854,19 @@ impl Actuator {
         // spec: ACTU#volume-storage
         // Remove the directory holding the data, not a stand-in for it: the
         // tmpfs backing under /run is reclaimed once the directory is gone.
-        remove_tmpfs_dir(&tmpfs_volume_path(&instance.display_name)).await?;
+        let host_path = self.driver.tmpfs.volume_path(&instance.display_name);
+        remove_tmpfs_dir(&host_path).await?;
+        // spec: ACTU#applied-write-record
+        // The record goes after the directory, so a directory never outlives
+        // its record and is adopted as one with none.
+        crate::system::tmpfs_writes::forget_dir(&host_path)
+            .await
+            .context(VolumeWriteSnafu {
+                path: crate::system::tmpfs_writes::record_path(&host_path),
+            })?;
+        // spec: ACTU#failed-passes
+        // Its failed passes went with the directory.
+        self.driver.tmpfs.completed(&instance.display_name);
         // Earlier releases stood a podman tmpfs-driver volume up beside the
         // directory. Reap it on the way past, by the exact name those releases
         // gave it.
@@ -916,7 +1066,7 @@ impl Actuator {
                     &(net_name, net_prefix),
                     &mounts,
                     &self.dns_servers,
-                    Some(self.driver.volume_store.volumes_dir()),
+                    self.driver.volume_roots(),
                     &external,
                     &ConfigStamp {
                         restart_gen,
@@ -937,7 +1087,7 @@ impl Actuator {
                     &(net_name, net_prefix),
                     &mounts,
                     &self.dns_servers,
-                    Some(self.driver.volume_store.volumes_dir()),
+                    self.driver.volume_roots(),
                     &external,
                     &ConfigStamp {
                         restart_gen: 0,
@@ -1233,11 +1383,18 @@ mod tests {
         );
     }
 
+    fn declared(files: Vec<(String, bytes::Bytes)>) -> DeclaredWrites {
+        DeclaredWrites {
+            owner: VolumeOwner::default(),
+            files,
+        }
+    }
+
     fn store() -> (tempfile::TempDir, VolumeStore) {
         let data = tempfile::tempdir().unwrap();
         let store = VolumeStore::new(
             data.path(),
-            std::sync::Arc::new(crate::system::stub::StubVolumeStorage),
+            std::sync::Arc::new(crate::system::stub::StubVolumeStorage::default()),
         )
         .unwrap();
         (data, store)
@@ -1248,7 +1405,10 @@ mod tests {
     async fn creating_a_named_volume_seeds_it_in_the_same_step() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80"))];
+        let writes = declared(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
 
         assert!(ensure_named_volume(&store, &name, &writes).await.unwrap());
 
@@ -1263,7 +1423,10 @@ mod tests {
     async fn a_volume_that_is_already_there_is_not_seeded_again() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80"))];
+        let writes = declared(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
 
         ensure_named_volume(&store, &name, &writes).await.unwrap();
         let seeded = store.path(&name).join("conf/app.toml");
@@ -1285,10 +1448,10 @@ mod tests {
     async fn a_failed_write_takes_the_storage_it_created_back_out() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![
+        let writes = declared(vec![
             ("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80")),
             ("../escape".to_owned(), bytes::Bytes::from("elsewhere")),
-        ];
+        ]);
 
         let err = ensure_named_volume(&store, &name, &writes)
             .await
@@ -1319,7 +1482,10 @@ mod tests {
         std::fs::create_dir_all(seeded.parent().unwrap()).unwrap();
         std::fs::write(&seeded, "port = 80").unwrap();
 
-        let writes = vec![("../escape".to_owned(), bytes::Bytes::from("elsewhere"))];
+        let writes = declared(vec![(
+            "../escape".to_owned(),
+            bytes::Bytes::from("elsewhere"),
+        )]);
         assert!(
             !ensure_named_volume(&store, &name, &writes).await.unwrap(),
             "the loser reports that it did not create the volume"
@@ -1349,7 +1515,10 @@ mod tests {
     async fn a_call_that_finds_a_named_volume_being_created_waits_for_that_step() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80"))];
+        let writes = declared(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
 
         let creating = store.hold_creation(&store.path(&name)).await;
         let waiting = ensure_named_volume(&store, &name, &writes);
@@ -1373,7 +1542,7 @@ mod tests {
     async fn a_call_that_finds_a_tmpfs_directory_being_created_waits_for_that_step() {
         let (data, store) = store();
         let dir = data.path().join("tmpfs").join("app-volume-scratch");
-        let writes = vec![("note".to_owned(), bytes::Bytes::from("seed"))];
+        let writes = declared(vec![("note".to_owned(), bytes::Bytes::from("seed"))]);
 
         let creating = store.hold_creation(&dir).await;
         std::fs::create_dir_all(&dir).unwrap();
@@ -1398,7 +1567,7 @@ mod tests {
     async fn a_tmpfs_directory_is_seeded_only_by_the_call_that_creates_it() {
         let (data, store) = store();
         let dir = data.path().join("tmpfs").join("app-volume-scratch");
-        let writes = vec![("note".to_owned(), bytes::Bytes::from("seed"))];
+        let writes = declared(vec![("note".to_owned(), bytes::Bytes::from("seed"))]);
 
         ensure_tmpfs_volume_dir(&store, &dir, &writes)
             .await
@@ -1413,5 +1582,111 @@ mod tests {
             std::fs::read_to_string(dir.join("note")).unwrap(),
             "the app's own"
         );
+    }
+
+    fn store_with_stub() -> (
+        tempfile::TempDir,
+        VolumeStore,
+        std::sync::Arc<crate::system::stub::StubVolumeStorage>,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let stub = std::sync::Arc::new(crate::system::stub::StubVolumeStorage::default());
+        let store = VolumeStore::new(data.path(), stub.clone()).unwrap();
+        (data, store, stub)
+    }
+
+    const OWNER: VolumeOwner = VolumeOwner {
+        uid: 10001,
+        gid: 20,
+    };
+
+    fn owned(files: Vec<(String, bytes::Bytes)>) -> DeclaredWrites {
+        DeclaredWrites {
+            owner: OWNER,
+            files,
+        }
+    }
+
+    // spec: ACTU#volume-ownership
+    // spec: VOL#ownership
+    #[tokio::test]
+    async fn a_named_volume_is_created_with_its_owner_throughout() {
+        let (_data, store, stub) = store_with_stub();
+        let name = VolumeName::for_app("app", "data");
+        let writes = owned(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
+
+        assert!(ensure_named_volume(&store, &name, &writes).await.unwrap());
+
+        let root = store.path(&name);
+        assert_eq!(stub.owner(&root), Some(OWNER));
+        assert_eq!(stub.owner(&root.join("conf")), Some(OWNER));
+        assert_eq!(stub.owner(&root.join("conf/app.toml")), Some(OWNER));
+    }
+
+    // spec: ACTU#volume-ownership
+    #[tokio::test]
+    async fn a_named_volume_without_writes_still_gets_its_owner() {
+        let (_data, store, stub) = store_with_stub();
+        let name = VolumeName::for_app("app", "data");
+
+        assert!(
+            ensure_named_volume(&store, &name, &owned(Vec::new()))
+                .await
+                .unwrap()
+        );
+
+        assert_eq!(stub.owner(&store.path(&name)), Some(OWNER));
+    }
+
+    // spec: ACTU#volume-ownership
+    #[tokio::test]
+    async fn a_non_tmpfs_volume_keeps_the_owner_it_was_created_with() {
+        let (_data, store, stub) = store_with_stub();
+        let name = VolumeName::for_app("app", "data");
+        ensure_named_volume(&store, &name, &owned(Vec::new()))
+            .await
+            .unwrap();
+
+        let changed = DeclaredWrites {
+            owner: VolumeOwner { uid: 1, gid: 1 },
+            files: Vec::new(),
+        };
+        assert!(!ensure_named_volume(&store, &name, &changed).await.unwrap());
+
+        assert_eq!(stub.owner(&store.path(&name)), Some(OWNER));
+    }
+
+    // spec: ACTU#volume-ownership
+    #[tokio::test]
+    async fn an_anonymous_tmpfs_directory_is_created_with_its_owner_throughout() {
+        let (data, store, stub) = store_with_stub();
+        let dir = data.path().join("tmpfs").join("anon-scratch");
+        let writes = owned(vec![("a/note".to_owned(), bytes::Bytes::from("seed"))]);
+
+        ensure_tmpfs_volume_dir(&store, &dir, &writes)
+            .await
+            .unwrap();
+
+        assert_eq!(stub.owner(&dir), Some(OWNER));
+        assert_eq!(stub.owner(&dir.join("a")), Some(OWNER));
+        assert_eq!(stub.owner(&dir.join("a/note")), Some(OWNER));
+    }
+
+    // spec: RT#volume-writes
+    #[tokio::test]
+    async fn a_runtime_write_gives_the_owner_to_a_file_it_overwrites() {
+        let (data, store, stub) = store_with_stub();
+        let root = data.path().join("vol");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("f"), "the app's").unwrap();
+
+        safe_volume_write(&store, &root, "f", b"written", OWNER)
+            .await
+            .unwrap();
+
+        assert_eq!(stub.owner(&root.join("f")), Some(OWNER));
     }
 }

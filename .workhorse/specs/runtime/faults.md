@@ -97,7 +97,7 @@ A `health_check_replace_failed` fault MUST identify the failed replacement and t
 
 ### Withholding faults
 
-A withholding fault is one under which the runtime keeps back something the app needs until the fault clears: `external_volume_not_mapped`, `postgres_database_unavailable`, `crash_loop` ([no automatic restart](autonomous.md#restart-pacing)), `health_check_replace_failed` ([no further replacements](autonomous.md#replacement-guard)), `gate_failed`, `gate_check_unavailable` and `gate_state_unreadable` (the gate's dependants [wait](../language/gate.md#start-order)), and `evaluation_runaway` and `breaker_state_unreadable` with an empty subject or a gate as subject (the definition, or the gate's body, is [not evaluated](engine-limits.md#breakers) with the inputs that tripped it, or at all).
+A withholding fault is one under which the runtime keeps back something the app needs until the fault clears: `external_volume_not_mapped`, `postgres_database_unavailable`, `crash_loop` ([no automatic restart](autonomous.md#restart-pacing)), `health_check_replace_failed` ([no further replacements](autonomous.md#replacement-guard)), `gate_failed`, `gate_check_unavailable` and `gate_state_unreadable` (the gate's dependants [wait](../language/gate.md#start-order)), `volume_update_failed` (the app's gate runs, and its instances that mount the volume, [wait](actuation.md#ordering-and-workloads) until the volume is in line), and `evaluation_runaway` and `breaker_state_unreadable` with an empty subject or a gate as subject (the definition, or the gate's body, is [not evaluated](engine-limits.md#breakers) with the inputs that tripped it, or at all).
 An app holding one is [`faulted`](../interface/apps.md#status-derivation) rather than `degraded`.
 
 ## Volume faults
@@ -108,6 +108,7 @@ The runtime MUST file and clear the faults below against the app the volume belo
 | --- | --- | --- | --- | --- |
 | `volume_create_failed` | the volume instance | creating the volume's storage fails | the volume's storage is created or observed present | event |
 | `volume_remove_failed` | the volume instance | removing or holding the volume fails | a later removal of the volume succeeds | event |
+| `volume_update_failed` | the volume instance | a pass bringing a named tmpfs volume's directory [in line](actuation.md#tmpfs-declared-write-changes) with its declared writes fails, or the directory's record cannot be read | a pass over the directory completes, or the directory is removed | event |
 | `observe_failed` | the volume instance | observing the volume fails on 3 consecutive iterations of the reconciliation loop | an observation of the volume succeeds | condition |
 
 ## App faults
@@ -116,7 +117,7 @@ The runtime MUST file and clear the faults below against the app, with an empty 
 
 | kind | subject | filed when | clears when | shape |
 | --- | --- | --- | --- | --- |
-| `script_error` | none | the app's stored definition fails to parse or evaluate outside an update request: at registration, on a parameter change, on a [seed rotation](../interface/app-control.md#seed-rotation), on a change to the registry allowlist, when an undetermined [host constant](../language/constants.md#determining-host-constants) is determined, or when the runtime starts | the definition next evaluates | condition |
+| `script_error` | none | the app's stored definition fails to parse or evaluate outside an update request, other than by [awaiting a parameter](../language/parameter.md#awaiting-a-parameter) while the app is `NotInstalled`: at registration, on a parameter change, on a [seed rotation](../interface/app-control.md#seed-rotation), on a change to the registry allowlist, when an undetermined [host constant](../language/constants.md#determining-host-constants) is determined, or when the runtime starts | the definition next evaluates, or awaits a parameter while the app is `NotInstalled` | condition |
 | `disallowed_registry` | none | an image a Deployment or Job declares is from a registry outside the [allowlist](../language/container.md#registry-allowlist), or, filed against a cluster's key, an image a [Postgres cluster](postgres/clusters.md#images) runs is | an evaluation finds no declared image outside the allowlist, or, for a cluster, none of its images is outside it | condition |
 | `desired_state_unreadable` | none | the runtime cannot compute the app's [desired state](reconciliation.md#desired-state) from its stored records | the runtime next computes it | condition |
 | `operation_failed` | none | a [lifecycle operation](../overview.md#lifecycle-operation) for the app fails, or its action closure does not compile | a later lifecycle operation for the app completes successfully | event |

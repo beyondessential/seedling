@@ -168,7 +168,8 @@ The result is an object with these members.
 | `resources` | array | one object per declared resource |
 | `params` | array | one object per declared parameter |
 | `actions` | array | one object per declared action and shell |
-| `script_error` | string or null | why evaluation failed, or `null` if it succeeded |
+| `script_error` | string or null | why evaluation failed, or `null` if it succeeded or awaits a parameter |
+| `awaiting_param` | string or null | the parameter the evaluation [awaits](../language/parameter.md#awaiting-a-parameter), or `null` where it awaits none |
 
 A `resources` entry MUST carry `name`, `type` and `def` as an entry of the `resources` member of [app description](apps.md#description) does.
 A deployment's entry MUST also carry `scale`, an object whose `low` and `high` are the declared scale bounds, and `priority`, the deployment's priority.
@@ -181,8 +182,8 @@ In each schedule, `last_fired_at` and `next_fire_at` MUST be `null`.
 
 The runtime MUST withhold each value of the result that contains a [sensitive value](../runtime/secrets.md#sensitive-value) of the evaluation, as app description's [redacted values](apps.md#redacted-values) and [parameters](apps.md#parameters) withhold it.
 
-The runtime MUST report in `script_error` any failure to evaluate the definition, including a bundle whose metadata or script files the running Seedling cannot read.
-When `script_error` is not `null`, the other members MUST describe the declarations the evaluation made before it failed.
+The runtime MUST report in `script_error` any failure to evaluate the definition, including a bundle whose metadata or script files the running Seedling cannot read, other than an evaluation that awaits a parameter, which it MUST report in `awaiting_param`.
+When `script_error` or `awaiting_param` is not `null`, the other members MUST describe the declarations the evaluation made before it stopped.
 
 ## Instantiation
 

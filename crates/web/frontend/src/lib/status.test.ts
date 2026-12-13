@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gateStateColor, statusColor, statusLabel } from "./status";
+import { gateStateColor, isNotInstalled, statusColor, statusLabel } from "./status";
 
 describe("statusColor", () => {
   it("maps running to success", () => {
@@ -17,6 +17,10 @@ describe("statusColor", () => {
   it("maps installing and operating to info", () => {
     expect(statusColor("installing")).toBe("info");
     expect(statusColor("operating")).toBe("info");
+  });
+
+  it("maps an app awaiting a parameter to warning", () => {
+    expect(statusColor("awaiting_params")).toBe("warning");
   });
 
   it("maps quiescent states to default", () => {
@@ -53,5 +57,14 @@ describe("statusLabel", () => {
   it("falls back to replaced-underscore label when no action", () => {
     expect(statusLabel("not_installed")).toBe("not installed");
     expect(statusLabel("running")).toBe("running");
+  });
+});
+
+describe("isNotInstalled", () => {
+  it("counts an app awaiting a parameter as not installed", () => {
+    expect(isNotInstalled("awaiting_params")).toBe(true);
+    expect(isNotInstalled("not_installed")).toBe(true);
+    expect(isNotInstalled("running")).toBe(false);
+    expect(isNotInstalled(undefined)).toBe(false);
   });
 });

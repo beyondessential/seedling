@@ -26,6 +26,15 @@ export function ScriptInventory({ preview }: Props) {
           {preview.script_error}
         </Alert>
       )}
+      {preview.awaiting_param && (
+        <Alert severity="info">
+          Needs a value for{" "}
+          <Box component="span" sx={{ fontFamily: "monospace" }}>
+            {preview.awaiting_param}
+          </Box>{" "}
+          before it can be installed
+        </Alert>
+      )}
 
       <Section title="Resources" count={preview.resources.length}>
         {preview.resources.length > 0 && (

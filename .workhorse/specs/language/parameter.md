@@ -15,6 +15,11 @@ A named string value that an operator may store for an app, declared by the app'
 ### Stored value
 
 The value an operator has stored for a parameter, where there is one.
+A stored value is never empty, as [parameter storage](../interface/params.md#parameter-storage) specifies.
+
+### Value
+
+A parameter has a value when it has a stored value or a declared default.
 
 ## Declaration
 
@@ -55,10 +60,50 @@ A schema method MUST throw when called in the [action context](app.md#action-con
 | `secret(secret: bool)` | whether the value is [secret](#secret-parameters) | implied by `kind` |
 
 `default_value("")` MUST declare no default, and MUST remove any default declared before.
+Once `param.value()` or `param.parsed()` has been called for a parameter in an evaluation, `default_value` MUST throw when it would change that parameter's default in the same evaluation, whether or not the parameter has a stored value.
+
+> [!NOTE]
+> A default declared after a read would leave the read with an answer the default contradicts, such as an image tag built from one default version before the definition declared another.
+> Throwing whatever is stored lets an author testing with values set see the mistake, rather than an operator who later unsets the parameter.
+
 `default_value` given a boolean, an integer or a `Duration` MUST declare its [canonical form](action.md#kind-parsers) as the default.
 
 `kind` MUST accept every valid [kind](action.md#kind-arguments) other than `volume`, with the meaning [param kinds](action.md#param-kinds) give it.
 `kind` MUST throw when given the `volume` kind, which only action and shell [params](action.md#param-schemas) accept, or anything that is not a valid kind.
+
+## Required parameters
+
+A parameter whose `required` flag is `true` needs a value before its app is installed, and for as long as it stays installed, as [install](../interface/actions.md#install) and [parameter validation](../interface/params.md#validation) specify.
+
+### Awaiting a parameter
+
+An evaluation awaits a parameter when it fails because `param.value()` or `param.parsed()` threw for a parameter that had no value and was declared required at the time of the call.
+An app's latest evaluation is the latest evaluation of its current definition with its stored parameter values, and not one with proposed values.
+An evaluation that awaits a parameter fails to evaluate, whatever the app's install phase.
+An evaluation of a `NotInstalled` app's definition that awaits a parameter MUST NOT file a [`script_error`](../runtime/faults.md#app-faults) fault, and MUST clear one active against the app.
+When an app moves to `NotInstalled` and its latest evaluation awaits a parameter, the runtime MUST clear its `script_error` fault.
+The runtime reports the app as awaiting the parameter, as [status derivation](../interface/apps.md#status-derivation) specifies.
+
+### Provisional declarations
+
+The provisional declarations of an evaluation that awaits a parameter are the parameters, with their schema, that it declared before it stopped.
+Where an app's current definition has no successful evaluation, the provisional declarations of its latest evaluation stand in for a successful evaluation's parameters in the [parameters](../interface/apps.md#parameters) and unknown parameters [`/apps/show`](../interface/apps.md#description) reports and in the required check of [install](../interface/actions.md#install).
+[Parameter validation](../interface/params.md#validation) uses the provisional declarations of the evaluation of the proposed values where it specifies.
+The runtime MUST NOT apply provisional declarations in any other way.
+In particular, a parameter that provisional declarations leave undeclared or declare differently MUST keep the storage its secret flag last gave it, as [migration](../runtime/secrets.md#migration) specifies.
+
+> [!NOTE]
+> Without provisional declarations a newly registered app would report no parameters until an operator set the one it waits for, which nothing would tell them to do.
+> Once the definition has evaluated successfully, that evaluation stays in force while a later one awaits a parameter, so unsetting a required parameter does not hide the parameters declared after it.
+
+> [!NOTE]
+> A newly registered app has no stored values, so a definition that builds its resources from a required parameter cannot finish evaluating until an operator sets it.
+> Nothing acts on a `NotInstalled` app's resource graph, and install refuses while a required parameter has no value, so the read needs no guard.
+> A parameter declared after the read stays out of the app's schema until the evaluation gets past it, which is why a definition is best written to declare its parameters before reading any.
+
+> [!NOTE]
+> Validation normally keeps a required parameter of an installed app valued, so an installed app awaits one mainly where something outside a parameter change or update, such as a newly determined host constant, makes the definition read a parameter it did not before.
+> The app keeps the resource graph of its last successful evaluation, and the fault tells the operator why.
 
 ## Secret parameters
 
@@ -76,7 +121,7 @@ The runtime MUST protect a secret parameter's value as [secret storage](../runti
 ## Kind checks
 
 The runtime MUST check a parameter's proposed value with its kind's [parser](action.md#kind-parsers), and MUST reject a value the parser rejects, with the parser's error as the reason.
-The runtime MUST check a value only while its parameter would be set, and an empty stored value is a value it checks.
+The runtime MUST check a value only while its parameter would be set.
 The runtime MUST NOT run any [validator](#validators) while any parameter that would be set has a value its kind rejects.
 
 > [!NOTE]
@@ -103,7 +148,7 @@ A validator stopped at the [evaluation time limit](../runtime/engine-limits.md#m
 Where the script threw a value, that value MUST be the reason reported for the rejection.
 
 The runtime MUST run a validator only while its parameter would be set.
-A parameter that would be unset passes, and its `required` flag governs whether it needs a value.
+A parameter that would be unset passes, and its `required` flag governs whether it needs a value, as [required parameters](#required-parameters) specify.
 
 The runtime MUST NOT give a validator a runtime handle.
 A validator runs in the [validator context](app.md#validator-context), where every call that changes the app throws, as [validator immutability](app.md#validator-immutability) specifies.

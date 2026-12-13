@@ -69,7 +69,13 @@ fn stuck_job_of(h: &Harness, owner: &str, creator: DynamicCreator) -> ResourceIn
         anonymous_volumes::record(db, &recorded, &[stored]).unwrap();
     });
     let created = volume.name.clone();
-    with_paused_clock(async { h.driver.container.create_volume(&created, false).await }).unwrap();
+    with_paused_clock(async {
+        h.driver
+            .container
+            .create_volume(&created, false, None)
+            .await
+    })
+    .unwrap();
     h.containers.refuse_volume_removal(true);
     job
 }

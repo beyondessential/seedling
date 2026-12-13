@@ -40,11 +40,6 @@ pub(crate) fn scale_bounds_of(resource: &Resource) -> Option<(u16, u16)> {
     }
 }
 
-/// JSON for a resource's declared state: name, type, def, scale bounds for
-/// deployments, export metadata for volumes.
-///
-/// Callers building a richer view (/apps/show) augment the returned object
-/// with live `instances`, `faults`, `stopped`, and a `scale.current`.
 /// The members of a described `def` whose keys the definition supplies,
 /// rather than the description's own member names: environment variable
 /// names, declared write paths, mount paths, and header names.
@@ -120,11 +115,22 @@ fn redact_member(member: Option<&mut Value>, sensitive: &crate::runtime::redact:
     }
 }
 
+/// JSON for a resource's declared state: name, type, def, scale bounds for
+/// deployments, export metadata for volumes.
+///
+/// Callers building a richer view (/apps/show) augment the returned object
+/// with live `instances`, `faults`, `stopped`, and a `scale.current`.
+///
+/// A declared write whose bytes hold one of the `sensitive` values is
+/// reported as null here, from the bytes themselves: a write that is not text
+/// is described by its size and digest, which [`redact_def_strings`] cannot
+/// find a value in.
 pub(crate) fn resource_static_json(
     kind: ResourceKind,
     name: &str,
     resource: &Resource,
     app: &crate::defs::app::AppDef,
+    sensitive: &crate::runtime::redact::SensitiveValues,
 ) -> Value {
     let type_str = kind.type_name();
     let mut obj = json!({
@@ -149,6 +155,20 @@ pub(crate) fn resource_static_json(
                 export["description"] = json!(desc);
             }
             obj["export"] = export;
+        }
+        // spec: APPS#redacted-values
+        // The last write to a path is the one described, so it alone decides.
+        let last: std::collections::BTreeMap<&str, &[u8]> = vol_def
+            .writes
+            .iter()
+            .map(|(path, contents)| (path.as_str(), contents.as_ref()))
+            .collect();
+        for (path, contents) in last {
+            if sensitive.found_in_bytes(contents)
+                && let Some(write) = obj.pointer_mut("/def/writes").and_then(|w| w.get_mut(path))
+            {
+                *write = Value::Null;
+            }
         }
     }
     obj

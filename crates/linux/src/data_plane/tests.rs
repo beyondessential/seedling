@@ -9,7 +9,7 @@ use super::{
     host_addresses::{AddrEvent, ElementChange, HostAddrs, Notice, held_v4, notice, set_elements},
     isolation::{
         forwarding_rules, isolation_batch, nat64_drop_rules, nat64_source_rules, pod_source_rules,
-        to_host_rules,
+        proxy_source_rules, to_host_rules,
     },
     metadata_address::{held_as_wanted, lifetimes},
     nft::{
@@ -423,6 +423,23 @@ fn pod_traffic_to_the_translator_takes_the_pod_or_mount_source_and_leaves_masque
     );
 }
 
+// spec: INFRA#forwarding-policy
+#[test]
+fn proxy_traffic_into_a_pod_network_keeps_its_source() {
+    let rules: Vec<_> = proxy_source_rules().iter().map(|r| rule_json(r)).collect();
+    assert_eq!(
+        rules,
+        [json!([
+            nfproto(10),
+            {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "sdl-proxy"}},
+            {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "sdp-*"}},
+            {"snat": {"addr": {"payload": {"protocol": "ip6", "field": "saddr"}}, "family": "ip6"}},
+        ])],
+        "the source is translated to itself, binding the connection's source translation before the \
+         container network backend's masquerade can"
+    );
+}
+
 #[test]
 fn the_translated_connection_mark_keeps_clear_of_the_bits_host_tools_route_by() {
     assert_eq!(
@@ -586,6 +603,7 @@ fn the_isolation_table_is_replaced_whole_in_one_batch() {
             chain("to_host", "filter", "input", 0),
             chain("nat64_drops", "filter", "postrouting", 0),
             chain("nat64_sources", "nat", "postrouting", 100),
+            chain("proxy_sources", "nat", "postrouting", 99),
         ]
     );
     assert!(
