@@ -8,7 +8,7 @@ WAL archiving through Canopy and restoring clusters (from a base backup, to a po
 
 The cluster foundation: operator-made clusters as built-in apps under their `_postgres/<name>` key, kept apart from apps. Covers creating, listing, restarting and deleting clusters, their states, their data volume and its hold on deletion, the cluster's service and superuser, and the hardening, logs, container metrics and priority they share with apps. The faults, restarts and logs methods learn to take a cluster key. Cluster creation takes an explicit base image here; the catalog card adds the defaults.
 
-## Pull the Postgres image catalog
+## Pull the Postgres image catalog · W9
 
 Fetches CloudNativePG's image catalog daily with back-off and the fetch fault, keeps the last good copy, and overlays operator entries, with the catalog methods. New clusters default to the latest major and its catalog image. Clusters report when they fall behind the catalog, base images can be changed, and cluster and extension images are held to the registry allowlist. Follows the cluster card.
 
