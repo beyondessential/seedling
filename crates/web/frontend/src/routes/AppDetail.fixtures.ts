@@ -77,6 +77,7 @@ export const dataVolume: AppResource = {
     kind: "volume",
     readonly: false,
     tmpfs: false,
+    owner: { uid: 0, gid: 0 },
     writes: {},
     exported: false,
     export_description: null,

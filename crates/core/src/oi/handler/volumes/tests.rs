@@ -1100,7 +1100,10 @@ fn the_operation_writer_creates_and_seeds_a_missing_named_volume_before_writing(
     let target = VolumeWriteTarget::NamedVolume {
         name: "cfg".to_owned(),
         tmpfs: false,
-        writes: vec![("/seeded".to_owned(), bytes::Bytes::from_static(b"declared"))],
+        writes: crate::system::volume_store::DeclaredWrites {
+            owner: Default::default(),
+            files: vec![("/seeded".to_owned(), bytes::Bytes::from_static(b"declared"))],
+        },
     };
     oi.block_on(async move {
         tokio::spawn(async move { writer.write("consumer", target, "/written", b"by the action") })
@@ -1136,7 +1139,10 @@ fn the_operation_writer_leaves_existing_named_volume_storage_unseeded() {
     let target = VolumeWriteTarget::NamedVolume {
         name: "cfg".to_owned(),
         tmpfs: false,
-        writes: vec![("/seeded".to_owned(), bytes::Bytes::from_static(b"declared"))],
+        writes: crate::system::volume_store::DeclaredWrites {
+            owner: Default::default(),
+            files: vec![("/seeded".to_owned(), bytes::Bytes::from_static(b"declared"))],
+        },
     };
     oi.block_on(async move {
         tokio::spawn(async move { writer.write("consumer", target, "/written", b"by the action") })

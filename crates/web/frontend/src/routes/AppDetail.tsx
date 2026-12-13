@@ -639,6 +639,7 @@ function ResourceDefDetail({ def }: { def: ResourceDef }) {
       def.tmpfs && "tmpfs",
       !def.tmpfs && "persistent",
       def.readonly && "readonly",
+      (def.owner.uid !== 0 || def.owner.gid !== 0) && `owner ${def.owner.uid}:${def.owner.gid}`,
       def.exported && (def.export_description ?? "exported"),
     ].filter(Boolean) as string[];
     if (chips.length === 0) return null;

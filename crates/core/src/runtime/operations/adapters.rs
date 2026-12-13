@@ -104,6 +104,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
         let app = app.to_owned();
         let path = path.to_owned();
         let contents = contents.to_vec();
+        let owner = target.owner();
 
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
@@ -136,7 +137,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                                 .map_err(|e| format!("rt.write: {e}"))?
                         }
                     }
-                    VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs } => {
+                    VolumeWriteTarget::AnonymousVolume { anon_id, tmpfs, .. } => {
                         if tmpfs {
                             // spec: ACTU#volume-storage
                             driver.tmpfs.volume_path(&anon_id)
@@ -150,7 +151,7 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                     }
                     VolumeWriteTarget::ExternalBound { host_path } => host_path,
                 };
-                safe_volume_write(&driver.volume_store, &mountpoint, &path, &contents)
+                safe_volume_write(&driver.volume_store, &mountpoint, &path, &contents, owner)
                     .await
                     .map_err(|e| format!("rt.write: {e}"))
             })

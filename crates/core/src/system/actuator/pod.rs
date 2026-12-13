@@ -1,8 +1,6 @@
 use ipnet::Ipv6Net;
 use snafu::ResultExt;
 
-use super::safe_volume_write;
-
 use crate::{
     defs::{
         container::VolumeMount, enums::OnExit, resource::ResourceKind, service::ServicePort,
@@ -183,7 +181,7 @@ async fn ensure_volumes(driver: &System, volumes: &[ContainerVolume]) -> Result<
                 // instance that used it stopped; whichever start finds it
                 // absent creates and seeds it.
                 if vol.bind_name.is_some() {
-                    super::ensure_named_tmpfs_volume_dir(driver, host_path, &vol.def.writes)
+                    super::ensure_named_tmpfs_volume_dir(driver, host_path, &vol.def.declared())
                         .await?;
                     // spec: ACTU#ordering-and-workloads
                     let target = driver.tmpfs.target(&vol.name);
@@ -211,7 +209,7 @@ async fn ensure_volumes(driver: &System, volumes: &[ContainerVolume]) -> Result<
                     super::ensure_tmpfs_volume_dir(
                         &driver.volume_store,
                         host_path,
-                        &vol.def.writes,
+                        &vol.def.declared(),
                     )
                     .await?;
                 }
@@ -227,7 +225,7 @@ async fn ensure_volumes(driver: &System, volumes: &[ContainerVolume]) -> Result<
                     .bind_name
                     .as_ref()
                     .expect("named bind volume must carry a VolumeName");
-                super::ensure_named_volume(&driver.volume_store, bind_name, &vol.def.writes)
+                super::ensure_named_volume(&driver.volume_store, bind_name, &vol.def.declared())
                     .await?;
             }
         } else {
@@ -260,22 +258,18 @@ async fn ensure_anonymous_volume(
     }
     driver
         .container
-        .create_volume(&vol.name, false)
+        // spec: ACTU#volume-ownership — owned at creation, so the container
+        // runtime does not re-own it to the first container's user.
+        .create_volume(&vol.name, false, Some(vol.def.owner))
         .await
         .context(ContainerSnafu)?;
-    if vol.def.writes.is_empty() {
-        return Ok(());
-    }
     let seeded = async {
         let mountpoint = driver
             .container
             .volume_mountpoint(&vol.name)
             .await
             .context(ContainerSnafu)?;
-        for (path, contents) in &vol.def.writes {
-            safe_volume_write(&driver.volume_store, &mountpoint, path, contents).await?;
-        }
-        Ok(())
+        super::seed(&driver.volume_store, &mountpoint, &vol.def.declared()).await
     }
     .await;
     if seeded.is_err()
@@ -653,7 +647,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (system, _) = System::setup_stubbed(
             data.path(),
-            Arc::new(crate::system::stub::StubVolumeStorage),
+            Arc::new(crate::system::stub::StubVolumeStorage::default()),
             Arc::new(crate::system::stub::StubJournal),
             Arc::new(crate::runtime::secrets::Cipher::for_tests()),
         )
@@ -697,6 +691,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "a container's own");
     }
 
+    // spec: ACTU#volume-ownership
+    #[tokio::test]
+    async fn an_anonymous_volume_is_created_with_its_owner_throughout() {
+        let data = tempfile::tempdir().unwrap();
+        let stub = Arc::new(crate::system::stub::StubVolumeStorage::default());
+        let (system, _) = System::setup_stubbed(
+            data.path(),
+            stub.clone(),
+            Arc::new(crate::system::stub::StubJournal),
+            Arc::new(crate::runtime::secrets::Cipher::for_tests()),
+        )
+        .unwrap();
+        let owner = crate::system::volume_store::VolumeOwner {
+            uid: 10001,
+            gid: 10001,
+        };
+        let mut vol = anonymous(&[("a/note", "seed")]);
+        vol.def.owner = owner;
+
+        ensure_anonymous_volume(&system, &vol).await.unwrap();
+
+        let root = system.container.volume_mountpoint(&vol.name).await.unwrap();
+        assert_eq!(stub.owner(&root), Some(owner));
+        assert_eq!(stub.owner(&root.join("a")), Some(owner));
+        assert_eq!(stub.owner(&root.join("a/note")), Some(owner));
+    }
+
     fn named_tmpfs(data: &std::path::Path, writes: &[(&str, &str)]) -> ContainerVolume {
         let name = VolumeName::for_app("app", "keys");
         ContainerVolume {
@@ -720,8 +741,14 @@ mod tests {
             .iter()
             .map(|(p, c)| ((*p).to_owned(), bytes::Bytes::from((*c).to_owned())))
             .collect();
-        let writes =
-            crate::system::tmpfs_writes::Writes::new(system.tmpfs.cipher(), &writes).unwrap();
+        let writes = crate::system::tmpfs_writes::Writes::new(
+            system.tmpfs.cipher(),
+            &crate::system::volume_store::DeclaredWrites {
+                owner: Default::default(),
+                files: writes,
+            },
+        )
+        .unwrap();
         system.tmpfs.set_targets(
             [(
                 vol.name.clone(),

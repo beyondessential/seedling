@@ -716,7 +716,7 @@ mod tests {
         let target = VolumeWriteTarget::NamedVolume {
             name: "config".into(),
             tmpfs: false,
-            writes: Vec::new(),
+            writes: Default::default(),
         };
         assert_eq!(
             BreadcrumbKind::Write {

@@ -2,6 +2,7 @@ use std::path::{Component, PathBuf};
 
 use bytes::Bytes;
 use rhai::{CustomType, Dynamic, EvalAltResult, Map, TypeBuilder};
+use serde::{Deserialize, Serialize};
 
 use crate::runtime::barrier::runtime::is_in_action_closure;
 
@@ -10,6 +11,7 @@ use super::{
     export::ExportOptions,
     file::{Directory, File},
     resource::{Resource, ResourceKind, ResourceName},
+    take::take_int_in_range,
 };
 
 // spec: VOL#write-paths
@@ -69,10 +71,29 @@ fn join_volume_path(dir: &str, rel: &str) -> String {
     format!("{dir}/{rel}")
 }
 
+/// The user and group that own a volume's root, the files its declared
+/// writes and `rt.write` create, and the directories created on the way to
+/// them, as a container mounting the volume sees them.
+// spec: VOL#ownership
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct VolumeOwner {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// The files to write into a volume, in declaration order, with the owner
+/// they are written as.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredWrites {
+    pub owner: VolumeOwner,
+    pub files: Vec<(String, Bytes)>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct VolumeDef {
     pub read_only: bool,
     pub tmpfs: bool,
+    pub owner: VolumeOwner,
     /// Declared file writes, in declaration order, as the bytes to write.
     pub writes: Vec<(String, Bytes)>,
     pub exported: Option<ExportOptions>,
@@ -80,6 +101,28 @@ pub struct VolumeDef {
     pub description: Option<String>,
     // spec: APP#resource-canopy-types
     pub canopy_type: Option<String>,
+}
+
+impl VolumeDef {
+    /// The declared file writes with the owner they are written as.
+    pub fn declared(&self) -> DeclaredWrites {
+        DeclaredWrites {
+            owner: self.owner,
+            files: self.writes.clone(),
+        }
+    }
+}
+
+/// The highest user or group ID a volume's owner can name, the last ID a
+/// container's user namespace maps.
+const MAX_OWNER_ID: i64 = 65535;
+
+// spec: VOL#ownership
+fn volume_owner(uid: i64, gid: i64) -> Result<VolumeOwner, Box<EvalAltResult>> {
+    Ok(VolumeOwner {
+        uid: take_int_in_range("uid", uid, 0..=MAX_OWNER_ID)?,
+        gid: take_int_in_range("gid", gid, 0..=MAX_OWNER_ID)?,
+    })
 }
 
 // spec: VOL#declaration
@@ -157,6 +200,24 @@ impl CustomType for Volume {
                 |this: &mut Self| -> Result<Volume, Box<EvalAltResult>> {
                     this.ensure_unfrozen()?;
                     this.def.lock().tmpfs = true;
+                    Ok(this.clone())
+                },
+            )
+            // spec: VOL#ownership
+            .with_fn(
+                "owner",
+                |this: &mut Self, uid: i64| -> Result<Volume, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    this.def.lock().owner = volume_owner(uid, uid)?;
+                    Ok(this.clone())
+                },
+            )
+            // spec: VOL#ownership
+            .with_fn(
+                "owner",
+                |this: &mut Self, uid: i64, gid: i64| -> Result<Volume, Box<EvalAltResult>> {
+                    this.ensure_unfrozen()?;
+                    this.def.lock().owner = volume_owner(uid, gid)?;
                     Ok(this.clone())
                 },
             )

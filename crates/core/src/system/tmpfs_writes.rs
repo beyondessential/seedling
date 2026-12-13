@@ -23,7 +23,8 @@ use snafu::{OptionExt, ResultExt, Snafu};
 use crate::{
     runtime::secrets::Cipher,
     system::volume_store::{
-        ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeStore, owned_dir_async,
+        ConfinedEntry, ConfinedPath, ConfinedWriteError, DeclaredWrites, RmdirOutcome, VolumeOwner,
+        VolumeStore, owned_dir_async,
     },
 };
 
@@ -130,10 +131,12 @@ impl Write {
 
 /// A volume's declared writes as a pass applies them: for each path, the
 /// last write the script declared to it, in the order of those writes, with
-/// the digest of its contents; and the digest of the set as a whole.
+/// the digest of its contents; the owner they are written as; and the digest
+/// of the set as a whole, owner included.
 // spec: ACTU#bringing-a-directory-in-line
 pub struct Writes {
     entries: Vec<Write>,
+    owner: VolumeOwner,
     set: String,
     /// Each path the writes name, as a record names it.
     named: HashSet<String>,
@@ -142,16 +145,21 @@ pub struct Writes {
 }
 
 impl Writes {
-    pub fn new(cipher: &Cipher, declared: &[(String, Bytes)]) -> Result<Self, TmpfsWriteError> {
-        let mut resolved = Vec::with_capacity(declared.len());
+    pub fn new(cipher: &Cipher, declared: &DeclaredWrites) -> Result<Self, TmpfsWriteError> {
+        let mut resolved = Vec::with_capacity(declared.files.len());
         let mut last = HashMap::new();
-        for (i, (path, contents)) in declared.iter().enumerate() {
+        for (i, (path, contents)) in declared.files.iter().enumerate() {
             let path = ConfinedPath::normalise(path).context(BadPathSnafu { path })?;
             last.insert(path.clone(), i);
             resolved.push((path, contents));
         }
         let mut entries = Vec::with_capacity(last.len());
+        // spec: ACTU#volume-ownership — the owner is part of the set, so a
+        // change of owner alone leaves the directory not in line.
+        let owner = declared.owner;
         let mut canonical = Vec::new();
+        canonical.extend_from_slice(&owner.uid.to_be_bytes());
+        canonical.extend_from_slice(&owner.gid.to_be_bytes());
         for (i, (path, contents)) in resolved.into_iter().enumerate() {
             if last.get(&path) != Some(&i) {
                 continue;
@@ -172,6 +180,7 @@ impl Writes {
         let above = entries.iter().flat_map(|w| w.path.ancestors()).collect();
         Ok(Self {
             entries,
+            owner,
             set,
             named,
             above,
@@ -357,9 +366,15 @@ impl Pass<'_> {
         record: &mut Record,
         writes: &Writes,
     ) -> Result<PassReport, TmpfsWriteError> {
+        // spec: ACTU#volume-ownership
+        self.store
+            .own_root(self.dir, writes.owner)
+            .await
+            .context(ConfinedSnafu)?;
         self.settle_pending(record).await?;
         self.delete_dropped(record, writes).await?;
         self.remove_unneeded_dirs(record, writes).await?;
+        self.own_dirs(record, writes.owner).await?;
         let report = self.write(record, writes).await?;
         // A creation that left a write out fails, and must leave no record
         // naming the set behind it.
@@ -449,6 +464,28 @@ impl Pass<'_> {
         self.checkpoint(record).await
     }
 
+    /// Give each directory the record names the volume's owner, wherever one
+    /// is still there.
+    // spec: ACTU#volume-ownership
+    async fn own_dirs(&self, record: &Record, owner: VolumeOwner) -> Result<(), TmpfsWriteError> {
+        for name in &record.dirs {
+            if let Some(path) = ConfinedPath::normalise(name) {
+                self.own(&path, owner).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Give the regular file or directory at `path` the volume's owner, where
+    /// one is there.
+    async fn own(&self, path: &ConfinedPath, owner: VolumeOwner) -> Result<(), TmpfsWriteError> {
+        self.store
+            .own_confined(self.dir, path, owner)
+            .await
+            .context(ConfinedSnafu)?;
+        Ok(())
+    }
+
     /// Whether `write` replaces what its path holds, given what the record
     /// holds for the path.
     async fn decide(
@@ -495,6 +532,8 @@ impl Pass<'_> {
                 // Already holding its declared contents, whoever wrote them,
                 // so a later change still reaches it.
                 Decision::Holding => {
+                    // spec: ACTU#volume-ownership
+                    self.own(&write.path, writes.owner).await?;
                     record.files.insert(name, write.applied());
                 }
                 Decision::Replace => {
@@ -515,17 +554,20 @@ impl Pass<'_> {
             // an earlier write may have put a directory or a file in its way.
             let still = self.decide(write, record.files.get(&name)).await?;
             if still == Decision::Holding {
+                self.own(&write.path, writes.owner).await?;
                 record.pending.remove(&name);
                 record.files.insert(name, write.applied());
                 continue;
             }
-            if still != Decision::Replace || !self.make_parents(record, &write.path).await? {
+            if still != Decision::Replace
+                || !self.make_parents(record, &write.path, writes.owner).await?
+            {
                 record.pending.remove(&name);
                 report.withheld.push(write.path.clone());
                 continue;
             }
             self.store
-                .replace_confined(self.dir, &write.path, &write.contents)
+                .replace_confined(self.dir, &write.path, &write.contents, writes.owner)
                 .await
                 .context(ConfinedSnafu)?;
             record.pending.remove(&name);
@@ -563,6 +605,7 @@ impl Pass<'_> {
         &self,
         record: &mut Record,
         path: &ConfinedPath,
+        owner: VolumeOwner,
     ) -> Result<bool, TmpfsWriteError> {
         for dir in path.ancestors() {
             match self.inspect(&dir, &[]).await? {
@@ -572,7 +615,7 @@ impl Pass<'_> {
                         self.checkpoint(record).await?;
                     }
                     self.store
-                        .mkdir_confined(self.dir, &dir)
+                        .mkdir_confined(self.dir, &dir, owner)
                         .await
                         .context(ConfinedSnafu)?;
                 }
@@ -678,7 +721,7 @@ pub async fn ensure_dir(
     store: &VolumeStore,
     cipher: &Cipher,
     volume_dir: &Path,
-    declared: &[(String, Bytes)],
+    declared: &DeclaredWrites,
 ) -> Result<bool, TmpfsWriteError> {
     let _creating = store.hold_creation(volume_dir).await;
     // spec: ACTU#storage-confinement
@@ -696,7 +739,7 @@ pub async fn ensure_dir(
 pub fn named_tmpfs_volumes(
     app: &seedling_protocol::names::AppName,
     def: &crate::defs::app::AppDef,
-) -> Vec<(String, Vec<(String, Bytes)>)> {
+) -> Vec<(String, DeclaredWrites)> {
     def.resources
         .values()
         .filter_map(|resource| match resource {
@@ -708,7 +751,7 @@ pub fn named_tmpfs_volumes(
                         crate::runtime::identity::VolumeName::for_app(app.as_str(), name.as_str())
                             .as_str()
                             .to_owned(),
-                        def.writes.clone(),
+                        def.declared(),
                     )
                 })
             }
@@ -867,15 +910,16 @@ pub struct TmpfsVolumes {
 
 /// A volume's writes, with the declarations they were digested from.
 struct Digested {
-    declared: Vec<(String, Bytes)>,
+    declared: DeclaredWrites,
     writes: Arc<Writes>,
 }
 
 /// Whether two declarations are the same, telling a clone of the same
 /// contents apart without reading them.
-fn same_declared(a: &[(String, Bytes)], b: &[(String, Bytes)]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|((ap, ac), (bp, bc))| {
+fn same_declared(a: &DeclaredWrites, b: &DeclaredWrites) -> bool {
+    a.owner == b.owner
+        && a.files.len() == b.files.len()
+        && a.files.iter().zip(&b.files).all(|((ap, ac), (bp, bc))| {
             ap == bp && ((ac.as_ptr() == bc.as_ptr() && ac.len() == bc.len()) || ac == bc)
         })
 }
@@ -919,7 +963,7 @@ impl TmpfsVolumes {
     pub fn writes(
         &self,
         name: &str,
-        declared: &[(String, Bytes)],
+        declared: &DeclaredWrites,
     ) -> Result<Arc<Writes>, TmpfsWriteError> {
         if let Some(digested) = self.digested.lock().get(name)
             && same_declared(&digested.declared, declared)
@@ -930,7 +974,7 @@ impl TmpfsVolumes {
         self.digested.lock().insert(
             name.to_owned(),
             Digested {
-                declared: declared.to_vec(),
+                declared: declared.clone(),
                 writes: Arc::clone(&writes),
             },
         );

@@ -2470,7 +2470,7 @@ fn resolve_volume_write_target(
     if let Some(vol) = target.clone().try_cast::<Volume>() {
         let (tmpfs, read_only, writes) = {
             let def = vol.def.lock();
-            (def.tmpfs, def.read_only, def.writes.clone())
+            (def.tmpfs, def.read_only, def.declared())
         };
         // spec: RT#volume-writes
         if read_only {
@@ -2505,6 +2505,7 @@ fn resolve_volume_write_target(
                 VolumeWriteTarget::AnonymousVolume {
                     anon_id: anon_id.to_owned(),
                     tmpfs,
+                    owner: writes.owner,
                 },
                 instance,
             ));

@@ -5899,7 +5899,7 @@ mod tests {
                 }
             });
         }
-        oi.block_on(oi.state.driver.container.create_volume(volume, false))
+        oi.block_on(oi.state.driver.container.create_volume(volume, false, None))
             .unwrap();
         containers.refuse_volume_removal(true);
 

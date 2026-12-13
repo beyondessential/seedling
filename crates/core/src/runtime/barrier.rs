@@ -342,13 +342,32 @@ pub enum VolumeWriteTarget {
     NamedVolume {
         name: String,
         tmpfs: bool,
-        writes: Vec<(String, bytes::Bytes)>,
+        writes: crate::system::volume_store::DeclaredWrites,
     },
-    /// An anonymous volume created earlier in the action closure.
-    AnonymousVolume { anon_id: String, tmpfs: bool },
+    /// An anonymous volume created earlier in the action closure, with its
+    /// owner.
+    AnonymousVolume {
+        anon_id: String,
+        tmpfs: bool,
+        owner: crate::system::volume_store::VolumeOwner,
+    },
     /// An external volume that resolved to storage, through the operation's
     /// bindings (`ACN#volume-params`) or the host's mappings.
     ExternalBound { host_path: std::path::PathBuf },
+}
+
+impl VolumeWriteTarget {
+    /// The owner a file `rt.write` writes into the target is given: the
+    /// volume's, and user and group 0 for an external volume, which declares
+    /// none.
+    // spec: RT#volume-writes
+    pub fn owner(&self) -> crate::system::volume_store::VolumeOwner {
+        match self {
+            Self::NamedVolume { writes, .. } => writes.owner,
+            Self::AnonymousVolume { owner, .. } => *owner,
+            Self::ExternalBound { .. } => crate::system::volume_store::VolumeOwner::default(),
+        }
+    }
 }
 
 /// Synchronous side-effect handle the BSL `rt.write` call uses to materialise

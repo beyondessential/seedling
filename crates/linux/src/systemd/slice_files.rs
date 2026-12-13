@@ -81,7 +81,7 @@ pub(super) async fn sync_files(
             write_record(record, &recorded).await?;
         }
         if differs {
-            confined::write_async(unit_dir, &spec.name, wanted.as_bytes())
+            confined::write_async(unit_dir, &spec.name, wanted.as_bytes(), None)
                 .await
                 .map_err(|e| match e {
                     ConfinedWriteError::Io { source, .. } => IoSnafu.into_error(source),

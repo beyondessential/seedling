@@ -35,6 +35,20 @@ The runtime MUST hold a tmpfs volume's contents in memory only.
 A tmpfs volume's contents do not survive a restart of the host.
 A change to a named tmpfs volume's declared file writes MUST reach the volume while it exists, as [tmpfs declared write changes](../runtime/actuation.md#tmpfs-declared-write-changes) specifies: each declared file the app has not changed takes its new contents, a file the app has changed keeps the app's contents, and no container is restarted for it.
 
+## Ownership
+
+`volume.owner(uid: int)` and `volume.owner(uid: int, gid: int)` set the volume's owner: the user and group that own its root directory, the files its [declared file writes](#declared-file-writes) and [`rt.write`](rt.md#volume-writes) create, and the directories created on the way to them.
+`volume.owner(uid)` sets the group to `uid` as well.
+A `uid` or `gid` outside 0 to 65535 MUST throw.
+A volume on which `owner` is never called has the owner 0 and group 0.
+
+The runtime MUST give the volume's root directory, each file a declared file write or `rt.write` creates in it, and each directory it creates on the way to one, the volume's owner and group as a container mounting the volume sees them.
+How a change of owner reaches a volume that already exists is specified by [actuation](../runtime/actuation.md#volume-ownership).
+
+> [!NOTE]
+> A volume is not tied to an image, so its owner is numeric: the user an image names is resolved in that image alone.
+> A workload running as a non-root user, for example one its image names, reads the volume's declared files when the volume is owned by that user or that user's group.
+
 ## Declared file writes
 
 `volume.write(path: string, contents: string)`, `volume.write(path: string, contents: Blob)` and `volume.write(path: string, contents: File)` declare a file write of `contents` at `path`.

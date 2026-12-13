@@ -30,7 +30,9 @@ use crate::{
         System,
         priority::WorkloadStanding,
         translate::container::{ConfigStamp, deployment_spec, job_spec, podman_args, spec_hash},
-        volume_store::{ConfinedWriteError, VolumeStore, owned_dir_async},
+        volume_store::{
+            ConfinedWriteError, DeclaredWrites, VolumeOwner, VolumeStore, owned_dir_async,
+        },
     },
 };
 
@@ -185,22 +187,45 @@ async fn remove_tmpfs_dir(host_path: &Path) -> Result<(), ActuateError> {
 }
 
 // spec: VOL#write-paths
-/// Write a file into a volume, confined beneath the volume's storage.
+/// Write a file into a volume, confined beneath the volume's storage, owned
+/// by `owner` along with each directory created on the way to it.
 pub(crate) async fn safe_volume_write(
     vol_store: &VolumeStore,
     mountpoint: &Path,
     rel_path: &str,
     contents: &[u8],
+    owner: VolumeOwner,
 ) -> Result<(), ActuateError> {
     vol_store
-        .write_confined(mountpoint, rel_path, contents)
+        .write_confined(mountpoint, rel_path, contents, owner)
         .await
-        .map_err(|e| match e {
-            ConfinedWriteError::Escape { path, .. } => VolumePathEscapeSnafu { path }.build(),
-            ConfinedWriteError::Io { path, source, .. } => {
-                VolumeWriteSnafu { path }.into_error(source)
-            }
-        })
+        .map_err(confined_error)
+}
+
+fn confined_error(e: ConfinedWriteError) -> ActuateError {
+    match e {
+        ConfinedWriteError::Escape { path, .. } => VolumePathEscapeSnafu { path }.build(),
+        ConfinedWriteError::Io { path, source, .. } => VolumeWriteSnafu { path }.into_error(source),
+    }
+}
+
+/// Give a volume's freshly created root its owner, then apply its declared
+/// writes, stopping at the first that fails.
+// spec: ACTU#volume-ownership
+// spec: ACTU#volume-creation-and-seeding
+async fn seed(
+    vol_store: &VolumeStore,
+    mountpoint: &Path,
+    writes: &DeclaredWrites,
+) -> Result<(), ActuateError> {
+    vol_store
+        .own_root(mountpoint, writes.owner)
+        .await
+        .map_err(confined_error)?;
+    for (path, contents) in &writes.files {
+        safe_volume_write(vol_store, mountpoint, path, contents, writes.owner).await?;
+    }
+    Ok(())
 }
 
 /// Bring a named non-tmpfs volume's storage into existence and seed it with
@@ -225,7 +250,7 @@ pub(crate) async fn safe_volume_write(
 pub(crate) async fn ensure_named_volume(
     vol_store: &VolumeStore,
     name: &VolumeName,
-    writes: &[(String, bytes::Bytes)],
+    writes: &DeclaredWrites,
 ) -> Result<bool, ActuateError> {
     let mountpoint = vol_store.path(name);
     let _creating = vol_store.hold_creation(&mountpoint).await;
@@ -239,18 +264,16 @@ pub(crate) async fn ensure_named_volume(
         return Ok(false);
     }
 
-    for (path, contents) in writes {
-        if let Err(e) = safe_volume_write(vol_store, &mountpoint, path, contents).await {
-            if let Err(cleanup) = vol_store.remove(name).await {
-                tracing::error!(
-                    volume = %name,
-                    path = %mountpoint.display(),
-                    "seeding failed and the storage it created could not be removed, \
-                     so the volume will stay unseeded: {cleanup}"
-                );
-            }
-            return Err(e);
+    if let Err(e) = seed(vol_store, &mountpoint, writes).await {
+        if let Err(cleanup) = vol_store.remove(name).await {
+            tracing::error!(
+                volume = %name,
+                path = %mountpoint.display(),
+                "seeding failed and the storage it created could not be removed, \
+                 so the volume will stay unseeded: {cleanup}"
+            );
         }
+        return Err(e);
     }
 
     Ok(true)
@@ -268,7 +291,7 @@ pub(crate) async fn ensure_named_volume_storage(
     vol_store: &VolumeStore,
     app: &str,
     name: &str,
-    writes: &[(String, bytes::Bytes)],
+    writes: &DeclaredWrites,
 ) -> Result<std::path::PathBuf, ActuateError> {
     let vol_name = VolumeName::for_app(app, name);
     let legacy = format!("{app}-{name}");
@@ -292,7 +315,7 @@ pub(crate) async fn ensure_named_volume_storage(
 pub(crate) async fn ensure_named_tmpfs_volume_dir(
     driver: &System,
     host_path: &Path,
-    writes: &[(String, bytes::Bytes)],
+    writes: &DeclaredWrites,
 ) -> Result<(), ActuateError> {
     crate::system::tmpfs_writes::ensure_dir(
         &driver.volume_store,
@@ -325,7 +348,7 @@ pub(crate) async fn ensure_named_tmpfs_volume_dir(
 pub(crate) async fn ensure_tmpfs_volume_dir(
     vol_store: &VolumeStore,
     host_path: &Path,
-    writes: &[(String, bytes::Bytes)],
+    writes: &DeclaredWrites,
 ) -> Result<(), ActuateError> {
     let _creating = vol_store.hold_creation(host_path).await;
     // spec: ACTU#storage-confinement
@@ -353,17 +376,15 @@ pub(crate) async fn ensure_tmpfs_volume_dir(
             .into_error(e));
         }
     }
-    for (path, contents) in writes {
-        if let Err(e) = safe_volume_write(vol_store, host_path, path, contents).await {
-            if let Err(cleanup) = tokio::fs::remove_dir_all(host_path).await {
-                tracing::error!(
-                    path = %host_path.display(),
-                    "seeding failed and the directory it created could not be removed, \
-                     so the volume will stay unseeded: {cleanup}"
-                );
-            }
-            return Err(e);
+    if let Err(e) = seed(vol_store, host_path, writes).await {
+        if let Err(cleanup) = tokio::fs::remove_dir_all(host_path).await {
+            tracing::error!(
+                path = %host_path.display(),
+                "seeding failed and the directory it created could not be removed, \
+                 so the volume will stay unseeded: {cleanup}"
+            );
         }
+        return Err(e);
     }
     Ok(())
 }
@@ -620,7 +641,7 @@ impl Actuator {
             Resource::Volume(vol) => {
                 let (tmpfs, writes) = {
                     let def = vol.def.lock();
-                    (def.tmpfs, def.writes.clone())
+                    (def.tmpfs, def.declared())
                 };
                 if tmpfs {
                     // spec: ACTU#volume-storage
@@ -1160,11 +1181,18 @@ pub fn try_resolve_external_volumes(
 mod tests {
     use super::*;
 
+    fn declared(files: Vec<(String, bytes::Bytes)>) -> DeclaredWrites {
+        DeclaredWrites {
+            owner: VolumeOwner::default(),
+            files,
+        }
+    }
+
     fn store() -> (tempfile::TempDir, VolumeStore) {
         let data = tempfile::tempdir().unwrap();
         let store = VolumeStore::new(
             data.path(),
-            std::sync::Arc::new(crate::system::stub::StubVolumeStorage),
+            std::sync::Arc::new(crate::system::stub::StubVolumeStorage::default()),
         )
         .unwrap();
         (data, store)
@@ -1175,7 +1203,10 @@ mod tests {
     async fn creating_a_named_volume_seeds_it_in_the_same_step() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80"))];
+        let writes = declared(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
 
         assert!(ensure_named_volume(&store, &name, &writes).await.unwrap());
 
@@ -1190,7 +1221,10 @@ mod tests {
     async fn a_volume_that_is_already_there_is_not_seeded_again() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80"))];
+        let writes = declared(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
 
         ensure_named_volume(&store, &name, &writes).await.unwrap();
         let seeded = store.path(&name).join("conf/app.toml");
@@ -1212,10 +1246,10 @@ mod tests {
     async fn a_failed_write_takes_the_storage_it_created_back_out() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![
+        let writes = declared(vec![
             ("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80")),
             ("../escape".to_owned(), bytes::Bytes::from("elsewhere")),
-        ];
+        ]);
 
         let err = ensure_named_volume(&store, &name, &writes)
             .await
@@ -1246,7 +1280,10 @@ mod tests {
         std::fs::create_dir_all(seeded.parent().unwrap()).unwrap();
         std::fs::write(&seeded, "port = 80").unwrap();
 
-        let writes = vec![("../escape".to_owned(), bytes::Bytes::from("elsewhere"))];
+        let writes = declared(vec![(
+            "../escape".to_owned(),
+            bytes::Bytes::from("elsewhere"),
+        )]);
         assert!(
             !ensure_named_volume(&store, &name, &writes).await.unwrap(),
             "the loser reports that it did not create the volume"
@@ -1276,7 +1313,10 @@ mod tests {
     async fn a_call_that_finds_a_named_volume_being_created_waits_for_that_step() {
         let (_data, store) = store();
         let name = VolumeName::for_app("app", "data");
-        let writes = vec![("conf/app.toml".to_owned(), bytes::Bytes::from("port = 80"))];
+        let writes = declared(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
 
         let creating = store.hold_creation(&store.path(&name)).await;
         let waiting = ensure_named_volume(&store, &name, &writes);
@@ -1300,7 +1340,7 @@ mod tests {
     async fn a_call_that_finds_a_tmpfs_directory_being_created_waits_for_that_step() {
         let (data, store) = store();
         let dir = data.path().join("tmpfs").join("app-volume-scratch");
-        let writes = vec![("note".to_owned(), bytes::Bytes::from("seed"))];
+        let writes = declared(vec![("note".to_owned(), bytes::Bytes::from("seed"))]);
 
         let creating = store.hold_creation(&dir).await;
         std::fs::create_dir_all(&dir).unwrap();
@@ -1325,7 +1365,7 @@ mod tests {
     async fn a_tmpfs_directory_is_seeded_only_by_the_call_that_creates_it() {
         let (data, store) = store();
         let dir = data.path().join("tmpfs").join("app-volume-scratch");
-        let writes = vec![("note".to_owned(), bytes::Bytes::from("seed"))];
+        let writes = declared(vec![("note".to_owned(), bytes::Bytes::from("seed"))]);
 
         ensure_tmpfs_volume_dir(&store, &dir, &writes)
             .await
@@ -1340,5 +1380,111 @@ mod tests {
             std::fs::read_to_string(dir.join("note")).unwrap(),
             "the app's own"
         );
+    }
+
+    fn store_with_stub() -> (
+        tempfile::TempDir,
+        VolumeStore,
+        std::sync::Arc<crate::system::stub::StubVolumeStorage>,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let stub = std::sync::Arc::new(crate::system::stub::StubVolumeStorage::default());
+        let store = VolumeStore::new(data.path(), stub.clone()).unwrap();
+        (data, store, stub)
+    }
+
+    const OWNER: VolumeOwner = VolumeOwner {
+        uid: 10001,
+        gid: 20,
+    };
+
+    fn owned(files: Vec<(String, bytes::Bytes)>) -> DeclaredWrites {
+        DeclaredWrites {
+            owner: OWNER,
+            files,
+        }
+    }
+
+    // spec: ACTU#volume-ownership
+    // spec: VOL#ownership
+    #[tokio::test]
+    async fn a_named_volume_is_created_with_its_owner_throughout() {
+        let (_data, store, stub) = store_with_stub();
+        let name = VolumeName::for_app("app", "data");
+        let writes = owned(vec![(
+            "conf/app.toml".to_owned(),
+            bytes::Bytes::from("port = 80"),
+        )]);
+
+        assert!(ensure_named_volume(&store, &name, &writes).await.unwrap());
+
+        let root = store.path(&name);
+        assert_eq!(stub.owner(&root), Some(OWNER));
+        assert_eq!(stub.owner(&root.join("conf")), Some(OWNER));
+        assert_eq!(stub.owner(&root.join("conf/app.toml")), Some(OWNER));
+    }
+
+    // spec: ACTU#volume-ownership
+    #[tokio::test]
+    async fn a_named_volume_without_writes_still_gets_its_owner() {
+        let (_data, store, stub) = store_with_stub();
+        let name = VolumeName::for_app("app", "data");
+
+        assert!(
+            ensure_named_volume(&store, &name, &owned(Vec::new()))
+                .await
+                .unwrap()
+        );
+
+        assert_eq!(stub.owner(&store.path(&name)), Some(OWNER));
+    }
+
+    // spec: ACTU#volume-ownership
+    #[tokio::test]
+    async fn a_non_tmpfs_volume_keeps_the_owner_it_was_created_with() {
+        let (_data, store, stub) = store_with_stub();
+        let name = VolumeName::for_app("app", "data");
+        ensure_named_volume(&store, &name, &owned(Vec::new()))
+            .await
+            .unwrap();
+
+        let changed = DeclaredWrites {
+            owner: VolumeOwner { uid: 1, gid: 1 },
+            files: Vec::new(),
+        };
+        assert!(!ensure_named_volume(&store, &name, &changed).await.unwrap());
+
+        assert_eq!(stub.owner(&store.path(&name)), Some(OWNER));
+    }
+
+    // spec: ACTU#volume-ownership
+    #[tokio::test]
+    async fn an_anonymous_tmpfs_directory_is_created_with_its_owner_throughout() {
+        let (data, store, stub) = store_with_stub();
+        let dir = data.path().join("tmpfs").join("anon-scratch");
+        let writes = owned(vec![("a/note".to_owned(), bytes::Bytes::from("seed"))]);
+
+        ensure_tmpfs_volume_dir(&store, &dir, &writes)
+            .await
+            .unwrap();
+
+        assert_eq!(stub.owner(&dir), Some(OWNER));
+        assert_eq!(stub.owner(&dir.join("a")), Some(OWNER));
+        assert_eq!(stub.owner(&dir.join("a/note")), Some(OWNER));
+    }
+
+    // spec: RT#volume-writes
+    #[tokio::test]
+    async fn a_runtime_write_gives_the_owner_to_a_file_it_overwrites() {
+        let (data, store, stub) = store_with_stub();
+        let root = data.path().join("vol");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("f"), "the app's").unwrap();
+
+        safe_volume_write(&store, &root, "f", b"written", OWNER)
+            .await
+            .unwrap();
+
+        assert_eq!(stub.owner(&root.join("f")), Some(OWNER));
     }
 }

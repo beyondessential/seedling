@@ -32,7 +32,7 @@ use super::{
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
     types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
-    volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome},
+    volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner},
 };
 
 /// The image reference in a `podman run` argv.
@@ -522,6 +522,7 @@ impl ContainerRuntime for StubContainerRuntime {
         &'a self,
         name: &'a str,
         _tmpfs: bool,
+        _owner: Option<VolumeOwner>,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
             let dir = self.volumes_root.join(name);
@@ -1248,7 +1249,28 @@ impl super::TranslatorHost for StubTranslatorHost {
 /// Confinement refuses a path whose `..` or symlinks would leave the root, as
 /// a host's storage does, though it judges the path before writing rather than
 /// as one step, and does not look for mount crossings.
-pub struct StubVolumeStorage;
+///
+/// Ownership is recorded rather than given, so a test not run as root can
+/// see who the runtime meant a path to belong to.
+#[derive(Default)]
+pub struct StubVolumeStorage {
+    owners: Mutex<HashMap<PathBuf, VolumeOwner>>,
+}
+
+impl StubVolumeStorage {
+    /// The owner the runtime last gave `path`, if it gave it one.
+    pub fn owner(&self, path: &std::path::Path) -> Option<VolumeOwner> {
+        self.owners.lock().get(path).copied()
+    }
+
+    fn own(&self, path: &std::path::Path, owner: VolumeOwner) {
+        self.owners.lock().insert(path.to_path_buf(), owner);
+    }
+
+    fn disown(&self, path: &std::path::Path) {
+        self.owners.lock().retain(|held, _| !held.starts_with(path));
+    }
+}
 
 impl super::volume_store::VolumeStorage for StubVolumeStorage {
     fn snapshotting(&self) -> bool {
@@ -1266,7 +1288,12 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
     }
 
     fn remove<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {
-        tokio::fs::remove_dir_all(path).boxed()
+        async move {
+            tokio::fs::remove_dir_all(path).await?;
+            self.disown(path);
+            Ok(())
+        }
+        .boxed()
     }
 
     fn is_snapshottable<'a>(&'a self, _path: &'a std::path::Path) -> BoxFuture<'a, bool> {
@@ -1287,6 +1314,7 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         root: &'a std::path::Path,
         rel_path: &'a str,
         contents: &'a [u8],
+        owner: VolumeOwner,
     ) -> BoxFuture<'a, Result<(), super::volume_store::ConfinedWriteError>> {
         use snafu::IntoError;
         use std::path::Component;
@@ -1333,13 +1361,65 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
                 Err(e) => return Err(io(e)),
             }
             if let Some(parent) = path.parent() {
+                let made: Vec<PathBuf> = parent
+                    .ancestors()
+                    .take_while(|dir| dir.starts_with(root) && !dir.exists())
+                    .map(std::path::Path::to_path_buf)
+                    .collect();
                 tokio::fs::create_dir_all(parent)
                     .await
                     .map_err(|e| IoSnafu { path: parent }.into_error(e))?;
+                for dir in made {
+                    self.own(&dir, owner);
+                }
             }
             tokio::fs::write(&path, contents)
                 .await
-                .map_err(|e| IoSnafu { path: &path }.into_error(e))
+                .map_err(|e| IoSnafu { path: &path }.into_error(e))?;
+            self.own(&path, owner);
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn own_root<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+        owner: VolumeOwner,
+    ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
+        async move {
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_dir() => {
+                    self.own(path, owner);
+                    Ok(())
+                }
+                Ok(_) => Err(stub_io(path, std::io::ErrorKind::NotADirectory.into())),
+                Err(e) => Err(stub_io(path, e)),
+            }
+        }
+        .boxed()
+    }
+
+    fn own_confined<'a>(
+        &'a self,
+        root: &'a std::path::Path,
+        rel: &'a ConfinedPath,
+        owner: VolumeOwner,
+    ) -> BoxFuture<'a, Result<bool, ConfinedWriteError>> {
+        async move {
+            let path = match stub_parent(root, rel)? {
+                Ok(dir) => dir.join(rel.file_name()),
+                Err(_) => return Ok(false),
+            };
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() || meta.is_file() => {
+                    self.own(&path, owner);
+                    Ok(true)
+                }
+                Ok(_) => Ok(false),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(stub_io(&path, e)),
+            }
         }
         .boxed()
     }
@@ -1380,6 +1460,7 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         root: &'a std::path::Path,
         rel: &'a ConfinedPath,
         contents: &'a [u8],
+        owner: VolumeOwner,
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
         async move {
             let dir = stub_require_parent(root, rel)?;
@@ -1395,7 +1476,9 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
                 .and_then(|mut file| std::io::Write::write_all(&mut file, contents))
                 .map_err(|e| stub_io(&staging, e))?;
             let path = dir.join(rel.file_name());
-            std::fs::rename(&staging, &path).map_err(|e| stub_io(&path, e))
+            std::fs::rename(&staging, &path).map_err(|e| stub_io(&path, e))?;
+            self.own(&path, owner);
+            Ok(())
         }
         .boxed()
     }
@@ -1404,10 +1487,13 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         &'a self,
         root: &'a std::path::Path,
         rel: &'a ConfinedPath,
+        owner: VolumeOwner,
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
         async move {
             let path = stub_require_parent(root, rel)?.join(rel.file_name());
-            std::fs::create_dir(&path).map_err(|e| stub_io(&path, e))
+            std::fs::create_dir(&path).map_err(|e| stub_io(&path, e))?;
+            self.own(&path, owner);
+            Ok(())
         }
         .boxed()
     }
@@ -1419,7 +1505,9 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>> {
         async move {
             let path = stub_require_parent(root, rel)?.join(rel.file_name());
-            std::fs::remove_file(&path).map_err(|e| stub_io(&path, e))
+            std::fs::remove_file(&path).map_err(|e| stub_io(&path, e))?;
+            self.disown(&path);
+            Ok(())
         }
         .boxed()
     }
@@ -1443,7 +1531,10 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
                 Err(e) => return Err(stub_io(&path, e)),
             }
             match std::fs::remove_dir(&path) {
-                Ok(()) => Ok(RmdirOutcome::Removed),
+                Ok(()) => {
+                    self.disown(&path);
+                    Ok(RmdirOutcome::Removed)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
                     Ok(RmdirOutcome::NotEmpty)
                 }
@@ -1555,7 +1646,7 @@ impl HostSource for StubHostSource {
 #[cfg(all(test, unix))]
 mod volume_storage_tests {
     use super::StubVolumeStorage;
-    use crate::system::volume_store::{ConfinedWriteError, VolumeStorage};
+    use crate::system::volume_store::{ConfinedWriteError, VolumeOwner, VolumeStorage};
 
     // spec: ACTU#storage-confinement
     #[tokio::test]
@@ -1564,8 +1655,13 @@ mod volume_storage_tests {
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("data")).unwrap();
 
-        let err = StubVolumeStorage
-            .write_confined(dir.path(), "data/newdir/f.txt", b"evil")
+        let err = StubVolumeStorage::default()
+            .write_confined(
+                dir.path(),
+                "data/newdir/f.txt",
+                b"evil",
+                VolumeOwner::default(),
+            )
             .await
             .unwrap_err();
 
@@ -1582,8 +1678,8 @@ mod volume_storage_tests {
         std::fs::write(&target, b"theirs").unwrap();
         std::os::unix::fs::symlink(&target, dir.path().join("f.txt")).unwrap();
 
-        let err = StubVolumeStorage
-            .write_confined(dir.path(), "f.txt", b"evil")
+        let err = StubVolumeStorage::default()
+            .write_confined(dir.path(), "f.txt", b"evil", VolumeOwner::default())
             .await
             .unwrap_err();
 
@@ -1598,12 +1694,17 @@ mod volume_storage_tests {
         std::fs::create_dir(dir.path().join("real")).unwrap();
         std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
 
-        StubVolumeStorage
-            .write_confined(dir.path(), "link/f.txt", b"inside")
+        StubVolumeStorage::default()
+            .write_confined(dir.path(), "link/f.txt", b"inside", VolumeOwner::default())
             .await
             .unwrap();
-        StubVolumeStorage
-            .write_confined(dir.path(), "sub/../sib/g.txt", b"inside")
+        StubVolumeStorage::default()
+            .write_confined(
+                dir.path(),
+                "sub/../sib/g.txt",
+                b"inside",
+                VolumeOwner::default(),
+            )
             .await
             .unwrap();
 
@@ -1621,8 +1722,13 @@ mod volume_storage_tests {
     #[tokio::test]
     async fn dotdot_leaving_the_root_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let err = StubVolumeStorage
-            .write_confined(dir.path(), "sub/../../escape", b"evil")
+        let err = StubVolumeStorage::default()
+            .write_confined(
+                dir.path(),
+                "sub/../../escape",
+                b"evil",
+                VolumeOwner::default(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, ConfinedWriteError::Escape { .. }), "{err}");

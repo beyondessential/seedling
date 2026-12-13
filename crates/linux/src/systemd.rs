@@ -668,15 +668,20 @@ impl SystemdManager {
 
     async fn write_unit_impl(&self, name: &str, content: &str) -> Result<(), SystemdError> {
         validate_unit_name(name)?;
-        crate::confined::write_async(std::path::Path::new(UNIT_DIR), name, content.as_bytes())
-            .await
-            .map_err(|e| match e {
-                ConfinedWriteError::Io { source, .. } => IoSnafu.into_error(source),
-                ConfinedWriteError::Escape { .. } => InvalidUnitNameSnafu {
-                    name: name.to_owned(),
-                }
-                .build(),
-            })?;
+        crate::confined::write_async(
+            std::path::Path::new(UNIT_DIR),
+            name,
+            content.as_bytes(),
+            None,
+        )
+        .await
+        .map_err(|e| match e {
+            ConfinedWriteError::Io { source, .. } => IoSnafu.into_error(source),
+            ConfinedWriteError::Escape { .. } => InvalidUnitNameSnafu {
+                name: name.to_owned(),
+            }
+            .build(),
+        })?;
         Ok(())
     }
 
