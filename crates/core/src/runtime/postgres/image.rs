@@ -58,6 +58,10 @@ pub fn probe_spec(image: &str) -> ContainerSpec {
     }
 }
 
+/// Longest version an image may report; PostgreSQL's own run to a dozen or
+/// so characters, a distribution's suffix aside.
+const MOST_VERSION: usize = 64;
+
 /// Most bytes of an image's own output to carry into a refusal.
 const MOST_STDERR: usize = 500;
 
@@ -128,9 +132,7 @@ fn parse_version_line(line: &str) -> Option<String> {
     let rest = line.trim().strip_prefix("postgres (PostgreSQL) ")?;
     let version = rest.split_whitespace().next()?;
     // The image writes this, and it is carried into answers.
-    version
-        .chars()
-        .all(|c| c.is_ascii_graphic())
+    (version.len() <= MOST_VERSION && version.chars().all(|c| c.is_ascii_graphic()))
         .then(|| version.to_owned())
 }
 
@@ -169,6 +171,17 @@ mod tests {
             let refused = parse_probe(&output).unwrap_err();
             assert!(refused.contains("root"), "{ids:?} was not refused as root");
         }
+    }
+
+    // spec: PGCL#images
+    #[test]
+    fn a_version_too_long_to_be_one_is_not_read() {
+        let output = ExecOutput::ok(format!(
+            "postgres (PostgreSQL) 18.{}\n26\n26\n",
+            "1".repeat(100)
+        ));
+        let refused = parse_probe(&output).unwrap_err();
+        assert!(refused.len() < 700);
     }
 
     // spec: PGCL#images
