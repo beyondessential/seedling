@@ -207,6 +207,10 @@ A Postgres cluster runs as a registered app under its key, `_postgres/<name>`, w
 The row in `postgres_clusters` is what records that an app is a cluster; the registry carries that as the entry's kind, and every listing an operator sees leaves clusters out.
 Where a runtime name is built from an app's name (units, pod networks, slices, volume directories), the key's `/` becomes `.`, which no app name holds.
 The cluster's data and socket directory reach its container as external volumes the runtime binds from the cluster's record.
+Its deployment is replaced rather than rolled, so two servers never run on one data directory, and each start gives the data to the user the cluster's base image runs PostgreSQL as where it is another's, which a change of base image can bring about.
+
+The host catalog of Postgres images is the published CloudNativePG catalog, fetched daily by a loop of its own and stored whole on each success, with the operator's entries stored apart and laid over it when it is read.
+Unlike for an app, the runtime pulls nothing for a cluster from a registry off the allowlist: the actuator checks before each pull for a cluster's key.
 
 ## Fault Handling
 

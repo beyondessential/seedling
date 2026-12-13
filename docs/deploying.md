@@ -675,17 +675,41 @@ Seedling runs PostgreSQL servers itself, as named clusters, for apps' databases.
 A cluster is created by an operator and never by an app's definition.
 
 ```bash
-seedling-ctl postgres clusters create main \
-  --base-image ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie
+seedling-ctl postgres clusters create main
+seedling-ctl postgres clusters create reports --major 18
 seedling-ctl postgres clusters list
 seedling-ctl postgres clusters update main --priority normal
+seedling-ctl postgres clusters update main --catalog-image
 seedling-ctl postgres clusters restart main --yes
 seedling-ctl postgres clusters delete main --yes
 ```
 
-The base image must be an image of PostgreSQL 18 or later; Seedling runs it once when the cluster is created to read its major version and the user it runs PostgreSQL as, and refuses one it cannot read.
+The base image must be an image of PostgreSQL 18 or later; Seedling runs it once when the cluster is created, or its base image changed, to read its version and the user it runs PostgreSQL as, and refuses one it cannot read.
 CloudNativePG's minimal images and the official `postgres` images both work.
-Until Seedling fetches an image catalog, every create names its base image.
+Its registry must be on the registry allowlist.
+
+### The image catalog
+
+Seedling fetches CloudNativePG's catalog of minimal PostgreSQL images, with their extension images, once a day, and keeps the last copy it fetched.
+A failed fetch is retried after a minute, then two, doubling to an hour; after five in a row Seedling holds the `postgres_catalog_fetch_failed` fault until a fetch succeeds, and goes on using the copy it has.
+A host that has never fetched the catalog lists only the entries an operator added, and creates no cluster without a `--base-image`.
+
+A cluster created without `--major` takes the latest major version in the catalog, and without `--base-image` the catalog's image for its major version.
+It stays on that image when the catalog moves on: `clusters list` reports the cluster as `behind`, with the catalog's later version, and `clusters update <name> --catalog-image` (or `--base-image <image>` for another image of the same major version) moves it, restarting it on the new image.
+
+```bash
+seedling-ctl postgres catalog list
+seedling-ctl postgres catalog add base 18 registry.example.com/postgres:18.7
+seedling-ctl postgres catalog add extension 18 registry.example.com/postgis:3.7 \
+  --name postgis --library-dir system --env 'GDAL_DATA=${image_root}/share/gdal'
+seedling-ctl postgres catalog remove base 18
+```
+
+An operator's entry lies over the fetched entry of the same kind, major version and name, and removing it brings the fetched one back.
+An extension entry added with neither `--library-dir` nor `--env` takes those of the fetched entry it replaces.
+Changing the catalog changes no running cluster.
+
+While a cluster's image comes from a registry off the allowlist, the cluster holds a `disallowed_registry` fault, and Seedling pulls nothing from that registry for it; a cluster whose images are already on the host keeps running.
 
 A cluster runs as a set of workloads under its key, `_postgres/<name>`, which no app can be named, so a cluster can share a name with an app.
 Its faults, restarts, logs and metrics are those of its key: `seedling-ctl faults --app _postgres/main`, `seedling-ctl restarts list --app _postgres/main`, and `seedling-ctl postgres clusters logs main`.
