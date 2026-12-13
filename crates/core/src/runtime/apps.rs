@@ -605,6 +605,14 @@ impl AppRegistry {
             .filter(|e| e.kind == AppKind::Operator)
     }
 
+    /// Every Postgres cluster's entry.
+    // spec: PGCL#clusters
+    pub fn clusters(&self) -> impl Iterator<Item = &AppEntry> {
+        self.entries
+            .values()
+            .filter(|e| matches!(e.kind, AppKind::PostgresCluster(_)))
+    }
+
     pub fn get_mut(&mut self, name: &str) -> Option<&mut AppEntry> {
         self.entries.get_mut(name)
     }

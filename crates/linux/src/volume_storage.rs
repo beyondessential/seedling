@@ -50,6 +50,23 @@ impl VolumeStorage for HostVolumeStorage {
         .boxed()
     }
 
+    fn give_tree_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>> {
+        async move {
+            let path = path.to_owned();
+            tokio::task::spawn_blocking(move || {
+                seedling_core::system::volume_store::give_tree(&path, uid, gid)
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        }
+        .boxed()
+    }
+
     // spec: LINUX#volume-storage
     fn create<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>> {
         async move {

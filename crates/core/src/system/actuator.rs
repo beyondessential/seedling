@@ -136,6 +136,18 @@ pub enum ActuateError {
         source: std::io::Error,
         backtrace: snafu::Backtrace,
     },
+    // spec: PGCL#images
+    #[snafu(display("cannot read the registry allowlist: {source}"))]
+    RegistryAllowlist {
+        source: rusqlite::Error,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#images
+    #[snafu(display("giving the cluster's data to its base image's user: {source}"))]
+    ClusterDataOwner {
+        source: std::io::Error,
+        backtrace: snafu::Backtrace,
+    },
     // spec: UPD#spec-hash
     #[snafu(display("cannot start with a spec hash that leaves out a gate key: {source}"))]
     GateKeyUnavailable {
@@ -1104,7 +1116,8 @@ impl Actuator {
 
 /// Bring the socket directory of the Postgres cluster `app` is the key of
 /// into being, owned by the cluster's recorded user, before a container that
-/// mounts it starts.
+/// mounts it starts, and give the cluster's data to that user where it is
+/// another's.
 ///
 /// On the host the directory does not outlive a restart, and mounting it
 /// does not make it: the first start after one would bind-mount a path
@@ -1136,7 +1149,17 @@ pub(crate) async fn ensure_cluster_socket_dir(
     let prepared = vol_store
         .ensure_postgres_socket_dir(&cluster.name, cluster.uid, cluster.gid)
         .await;
-    prepared.context(ClusterSocketDirSnafu { path })
+    prepared.context(ClusterSocketDirSnafu { path })?;
+    // spec: PGCL#images
+    // A base image that runs PostgreSQL as another user than the last takes
+    // the data over here, once the cluster's previous container has stopped:
+    // the cluster's definition replaces rather than rolls.
+    #[cfg(unix)]
+    vol_store
+        .ensure_postgres_data_given_to(&cluster.name, cluster.uid, cluster.gid)
+        .await
+        .context(ClusterDataOwnerSnafu)?;
+    Ok(())
 }
 
 /// Resolve the external-volume mappings for an app into concrete

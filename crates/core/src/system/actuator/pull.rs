@@ -3,10 +3,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use seedling_protocol::names::AppName;
 use snafu::ResultExt;
 
-use super::{ActuateError, Actuator, ContainerSnafu, ImageUnavailableSnafu};
-use crate::runtime::retry::RetryGate;
+use super::{
+    ActuateError, Actuator, ClusterLookupSnafu, ContainerSnafu, ImageUnavailableSnafu,
+    RegistryAllowlistSnafu,
+};
+use crate::{defs::container::image_registry, runtime::retry::RetryGate};
 
 /// Consecutive failures after which the pull becomes an operator-visible
 /// fault. Attempts continue at the cap interval past this point.
@@ -121,6 +125,59 @@ impl Actuator {
     // spec: FLT#workload-faults
     pub(crate) fn pull_failure_is_fault(&self, image: &str) -> bool {
         self.consecutive_pull_failures(image) >= PULL_FAULT_AFTER_ATTEMPTS
+    }
+
+    /// Whether `image` may be pulled for `app`'s workloads. An operator's app
+    /// pulls whatever its registry; a Postgres cluster pulls only from a
+    /// registry on the allowlist, and runs on with an image already on the
+    /// host. A record or allowlist that cannot be read is no permission.
+    // spec: PGCL#images
+    // spec: CTR#registry-allowlist
+    pub(crate) fn may_pull_for(&self, app: &AppName, image: &str) -> Result<bool, ActuateError> {
+        let lookup = app.clone();
+        let cluster = self
+            .db
+            .call(move |db| crate::runtime::postgres::clusters::by_key(db, &lookup))
+            .context(ClusterLookupSnafu)?;
+        if cluster.is_none() {
+            return Ok(true);
+        }
+        let Some(registry) = image_registry(image).map(str::to_owned) else {
+            return Ok(false);
+        };
+        let allowed = self
+            .db
+            .call(crate::runtime::registries::list_allowed_registries)
+            .context(RegistryAllowlistSnafu)?;
+        Ok(allowed.contains(&registry))
+    }
+
+    /// Make `image` available for `app`'s workloads, as
+    /// [`Self::ensure_image_available`] does, where it may be pulled for
+    /// `app`; where it may not, an image missing from the host stays missing.
+    // spec: PGCL#images
+    pub(crate) async fn ensure_image_available_for(
+        &self,
+        app: &AppName,
+        image: &str,
+    ) -> Result<(), ActuateError> {
+        if !self.may_pull_for(app, image)? {
+            let present = self
+                .driver
+                .container
+                .image_exists(image)
+                .await
+                .context(ContainerSnafu)?;
+            if !present {
+                tracing::debug!(app = %app, image, "not pulling an image from a registry outside the allowlist");
+                return ImageUnavailableSnafu {
+                    reference: image.to_owned(),
+                }
+                .fail();
+            }
+            return Ok(());
+        }
+        self.ensure_image_available(image).await
     }
 
     // spec: RCN#reconciliation-loop

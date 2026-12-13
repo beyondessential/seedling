@@ -326,6 +326,12 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/postgres/clusters/restart" => postgres::restart_cluster(state, params.parse()?, ctx),
         // spec: PGM#deleting-a-cluster
         "/postgres/clusters/delete" => postgres::delete_cluster(state, params.parse()?, ctx),
+        // spec: PGM#host-catalog
+        "/postgres/catalog/list" => postgres::catalog::list_catalog(state),
+        // spec: PGM#host-catalog
+        "/postgres/catalog/add" => postgres::catalog::add_entry(state, params.parse()?, ctx),
+        // spec: PGM#host-catalog
+        "/postgres/catalog/remove" => postgres::catalog::remove_entry(state, params.parse()?, ctx),
         "/volumes/held/list" => volumes::list_held(state),
         "/volumes/held/delete" => volumes::delete_held(state, params.parse()?, ctx),
         "/volumes/held/restore" => volumes::restore_held(state, params.parse()?, ctx),

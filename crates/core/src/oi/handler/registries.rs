@@ -117,6 +117,13 @@ pub fn re_evaluate_all_apps(state: &OiState) {
             super::apps::sync_fault_state(&state.db, entry);
         }
     }
+    // spec: PGCL#images
+    // A cluster's definition reads nothing the allowlist moves, so it is not
+    // evaluated again; only its images are held against the allowlist anew.
+    let reg = state.registry.read();
+    for entry in reg.clusters() {
+        super::apps::sync_fault_state(&state.db, entry);
+    }
 }
 
 #[cfg(test)]
