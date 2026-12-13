@@ -121,6 +121,19 @@ pub enum ActuateError {
         name: String,
         backtrace: snafu::Backtrace,
     },
+    // spec: PGCL#reaching-a-cluster
+    #[snafu(display("cannot read the Postgres cluster the app keys: {source}"))]
+    ClusterLookup {
+        source: rusqlite::Error,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#reaching-a-cluster
+    #[snafu(display("preparing the cluster's socket directory {path:?}: {source}"))]
+    ClusterSocketDir {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+        backtrace: snafu::Backtrace,
+    },
     // spec: UPD#spec-hash
     #[snafu(display("cannot start with a spec hash that leaves out a gate key: {source}"))]
     GateKeyUnavailable {
@@ -939,6 +952,43 @@ impl Actuator {
     }
 }
 
+/// Bring the socket directory of the Postgres cluster `app` is the key of
+/// into being, owned by the cluster's recorded user, before a container that
+/// mounts it starts.
+///
+/// On the host the directory does not outlive a restart, and mounting it
+/// does not make it: the first start after one would bind-mount a path
+/// nothing had
+/// made, the container runtime would make it as root, and the server, which
+/// runs as the cluster's recorded user, could then neither create its socket
+/// in it nor rest its local trust on a directory only that user may enter.
+/// Every start therefore reads the directory and corrects it where it is
+/// missing or not the cluster's; one that finds it as it should be writes
+/// nothing, so the per-pass cost of the check is a look.
+///
+/// An app that keys no recorded cluster has no such directory and is left
+/// alone. A lookup that fails is not that answer: it fails the start, which
+/// the caller reports, rather than passing for an app that is no cluster.
+// spec: PGCL#reaching-a-cluster
+pub(crate) async fn ensure_cluster_socket_dir(
+    db: &DbHandle,
+    vol_store: &VolumeStore,
+    app: &AppName,
+) -> Result<(), ActuateError> {
+    let lookup = app.clone();
+    let cluster = db
+        .call(move |db| crate::runtime::postgres::clusters::by_key(db, &lookup))
+        .context(ClusterLookupSnafu)?;
+    let Some(cluster) = cluster else {
+        return Ok(());
+    };
+    let path = vol_store.postgres_socket_dir(&cluster.name);
+    let prepared = vol_store
+        .ensure_given_to(&path, cluster.uid, cluster.gid)
+        .await;
+    prepared.context(ClusterSocketDirSnafu { path })
+}
+
 /// Resolve the external-volume mappings for an app into concrete
 /// `ResolvedExternalMount` entries keyed by the BSL external-volume name.
 ///
@@ -967,13 +1017,32 @@ pub fn try_resolve_external_volumes(
     use crate::system::types::{MountSource, ResolvedExternalMount};
 
     let app_owned = app.clone();
-    let (mappings, site_vols) = db.call(move |db| {
+    let (mappings, site_vols, cluster) = db.call(move |db| {
         let mappings = external_volume_mappings::list_for_app(db, &app_owned)?;
         let site_vols = site_volumes::list(db)?;
-        Ok::<_, rusqlite::Error>((mappings, site_vols))
+        let cluster = crate::runtime::postgres::clusters::by_key(db, &app_owned)?;
+        Ok::<_, rusqlite::Error>((mappings, site_vols, cluster))
     })?;
 
     let mut resolved = HashMap::new();
+    // spec: PGCL#clusters
+    // spec: PGCL#reaching-a-cluster
+    // A cluster's data and socket directory are bound by the runtime from the
+    // cluster's record. No operator mapping can name a cluster's key.
+    if let Some(cluster) = &cluster {
+        use crate::runtime::postgres::paths;
+        let data = vol_store.path(&paths::data_volume(&cluster.name));
+        let socket = vol_store.postgres_socket_dir(&cluster.name);
+        for (volume, path) in [(paths::DATA_VOLUME, data), (paths::SOCKET_VOLUME, socket)] {
+            resolved.insert(
+                ExternalVolumeName::new_unchecked(volume),
+                ResolvedExternalMount {
+                    source: MountSource::Bind(path),
+                    read_only: false,
+                },
+            );
+        }
+    }
     for mapping in mappings {
         let mount = match &mapping.target {
             VolumeRef::Site { name } => {
@@ -1030,6 +1099,116 @@ pub fn try_resolve_external_volumes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const POSTGRES_IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
+
+    /// A harness holding the cluster `main`, an actuator over its backends,
+    /// and the cluster's socket directory.
+    fn clustered() -> (
+        crate::oi::test_support::TestOi,
+        Actuator,
+        std::path::PathBuf,
+    ) {
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/postgres/clusters/create",
+            serde_json::json!({ "name": "main", "base_image": POSTGRES_IMAGE }),
+        )
+        .expect("the cluster is created");
+        let actuator = Actuator::new(
+            Arc::clone(&oi.state.driver),
+            oi.state.node_prefix,
+            Arc::new(crate::runtime::registry::DbInstanceRegistry::new(
+                oi.state.db.clone(),
+            )),
+            Vec::new(),
+            oi.state.db.clone(),
+            oi.state.event_tx.clone(),
+        );
+        let name = seedling_protocol::names::PostgresClusterName::new("main").unwrap();
+        let socket = oi.state.driver.volume_store.postgres_socket_dir(&name);
+        (oi, actuator, socket)
+    }
+
+    /// Start a workload of the cluster's app, as the reconciler does each
+    /// pass once the cluster is recorded.
+    fn start_a_cluster_workload(
+        oi: &crate::oi::test_support::TestOi,
+        actuator: &Actuator,
+    ) -> Result<Option<String>, ActuateError> {
+        let job = crate::defs::job::Job {
+            name: Arc::new("probe".to_owned()),
+            def: Default::default(),
+            frozen: false,
+            anon_id: None,
+        };
+        job.def.lock().pod.lock().container.lock().image = Some(POSTGRES_IMAGE.to_owned());
+        let key = seedling_protocol::names::PostgresClusterName::new("main")
+            .unwrap()
+            .key();
+        let instance = ResourceInstance::new_singleton(key, ResourceKind::Job, "probe");
+        oi.block_on(async {
+            oi.state
+                .container_runtime
+                .pull_image(POSTGRES_IMAGE)
+                .await
+                .unwrap();
+            actuator
+                .start(
+                    &instance,
+                    &Resource::Job(job),
+                    AppPriority::default(),
+                    &GateKeyDigests::default(),
+                )
+                .await
+        })
+    }
+
+    /// The socket directory does not outlive a host restart, and the mount
+    /// does not make it: the start after one must put it back, as the
+    /// cluster's own, rather than leaving the container runtime to make it as
+    /// root under the mount.
+    // spec: PGCL#reaching-a-cluster
+    #[cfg(unix)]
+    #[test]
+    fn a_start_puts_back_a_socket_directory_that_is_gone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (oi, actuator, socket) = clustered();
+        // As a host restart does, with nothing told about it.
+        std::fs::remove_dir_all(&socket).unwrap();
+
+        start_a_cluster_workload(&oi, &actuator).expect("the workload starts");
+
+        let meta = std::fs::metadata(&socket).expect("the socket directory stands again");
+        assert!(meta.is_dir());
+        // The stub volume storage gives a directory away by its mode alone,
+        // so the ownership the host would also set is not observable here.
+        assert_eq!(
+            meta.permissions().mode() & 0o7777,
+            0o700,
+            "the socket directory is open to the cluster's user alone"
+        );
+    }
+
+    /// A socket directory that could not be prepared leaves the cluster
+    /// unreachable, so the start says so rather than running a container on
+    /// whatever stands at the path.
+    // spec: PGCL#reaching-a-cluster
+    #[test]
+    fn a_socket_directory_that_cannot_be_prepared_fails_the_start() {
+        let (oi, actuator, socket) = clustered();
+        std::fs::remove_dir_all(&socket).unwrap();
+        // Storage the runtime did not make, which it may not hand to anybody.
+        std::fs::write(&socket, b"not the cluster's").unwrap();
+
+        let err = start_a_cluster_workload(&oi, &actuator).expect_err("the start fails");
+
+        assert!(
+            matches!(err, ActuateError::ClusterSocketDir { .. }),
+            "the failure to prepare the socket directory was reported as {err}"
+        );
+    }
 
     fn store() -> (tempfile::TempDir, VolumeStore) {
         let data = tempfile::tempdir().unwrap();

@@ -490,7 +490,7 @@ fn state_path(dir: &Path) -> PathBuf {
 /// Where an entry of `owner` recorded on `date` is staged, within a segment.
 fn staged_path(owner: &Owner, date: Date) -> String {
     match owner {
-        Owner::App(app) => format!("apps/{app}/{date}.export"),
+        Owner::App(app) => format!("apps/{}/{date}.export", app.name_component()),
         Owner::Infra(component) => format!("infra/{}/{date}.export", component.as_str()),
     }
 }

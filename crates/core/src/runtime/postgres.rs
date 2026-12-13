@@ -1,0 +1,14 @@
+//! Postgres clusters: the PostgreSQL servers the runtime runs on a host for
+//! apps' Postgres databases.
+//!
+//! A cluster's workloads run as a registered app under the cluster's key,
+//! `_postgres/<name>`, so the reconciler, crash-loop detection, restart records,
+//! faults, priority and metrics take it as they take an app. What makes that
+//! app a cluster is its row in `postgres_clusters`, never the shape of its key.
+
+pub mod clusters;
+pub mod definition;
+pub mod image;
+pub mod paths;
+pub mod probe;
+pub mod state;

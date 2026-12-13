@@ -89,6 +89,11 @@ pub struct StubContainerRuntime {
     pull_faults: Mutex<HashMap<String, PullFault>>,
     /// The shell session containers asked for, in order.
     execs: Mutex<Vec<ContainerSpec>>,
+    /// What each container run to completion writes and exits with.
+    one_shot_output: Mutex<ExecOutput>,
+    /// Whether a container run to completion never exits, standing until it
+    /// is removed.
+    hang_one_shots: std::sync::atomic::AtomicBool,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -142,7 +147,24 @@ impl StubContainerRuntime {
             refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
             execs: Mutex::default(),
+            // What a PostgreSQL 18 image answers the cluster's image probe
+            // with, so a stub host can create clusters.
+            one_shot_output: Mutex::new(ExecOutput::ok("postgres (PostgreSQL) 18.1\n26\n26\n")),
+            hang_one_shots: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Set what every later container run to completion writes and exits with.
+    pub fn set_one_shot_output(&self, output: ExecOutput) {
+        *self.one_shot_output.lock() = output;
+    }
+
+    /// Make every later container run to completion never exit, as one whose
+    /// program waits forever does not.
+    #[cfg(test)]
+    pub(crate) fn hang_one_shots(&self) {
+        self.hang_one_shots
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How many shell session containers were asked for, though none starts.
@@ -596,12 +618,36 @@ impl ContainerRuntime for StubContainerRuntime {
         _argv: &'a [String],
         _extra_env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
+        async move { Ok(ExecOutput::ok("")) }.boxed()
+    }
+
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
         async move {
-            Ok(ExecOutput {
-                exit_code: 0,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            })
+            if self
+                .hang_one_shots
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                {
+                    let mut s = self.state.lock();
+                    let image_id = Self::ensure_image_for(&mut s, &spec.image);
+                    let pid = Self::next_pid(&mut s);
+                    s.containers.insert(
+                        spec.name.clone(),
+                        StubContainer {
+                            spec,
+                            started_at: SystemTime::now(),
+                            pid,
+                            state: ContainerStatus::Running,
+                            image_id,
+                        },
+                    );
+                }
+                std::future::pending::<()>().await;
+            }
+            Ok(self.one_shot_output.lock().clone())
         }
         .boxed()
     }
@@ -1252,6 +1298,28 @@ pub struct StubVolumeStorage;
 impl super::volume_store::VolumeStorage for StubVolumeStorage {
     fn snapshotting(&self) -> bool {
         false
+    }
+
+    /// Only the mode: a test runs as a user who cannot give files away.
+    fn give_to<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+        _uid: u32,
+        _gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            async move {
+                tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await
+            }
+            .boxed()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            todo!("a cluster's directories are given away by Unix ownership and mode")
+        }
     }
 
     fn create<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {

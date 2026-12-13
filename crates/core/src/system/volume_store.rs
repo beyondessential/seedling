@@ -65,6 +65,15 @@ pub trait VolumeStorage: Send + Sync + 'static {
         rel_path: &'a str,
         contents: &'a [u8],
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
+
+    /// Give the directory at `path` to the user `uid` and group `gid`, with
+    /// access for that user alone.
+    fn give_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>>;
 }
 
 /// Whether `path` is a directory the daemon may act on as its own
@@ -98,6 +107,22 @@ pub fn owned_dir(path: &Path) -> std::io::Result<bool> {
     )))
 }
 
+/// Whether what `meta` describes is already given to `uid` and `gid` with
+/// access for that user alone, as [`VolumeStorage::give_to`] leaves it.
+#[cfg(unix)]
+fn given_to(meta: &std::fs::Metadata, uid: u32, gid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.uid() == uid && meta.gid() == gid && meta.mode() & 0o7777 == 0o700
+}
+
+/// A directory is given away by Unix ownership and mode, so off Unix there is
+/// nothing to read back: no directory counts as already given, and the giving
+/// itself reports what it cannot do.
+#[cfg(not(unix))]
+fn given_to(_meta: &std::fs::Metadata, _uid: u32, _gid: u32) -> bool {
+    false
+}
+
 /// Async wrapper around [`owned_dir`].
 pub async fn owned_dir_async(path: &Path) -> std::io::Result<bool> {
     let path = path.to_path_buf();
@@ -121,6 +146,8 @@ pub struct VolumeStore {
     /// only while a caller holds or waits on it.
     // spec: ACTU#volume-creation-and-seeding
     creating: parking_lot::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    /// Where Postgres clusters' socket directories are kept.
+    postgres_sockets: PathBuf,
 }
 
 /// The right to create and seed the storage at one path, released on drop.
@@ -149,6 +176,14 @@ impl Drop for CreationHold<'_> {
 }
 
 impl VolumeStore {
+    /// A store over the data directory `data_dir`, keeping everything it
+    /// makes, Postgres clusters' socket directories included, beneath it.
+    ///
+    /// The host's own store keeps those sockets elsewhere, and says so with
+    /// [`with_postgres_sockets`](Self::with_postgres_sockets). A store that
+    /// does not is confined to its data directory, so one made for a test or
+    /// for a daemon standing on stubs neither writes to the host's run
+    /// directory nor collides with another store's clusters.
     pub fn new(data_dir: &Path, storage: Arc<dyn VolumeStorage>) -> std::io::Result<Self> {
         let volumes_dir = data_dir.join("volumes");
         std::fs::create_dir_all(&volumes_dir)?;
@@ -157,7 +192,49 @@ impl VolumeStore {
             storage,
             site_name_claim: parking_lot::Mutex::new(()),
             creating: parking_lot::Mutex::new(HashMap::new()),
+            postgres_sockets: data_dir.join("postgres-run"),
         })
+    }
+
+    /// Keep Postgres clusters' socket directories under `root` rather than
+    /// beneath the data directory, as the host's store does.
+    pub fn with_postgres_sockets(mut self, root: PathBuf) -> Self {
+        self.postgres_sockets = root;
+        self
+    }
+
+    /// The host directory holding the Postgres cluster `name`'s socket.
+    // spec: PGCL#reaching-a-cluster
+    pub fn postgres_socket_dir(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+    ) -> PathBuf {
+        self.postgres_sockets.join(name.as_str())
+    }
+
+    pub async fn give_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        self.storage.give_to(path, uid, gid).await
+    }
+
+    /// Make the directory at `path` stand, given to the user `uid` and the
+    /// group `gid` with access for that user alone: created where nothing is
+    /// there, given away again where it is somebody else's or open to
+    /// somebody else, and left alone where it is already as it should be.
+    ///
+    /// The directory is read before anything is written, so a caller on a
+    /// path that is already right pays for a look and nothing more, however
+    /// often it calls.
+    pub async fn ensure_given_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        // spec: ACTU#storage-confinement — a symlink or a file wearing the
+        // name is refused rather than handed to somebody.
+        if owned_dir_async(path).await? {
+            if given_to(&tokio::fs::metadata(path).await?, uid, gid) {
+                return Ok(());
+            }
+        } else {
+            tokio::fs::create_dir_all(path).await?;
+        }
+        self.storage.give_to(path, uid, gid).await
     }
 
     /// Wait for the right to create and seed the storage at `path`, and
@@ -339,6 +416,22 @@ impl VolumeStore {
     ) -> std::io::Result<Option<HeldVolumeMeta>> {
         let s = name.as_str();
         self.hold_inner(&self.path(name), s, s, app, reason).await
+    }
+
+    /// Hold a volume in the store under a volume name of the caller's choosing,
+    /// as a Postgres cluster's data is held as `data` under the cluster's key.
+    ///
+    /// `Ok(None)` means there was no storage to hold; see [`Self::hold`].
+    // spec: ACTU#held-volumes
+    pub async fn hold_as(
+        &self,
+        name: &VolumeName,
+        volume_name: &str,
+        app: &str,
+        reason: &str,
+    ) -> std::io::Result<Option<HeldVolumeMeta>> {
+        self.hold_inner(&self.path(name), name.as_str(), volume_name, app, reason)
+            .await
     }
 
     /// Hold a managed or snapshot site volume for operator review.
@@ -708,6 +801,22 @@ mod tests {
         )
         .unwrap();
         (data, store)
+    }
+
+    /// A store that has not been told where the host keeps clusters' sockets
+    /// keeps them to its own data directory, rather than reaching for a
+    /// machine-global path it shares with every other store on the machine.
+    // spec: PGCL#reaching-a-cluster
+    #[test]
+    fn a_store_keeps_cluster_sockets_under_its_data_directory() {
+        let (data, store) = store();
+        let name = seedling_protocol::names::PostgresClusterName::new("main").unwrap();
+
+        assert!(
+            store.postgres_socket_dir(&name).starts_with(data.path()),
+            "cluster sockets went outside the data directory: {}",
+            store.postgres_socket_dir(&name).display()
+        );
     }
 
     /// A volume directory that is really a symlink — storage an operator

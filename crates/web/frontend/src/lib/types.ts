@@ -356,6 +356,11 @@ export type DefinitionProvenance = (
       /** Where the client said it got the files; never verified. */
       reported_origin: { url: string; revision: string } | null;
     }
+  | {
+      kind: "built_in";
+      /** The version of the Seedling that supplied the definition. */
+      seedling_version: string;
+    }
 ) & {
   content_hash: string;
   seedling_versions: string | null;

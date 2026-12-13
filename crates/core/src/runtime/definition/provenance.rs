@@ -27,6 +27,11 @@ pub enum Source {
         pushed_by: Option<Actor>,
         reported_origin: Option<Origin>,
     },
+    /// A definition the runtime supplies itself, recorded with the version
+    /// of the Seedling that supplied it.
+    BuiltIn {
+        seedling_version: String,
+    },
 }
 
 impl Source {
@@ -36,6 +41,14 @@ impl Source {
         Self::Pushed {
             pushed_by: None,
             reported_origin: None,
+        }
+    }
+
+    /// Provenance for a definition this Seedling supplies itself.
+    // spec: DEFN#provenance-reporting
+    pub fn built_in() -> Self {
+        Self::BuiltIn {
+            seedling_version: super::version::running().to_string(),
         }
     }
 
@@ -53,7 +66,7 @@ impl Source {
     pub fn recheckable_reference(&self) -> Option<&str> {
         match self {
             Self::Fetched { reference, .. } if !reference.contains('@') => Some(reference),
-            _ => None,
+            Self::Fetched { .. } | Self::Pushed { .. } | Self::BuiltIn { .. } => None,
         }
     }
 
@@ -159,6 +172,21 @@ mod tests {
         assert_eq!(v["metadata"], Value::Null);
     }
 
+    // spec: DEFN#provenance-reporting
+    #[test]
+    fn built_in_provenance_carries_the_seedling_version() {
+        let bundle = Bundle::from_script("app;").unwrap();
+        let source = Source::built_in();
+        let v = source.to_json(&bundle);
+        assert_eq!(v["kind"], "built_in");
+        assert_eq!(v["seedling_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["content_hash"], bundle.hash());
+        assert_eq!(v["seedling_versions"], Value::Null);
+        assert_eq!(v["metadata"], json!({}));
+        assert_eq!(v.as_object().unwrap().len(), 5, "{v}");
+        assert_eq!(Source::from_db(&source.to_db()).unwrap(), source);
+    }
+
     // spec: RCK#resolution
     #[test]
     fn only_tagged_fetches_are_rechecked() {
@@ -173,5 +201,6 @@ mod tests {
         assert_eq!(tagged.recheckable_reference(), Some("ghcr.io/o/d:1"));
         assert_eq!(pinned.recheckable_reference(), None);
         assert_eq!(Source::unknown_push().recheckable_reference(), None);
+        assert_eq!(Source::built_in().recheckable_reference(), None);
     }
 }

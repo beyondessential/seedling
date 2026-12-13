@@ -547,7 +547,9 @@ async fn main() {
     {
         let known_apps: std::collections::HashSet<AppName> = {
             let reg = registry.read();
-            reg.names().into_iter().collect()
+            // Clusters' containers carry their key as the app label, so the
+            // sweep must know the keys too or it takes them for orphans.
+            reg.all_names().into_iter().collect()
         };
 
         let driver_ref = Arc::clone(&driver);
@@ -838,6 +840,7 @@ async fn main() {
     };
     let oi_state = Arc::new(OiState {
         registry: Arc::clone(&engine.registry),
+        postgres_clusters: parking_lot::Mutex::default(),
         spki_fingerprint: std::sync::OnceLock::new(),
         start_time: Instant::now(),
         started_at: jiff::Timestamp::now(),
@@ -1467,7 +1470,10 @@ async fn resume_operations(oi_state: &Arc<OiState>) {
         use seedling_core::runtime::apps::AppPhase;
         let leftover: Vec<seedling_protocol::names::AppName> = {
             let reg = oi_state.registry.read();
-            reg.iter()
+            // Clusters too: one cut off mid-deletion is left in the same state.
+            reg.all_names()
+                .into_iter()
+                .filter_map(|name| reg.get(name.as_str()))
                 .filter(|e| {
                     if replayed_app.as_ref() == Some(&e.name) {
                         return false;

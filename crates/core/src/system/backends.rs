@@ -191,6 +191,14 @@ impl ContainerRuntime for Switchable<dyn ContainerRuntime> {
         let inner = self.get();
         async move { inner.exec_command(name, argv, extra_env).await }.boxed()
     }
+
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
+        let inner = self.get();
+        async move { inner.run_to_completion(spec).await }.boxed()
+    }
 }
 
 impl ProcessManager for Switchable<dyn ProcessManager> {

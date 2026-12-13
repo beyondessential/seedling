@@ -490,6 +490,20 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
                 "ari_window_start",
             ],
         ),
+        // A snapshot reads only which registered apps are Postgres clusters',
+        // to leave them out of the apps; the clusters themselves are not yet
+        // in the snapshot.
+        (
+            "postgres_clusters",
+            &[
+                "base_image",
+                "budget_weight",
+                "created_at",
+                "gid",
+                "major",
+                "uid",
+            ],
+        ),
         // The key of a table holding one row.
         ("restart_settings", &["singleton"]),
         ("canopy_dns_settings", &["singleton"]),
@@ -633,4 +647,22 @@ fn staged_files_are_readable_by_their_owner_alone() {
         let allowed = if path.is_dir() { 0o700 } else { 0o600 };
         assert_eq!(mode, allowed, "{}", path.display());
     }
+}
+
+// spec: PGCL#clusters
+#[test]
+fn a_postgres_cluster_is_not_exported_as_an_app() {
+    let oi = oi_with_app();
+    oi.call(
+        "/postgres/clusters/create",
+        json!({ "name": "main", "base_image": "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie" }),
+    )
+    .expect("the cluster is created");
+    let tree = exported(&oi);
+    assert!(tree.keys().any(|k| k.starts_with("apps/demo/")));
+    assert!(
+        !tree.keys().any(|k| k.contains("postgres")),
+        "{:?}",
+        tree.keys()
+    );
 }

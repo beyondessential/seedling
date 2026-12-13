@@ -94,7 +94,7 @@ export function draftForUpdate(
     const { tag } = splitReference(provenance.reference);
     return { ...draftOf("reference", files), reference: tag ?? provenance.reference };
   }
-  const origin = provenance.reported_origin?.url;
+  const origin = provenance.kind === "pushed" ? provenance.reported_origin?.url : undefined;
   if (origin && isGithubFolderUrl(origin)) {
     return { ...draftOf("github", files), githubUrl: origin };
   }

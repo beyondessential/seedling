@@ -201,6 +201,13 @@ The store is opened on the first run that can, so a store that cannot be opened 
 
 `seedling-ctl metrics list` and `seedling-ctl metrics query` read the store over the operator interface, and the console graphs it on the host and app pages.
 
+## Postgres Clusters
+
+A Postgres cluster runs as a registered app under its key, `_postgres/<name>`, whose definition is built into the runtime, so the reconciler, crash-loop detection, restart records, faults, priority and metrics treat it as they treat an app.
+The row in `postgres_clusters` is what records that an app is a cluster; the registry carries that as the entry's kind, and every listing an operator sees leaves clusters out.
+Where a runtime name is built from an app's name (units, pod networks, slices, volume directories), the key's `/` becomes `.`, which no app name holds.
+The cluster's data and socket directory reach its container as external volumes the runtime binds from the cluster's record.
+
 ## Fault Handling
 
 When the reconciler determines that convergence is impossible or that a persistent failure pattern exists, it files a fault.
