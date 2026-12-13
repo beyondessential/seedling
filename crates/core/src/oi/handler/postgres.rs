@@ -343,7 +343,6 @@ fn prepare_storage(
             store.path(&data).display()
         )));
     }
-    let socket = store.postgres_socket_dir(&record.name);
     let prepared = block_on(async {
         store
             .give_to(&store.path(&data), record.uid, record.gid)
@@ -351,7 +350,9 @@ fn prepare_storage(
         // spec: PGCL#reaching-a-cluster — the same step each start of a
         // container that mounts the directory takes, so the create makes it
         // no differently from the start that finds it gone after a restart.
-        store.ensure_given_to(&socket, record.uid, record.gid).await
+        store
+            .ensure_postgres_socket_dir(&record.name, record.uid, record.gid)
+            .await
     });
     if let Err(e) = prepared {
         discard_storage(state, record);

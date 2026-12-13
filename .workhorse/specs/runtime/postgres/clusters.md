@@ -87,6 +87,7 @@ The runtime MUST NOT give a cluster's superuser credentials to any app.
 The runtime reaches a cluster as its superuser through the cluster's socket, which stands in a directory on the host the runtime keeps for that cluster alone.
 Before each start of a container that mounts that directory, the runtime MUST bring it into being, owned by the user and group the cluster's base image runs PostgreSQL as and open to that user alone, whatever stands there at the time.
 The runtime MUST NOT start the container where it cannot, and MUST treat that start as failed.
+The runtime MUST keep that directory beneath directories only the runtime can traverse.
 
 > [!NOTE]
 > The directory need not outlive a host restart, so the first start after one can find it gone, and a directory made by whatever mounts it is owned by neither the cluster's user nor anyone who can hand it over.

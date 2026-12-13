@@ -984,7 +984,7 @@ pub(crate) async fn ensure_cluster_socket_dir(
     };
     let path = vol_store.postgres_socket_dir(&cluster.name);
     let prepared = vol_store
-        .ensure_given_to(&path, cluster.uid, cluster.gid)
+        .ensure_postgres_socket_dir(&cluster.name, cluster.uid, cluster.gid)
         .await;
     prepared.context(ClusterSocketDirSnafu { path })
 }
@@ -1188,6 +1188,29 @@ mod tests {
             meta.permissions().mode() & 0o7777,
             0o700,
             "the socket directory is open to the cluster's user alone"
+        );
+    }
+
+    /// The cluster's socket directory belongs to an ID a host account can
+    /// share, so the root holding it is what keeps that account from the
+    /// socket the superuser is trusted over: a start closes it again where
+    /// it has been opened up.
+    // spec: PGCL#reaching-a-cluster
+    #[cfg(unix)]
+    #[test]
+    fn a_start_closes_the_socket_root_to_everyone_but_the_daemon() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (oi, actuator, socket) = clustered();
+        let root = socket.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        start_a_cluster_workload(&oi, &actuator).expect("the workload starts");
+
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o7777,
+            0o700,
+            "the socket root is open to the daemon alone"
         );
     }
 

@@ -123,6 +123,46 @@ fn given_to(_meta: &std::fs::Metadata, _uid: u32, _gid: u32) -> bool {
     false
 }
 
+/// Make the directory at `path` stand, owned by the daemon's own user and
+/// open to it alone.
+///
+/// A directory owned by anyone else is refused rather than taken over:
+/// somebody could already be inside it, so changing its mode would not keep
+/// them out.
+#[cfg(unix)]
+fn confine_to_daemon(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if !owned_dir(path)? {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    let daemon = rustix::process::geteuid().as_raw();
+    if meta.uid() != daemon {
+        return Err(std::io::Error::other(format!(
+            "{} is owned by user {}, not by seedling; \
+             resolve it by hand before seedling puts cluster sockets in it",
+            path.display(),
+            meta.uid()
+        )));
+    }
+    if meta.mode() & 0o7777 != 0o700 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Off Unix there is no ownership or mode to set, so there is nothing to
+/// confine and no directory is made.
+#[cfg(not(unix))]
+fn confine_to_daemon(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "a directory is confined by Unix ownership and mode, which this platform has none of",
+    ))
+}
+
 /// Async wrapper around [`owned_dir`].
 pub async fn owned_dir_async(path: &Path) -> std::io::Result<bool> {
     let path = path.to_path_buf();
@@ -214,6 +254,30 @@ impl VolumeStore {
 
     pub async fn give_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
         self.storage.give_to(path, uid, gid).await
+    }
+
+    /// Make the Postgres cluster `name`'s socket directory stand, given to
+    /// the cluster's user `uid` and group `gid` alone, beneath a root only
+    /// the daemon may enter.
+    ///
+    /// The directory belongs to whatever ID the cluster's image runs
+    /// PostgreSQL as, which a host account can share, and the cluster trusts
+    /// its superuser over the socket in it. The root above it is what keeps
+    /// such an account from walking to the socket, so it is put right on
+    /// every call rather than only when first made.
+    // spec: PGCL#reaching-a-cluster
+    pub async fn ensure_postgres_socket_dir(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        uid: u32,
+        gid: u32,
+    ) -> std::io::Result<()> {
+        let root = self.postgres_sockets.clone();
+        tokio::task::spawn_blocking(move || confine_to_daemon(&root))
+            .await
+            .map_err(std::io::Error::other)??;
+        self.ensure_given_to(&self.postgres_socket_dir(name), uid, gid)
+            .await
     }
 
     /// Make the directory at `path` stand, given to the user `uid` and the
