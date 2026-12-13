@@ -989,6 +989,14 @@ async fn main() {
         Arc::clone(&oi_state.definition_registry),
     );
 
+    // spec: PGCL#fetching-the-catalog
+    tokio::spawn(
+        seedling_core::runtime::postgres::catalog::fetch::keep_fetching(
+            db.clone(),
+            Arc::new(seedling_core::runtime::postgres::catalog::fetch::Http),
+        ),
+    );
+
     // spec: CNR#report-schedule — the tick runs whether or not the host is
     // enrolled, since it also keeps the enrolment faults in line.
     let _canopy_report_handle = seedling_core::runtime::canopy::spawn(Arc::clone(&oi_state));

@@ -50,25 +50,19 @@ pub trait Source: Send + Sync {
 }
 
 /// The published catalog, over HTTPS.
-pub struct Http {
-    client: reqwest::Client,
-}
-
-impl Http {
-    pub fn new() -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|e| format!("building the HTTP client: {e}"))?;
-        Ok(Self { client })
-    }
-}
+///
+/// The client is built for each fetch, once a day, so one that cannot be built
+/// is a failed fetch like any other, counted towards the fault.
+pub struct Http;
 
 impl Source for Http {
     fn fetch(&self) -> BoxFuture<'_, Result<String, String>> {
         Box::pin(async move {
-            let mut response = self
-                .client
+            let client = reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(|e| format!("building the HTTP client: {e}"))?;
+            let mut response = client
                 .get(published::URL)
                 .send()
                 .await
