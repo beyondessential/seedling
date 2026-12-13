@@ -349,6 +349,67 @@ fn no_two_clusters_share_a_name() {
     assert_eq!(code, "requirements_invalid");
 }
 
+/// Hold the cluster `main`'s data as a deletion would, returning the hold's id.
+fn hold_data(oi: &TestOi) -> String {
+    let name = PostgresClusterName::new("main").unwrap();
+    let held = oi
+        .block_on(oi.state.driver.volume_store.hold_as(
+            &crate::runtime::postgres::paths::data_volume(&name),
+            "data",
+            KEY,
+            "Postgres cluster main deleted",
+        ))
+        .unwrap()
+        .expect("there is data to hold");
+    held.id.to_string()
+}
+
+// spec: PGM#deleting-a-cluster
+#[test]
+fn a_deletion_retried_after_holding_the_data_reports_that_hold() {
+    let oi = TestOi::new();
+    created(&oi);
+    // An earlier attempt held the data and then failed to remove the record.
+    let held_id = hold_data(&oi);
+    let teardown = tear_down_when_asked(&oi);
+
+    let result = oi
+        .call("/postgres/clusters/delete", json!({ "name": "main" }))
+        .unwrap();
+    teardown.join().unwrap();
+
+    assert_eq!(result["deleted"], true);
+    assert_eq!(result["held_id"], held_id);
+}
+
+// spec: PGM#deleting-a-cluster
+#[test]
+fn a_hold_left_by_an_earlier_cluster_of_the_name_is_not_reported() {
+    let oi = TestOi::new();
+    left_unrecorded(&oi);
+    hold_data(&oi);
+    std::thread::sleep(Duration::from_millis(5));
+    created(&oi);
+    // This cluster's data is gone, held by nothing.
+    let name = PostgresClusterName::new("main").unwrap();
+    std::fs::remove_dir_all(
+        oi.state
+            .driver
+            .volume_store
+            .path(&crate::runtime::postgres::paths::data_volume(&name)),
+    )
+    .unwrap();
+    let teardown = tear_down_when_asked(&oi);
+
+    let result = oi
+        .call("/postgres/clusters/delete", json!({ "name": "main" }))
+        .unwrap();
+    teardown.join().unwrap();
+
+    assert_eq!(result["deleted"], true);
+    assert_eq!(result["held_id"], Value::Null);
+}
+
 // spec: PGM#requests
 #[test]
 fn a_malformed_cluster_name_is_refused() {

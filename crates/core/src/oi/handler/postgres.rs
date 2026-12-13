@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use parking_lot::Mutex;
 use seedling_protocol::{
     error::{ErrorCode, HandlerResult, OiError},
-    names::{AppName, PostgresClusterName},
+    names::{AppName, HeldVolumeId, PostgresClusterName},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -903,6 +903,42 @@ fn restart_pauses() -> impl Iterator<Item = Duration> {
 // /postgres/clusters/delete
 // ---------------------------------------------------------------------------
 
+/// The hold an earlier attempt at deleting this cluster made of its data: the
+/// latest held under the cluster's key from its data volume since the cluster
+/// was created, so a hold left by an earlier cluster of the same name is not
+/// taken for it.
+// spec: PGM#deleting-a-cluster
+fn earlier_hold(state: &OiState, record: &ClusterRecord) -> Result<Option<HeldVolumeId>, String> {
+    let created: jiff::Timestamp = record
+        .created_at
+        .parse()
+        .map_err(|e| format!("the cluster's creation time cannot be read: {e}"))?;
+    let key = record.key();
+    let data = paths::data_volume(&record.name);
+    let mut latest: Option<(jiff::Timestamp, HeldVolumeId)> = None;
+    for held in state
+        .driver
+        .volume_store
+        .list_held()
+        .map_err(|e| e.to_string())?
+    {
+        if held.app != key.as_str()
+            || held.volume_name != paths::DATA_VOLUME
+            || held.display_name != data.as_str()
+        {
+            continue;
+        }
+        let at: jiff::Timestamp = held
+            .held_at
+            .parse()
+            .map_err(|e| format!("held volume {} has no readable time: {e}", held.id))?;
+        if at >= created && latest.is_none_or(|(seen, _)| at > seen) {
+            latest = Some((at, held.id));
+        }
+    }
+    Ok(latest.map(|(_, id)| id))
+}
+
 /// Set the cluster's app back to installed after a deletion that cannot go on.
 fn reinstall(state: &OiState, key: &AppName, phase: &Arc<Mutex<AppPhase>>) {
     let (key_owned, phase_owned) = (key.clone(), Arc::clone(phase));
@@ -974,10 +1010,20 @@ pub(crate) fn delete_cluster(
             )));
         }
     };
-    if let Some(meta) = &held {
-        ctx.events
-            .held_volume_created(meta.id, &key, &meta.volume_name, &meta.reason);
-    }
+    let held_id = match &held {
+        Some(meta) => {
+            ctx.events
+                .held_volume_created(meta.id, &key, &meta.volume_name, &meta.reason);
+            Some(meta.id)
+        }
+        // Nothing stood at the data's path: an earlier attempt at this
+        // deletion may have held it and then failed to remove the record.
+        None => earlier_hold(state, &record).map_err(|e| {
+            OiError::internal(format!(
+                "could not tell whether the cluster's data is already held: {e}"
+            ))
+        })?,
+    };
 
     // spec: TRD#deregistration
     // spec: PGCL#cluster-deletion
@@ -999,7 +1045,6 @@ pub(crate) fn delete_cluster(
     state.registry.write().deregister(key.as_str());
     remove_socket_dir(state, &name);
 
-    let held_id = held.map(|meta| meta.id);
     tracing::info!(cluster = %name, ?held_id, "deleted Postgres cluster");
     // spec: PGCL#clusters
     ctx.events.postgres_cluster_deleted(&name, held_id);
