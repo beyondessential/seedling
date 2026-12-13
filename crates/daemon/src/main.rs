@@ -1470,7 +1470,10 @@ async fn resume_operations(oi_state: &Arc<OiState>) {
         use seedling_core::runtime::apps::AppPhase;
         let leftover: Vec<seedling_protocol::names::AppName> = {
             let reg = oi_state.registry.read();
-            reg.iter()
+            // Clusters too: one cut off mid-deletion is left in the same state.
+            reg.all_names()
+                .into_iter()
+                .filter_map(|name| reg.get(name.as_str()))
                 .filter(|e| {
                     if replayed_app.as_ref() == Some(&e.name) {
                         return false;
