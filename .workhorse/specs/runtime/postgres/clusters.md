@@ -133,10 +133,16 @@ A change to the host catalog MUST NOT change the base image or the extension ima
 ### Extensions
 
 An extension image supplies each extension whose control file it holds.
+An extension entry of the host catalog MAY also name library directories, each a path within the image, and environment variables, each a name and a value, that the image needs to load.
+A fetched entry takes them from the published catalog.
+An operator's entry takes those the operator gives, or, where the operator gives none and the entry replaces a fetched one, those of the entry it replaces as they stood when it was added.
 A cluster has an extension when its base image holds the extension, or when the host catalog lists an extension image for the cluster's major version that supplies it.
 An extension image is the operator's to match to the base image's operating system distribution and the host's architecture; one that does not load leaves the databases that need it not ready, as [readiness](databases.md#readiness) specifies.
 
 The runtime MUST run a cluster with every extension image that supplies an extension some database on the cluster holds, held databases and extensions no longer declared included, or that a Postgres database mapped to it declares, and that its base image does not hold.
+The runtime MUST run a cluster with each library directory of each extension image it runs on PostgreSQL's library search path, and with each of those images' environment variables set, writing the directory the image is mounted at wherever a value holds `${image_root}`.
+The runtime MUST NOT start a cluster where two extension images it would run set one environment variable to different values, and MUST report the cluster as failed, naming the variable and both images.
+
 When a Postgres database mapped to a running cluster declares an extension the cluster does not run, the runtime MUST NOT restart the cluster for it: the database stays not ready, naming the extension, and the runtime MUST report the cluster as awaiting a restart until an operator restarts it.
 
 > [!NOTE]

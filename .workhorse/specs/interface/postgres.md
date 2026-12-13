@@ -151,6 +151,8 @@ On success the result is `{ "deleted": true, "held_id": <string> }`, giving the 
 | `major` | integer | the major version the image is for |
 | `name` | string or null | an extension image's name, `null` for a base image |
 | `image` | string | the image |
+| `library_dirs` | array of strings | an extension image's library directories, each a path within the image, empty for a base image |
+| `env` | object | an extension image's environment variables, each a name with its value as a string, empty for a base image |
 | `source` | string | `fetched`, or `operator` for an entry an operator added or replaced |
 | `replaces` | string or null | for an operator's entry, the image of the fetched entry it replaces, otherwise `null` |
 
@@ -162,8 +164,12 @@ On success the result is `{ "deleted": true, "held_id": <string> }`, giving the 
 | `major` | integer | yes | the major version |
 | `name` | string | for `extension` | the extension image's name |
 | `image` | string | for `add` | the image |
+| `library_dirs` | array of strings | no | for `add` of an extension image, its library directories |
+| `env` | object | no | for `add` of an extension image, its environment variables |
 
+Where `add` gives neither `library_dirs` nor `env` for an extension image that replaces a fetched entry, the entry takes those of the fetched entry, as [extensions](../runtime/postgres/clusters.md#extensions) specifies.
 The server MUST reject an extension image name that breaks the [extension name rules](../language/postgres.md#builder-methods) with `requirements_invalid`.
+The server MUST reject with `requirements_invalid` `library_dirs` or `env` given for a base image, a library directory that is not a relative path or that holds a `..` component, and an environment variable whose name is not ASCII letters, digits and `_`, starting with a letter or `_`.
 The server MUST reject a removal naming no operator's entry with `not_found`.
 On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresCatalogChanged` event.
 
