@@ -15,18 +15,18 @@ const DATA_MOUNT: &str = "/var/lib/postgresql/data";
 /// Where the socket directory is mounted in the cluster's container.
 const SOCKET_MOUNT: &str = "/run/postgresql";
 
-/// The cluster's definition, with `@BASE_IMAGE@`, `@USER@`, `@ENTRY@` and the
-/// mount and port placeholders filled from its record.
-///
-/// The data and the socket directory are external volumes the runtime binds
-/// for every cluster, so the definition cannot reach any other storage and no
-/// operator mapping can bind them.
 /// The name of the deployment the definition declares, which a restart's
 /// recorded generation is against: the handler and the template must name the
 /// same one, or a restart records a generation for a deployment the reconciler
 /// never matches and the request waits out its deadline.
 pub const DEPLOYMENT: &str = "postgres";
 
+/// The cluster's definition, with `@BASE_IMAGE@`, `@USER@`, `@ENTRY@` and the
+/// deployment, mount and port placeholders filled from its record.
+///
+/// The data and the socket directory are external volumes the runtime binds
+/// for every cluster, so the definition cannot reach any other storage and no
+/// operator mapping can bind them.
 const TEMPLATE: &str = r#"
 app.description("Postgres cluster");
 
