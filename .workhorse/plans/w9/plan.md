@@ -52,8 +52,10 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 ### Changing a base image
 
 - `/postgres/clusters/update` takes `base_image` as a three-way value: left out (unchanged), `null` (the catalog's current image for the cluster's major) or a string. Deserialise it as `Option<Option<String>>` with a `deserialize_with` helper, since serde's default folds `null` into "left out".
-- Order: resolve the image, check the allowlist, pull, probe, and refuse a different or undetermined major. All of this runs outside the cluster lock, as create does. Then take the lock and check the record has not changed since it was read. In one transaction, record the image, version, uid and gid, re-render the built-in definition and commit its generation. Then roll out and wait for the new postmaster, as `restart_cluster` does, and emit `PostgresClusterRestarted` with cause `base_image` as well as `PostgresClusterUpdated`.
-- Where the new image's uid or gid differs from the recorded one, give the data volume and socket directory to the new user before the rollout. `give_to` only changes the directory itself, not its contents, so a uid change needs a recursive hand-over. Add `VolumeStorage::give_tree_to`, and refuse the change if that fails, leaving the record as it was.
+- Order: resolve the image, check the allowlist, pull, probe, and refuse a different or undetermined major. All of this runs outside the cluster lock, as create does. Then take the lock and check the base image has not changed since it was read. In one transaction, record the image, version, uid and gid, re-render the built-in definition and commit its generation, then put the definition in the registry and record a restart after it, so a container carrying the restart's generation runs the new image.
+- The update answers once that is recorded, as a create does, and emits `PostgresClusterUpdated`. A thread then waits for the restart as `restart_cluster` does and emits `PostgresClusterRestarted` with cause `base_image` once the cluster answers on it. Waiting in the request would answer `internal` on a slow start after the change was already recorded, which PGM's rule that a failed request changes nothing forbids.
+- The cluster's deployment is replaced rather than rolled (`on_update(OnUpdate.Replace)` in the built-in definition), so the old server has stopped before the new one starts on the same data.
+- Where the new image's uid or gid differs, the data is handed over at the next start: the actuator's pre-start step for a cluster, beside the socket directory, gives the whole data tree to the recorded user where its root is another's (`VolumeStorage::give_tree_to`, root last so a cut-short walk is redone). The stub storage does nothing, as tests cannot give files away.
 - Setting the image the cluster already runs records nothing and restarts nothing.
 
 ### Behind
@@ -64,42 +66,42 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 
 ### Registry allowlist for clusters
 
-- A cluster's images are its base image and, once the mapping card lands, its extension images. One function in `runtime/postgres/` collects their registries and calls `sync_used_registries` against the cluster key. Callers: creation, a base image change, `/registries/add` and `/remove` (`re_evaluate_all_apps` walks operator apps only, so clusters get a pass of their own), and daemon startup.
+- A cluster's images are its base image and, once the mapping card lands, its extension images. The base image is its definition's deployment image, so the app path's `sync_fault_state` already holds it to the allowlist under the cluster key; the mapping card adds the extension images there. Callers: creation, a base image change, and `/registries/add` and `/remove`, whose `re_evaluate_all_apps` walks operator apps only, so clusters get a pass of their own. The fault is stored, and the allowlist changes only through those methods, so startup needs no pass.
 - **No pull.** `ensure_image_available` gets a check for cluster entries. Before spawning a pull, the pod actuator asks whether the image's registry is allowed for that app. For a cluster key it reads the allowlist. A disallowed registry, or an allowlist that cannot be read, gives `ImageUnavailable` without starting a pull. An image already on the host never reaches the pull, so a running cluster keeps running. Operator apps keep CTR's pull-regardless rule.
-- **Pins:** image usage tracking and pin reconciliation read definitions through the registry. Check they use the `_all` iterators, so a cluster's base image counts as in use and a pin on it applies. Pin reconciliation pulls through the same `ensure_image_available`, so the no-pull check covers it.
+- **Pins:** usage tracking and garbage collection go by running containers, whoever's, so a cluster's image counts as in use with nothing added. Pins come only from `rt.warm_images`, which a cluster's definition does not call.
 
 ## Steps
 
 ### Storage and catalog model
 
-- [ ] Migration v95: `postgres_catalog_fetched`, `postgres_catalog_operator`, `postgres_catalog_state`, `postgres_clusters.version`, backup-config triggers; spec citation on the `const`.
-- [ ] `runtime/postgres/catalog.rs`: entry types, the computed host catalog (overlay with `replaces`), `latest_major`, `base_image_for(major)`, the operator upsert and remove, and the fetched-set replace; unit tests for overlay, replace-and-revert, ordering and the empty catalog.
-- [ ] Extension name validator in `seedling_protocol::names`, with tests.
+- [x] Migration v95: `postgres_catalog_fetched`, `postgres_catalog_operator`, `postgres_catalog_state`, `postgres_clusters.version`; spec citation on the `const`.
+- [x] `runtime/postgres/catalog.rs`: entry types, the computed host catalog (overlay with `replaces`), `latest_major`, `base_image_for(major)`, the operator upsert and remove, and the fetched-set replace; unit tests for overlay, replace-and-revert, ordering and the empty catalog.
+- [x] Extension name validator in `seedling_protocol::names`, with tests.
 
 ### Fetching
 
-- [ ] `runtime/postgres/catalog/published.rs`: `saphyr` parse and validation into entries, keeping `ld_library_path`/`env`; tests against a captured copy of the published file, and against each rejection (wrong kind, empty, duplicate major, bad name, bad reference).
-- [ ] `runtime/postgres/catalog/fetch.rs`: source trait, HTTP source (timeout, size cap), loop with the daily schedule, back-off and fault convergence; paused-time tests: back-off sequence capped at an hour, fault at the fifth failure and not the fourth, cleared by a success, a failed fetch leaves stored entries and `fetched_at` untouched, startup waits out a recent fetch.
-- [ ] Spawn the loop from `crates/daemon/src/main.rs` beside the other runtime tasks.
+- [x] `runtime/postgres/catalog/published.rs`: `saphyr` parse and validation into entries, keeping `ld_library_path`/`env`; tests against a captured copy of the published file, and against each rejection (wrong kind, empty, duplicate major, bad name, bad reference).
+- [x] `runtime/postgres/catalog/fetch.rs`: source trait, HTTP source (timeout, size cap), loop with the daily schedule, back-off and fault convergence; paused-time tests: back-off sequence capped at an hour, fault at the fifth failure and not the fourth, cleared by a success, a failed fetch leaves stored entries and `fetched_at` untouched, startup waits out a recent fetch.
+- [x] Spawn the loop from `crates/daemon/src/main.rs` beside the other runtime tasks.
 
 ### Clusters
 
-- [ ] Create: catalog defaults for `major` and `base_image`, the no-image refusal, allowlist check before pull, and `version` recorded; replace `a_cluster_needs_a_base_image_while_the_catalog_lists_none` with tests for the defaults, the refusal and `registry_not_allowed`.
-- [ ] `VolumeStorage::give_tree_to` on the linux and stub storage.
-- [ ] Update: three-way `base_image`, pull and probe outside the lock, record and generation under it, ownership hand-over on a uid/gid change, rollout and restart wait, both events; tests for the catalog default, a major mismatch, an unchanged image, a disallowed registry, and a record left as it was on each failure.
-- [ ] List: `behind`/`behind_known` from the catalog and the recorded version; tag-version parser with tests (CloudNativePG tags, digest-only, `latest`, missing version, equal and later versions).
-- [ ] Cluster registry faults: the collecting function, calls at create, update, allowlist change and startup; tests that the fault is held and cleared against the cluster key and names the registry.
-- [ ] No-pull check for cluster keys in `ensure_image_available`'s caller; tests that a disallowed or unreadable allowlist starts no pull for a cluster and still starts one for an app, and that a present image still starts.
-- [ ] Check that pins and image usage tracking count cluster images; a test that a cluster's base image is in use.
+- [x] Create: catalog defaults for `major` and `base_image`, the no-image refusal, allowlist check before pull, and `version` recorded; replace `a_cluster_needs_a_base_image_while_the_catalog_lists_none` with tests for the defaults, the refusal and `registry_not_allowed`.
+- [x] `VolumeStorage::give_tree_to` on the linux and stub storage.
+- [x] Update: three-way `base_image`, pull and probe outside the lock, record and generation under it, restart recorded after the registry holds the new definition, `PostgresClusterUpdated` at once and `PostgresClusterRestarted` once it runs; replace rather than roll, and the data handed over at start; tests for the catalog default, a major mismatch, an unchanged image, a disallowed registry, and a record left as it was on each failure.
+- [x] List: `behind`/`behind_known` from the catalog and the recorded version; tag-version parser with tests (CloudNativePG tags, digest-only, `latest`, missing version, equal and later versions).
+- [x] Cluster registry faults: a pass over clusters on allowlist change (create and update already sync); tests that the fault is held and cleared against the cluster key and names the registry.
+- [x] No-pull check for cluster keys in `ensure_image_available`'s caller; tests that a disallowed registry starts no pull for a cluster and still starts one for an app, and that a present image still starts.
+- [x] Check that pins and image usage tracking count cluster images: both go by running containers, so nothing to add.
 
 ### Interface
 
-- [ ] OI handlers `/postgres/catalog/list`, `/add`, `/remove` in `oi/handler/postgres/catalog.rs`, routed in `oi/handler.rs`; handler tests for each PGM answer, including the untouched-state-on-error rule.
-- [ ] `PostgresCatalogChanged` event in `protocol/src/events.rs` and its emitter.
-- [ ] CLI: `postgres catalog list|add|remove`; `postgres clusters create` with `--major` and `--base-image` optional; `postgres clusters update --base-image <image>` and `--catalog-image` (sends `null`).
+- [x] OI handlers `/postgres/catalog/list`, `/add`, `/remove` in `oi/handler/postgres/catalog.rs`, routed in `oi/handler.rs`; handler tests for each PGM answer, including the untouched-state-on-error rule.
+- [x] `PostgresCatalogChanged` event in `protocol/src/events.rs` and its emitter.
+- [x] CLI: `postgres catalog list|add|remove`; `postgres clusters create` with `--major` and `--base-image` optional; `postgres clusters update --base-image <image>` and `--catalog-image` (sends `null`).
 
 ### Finish
 
-- [ ] `docs/`: the operator guide's cluster section gains the catalog, defaults, the base image change and the allowlist.
+- [x] `docs/`: the operator guide's cluster section gains the catalog, defaults, the base image change and the allowlist.
 - [ ] On a dev host: let the loop fetch, create a cluster with no image, add an operator entry and see `behind`, change the base image, remove `ghcr.io` from the allowlist and see the fault while the cluster keeps running.
-- [ ] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.
+- [x] `cargo clippy`, `cargo fmt`, `etc/ci/check-spec-style.sh`, `etc/ci/check-spec-citations.sh`.
