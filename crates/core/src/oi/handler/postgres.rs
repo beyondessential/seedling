@@ -521,6 +521,7 @@ pub(crate) fn create_cluster(
         name: name.clone(),
         major: facts.major,
         base_image: base_image.clone(),
+        version: Some(facts.version.clone()),
         uid: facts.uid,
         gid: facts.gid,
         budget_weight: weight,

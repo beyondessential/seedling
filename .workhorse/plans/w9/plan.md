@@ -15,7 +15,7 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 
 ### Storage
 
-- Migration v95 adds two tables. `postgres_catalog_fetched` holds the published catalog as last fetched: kind, major, name and image, plus the extension's extra fields as JSON. `postgres_catalog_operator` holds the operator's entries: kind, major, name and image. Both are keyed `(kind, major, name)`, with `name` set to `''` for a base image so the key is never NULL. A one-row `postgres_catalog_state` holds `fetched_at`.
+- Migration v95 adds two tables. `postgres_catalog_fetched` holds the published catalog as last fetched, and `postgres_catalog_operator` the operator's entries: kind, major, name, image, and an extension's library directories and environment as JSON. Both are keyed `(kind, major, name)`, with `name` set to `''` for a base image so the key is never NULL. A one-row `postgres_catalog_state` holds `fetched_at`.
 - The host catalog is computed when read: the fetched entries, with the operator's entries laid over them by key. `replaces` is the fetched image under the same key, so it goes back to `null` by itself if a later fetch drops that entry. Nothing stores the combined catalog, so the two sources cannot drift apart.
 - A successful fetch replaces every fetched row and `fetched_at` in one transaction. A failed fetch writes nothing.
 - The same migration adds a nullable `version` column to `postgres_clusters`. The probe already reads the full version, so creation and a base image change record it. Rows S9 made before this have no version and report `behind_known: false` until their base image changes.
@@ -26,7 +26,7 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 - The source is `image-catalogs-extensions/catalog-minimal-trixie.yaml` in CloudNativePG's `artifacts` repository, as one URL constant. Its shape is a `ClusterImageCatalog` with `spec.images[]`. Each item has `major` and `image`, and from major 18 on an `extensions[]` list. Each extension has `name` and `image.reference`, and optionally `ld_library_path` and `env` (postgis has both).
 - Parse it with `saphyr`, which seedling-core already depends on, into typed structs. These checks fail the fetch, and so count as fetch failures: a `kind` other than `ClusterImageCatalog`, an empty `images` list, a major listed twice, an extension name outside the extension name rules, or an image that is not a full reference. A published file that empties the catalog is treated as a broken publication, never as a real result.
 - Fetch with the workspace `reqwest`, with a request timeout and a size cap on the response body.
-- Keep `ld_library_path` and `env` with each fetched extension entry, so the mapping card can mount extension images with them. Operator entries cannot carry these fields yet; an issue on R9 covers that.
+- Keep `ld_library_path` (as `library_dirs`) and `env` with each fetched extension entry, so the mapping card can mount extension images with them. An operator's entry takes those it is given, or, given neither, copies the fetched entry's it replaces at the time it is added, as PGCL's Extensions section has it since R9's follow-up.
 
 ### The fetch loop
 
@@ -39,7 +39,7 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 ### Catalog methods
 
 - `/postgres/catalog/list` reads both tables and `fetched_at`, sorted by `major`, then `kind`, then `name` (base before extension, as `kind` sorts).
-- `/postgres/catalog/add` validates `kind`, `major` (no lower bound beyond a positive integer: the catalog lists majors that clusters refuse, and creation enforces the minimum), `name` (required for `extension`, absent for `base`, under the extension name rules), and `image`. It checks the image's registry against the allowlist and answers `registry_not_allowed` naming the registry, then upserts with `ON CONFLICT DO UPDATE`. `/remove` deletes the operator's row, and answers `not_found` where there is none.
+- `/postgres/catalog/add` validates `library_dirs` and `env` (refused for a base image; relative paths with no `..`; variable names of ASCII letters, digits and `_` not starting with a digit), `kind`, `major` (no lower bound beyond a positive integer: the catalog lists majors that clusters refuse, and creation enforces the minimum), `name` (required for `extension`, absent for `base`, under the extension name rules), and `image`. It checks the image's registry against the allowlist and answers `registry_not_allowed` naming the registry, then upserts with `ON CONFLICT DO UPDATE`. `/remove` deletes the operator's row, and answers `not_found` where there is none.
 - Both emit `PostgresCatalogChanged`, so the audit entry follows from the event. Neither touches a running cluster.
 - The extension name rule moves into `seedling_protocol::names` as one validator. The BSL card's `db.extension` then uses the same one.
 
