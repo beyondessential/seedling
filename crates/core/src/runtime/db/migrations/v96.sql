@@ -34,13 +34,3 @@ CREATE TABLE IF NOT EXISTS postgres_catalog_state (
 -- The PostgreSQL version a cluster's base image runs, as its probe read it.
 -- NULL for a cluster recorded before the version was.
 ALTER TABLE postgres_clusters ADD COLUMN version TEXT;
-
--- A configuration snapshot carries the operator's catalog entries.
-CREATE TRIGGER backup_config_postgres_catalog_operator_insert AFTER INSERT ON postgres_catalog_operator
-BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
-
-CREATE TRIGGER backup_config_postgres_catalog_operator_update AFTER UPDATE ON postgres_catalog_operator
-BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
-
-CREATE TRIGGER backup_config_postgres_catalog_operator_delete AFTER DELETE ON postgres_catalog_operator
-BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;

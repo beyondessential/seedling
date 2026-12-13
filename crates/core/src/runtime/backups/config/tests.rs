@@ -502,6 +502,7 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
                 "gid",
                 "major",
                 "uid",
+                "version",
             ],
         ),
         // The key of a table holding one row.

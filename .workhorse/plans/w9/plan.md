@@ -19,7 +19,7 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 - The host catalog is computed when read: the fetched entries, with the operator's entries laid over them by key. `replaces` is the fetched image under the same key, so it goes back to `null` by itself if a later fetch drops that entry. Nothing stores the combined catalog, so the two sources cannot drift apart.
 - A successful fetch replaces every fetched row and `fetched_at` in one transaction. A failed fetch writes nothing.
 - The same migration adds a nullable `version` column to `postgres_clusters`. The probe already reads the full version, so creation and a base image change record it. Rows S9 made before this have no version and report `behind_known: false` until their base image changes.
-- Each new table gets the `backup_config_state` change triggers now, as v94 has, so the backup card only reads the tables.
+- The configuration backup's change triggers for the operator's entries come with the backup card, which reads them: the backup tests hold the triggered tables to the tables a snapshot reads.
 
 ### The published catalog
 
