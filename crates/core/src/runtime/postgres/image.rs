@@ -167,7 +167,7 @@ mod tests {
         for ids in ["0\n26\n", "26\n0\n", "0\n0\n"] {
             let output = ExecOutput::ok(format!("postgres (PostgreSQL) 18.1\n{ids}"));
             let refused = parse_probe(&output).unwrap_err();
-            assert!(refused.contains("root"), "{ids:?}: {refused}");
+            assert!(refused.contains("root"), "{ids:?} was not refused as root");
         }
     }
 
@@ -176,7 +176,7 @@ mod tests {
     fn a_version_carrying_control_characters_is_not_read() {
         let output = ExecOutput::ok("postgres (PostgreSQL) 18.1\u{1b}[2J\n26\n26\n");
         let refused = parse_probe(&output).unwrap_err();
-        assert!(!refused.contains('\u{1b}'), "{refused}");
+        assert!(!refused.contains('\u{1b}'));
     }
 
     // spec: PGCL#images
