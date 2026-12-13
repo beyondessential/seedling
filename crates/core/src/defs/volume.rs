@@ -2,11 +2,9 @@ use std::path::{Component, PathBuf};
 
 use bytes::Bytes;
 use rhai::{CustomType, Dynamic, EvalAltResult, Map, TypeBuilder};
+use serde::{Deserialize, Serialize};
 
-use crate::{
-    runtime::barrier::runtime::is_in_action_closure,
-    system::volume_store::{DeclaredWrites, VolumeOwner},
-};
+use crate::runtime::barrier::runtime::is_in_action_closure;
 
 use super::{
     Freezable, Holder,
@@ -71,6 +69,24 @@ fn volume_path_depth(path: &str) -> Result<usize, Box<EvalAltResult>> {
 fn join_volume_path(dir: &str, rel: &str) -> String {
     let dir = dir.trim_end_matches('/');
     format!("{dir}/{rel}")
+}
+
+/// The user and group that own a volume's root, the files its declared
+/// writes and `rt.write` create, and the directories created on the way to
+/// them, as a container mounting the volume sees them.
+// spec: VOL#ownership
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct VolumeOwner {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// The files to write into a volume, in declaration order, with the owner
+/// they are written as.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredWrites {
+    pub owner: VolumeOwner,
+    pub files: Vec<(String, Bytes)>,
 }
 
 #[derive(Debug, Default, Clone)]

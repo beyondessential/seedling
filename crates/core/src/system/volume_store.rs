@@ -27,23 +27,10 @@ pub enum ConfinedWriteError {
     },
 }
 
-/// The user and group that own a volume's root, the files its declared
-/// writes and `rt.write` create, and the directories created on the way to
-/// them, as a container mounting the volume sees them.
-// spec: VOL#ownership
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct VolumeOwner {
-    pub uid: u32,
-    pub gid: u32,
-}
-
-/// The files to write into a volume, in declaration order, with the owner
-/// they are written as.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeclaredWrites {
-    pub owner: VolumeOwner,
-    pub files: Vec<(String, bytes::Bytes)>,
-}
+/// What a volume's definition declares for its storage to carry out. Owned
+/// by the definition layer and re-exported here, so an implementor of
+/// [`VolumeStorage`] takes the types its methods name from one place.
+pub use crate::defs::volume::{DeclaredWrites, VolumeOwner};
 
 /// A path beneath a confined root made only of plain names, so that
 /// resolving it never goes up a level or stays where it is.

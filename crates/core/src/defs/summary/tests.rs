@@ -221,7 +221,7 @@ fn volume_summary_captures_writes_and_export() {
         *def = VolumeDef {
             read_only: true,
             tmpfs: false,
-            owner: crate::system::volume_store::VolumeOwner {
+            owner: crate::defs::volume::VolumeOwner {
                 uid: 10001,
                 gid: 20,
             },

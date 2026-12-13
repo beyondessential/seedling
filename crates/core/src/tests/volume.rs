@@ -130,7 +130,7 @@ fn volume_readonly() {
     }
 }
 
-fn owner_of(source: &str, name: &str) -> crate::system::volume_store::VolumeOwner {
+fn owner_of(source: &str, name: &str) -> crate::defs::volume::VolumeOwner {
     let app = run_test_script_app(source);
     let def = app.def.load();
     let id = def
