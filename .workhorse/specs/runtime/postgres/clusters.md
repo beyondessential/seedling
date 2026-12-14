@@ -30,9 +30,13 @@ A PostgreSQL server the runtime runs on a host under a name an operator gives it
 
 The image catalog the runtime uses on a host: the published catalog it last fetched, with the entries an operator added or replaced laid over it.
 
+### Postgres budget
+
+The memory and processors of a host that its clusters share.
+
 ### Budget weight
 
-A positive number setting a cluster's part of the host's resources for PostgreSQL, against the other clusters' weights.
+A positive number setting a cluster's part of the Postgres budget, against the other clusters' weights.
 
 ## Clusters
 
@@ -151,8 +155,7 @@ When a Postgres database mapped to a running cluster declares an extension the c
 
 ### Resource parts
 
-The Postgres budget is the memory and processors the host's clusters share.
-Where an operator has set the host's Postgres budget, it is what they set; otherwise the runtime MUST take it as what remains of the host's memory and processors once it sets aside headroom for the host and its apps.
+Where an operator has set the host's [Postgres budget](#postgres-budget), it is what they set; otherwise the runtime MUST take it as what remains of the host's memory and processors once it sets aside headroom for the host and its apps.
 The runtime MUST reject a Postgres budget greater than the host's memory or processors, and MUST take a budget an operator set earlier as no more than the host's memory and processors.
 A cluster's part of the Postgres budget is its budget weight divided by the sum of the weights of every cluster on the host.
 A cluster created without a budget weight has a weight of 1.
