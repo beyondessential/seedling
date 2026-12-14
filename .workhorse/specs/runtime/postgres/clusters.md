@@ -178,6 +178,7 @@ The runtime MUST compute each cluster's PostgreSQL settings from its memory part
 
 A cluster's connection count is the sum of the connection maximums of the [Postgres databases](databases.md#mappings) mapped to it, with the connections the runtime keeps for itself and for operators' shells, and no more than the cluster can sustain.
 The runtime MUST compute how many connections each cluster can sustain from its memory part.
+The runtime MUST run each cluster with its connection count as `max_connections`.
 
 > [!NOTE]
 > The default headroom, and the computation, start from the values [bestool's tuning](https://github.com/beyondessential/bestool/tree/main/crates/postgres) gives a PostgreSQL server, with its headroom for co-located workloads taken once from the host rather than from each cluster's part.
@@ -186,7 +187,7 @@ The runtime MUST compute how many connections each cluster can sustain from its 
 
 An operator MAY override a cluster's computed value for a setting, and MAY remove an override.
 The runtime MUST run a cluster with each override in place of the computed value.
-Where an override replaces the connection count, the runtime MUST compute the cluster's other settings from the override.
+Where an operator overrides `max_connections`, the runtime MUST compute the cluster's other settings from the override in place of the connection count.
 The runtime MUST reject an override of a setting it manages: `listen_addresses`, `port`, `unix_socket_directories`, `data_directory`, `config_file`, `hba_file`, `ident_file`, `password_encryption`, every setting whose name begins `ssl`, `archive_mode`, `archive_command`, `archive_library`, `restore_command`, `extension_control_path`, `dynamic_library_path`, `allow_alter_system`, `logging_collector`, `log_destination`, `superuser_reserved_connections`, `reserved_connections`, `wal_level` and `max_wal_senders`.
 The runtime MUST check an override against the running cluster, and MUST reject one that names a setting the cluster's PostgreSQL does not know or gives a value it refuses.
 The runtime MUST reject setting an override while the cluster is not running, and MUST accept the removal of an override whatever the cluster's state.
