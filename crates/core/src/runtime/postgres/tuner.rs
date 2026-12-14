@@ -181,6 +181,10 @@ pub struct Tuner {
     /// The reclaim threshold last applied to each cluster, which stands where
     /// the memory its running settings hold cannot be read.
     high: parking_lot::Mutex<HashMap<PostgresClusterName, u64>>,
+    /// Held across checking and recording a change any cluster's part or
+    /// connections rest on, so two changes each found to leave every cluster
+    /// its connections cannot together leave one short.
+    changes: parking_lot::Mutex<()>,
 }
 
 impl Tuner {
@@ -273,6 +277,13 @@ impl Tuner {
             low: part.memory,
             high,
         }
+    }
+
+    /// Hold the right to check and record a change to the clusters' parts or
+    /// connections until the guard drops.
+    // spec: PGCL#resource-parts
+    pub fn hold_changes(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.changes.lock()
     }
 
     /// Write the configuration file of the cluster `name` before it starts.

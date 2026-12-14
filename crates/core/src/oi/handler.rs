@@ -322,8 +322,16 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/postgres/clusters/create" => postgres::create_cluster(state, params.parse()?, ctx),
         // spec: PGM#changing-a-cluster
         "/postgres/clusters/update" => postgres::update_cluster(state, params.parse()?, ctx),
+        // spec: PGM#overriding-settings
+        "/postgres/clusters/settings" => {
+            postgres::tuning::change_settings(state, params.parse()?, ctx)
+        }
         // spec: PGM#restarting-a-cluster
         "/postgres/clusters/restart" => postgres::restart_cluster(state, params.parse()?, ctx),
+        // spec: PGM#reading-the-budget
+        "/postgres/budget/get" => postgres::tuning::get_budget(state),
+        // spec: PGM#setting-the-budget
+        "/postgres/budget/set" => postgres::tuning::set_budget(state, params.parse()?, ctx),
         // spec: PGM#deleting-a-cluster
         "/postgres/clusters/delete" => postgres::delete_cluster(state, params.parse()?, ctx),
         // spec: PGM#host-catalog

@@ -971,3 +971,139 @@ fn the_cluster_locks_kept_are_those_in_use() {
     assert!(Arc::ptr_eq(&held, &oi.state.postgres_cluster_lock(&main)));
     assert!(held.try_lock().is_none());
 }
+
+fn settings(oi: &TestOi, params: Value) -> Result<Value, (String, String)> {
+    oi.call("/postgres/clusters/settings", params)
+}
+
+// spec: PGM#listing-clusters
+#[test]
+fn a_listed_cluster_gives_its_connections_and_nothing_awaiting_a_restart() {
+    let oi = TestOi::new();
+    created(&oi);
+    let main = &listed(&oi)[0];
+    assert_eq!(main["overrides"], json!({}));
+    // Starting: the settings are read when it starts.
+    assert_eq!(main["awaiting_restart"], Value::Null);
+    assert_eq!(main["awaiting_restart_known"], true);
+    assert_eq!(main["connections"]["minimum"], 0);
+    let capacity = main["connections"]["capacity"].as_u64().unwrap();
+    let count = main["connections"]["count"].as_u64().unwrap();
+    assert!(capacity > 0);
+    assert_eq!(
+        count,
+        u64::from(crate::runtime::postgres::tuning::KEPT_CONNECTIONS)
+    );
+}
+
+// spec: PGM#overriding-settings
+// spec: PGCL#overrides
+#[test]
+fn an_override_of_a_managed_setting_is_refused_by_name() {
+    let oi = TestOi::new();
+    created(&oi);
+    for setting in ["port", "ssl_ciphers", "allow_alter_system", "wal_level"] {
+        let (code, message) =
+            settings(&oi, json!({ "name": "main", "set": { setting: "1" } })).unwrap_err();
+        assert_eq!(code, "requirements_invalid");
+        assert!(message.contains(setting), "{message}");
+    }
+}
+
+// spec: PGM#overriding-settings
+#[test]
+fn a_setting_both_set_and_unset_is_refused() {
+    let oi = TestOi::new();
+    created(&oi);
+    let (code, _) = settings(
+        &oi,
+        json!({ "name": "main", "set": { "work_mem": "64MB" }, "unset": ["work_mem"] }),
+    )
+    .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+}
+
+// spec: PGM#overriding-settings
+#[test]
+fn a_setting_name_that_could_break_its_line_is_refused() {
+    let oi = TestOi::new();
+    created(&oi);
+    let (code, _) = settings(
+        &oi,
+        json!({ "name": "main", "set": { "work_mem\nport": "1" } }),
+    )
+    .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    let (code, _) = settings(
+        &oi,
+        json!({ "name": "main", "set": { "work_mem": "1MB\nport = 1" } }),
+    )
+    .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+}
+
+// spec: PGCL#overrides
+#[test]
+fn an_override_is_set_only_on_a_running_cluster_and_removed_in_any_state() {
+    let oi = TestOi::new();
+    created(&oi);
+    let mut events = oi.state.event_tx.subscribe();
+    let (code, message) = settings(
+        &oi,
+        json!({ "name": "main", "set": { "work_mem": "64MB" } }),
+    )
+    .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    assert!(message.contains("starting"), "{message}");
+
+    let answer = settings(&oi, json!({ "name": "main", "unset": ["work_mem"] })).unwrap();
+    assert_eq!(answer["updated"], true);
+    assert_eq!(answer["awaiting_restart_known"], true);
+    let event = std::iter::from_fn(|| events.try_recv().ok())
+        .find(|e| matches!(e, OiEvent::PostgresClusterUpdated { .. }))
+        .map(|e| serde_json::to_value(e).unwrap())
+        .expect("the change is announced");
+    assert_eq!(event["changes"]["work_mem"], Value::Null);
+}
+
+// spec: PGM#reading-the-budget
+// spec: PGM#setting-the-budget
+#[test]
+fn the_budget_defaults_until_set_and_returns_to_it_when_cleared() {
+    let oi = TestOi::new();
+    let mut events = oi.state.event_tx.subscribe();
+    let budget = oi.call("/postgres/budget/get", json!({})).unwrap();
+    assert_eq!(budget["set"], false);
+    assert_eq!(budget["memory"], budget["default_memory"]);
+
+    oi.call("/postgres/budget/set", json!({ "processors": 1 }))
+        .unwrap();
+    let budget = oi.call("/postgres/budget/get", json!({})).unwrap();
+    assert_eq!(budget["set"], true);
+    assert_eq!(budget["processors"], 1);
+    assert_eq!(budget["memory"], budget["default_memory"]);
+    let event = std::iter::from_fn(|| events.try_recv().ok())
+        .find(|e| matches!(e, OiEvent::PostgresBudgetUpdated { .. }))
+        .map(|e| serde_json::to_value(e).unwrap())
+        .expect("the change is announced");
+    assert_eq!(event["changes"], json!({ "processors": 1 }));
+
+    oi.call("/postgres/budget/set", json!({ "processors": null }))
+        .unwrap();
+    let budget = oi.call("/postgres/budget/get", json!({})).unwrap();
+    assert_eq!(budget["set"], false);
+}
+
+// spec: PGCL#resource-parts
+#[test]
+fn a_budget_greater_than_the_host_is_refused() {
+    let oi = TestOi::new();
+    let (code, _) = oi
+        .call("/postgres/budget/set", json!({ "memory": u64::MAX }))
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+    let (code, _) = oi
+        .call("/postgres/budget/set", json!({ "processors": 0 }))
+        .unwrap_err();
+    assert_eq!(code, "requirements_invalid");
+}
