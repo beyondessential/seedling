@@ -22,6 +22,7 @@ use super::{
     ingress::{HttpTermination, Ingress, RedirectDef},
     job::Job,
     pod::{HttpBinding, PodDef, TcpUdpBinding},
+    postgres::{Connections, PostgresDatabase},
     resource::Resource,
     service::{
         ExternalService, HttpServiceDef, ProxySettings, REDIRECT_OWNED_HEADER, RateLimitScope,
@@ -40,6 +41,7 @@ pub enum ResourceSummary {
     Volume(VolumeSummary),
     ExternalVolume(ExternalVolumeSummary),
     ExternalService(ExternalServiceSummary),
+    PostgresDatabase(PostgresDatabaseSummary),
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -255,6 +257,9 @@ pub enum VolumeMountSummary {
 pub struct PodSummary {
     /// Service-port mounts, encoded as `service-name:port` for stable diffing.
     pub service_mounts: Vec<String>,
+    /// Postgres database mounts, encoded as `database:port`.
+    // spec: APPS#resources
+    pub postgres_mounts: Vec<String>,
     /// HTTP bindings, encoded as `pod-port -> service-name route`.
     pub http_bindings: Vec<String>,
     /// TCP bindings, encoded as `pod-port -> service-name:port`.
@@ -291,6 +296,34 @@ pub struct ExternalServiceSummary {
     pub description: Option<String>,
 }
 
+// spec: APPS#resources
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PostgresDatabaseSummary {
+    pub min_major: u32,
+    pub connections: ConnectionsSummary,
+    pub port: u16,
+    pub extensions: Vec<String>,
+    /// The additional roles' declared names.
+    pub roles: Vec<String>,
+    pub description: Option<String>,
+}
+
+// spec: APPS#resources
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ConnectionsSummary {
+    pub min: u32,
+    pub max: u32,
+}
+
+impl From<Connections> for ConnectionsSummary {
+    fn from(c: Connections) -> Self {
+        Self {
+            min: c.min,
+            max: c.max,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Resource → Summary
 // ---------------------------------------------------------------------------
@@ -307,6 +340,7 @@ impl Resource {
             Self::Volume(v) => ResourceSummary::Volume(v.summary()),
             Self::ExternalVolume(v) => ResourceSummary::ExternalVolume(v.summary()),
             Self::ExternalService(s) => ResourceSummary::ExternalService(s.summary()),
+            Self::PostgresDatabase(db) => ResourceSummary::PostgresDatabase(db.summary()),
         }
     }
 }
@@ -554,8 +588,16 @@ impl PodDef {
             .collect();
         udp_bindings.sort();
 
+        let mut postgres_mounts: Vec<String> = self
+            .postgres_mounts
+            .iter()
+            .map(|m| format!("{}:{}", m.database.as_str(), m.port.get()))
+            .collect();
+        postgres_mounts.sort();
+
         PodSummary {
             service_mounts,
+            postgres_mounts,
             http_bindings,
             tcp_bindings,
             udp_bindings,
@@ -686,6 +728,21 @@ impl ExternalService {
     pub fn summary(&self) -> ExternalServiceSummary {
         ExternalServiceSummary {
             description: self.def.lock().description.clone(),
+        }
+    }
+}
+
+impl PostgresDatabase {
+    // spec: APPS#resources
+    pub fn summary(&self) -> PostgresDatabaseSummary {
+        let def = self.def.lock();
+        PostgresDatabaseSummary {
+            min_major: def.min_major,
+            connections: def.connections.into(),
+            port: def.port.get(),
+            extensions: def.extensions.iter().cloned().collect(),
+            roles: def.roles.iter().cloned().collect(),
+            description: def.description.clone(),
         }
     }
 }

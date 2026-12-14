@@ -1,0 +1,432 @@
+//! The names and passwords a Postgres database and its roles hold on a
+//! cluster, and the proposals an evaluation makes for those it meets without.
+//!
+//! An evaluation reads them through the allocation installed on its thread,
+//! the way it reads the app seed, because the connection details a script
+//! hands its workloads are these values. What an evaluation proposes is
+//! recorded only by the commit that adopts its resource graph; an evaluation
+//! whose graph is thrown away takes its proposals with it.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::Rng as _;
+
+/// PostgreSQL's identifier limit, in bytes.
+// spec: PGDA#allocation
+const IDENTIFIER_LIMIT: usize = 63;
+
+/// The app name a check with no host builds its placeholder names from.
+// spec: PGDB#connection-details
+const PLACEHOLDER_APP: &str = "app";
+
+/// The password a check with no host gives every role.
+///
+/// Fixed, so that a validator reading a connection URI sees the same value on
+/// every run rather than one that differs between two checks of one bundle.
+// spec: PGDB#connection-details
+const PLACEHOLDER_PASSWORD: &str = "0000000000000000000000";
+
+/// A Postgres database's role, as a declaration names it: `None` is the
+/// owner role, which no declaration names.
+pub type RoleKey = Option<String>;
+
+/// The database and role a name belongs to, within one app.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key {
+    /// The Postgres database's name in the app's definition.
+    pub database: String,
+    /// The role, or `None` for the owner role.
+    pub role: RoleKey,
+}
+
+impl Key {
+    pub fn database(database: impl Into<String>) -> Self {
+        Self {
+            database: database.into(),
+            role: None,
+        }
+    }
+
+    pub fn role(database: impl Into<String>, role: impl Into<String>) -> Self {
+        Self {
+            database: database.into(),
+            role: Some(role.into()),
+        }
+    }
+}
+
+/// What the runtime holds for one role of one Postgres database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allocation {
+    /// The database's name on the cluster, which every role of it shares.
+    pub dbname: String,
+    /// The role's name on the cluster.
+    pub role_name: String,
+    /// The role's password.
+    pub password: String,
+}
+
+/// The names and passwords an app's Postgres databases hold, and the
+/// proposals made for those that hold none.
+///
+/// Installed for one evaluation of one app. `app` is `None` where there is no
+/// host to allocate from, such as a client checking a definition, and every
+/// value is then a placeholder of the same form rather than a proposal.
+// spec: PGDA#allocation
+#[derive(Debug)]
+pub struct Names {
+    app: Option<String>,
+    recorded: BTreeMap<Key, Allocation>,
+    /// Every database name recorded on the host, held databases' included.
+    taken_databases: BTreeSet<String>,
+    /// Every role name recorded on the host, held databases' included.
+    taken_roles: BTreeSet<String>,
+    proposed: RefCell<BTreeMap<Key, Allocation>>,
+}
+
+impl Names {
+    /// The allocation for an app on a host, over what the runtime has
+    /// recorded.
+    pub fn new(
+        app: impl Into<String>,
+        recorded: BTreeMap<Key, Allocation>,
+        taken_databases: BTreeSet<String>,
+        taken_roles: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            app: Some(app.into()),
+            recorded,
+            taken_databases,
+            taken_roles,
+            proposed: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// The allocation for an evaluation with no host to allocate from, which
+    /// gives placeholder values of the same form.
+    // spec: PGDB#connection-details
+    pub fn placeholders() -> Self {
+        Self {
+            app: None,
+            recorded: BTreeMap::new(),
+            taken_databases: BTreeSet::new(),
+            taken_roles: BTreeSet::new(),
+            proposed: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// What this evaluation proposed, for the commit that adopts its resource
+    /// graph to record.
+    // spec: PGDA#allocation
+    pub fn proposals(&self) -> BTreeMap<Key, Allocation> {
+        self.proposed.borrow().clone()
+    }
+
+    /// The values for `key`: those recorded for it, those already proposed
+    /// for it in this evaluation, or a fresh proposal.
+    // spec: PGDA#allocation
+    pub fn get(&self, key: &Key) -> Allocation {
+        if let Some(recorded) = self.recorded.get(key) {
+            return recorded.clone();
+        }
+        if let Some(proposed) = self.proposed.borrow().get(key) {
+            return proposed.clone();
+        }
+        let allocation = self.propose(key);
+        self.proposed
+            .borrow_mut()
+            .insert(key.clone(), allocation.clone());
+        allocation
+    }
+
+    /// A fresh proposal for `key`, over the names already taken.
+    fn propose(&self, key: &Key) -> Allocation {
+        let Some(app) = self.app.as_deref() else {
+            return Allocation {
+                dbname: build(&[PLACEHOLDER_APP, &key.database]),
+                role_name: self.placeholder_role_name(key),
+                password: PLACEHOLDER_PASSWORD.to_owned(),
+            };
+        };
+        // The owner role's name is the database's, allocated apart from it so
+        // that a database name and a role name of the same text do not have
+        // to be free together.
+        let dbname = match self.recorded.get(&Key::database(&key.database)) {
+            Some(recorded) => recorded.dbname.clone(),
+            None => match self.proposed.borrow().get(&Key::database(&key.database)) {
+                Some(proposed) => proposed.dbname.clone(),
+                None => self.free(build(&[app, &key.database]), Taken::Database),
+            },
+        };
+        let role_name = match &key.role {
+            None => self.free(build(&[app, &key.database]), Taken::Role),
+            Some(role) => self.free(build(&[app, &key.database, role]), Taken::Role),
+        };
+        Allocation {
+            dbname,
+            role_name,
+            password: password(),
+        }
+    }
+
+    fn placeholder_role_name(&self, key: &Key) -> String {
+        match &key.role {
+            None => build(&[PLACEHOLDER_APP, &key.database]),
+            Some(role) => build(&[PLACEHOLDER_APP, &key.database, role]),
+        }
+    }
+
+    /// `name`, or the first name after it that no record and no earlier
+    /// proposal of this evaluation holds.
+    // spec: PGDA#allocation
+    fn free(&self, name: String, taken: Taken) -> String {
+        if !self.is_taken(&name, taken) {
+            return name;
+        }
+        for suffix in 2u32.. {
+            let candidate = with_suffix(&name, suffix);
+            if !self.is_taken(&candidate, taken) {
+                return candidate;
+            }
+        }
+        unreachable!("a free name is found long before the suffixes run out")
+    }
+
+    /// Whether `name` is a recorded name, or one proposed earlier in this
+    /// evaluation.
+    // spec: PGDA#allocation
+    fn is_taken(&self, name: &str, taken: Taken) -> bool {
+        let proposed = self.proposed.borrow();
+        match taken {
+            Taken::Database => {
+                crate::reserved::is_reserved_postgres_database(name)
+                    || self.taken_databases.contains(name)
+                    || proposed.values().any(|a| a.dbname == name)
+            }
+            Taken::Role => {
+                crate::reserved::is_reserved_postgres_role(name)
+                    || self.taken_roles.contains(name)
+                    || proposed.values().any(|a| a.role_name == name)
+            }
+        }
+    }
+}
+
+/// Which of the two name spaces a name is checked against.
+#[derive(Debug, Clone, Copy)]
+enum Taken {
+    Database,
+    Role,
+}
+
+/// `parts` joined and made into a PostgreSQL identifier: lowercased, with
+/// every character outside `a-z`, `0-9` and `_` replaced by `_`, and
+/// shortened to the identifier limit.
+// spec: PGDA#allocation
+pub fn build(parts: &[&str]) -> String {
+    let joined = parts.join("_");
+    let mut name: String = joined
+        .chars()
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    truncate(&mut name, IDENTIFIER_LIMIT);
+    name
+}
+
+/// `name` with `suffix` on the end, shortened so that the whole still fits
+/// the identifier limit.
+fn with_suffix(name: &str, suffix: u32) -> String {
+    let tail = format!("_{suffix}");
+    let mut head = name.to_owned();
+    truncate(&mut head, IDENTIFIER_LIMIT - tail.len());
+    format!("{head}{tail}")
+}
+
+/// Shorten `name` to at most `limit` bytes.
+///
+/// Every character it holds is ASCII by the time this is called, so a byte
+/// count is a character count and no boundary can be split.
+fn truncate(name: &mut String, limit: usize) {
+    if name.len() > limit {
+        name.truncate(limit);
+    }
+}
+
+/// A password of 128 bits from the system's cryptographically secure random
+/// number generator, in characters that need no encoding in a connection URI.
+// spec: PGDA#allocation
+fn password() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+thread_local! {
+    /// The allocation installed for the evaluation running on this thread.
+    static NAMES: RefCell<Option<std::rc::Rc<Names>>> = const { RefCell::new(None) };
+}
+
+/// Install `names` for as long as the returned frame lives.
+pub struct NamesFrame {
+    previous: Option<std::rc::Rc<Names>>,
+}
+
+impl NamesFrame {
+    pub fn install(names: std::rc::Rc<Names>) -> Self {
+        let previous = NAMES.with(|n| n.borrow_mut().replace(names));
+        Self { previous }
+    }
+}
+
+impl Drop for NamesFrame {
+    fn drop(&mut self) {
+        NAMES.with(|n| *n.borrow_mut() = self.previous.take());
+    }
+}
+
+/// The allocation installed for this evaluation, if any.
+pub fn installed() -> Option<std::rc::Rc<Names>> {
+    NAMES.with(|n| n.borrow().clone())
+}
+
+/// The values for `key`, from the evaluation's allocation.
+///
+/// An evaluation with none installed is one the runtime did not set up to
+/// declare Postgres databases, so it gives placeholders rather than values
+/// that would read as a cluster's.
+// spec: PGDB#connection-details
+pub fn get(key: &Key) -> Allocation {
+    match installed() {
+        Some(names) => names.get(key),
+        None => Names::placeholders().get(key),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_name_is_built_from_the_app_and_database_names() {
+        assert_eq!(build(&["shop", "orders"]), "shop_orders");
+        assert_eq!(build(&["Shop-Front", "orders"]), "shop_front_orders");
+        assert_eq!(
+            build(&["shop", "orders", "reporting"]),
+            "shop_orders_reporting"
+        );
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_name_is_shortened_to_the_identifier_limit() {
+        let long = "a".repeat(80);
+        assert_eq!(build(&[&long, "orders"]).len(), IDENTIFIER_LIMIT);
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_suffixed_name_still_fits_the_identifier_limit() {
+        let name = "a".repeat(IDENTIFIER_LIMIT);
+        let suffixed = with_suffix(&name, 2);
+        assert_eq!(suffixed.len(), IDENTIFIER_LIMIT);
+        assert!(suffixed.ends_with("_2"));
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_taken_database_name_is_suffixed() {
+        let names = Names::new(
+            "shop",
+            BTreeMap::new(),
+            BTreeSet::from(["shop_orders".to_owned()]),
+            BTreeSet::new(),
+        );
+        assert_eq!(names.get(&Key::database("orders")).dbname, "shop_orders_2");
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_name_proposed_earlier_in_the_same_evaluation_is_taken() {
+        let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+        // The owner role of `db_reporting` and the `reporting` role of `db`
+        // build the same name, so the second one proposed is suffixed.
+        let first = names.get(&Key::database("db-reporting")).role_name;
+        let second = names.get(&Key::role("db", "reporting")).role_name;
+        assert_eq!(first, "shop_db_reporting");
+        assert_eq!(second, "shop_db_reporting_2");
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn every_role_of_a_database_shares_its_database_name() {
+        let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+        let owner = names.get(&Key::database("orders"));
+        let role = names.get(&Key::role("orders", "reporting"));
+        assert_eq!(owner.dbname, role.dbname);
+        assert_ne!(owner.role_name, role.role_name);
+        assert_ne!(owner.password, role.password);
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_recorded_allocation_is_given_back_unchanged() {
+        let recorded = BTreeMap::from([(
+            Key::database("orders"),
+            Allocation {
+                dbname: "kept_name".to_owned(),
+                role_name: "kept_role".to_owned(),
+                password: "kept_password".to_owned(),
+            },
+        )]);
+        let names = Names::new("shop", recorded, BTreeSet::new(), BTreeSet::new());
+        let got = names.get(&Key::database("orders"));
+        assert_eq!(got.dbname, "kept_name");
+        assert_eq!(got.password, "kept_password");
+        assert!(names.proposals().is_empty());
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_proposal_is_given_back_unchanged_within_one_evaluation() {
+        let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+        let first = names.get(&Key::database("orders"));
+        let second = names.get(&Key::database("orders"));
+        assert_eq!(first, second);
+        assert_eq!(names.proposals().len(), 1);
+    }
+
+    // spec: PGDB#connection-details
+    #[test]
+    fn placeholders_are_the_same_on_every_run_and_propose_nothing() {
+        let first = Names::placeholders();
+        let second = Names::placeholders();
+        let key = Key::role("orders", "reporting");
+        assert_eq!(first.get(&key), second.get(&key));
+        assert_eq!(first.get(&key).dbname, "app_orders");
+        assert_eq!(first.get(&key).role_name, "app_orders_reporting");
+        assert_eq!(first.get(&key).password.len(), password().len());
+    }
+
+    // spec: PGDA#allocation
+    #[test]
+    fn a_password_is_128_bits_in_uri_safe_characters() {
+        let password = password();
+        assert_eq!(URL_SAFE_NO_PAD.decode(&password).unwrap().len(), 16);
+        assert!(
+            password
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
+        assert_ne!(password, super::password());
+    }
+}

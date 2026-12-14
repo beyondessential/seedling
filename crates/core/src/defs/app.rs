@@ -26,6 +26,7 @@ mod file;
 mod gate;
 mod job;
 mod param;
+mod postgres;
 mod service;
 mod shell;
 mod volume;
@@ -323,6 +324,7 @@ fn noun(kind: ResourceKind) -> &'static str {
         ResourceKind::Volume => "volume",
         ResourceKind::ExternalVolume => "external volume",
         ResourceKind::ExternalService => "external service",
+        ResourceKind::PostgresDatabase => "Postgres database",
         ResourceKind::Action => "action",
     }
 }
@@ -837,6 +839,7 @@ impl CustomType for App {
         deployment::on_app(&mut builder);
         job::on_app(&mut builder);
         volume::on_app(&mut builder);
+        postgres::on_app(&mut builder);
         collection::on_app(&mut builder);
         action::on_app(&mut builder);
         shell::on_app(&mut builder);

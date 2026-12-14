@@ -403,7 +403,12 @@ pub fn has_lifecycle(kind: ResourceKind) -> bool {
         | ResourceKind::ExternalVolume => true,
         // An external service is provided from outside the runtime, which
         // never observes it.
-        ResourceKind::ExternalService | ResourceKind::Parameter | ResourceKind::Action => false,
+        // An external service is provided from outside the runtime, and a
+        // Postgres database lives on a cluster, so neither is observed here.
+        ResourceKind::ExternalService
+        | ResourceKind::PostgresDatabase
+        | ResourceKind::Parameter
+        | ResourceKind::Action => false,
     }
 }
 

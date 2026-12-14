@@ -42,6 +42,7 @@ mod ip;
 mod job;
 mod param;
 mod pod;
+mod postgres;
 mod purl;
 mod regex;
 mod runtime;

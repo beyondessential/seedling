@@ -701,7 +701,12 @@ impl Actuator {
                 }
                 Ok(None)
             }
-            Resource::ExternalVolume(_) | Resource::ExternalService(_) => Ok(None),
+            // spec: PGDB#declaration
+            // A Postgres database lives on a cluster, which an operator maps it
+            // to; the host holds nothing for it.
+            Resource::ExternalVolume(_)
+            | Resource::ExternalService(_)
+            | Resource::PostgresDatabase(_) => Ok(None),
             Resource::Service(_) => Ok(None),
             Resource::Ingress(_) => Ok(None),
             // A pod-backed workload is started through `start`, which
@@ -773,7 +778,9 @@ impl Actuator {
                     self.hold_named_volume(instance).await
                 }
             }
-            Resource::ExternalVolume(_) | Resource::ExternalService(_) => Ok(()),
+            Resource::ExternalVolume(_)
+            | Resource::ExternalService(_)
+            | Resource::PostgresDatabase(_) => Ok(()),
             Resource::Service(_) => Ok(()),
             Resource::Ingress(_) => Ok(()),
         }

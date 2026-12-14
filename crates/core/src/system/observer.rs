@@ -132,7 +132,10 @@ impl Observer {
                     now,
                 ));
             }
-            Resource::Service(_) | Resource::ExternalVolume(_) | Resource::ExternalService(_) => {
+            Resource::Service(_)
+            | Resource::ExternalVolume(_)
+            | Resource::ExternalService(_)
+            | Resource::PostgresDatabase(_) => {
                 // No directly observable system primitives via the current trait interfaces.
             }
         }
