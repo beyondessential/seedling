@@ -44,6 +44,22 @@ pub(crate) const PARAMS_SCRIPT: &str = r#"
         .image("docker.io/library/nginx:1.29");
 "#;
 
+/// What a shell session that has already ended wrote to its stderr, read
+/// from the session's stdout and stderr streams in the order the server
+/// opens them.
+pub async fn shell_stderr(client: &seedling_protocol::client::OiClient) -> String {
+    let _stdout = client.accept_uni().await.expect("stdout");
+    let mut stderr = client.accept_uni().await.expect("stderr");
+    let written = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stderr.read_to_end(1 << 16),
+    )
+    .await
+    .expect("stderr is closed")
+    .expect("stderr is read");
+    String::from_utf8_lossy(&written).into_owned()
+}
+
 /// Limits under which a script that loops forever runs for a second of
 /// processor time and is then stopped at the evaluation time limit.
 pub fn runaway_limits() -> ScriptLimits {

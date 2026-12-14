@@ -1178,13 +1178,7 @@ mod connection_tests {
             .await
             .expect("a ShellExited event");
             assert_eq!(exit_code, -1);
-            let _stdout = client.connection().accept_uni().await.expect("stdout");
-            let mut stderr = client.connection().accept_uni().await.expect("stderr");
-            let reason = tokio::time::timeout(Duration::from_secs(5), stderr.read_to_end(1 << 16))
-                .await
-                .expect("the reason")
-                .expect("read the reason");
-            String::from_utf8_lossy(&reason).into_owned()
+            crate::oi::test_support::shell_stderr(&client).await
         });
         assert!(reason.contains("nfs4"), "{reason}");
         assert_eq!(container.exec_attempts(), 0);
