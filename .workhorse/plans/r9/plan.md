@@ -35,8 +35,10 @@ Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (r
 
 ### Tuning
 
-- Use `bestool-postgres`'s `pgtune` module directly. Feed it a `HostResources` scaled by the cluster's weight share, with the cluster's major and `max_connections`.
-- Reloadable settings go through `ALTER SYSTEM` + `pg_reload_conf()`. Report `awaiting_restart` from `pg_settings.pending_restart`.
+- Seedling owns its tuning algorithm, starting from bestool's numbers. The host's Postgres budget (headroom for the host and apps taken once) is split between clusters by budget weight.
+- Each cluster's memory part is reserved in its resource-control group and softly capped; its processor part only sizes worker settings, and contended CPU stays divided by app priority.
+- Clusters run with `ALTER SYSTEM` off. Settings and reservations apply live, and restart-only settings report `awaiting_restart`.
+- A cluster's connection count is the sum of its mapped databases' connection maximums, within what its memory part can sustain. X9 has the detail.
 
 ### Major upgrades
 
@@ -87,7 +89,7 @@ Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (r
 - [ ] Mappings: map, readiness loop (create database, roles, extensions, revoke public connect), unmap, remap by adoption, adoption on map
 - [ ] Held databases: hold on uninstall, unmap, remap and deregistration; restore; drop
 - [ ] Faults: `postgres_database_unavailable`, `postgres_database_not_ready`, `postgres_upgrade_failed`, cluster-key filing
-- [ ] Tuning through `bestool-postgres`, weights, overrides with the refused list, restart and `awaiting_restart`
+- [ ] Tuning with Seedling's own algorithm, weights, reserved memory parts, connection counts, overrides with the refused list, and `awaiting_restart`
 - [ ] Major upgrade operation with snapshot and rollback
 - [ ] Canopy: cluster applications and the `postgres` backup source
 - [ ] Database shells: `psql` and embedded `bestool-psql`, audit directory, `bestool-sql-audit-logs` own type

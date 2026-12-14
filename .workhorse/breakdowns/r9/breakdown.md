@@ -14,7 +14,7 @@ Fetches CloudNativePG's image catalog daily with back-off and the fetch fault, k
 
 ## Tune Postgres clusters · X9
 
-Computes each cluster's settings with bestool's tuning, split by budget weight, applies operator overrides with the refused list and the check against the running cluster, and reports when a cluster awaits a restart. Follows the cluster card.
+Computes each cluster's settings with Seedling's own tuning, starting from bestool's numbers, from a part of the host's Postgres budget split by weight. Reserves each cluster's memory part, sizes its connections from its mapped databases, applies settings live with `ALTER SYSTEM` off, applies operator overrides with the refused list and the check against the running cluster, and reports when a cluster awaits a restart. Follows the cluster card.
 
 ## Declare Postgres databases in BSL · Y9
 
@@ -22,7 +22,7 @@ Computes each cluster's settings with bestool's tuning, split by budget weight, 
 
 ## Map Postgres databases to clusters
 
-Declarations taken from the last successful evaluation, then map, unmap, remap and adoption, with their indivisible checks. Creates live databases, roles and extensions under the role rules, and keeps them ready, with the not-ready and unavailable faults. Includes the mount translation that lets a pod reach its database's cluster, the minimum-major rule, and extension images being mounted when a cluster restarts. Follows the BSL, cluster and catalog cards.
+Declarations taken from the last successful evaluation, then map, unmap, remap and adoption, with their indivisible checks. Creates live databases, roles and extensions under the role rules, and keeps them ready, with the not-ready and unavailable faults. Includes the mount translation that lets a pod reach its database's cluster, the minimum-major rule, and extension images being mounted when a cluster restarts. Refuses a mapping or declaration change whose connection minimum would exceed what the cluster can sustain, and sets each database's connection limit from its maximum; PGDA's mappings need those criteria. Follows the BSL, cluster and catalog cards.
 
 ## Hold Postgres databases
 
@@ -30,7 +30,7 @@ Holds a database on uninstall, unmap, remap and deregistration, recording before
 
 ## Upgrade Postgres clusters
 
-The operator-run major upgrade, with an optional base image. The runtime pulls the images first, records each step, stops and restarts the mounting pods, snapshots and rolls back, recovers after a restart, and holds the rollback fault. The pre-upgrade snapshot is held. Follows the mapping card.
+The operator-run major upgrade, with an optional base image. An upgrade is rejected, before anything stops, while an override names a setting the target version does not know or a value it refuses. The runtime pulls the images first, records each step, stops and restarts the mounting pods, snapshots and rolls back, recovers after a restart, and holds the rollback fault. The pre-upgrade snapshot is held. Follows the mapping card.
 
 ## Back up Postgres clusters through Canopy
 
@@ -43,7 +43,7 @@ Moves BKP's state from per-type to per-source. Reports each cluster to Canopy as
 ## Show Postgres clusters in the console
 <!-- mockups: postgres-view -->
 
-The Postgres view at `/postgres`: clusters with their databases and held databases, unmapped databases and the catalog, with every control the methods offer, the dangerous-mode guards and the confirmations. Follows the cards whose methods it drives.
+The Postgres view at `/postgres`: clusters with their connections, databases and held databases, unmapped databases and the catalog, with every control the methods offer, the dangerous-mode guards and the confirmations. Follows the cards whose methods it drives.
 
 ## Graph Postgres clusters
 
