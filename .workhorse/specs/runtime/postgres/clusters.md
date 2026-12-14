@@ -163,7 +163,7 @@ The runtime MUST meet a cluster's use of memory beyond its part by reclaiming th
 Until a cluster restarts, the runtime MUST NOT reclaim below the memory its running settings hold, where its part shrinks below that.
 A cluster's processor part MUST NOT limit its use of processors, which is divided under contention by [app priority](../priority.md#contended-capacity) as any app's is.
 
-The runtime MUST reject a change to a cluster's budget weight, a new cluster, or a change to the Postgres budget, where it would leave any cluster unable to sustain the sum of the connection minimums of the Postgres databases mapped to it, naming each such cluster.
+The runtime MUST reject a change to a cluster's budget weight, a new cluster, or a change to the Postgres budget, where it would take any cluster below sustaining the sum of the connection minimums of the Postgres databases mapped to it, or lower how many connections a cluster already below that sum can sustain, naming each such cluster.
 Where a change to the host's own memory or processors leaves a cluster unable to sustain that sum, the runtime MUST hold a [`postgres_connections_unsustainable`](../faults.md#app-faults) fault against the cluster's key.
 
 > [!NOTE]
