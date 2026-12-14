@@ -392,6 +392,8 @@ The CLI MUST offer a command for each [Postgres method](postgres.md), taking eac
 | `postgres clusters upgrade <name> <major>` | `/postgres/clusters/upgrade` |
 | `postgres clusters backup <name>` | `/postgres/clusters/backup` |
 | `postgres clusters delete <name>` | `/postgres/clusters/delete` |
+| `postgres budget get` | `/postgres/budget/get` |
+| `postgres budget set` | `/postgres/budget/set`, taking `--memory` and `--processors`, each a value or `default` |
 | `postgres catalog list`, `add`, `remove` | `/postgres/catalog/list`, `/add`, `/remove` |
 | `postgres databases list` | `/postgres/databases/list` |
 | `postgres databases map <app> <database> <cluster>` | `/postgres/databases/map` |
