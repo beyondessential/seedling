@@ -15,7 +15,7 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 
 ### Storage
 
-- Migration v95 adds two tables. `postgres_catalog_fetched` holds the published catalog as last fetched, and `postgres_catalog_operator` the operator's entries: kind, major, name, image, and an extension's library directories and environment as JSON. Both are keyed `(kind, major, name)`, with `name` set to `''` for a base image so the key is never NULL. A one-row `postgres_catalog_state` holds `fetched_at`.
+- Migration v96 adds two tables. `postgres_catalog_fetched` holds the published catalog as last fetched, and `postgres_catalog_operator` the operator's entries: kind, major, name, image, and an extension's library directories and environment as JSON. Both are keyed `(kind, major, name)`, with `name` set to `''` for a base image so the key is never NULL. A one-row `postgres_catalog_state` holds `fetched_at`.
 - The host catalog is computed when read: the fetched entries, with the operator's entries laid over them by key. `replaces` is the fetched image under the same key, so it goes back to `null` by itself if a later fetch drops that entry. Nothing stores the combined catalog, so the two sources cannot drift apart.
 - A successful fetch replaces every fetched row and `fetched_at` in one transaction. A failed fetch writes nothing.
 - The same migration adds a nullable `version` column to `postgres_clusters`. The probe already reads the full version, so creation and a base image change record it. Rows S9 made before this have no version and report `behind_known: false` until their base image changes.
@@ -74,7 +74,7 @@ Specs: PGCL (runtime/postgres/clusters.md) sections Clusters (default major), Im
 
 ### Storage and catalog model
 
-- [x] Migration v95: `postgres_catalog_fetched`, `postgres_catalog_operator`, `postgres_catalog_state`, `postgres_clusters.version`; spec citation on the `const`.
+- [x] Migration v96: `postgres_catalog_fetched`, `postgres_catalog_operator`, `postgres_catalog_state`, `postgres_clusters.version`; spec citation on the `const`.
 - [x] `runtime/postgres/catalog.rs`: entry types, the computed host catalog (overlay with `replaces`), `latest_major`, `base_image_for(major)`, the operator upsert and remove, and the fetched-set replace; unit tests for overlay, replace-and-revert, ordering and the empty catalog.
 - [x] Extension name validator in `seedling_protocol::names`, with tests.
 
