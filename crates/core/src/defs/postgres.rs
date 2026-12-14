@@ -123,8 +123,8 @@ impl PostgresDatabase {
     /// The database's recorded name, or the name proposed for it by this
     /// evaluation.
     // spec: PGDB#connection-details
-    pub fn dbname(&self) -> String {
-        names::get(&names::Key::database(self.name.as_str())).dbname
+    pub fn dbname(&self) -> Result<String, Box<EvalAltResult>> {
+        Ok(names::get(&names::Key::database(self.name.as_str()))?.dbname)
     }
 
     /// The owner role.
@@ -168,8 +168,8 @@ impl PostgresRole {
     /// The role's recorded name, or the name proposed for it by this
     /// evaluation.
     // spec: PGDB#connection-details
-    pub fn name(&self) -> String {
-        names::get(&self.key()).role_name
+    pub fn name(&self) -> Result<String, Box<EvalAltResult>> {
+        Ok(names::get(&self.key())?.role_name)
     }
 
     /// The role's password.
@@ -178,27 +178,27 @@ impl PostgresRole {
     /// wherever it would otherwise be reported.
     // spec: PGDB#connection-details
     // spec: SEC#sensitive-value
-    pub fn password(&self) -> String {
-        let password = names::get(&self.key()).password;
+    pub fn password(&self) -> Result<String, Box<EvalAltResult>> {
+        let password = names::get(&self.key())?.password;
         crate::runtime::seeds::record_derived([password.as_bytes()]);
-        password
+        Ok(password)
     }
 
     /// A connection URI naming the role, its password, the mount host, and
     /// the database's port and recorded name.
     // spec: PGDB#connection-details
-    pub fn url(&self) -> String {
-        let allocation = names::get(&self.key());
+    pub fn url(&self) -> Result<String, Box<EvalAltResult>> {
+        let allocation = names::get(&self.key())?;
         crate::runtime::seeds::record_derived([allocation.password.as_bytes()]);
         let port = self.database.def.lock().port;
-        format!(
+        Ok(format!(
             "postgresql://{user}:{password}@{host}:{port}/{dbname}",
             user = encode(&allocation.role_name),
             password = encode(&allocation.password),
             host = MOUNT_HOST,
             port = port.get(),
             dbname = encode(&allocation.dbname),
-        )
+        ))
     }
 }
 
@@ -326,7 +326,10 @@ impl CustomType for PostgresDatabase {
                 },
             )
             // spec: PGDB#connection-details
-            .with_fn("dbname", |this: &mut Self| -> String { this.dbname() })
+            .with_fn(
+                "dbname",
+                |this: &mut Self| -> Result<String, Box<EvalAltResult>> { this.dbname() },
+            )
             // spec: PGDB#connection-details
             .with_fn("host", |_this: &mut Self| -> String {
                 MOUNT_HOST.to_owned()
@@ -336,7 +339,10 @@ impl CustomType for PostgresDatabase {
                 i64::from(this.def.lock().port.get())
             })
             // spec: PGDB#connection-details
-            .with_fn("url", |this: &mut Self| -> String { this.owner().url() });
+            .with_fn(
+                "url",
+                |this: &mut Self| -> Result<String, Box<EvalAltResult>> { this.owner().url() },
+            );
     }
 }
 
@@ -345,11 +351,20 @@ impl CustomType for PostgresRole {
         builder
             .with_name("PostgresRole")
             // spec: PGDB#connection-details
-            .with_fn("name", |this: &mut Self| -> String { this.name() })
+            .with_fn(
+                "name",
+                |this: &mut Self| -> Result<String, Box<EvalAltResult>> { this.name() },
+            )
             // spec: PGDB#connection-details
-            .with_fn("password", |this: &mut Self| -> String { this.password() })
+            .with_fn(
+                "password",
+                |this: &mut Self| -> Result<String, Box<EvalAltResult>> { this.password() },
+            )
             // spec: PGDB#connection-details
-            .with_fn("url", |this: &mut Self| -> String { this.url() });
+            .with_fn(
+                "url",
+                |this: &mut Self| -> Result<String, Box<EvalAltResult>> { this.url() },
+            );
     }
 }
 

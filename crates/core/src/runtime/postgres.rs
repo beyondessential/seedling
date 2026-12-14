@@ -8,6 +8,7 @@
 
 pub mod catalog;
 pub mod clusters;
+pub mod databases;
 pub mod definition;
 pub mod image;
 pub mod names;

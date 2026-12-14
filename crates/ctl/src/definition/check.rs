@@ -498,6 +498,12 @@ fn evaluate(
     limits: &ScriptLimits,
 ) -> Vec<CheckError> {
     let name = AppName::new("check").expect("a valid app name");
+    // spec: PGDB#connection-details
+    // A check has no host to allocate from, so every Postgres connection
+    // detail it reads is a placeholder of the same form.
+    let _names = seedling_core::runtime::postgres::names::NamesFrame::install(std::rc::Rc::new(
+        seedling_core::runtime::postgres::names::Names::placeholders(),
+    ));
     let (app, evaluated) = apps::evaluate_validated(
         &name,
         &Arc::new(bundle),

@@ -343,6 +343,12 @@ pub fn run_script(
 ) -> Result<AST, Box<rhai::EvalAltResult>> {
     let _seed =
         crate::runtime::seeds::AppSeedFrame::enter(&crate::runtime::seeds::AppSeed::for_tests());
+    // spec: PGDB#connection-details
+    // A test evaluates with no host to allocate Postgres names from, as a
+    // client checking a definition does.
+    let _names = crate::runtime::postgres::names::NamesFrame::install(std::rc::Rc::new(
+        crate::runtime::postgres::names::Names::placeholders(),
+    ));
     let ast = crate::defs::compile(engine, source)?;
     engine.run_ast_with_scope(scope, &ast)?;
     Ok(ast)

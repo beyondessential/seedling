@@ -300,14 +300,14 @@ pub fn installed() -> Option<std::rc::Rc<Names>> {
 
 /// The values for `key`, from the evaluation's allocation.
 ///
-/// An evaluation with none installed is one the runtime did not set up to
-/// declare Postgres databases, so it gives placeholders rather than values
-/// that would read as a cluster's.
+/// An evaluation with none installed was not set up to declare Postgres
+/// databases, and saying so is the whole answer: a name invented here would
+/// read as a cluster's and be written into a workload's configuration.
 // spec: PGDB#connection-details
-pub fn get(key: &Key) -> Allocation {
+pub fn get(key: &Key) -> Result<Allocation, String> {
     match installed() {
-        Some(names) => names.get(key),
-        None => Names::placeholders().get(key),
+        Some(names) => Ok(names.get(key)),
+        None => Err("no Postgres name allocation is available to this evaluation".to_owned()),
     }
 }
 
