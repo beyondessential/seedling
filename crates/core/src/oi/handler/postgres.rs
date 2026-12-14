@@ -451,15 +451,20 @@ fn discard_storage(state: &OiState, record: &ClusterRecord) {
     if let Err(e) = block_on(state.driver.volume_store.remove(&data)) {
         tracing::error!(cluster = %record.name, "removing the data volume of a failed create: {e}");
     }
-    remove_socket_dir(state, &record.name);
+    remove_run_dirs(state, &record.name);
 }
 
-fn remove_socket_dir(state: &OiState, name: &PostgresClusterName) {
-    let socket = state.driver.volume_store.postgres_socket_dir(name);
-    if let Err(e) = std::fs::remove_dir_all(&socket)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(cluster = %name, "removing the cluster's socket directory: {e}");
+fn remove_run_dirs(state: &OiState, name: &PostgresClusterName) {
+    let store = &state.driver.volume_store;
+    for (what, dir) in [
+        ("socket", store.postgres_socket_dir(name)),
+        ("configuration", store.postgres_conf_dir(name)),
+    ] {
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(cluster = %name, "removing the cluster's {what} directory: {e}");
+        }
     }
 }
 
@@ -1387,7 +1392,7 @@ pub(crate) fn delete_cluster(
             ))
         })?;
     state.registry.write().deregister(key.as_str());
-    remove_socket_dir(state, &name);
+    remove_run_dirs(state, &name);
 
     tracing::info!(cluster = %name, ?held_id, "deleted Postgres cluster");
     // spec: PGCL#clusters

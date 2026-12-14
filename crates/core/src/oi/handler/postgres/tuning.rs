@@ -59,7 +59,7 @@ pub(crate) fn is_managed(name: &str) -> bool {
 }
 
 /// The host's memory and processors, or an answer saying they cannot be read.
-fn host(_state: &OiState) -> Result<HostResources, OiError> {
+fn host() -> Result<HostResources, OiError> {
     tuner::host_resources()
         .ok_or_else(|| OiError::internal("the host's memory and processors cannot be read"))
 }
@@ -68,7 +68,7 @@ fn host(_state: &OiState) -> Result<HostResources, OiError> {
 fn inputs(state: &OiState) -> Result<Inputs, OiError> {
     state
         .db
-        .call(|db| Inputs::read(db))
+        .call(Inputs::read)
         .map_err(|e| OiError::internal(format!("reading the clusters' tuning: {e}")))
 }
 
@@ -106,7 +106,7 @@ pub(crate) fn check_weight(
             cluster.budget_weight = weight;
         }
     }
-    refuse_shortfalls(host(state)?, &before, &after)
+    refuse_shortfalls(host()?, &before, &after)
 }
 
 /// Refuse creating `record`, where it would leave another cluster short of its
@@ -117,7 +117,7 @@ pub(crate) fn check_new(state: &OiState, record: &ClusterRecord) -> Result<(), O
     let mut after = before.clone();
     after.clusters.push(record.clone());
     after.clusters.sort_by(|a, b| a.name.cmp(&b.name));
-    refuse_shortfalls(host(state)?, &before, &after)
+    refuse_shortfalls(host()?, &before, &after)
 }
 
 /// What waits for the cluster to restart, as the listing gives it, and
@@ -341,7 +341,7 @@ pub(crate) fn change_settings(
 
 // spec: PGM#reading-the-budget
 pub(crate) fn get_budget(state: &OiState) -> HandlerResult {
-    let host = host(state)?;
+    let host = host()?;
     let operator = state
         .db
         .call(settings::budget)
@@ -376,7 +376,7 @@ pub(crate) fn set_budget(state: &OiState, params: BudgetParams, ctx: &RequestCtx
             "the budget's memory and processors must be greater than 0",
         ));
     }
-    let host = host(state)?;
+    let host = host()?;
     // spec: PGCL#resource-parts
     if let Some(Some(memory)) = params.memory
         && memory > host.memory

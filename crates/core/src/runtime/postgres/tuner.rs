@@ -9,7 +9,7 @@ use seedling_protocol::names::{AppName, PostgresClusterName};
 use super::{
     clusters::{self, ClusterRecord},
     probe, settings,
-    tuning::{self, Budget, Connections, HostResources, OperatorBudget, Part},
+    tuning::{self, Connections, HostResources, OperatorBudget, Part},
 };
 use crate::runtime::{
     db::{Db, DbHandle},
@@ -102,10 +102,6 @@ fn max_connections_override(overrides: &BTreeMap<String, String>) -> Option<u32>
 // spec: PGCL#settings
 pub fn tune(host: HostResources, inputs: &Inputs) -> BTreeMap<PostgresClusterName, Tuned> {
     let budget = tuning::budget(host, inputs.operator);
-    tune_within(budget, inputs)
-}
-
-fn tune_within(budget: Budget, inputs: &Inputs) -> BTreeMap<PostgresClusterName, Tuned> {
     let weights: Vec<f64> = inputs.clusters.iter().map(|c| c.budget_weight).collect();
     let parts = tuning::parts(budget, &weights);
     let none = BTreeMap::new();
@@ -200,7 +196,7 @@ impl Tuner {
         let _pass = self.pass.lock().await;
         let host = host_resources().ok_or("the host's memory and processors cannot be read")?;
         let inputs = db
-            .call(|db| Inputs::read(db))
+            .call(Inputs::read)
             .map_err(|e| format!("reading the clusters' tuning: {e}"))?;
         let tuned = tune(host, &inputs);
 
@@ -297,7 +293,7 @@ impl Tuner {
         let _pass = self.pass.lock().await;
         let host = host_resources().ok_or("the host's memory and processors cannot be read")?;
         let inputs = db
-            .call(|db| Inputs::read(db))
+            .call(Inputs::read)
             .map_err(|e| format!("reading the clusters' tuning: {e}"))?;
         let tuned = tune(host, &inputs);
         let t = tuned
