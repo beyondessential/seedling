@@ -22,18 +22,23 @@ The runtime taking over, as an app's Postgres database, a database and roles an 
 
 ## Allocation
 
-The runtime MUST allocate a Postgres database's recorded names, and generate its roles' passwords, in the same commit as the first [generation](../generation.md#generation-numbers) whose definition declares the database or the role.
-An evaluation of a definition that declares a Postgres database or role with no recorded names MUST give it proposed names and a proposed password, which become its recorded names and password only when the runtime records them with a generation.
-An evaluation that records no generation, such as one that plans a change, MUST discard its proposals.
+The runtime MUST allocate a Postgres database's recorded names, and generate its roles' passwords, in the first commit that makes the resource graph of an evaluation declaring the database or the role the app's current one, whether or not that commit records a [generation](../generation.md#generation-numbers).
+An evaluation of a definition that declares a Postgres database or role with no recorded names MUST give it proposed names and a proposed password, which become its recorded names and password only when that commit records them.
+An evaluation whose resource graph does not become the app's current one, such as one that plans a change or checks a definition, MUST discard its proposals.
 At that commit, checking that each proposed name is free and taking it MUST be one indivisible step.
-Where a proposed name was taken meanwhile, the runtime MUST reject the change with `requirements_invalid`, naming it, and leave the app's generation as it was.
+Where a proposed name was taken meanwhile, the runtime MUST reject a request's change with `requirements_invalid`, naming it, and leave the app's generation as it was.
+Where a proposed name of an evaluation the runtime made of its own accord was taken meanwhile, the runtime MUST evaluate the definition again with fresh proposals.
+
+> [!NOTE]
+> The runtime evaluates an installed app's definition again of its own accord, such as when a [host constant](../../language/constants.md#determining-host-constants) is determined or the app's seed rotates, and acts on the result without recording a generation.
+> A database or role such an evaluation first declares would otherwise get a new password at every evaluation, and its workloads' connection details would keep changing.
 
 The runtime MUST keep a Postgres database's recorded names and passwords for as long as the app is registered, whether or not its definition still declares the database or the role.
 The runtime MUST discard them when it [deregisters](../app-teardown.md#deregistration) the app, other than those a held database keeps.
 
 A recorded name MUST be built from the app's name, the Postgres database's name and, for an additional role, the role's name, lowercased, with each character other than a lowercase ASCII letter, ASCII digit or `_` replaced by `_`, and shortened to fit PostgreSQL's identifier limit.
 Where the name so built is taken, the runtime MUST add a suffix that makes it free.
-A database name is taken when it is a recorded database name, held databases' included, and a role name when it is a recorded role name.
+A database name is taken when it is a recorded database name, held databases' included, or one proposed earlier in the same evaluation, and a role name when it is a recorded role name or one proposed earlier in the same evaluation.
 The runtime MUST NOT allocate a [reserved](../identity.md#reserved-names) Postgres role or database name.
 
 A role's password MUST hold at least 128 bits drawn from a cryptographically secure random number generator, in characters that need no encoding in a connection URI.
