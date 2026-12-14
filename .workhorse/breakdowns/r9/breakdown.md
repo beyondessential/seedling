@@ -12,7 +12,7 @@ The cluster foundation: operator-made clusters as built-in apps under their `_po
 
 Fetches CloudNativePG's image catalog daily with back-off and the fetch fault, keeps the last good copy, and overlays operator entries, with the catalog methods. New clusters default to the latest major and its catalog image. Clusters report when they fall behind the catalog, base images can be changed, and cluster and extension images are held to the registry allowlist. Follows the cluster card.
 
-## Tune Postgres clusters
+## Tune Postgres clusters · X9
 
 Computes each cluster's settings with bestool's tuning, split by budget weight, applies operator overrides with the refused list and the check against the running cluster, and reports when a cluster awaits a restart. Follows the cluster card.
 
