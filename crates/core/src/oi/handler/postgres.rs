@@ -881,7 +881,7 @@ pub(crate) fn update_cluster(
     ctx.events.postgres_cluster_updated(&name, changes);
 
     if let Some(new) = base_image {
-        restart_on_new_base_image(state, &name, &key, ctx, &new.image)?;
+        restart_on_new_base_image(state, &record, &key, ctx, &new.image);
     }
     state.tick_notify.notify_one();
     Ok(json!({ "updated": true }))
@@ -892,28 +892,44 @@ pub(crate) fn update_cluster(
 ///
 /// The restart is recorded only now, after the new definition is in the
 /// registry, so a container carrying its generation runs the new image. The
-/// update answers once both are recorded, as a create does, without waiting
-/// for the cluster to run; a thread waits for that, and announces it.
+/// update answers once the change is recorded, as a create does, without
+/// waiting for the cluster to run; a thread waits for that, and announces it.
+///
+/// The change is durable and announced by now, so nothing here fails the
+/// request: a new definition replaces the cluster's container whether or not
+/// its restart is recorded, and a restart that cannot be recorded only goes
+/// unannounced.
 // spec: PGCL#images
+// spec: PGM#changing-a-cluster
 fn restart_on_new_base_image(
     state: &Arc<OiState>,
-    name: &PostgresClusterName,
+    record: &ClusterRecord,
     key: &AppName,
     ctx: &RequestCtx,
     image: &str,
-) -> Result<(), OiError> {
+) {
     let key_owned = key.clone();
-    let generation = state
+    let generation = match state
         .db
         .call(move |db| restart_gens::bump_restart_gen(db, &key_owned, definition::DEPLOYMENT))
-        .map_err(|e| {
-            OiError::internal(format!(
-                "cluster {name} records base image {image}, but its restart could not be recorded \
-                 and it runs on until it is restarted: {e}"
-            ))
-        })?;
-    let record = existing(state, name)?;
-    let (state, key, events) = (Arc::clone(state), key.clone(), ctx.events.clone());
+    {
+        Ok(generation) => generation,
+        Err(e) => {
+            tracing::error!(
+                cluster = %record.name,
+                image,
+                "recording the cluster's restart on its new base image failed; it moves to the image \
+                 all the same, but its restart goes unannounced: {e}"
+            );
+            return;
+        }
+    };
+    let (state, record, key, events) = (
+        Arc::clone(state),
+        record.clone(),
+        key.clone(),
+        ctx.events.clone(),
+    );
     std::thread::spawn(
         move || match await_restart(&state, &record, &key, generation) {
             Ok(Restarted::Yes) => {
@@ -931,7 +947,6 @@ fn restart_on_new_base_image(
             }
         },
     );
-    Ok(())
 }
 
 /// The seed the cluster's app is registered with.
