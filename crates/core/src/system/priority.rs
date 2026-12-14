@@ -54,6 +54,9 @@ pub struct AppStandings {
     pub app: AppName,
     pub priority: AppPriority,
     pub levels: BTreeSet<Priority>,
+    /// The memory the app's group reserves, for a Postgres cluster.
+    // spec: PGCL#resource-parts
+    pub memory: Option<crate::runtime::postgres::tuner::MemoryReservation>,
 }
 
 #[cfg(test)]
