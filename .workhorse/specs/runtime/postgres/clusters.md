@@ -188,7 +188,7 @@ The runtime MUST run a cluster with each override in place of the computed value
 Where an override replaces the connection count, the runtime MUST compute the cluster's other settings from the override.
 The runtime MUST reject an override of a setting it manages: `listen_addresses`, `port`, `unix_socket_directories`, `data_directory`, `config_file`, `hba_file`, `ident_file`, `password_encryption`, every setting whose name begins `ssl`, `archive_mode`, `archive_command`, `archive_library`, `restore_command`, `extension_control_path`, `dynamic_library_path` and `allow_alter_system`.
 The runtime MUST check an override against the running cluster, and MUST reject one that names a setting the cluster's PostgreSQL does not know or gives a value it refuses.
-The runtime MUST reject an override while the cluster is not running.
+The runtime MUST reject setting an override while the cluster is not running, and MUST accept the removal of an override whatever the cluster's state.
 The runtime MUST run every cluster with `ALTER SYSTEM` turned off, so that the runtime alone sets a cluster's settings, from its part, its connection count and its overrides.
 
 > [!NOTE]
