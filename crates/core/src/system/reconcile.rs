@@ -7491,10 +7491,160 @@ mod tests {
             "{:?}",
             active_kinds(&oi, "app")
         );
-        // The stub supervisor names a started container after its unit.
+        assert!(!container_exists(&oi, &web), "{web} was started");
+    }
+
+    // spec: FLT#workload-faults
+    // A pod the actuator starts is next observed running on the spec it was
+    // started with, which clears the start faults filed against it.
+    #[test]
+    fn a_started_pod_is_observed_healthy_and_its_start_fault_cleared() {
+        let (oi, _containers, _dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"
+                app.deployment("web").image("docker.io/library/nginx:1.29");
+            "# }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .flat_map(|snapshot| &snapshot.desired.resources)
+            .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            .map(|resource| resource.instance.clone())
+            .expect("the deployment's instance is desired");
+        run_pods(&oi, &mut reconciler, 1);
+        let running = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(oi.state.driver.container.inspect(&web.display_name))
+                .unwrap()
+                .map(|state| (state.pid, state.spec_hash))
+        };
+        let started = running(&oi).expect("started");
+        assert!(started.1.is_some(), "carrying the spec it was started with");
+
+        let filed = web.clone();
+        oi.state.db.call(move |db| {
+            crate::runtime::faults::file_fault(
+                db,
+                &filed.app,
+                Some(filed.kind.type_name()),
+                filed.name.as_deref(),
+                Some(&filed.id.to_hex()),
+                "container_start_failed",
+                "the unit for web entered failed state",
+            )
+            .unwrap()
+        });
+        run_pods(&oi, &mut reconciler, 2);
+
+        assert_eq!(running(&oi), Some(started), "left running, not replaced");
         assert!(
-            !container_exists(&oi, &web) && !container_exists(&oi, &format!("seedling-{web}")),
-            "{web} was started"
+            !active_kinds(&oi, "app")
+                .iter()
+                .any(|(kind, _)| kind == "container_start_failed"),
+            "{:?}",
+            active_kinds(&oi, "app")
+        );
+    }
+
+    /// Install an app running one deployment, for an iteration to bring the
+    /// infrastructure up for.
+    fn install_one_deployment(oi: &crate::oi::test_support::TestOi) {
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "app",
+                "script": r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#,
+            }),
+        )
+        .unwrap();
+        oi.install("app");
+    }
+
+    fn system_faults_of(oi: &crate::oi::test_support::TestOi, kind: &str) -> Vec<String> {
+        let kind = kind.to_owned();
+        oi.state.db.call(move |db| {
+            crate::runtime::faults::list_active_faults(db, Some(&AppName::new_unchecked("_system")))
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.kind == kind)
+                .map(|f| f.description)
+                .collect()
+        })
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn the_proxy_gets_a_published_id_range_of_its_own_once_the_resolver_is_up() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, _users, _dir) = with_stub_users();
+        install_one_deployment(&oi);
+        let mut reconciler = test_reconciler(&oi);
+        oi.block_on(reconciler.tick());
+
+        assert_eq!(
+            system_faults_of(&oi, "resolver_failed"),
+            Vec::<String>::new()
+        );
+        let held = |holder: Holder| oi.state.db.call(move |db| recorded(db, &holder)).unwrap();
+        let resolver = held(Holder::resolver()).expect("the resolver's range is recorded");
+        let proxy = held(Holder::proxy()).expect("the proxy's range is recorded");
+        assert_ne!(proxy.base, resolver.base, "the proxy's range is its own");
+        assert!(proxy.published);
+        assert_eq!(
+            oi.state.driver.users.uid_name(proxy.base).unwrap(),
+            Some(proxy.record_name.clone()),
+            "and published"
+        );
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: ACTU#failures-to-start
+    // spec: FLT#host-faults
+    #[test]
+    fn a_proxy_range_that_cannot_be_published_holds_the_proxy_with_a_fault() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, users, _dir) = with_stub_users();
+        install_one_deployment(&oi);
+        let mut reconciler = test_reconciler(&oi);
+        reconciler
+            .actuator
+            .ensure_id_range(Holder::resolver())
+            .unwrap();
+        // The first settling of a run publishes every held range again.
+        reconciler.settle_id_ranges();
+        users.refuse_publish(true);
+        oi.block_on(reconciler.tick());
+
+        assert_eq!(
+            system_faults_of(&oi, "resolver_failed"),
+            Vec::<String>::new()
+        );
+        let held = system_faults_of(&oi, "caddy_failed");
+        assert!(
+            held.iter()
+                .any(|why| why.contains("cannot allocate the proxy's ID range")),
+            "{held:?}"
+        );
+        assert!(
+            oi.state
+                .db
+                .call(|db| recorded(db, &Holder::proxy()))
+                .unwrap()
+                .is_none(),
+            "no range is left recorded for it"
         );
     }
 

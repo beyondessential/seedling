@@ -1288,12 +1288,14 @@ impl super::TranslatorHost for StubTranslatorHost {
 type PublishHook = Box<dyn Fn(&str) + Send + Sync>;
 
 /// A user database that holds nothing and publishes ranges in memory. Tests
-/// can make it not consult its publications, or fail every read.
+/// can make it not consult its publications, fail every read, or refuse
+/// publications and their removal.
 #[derive(Default)]
 pub struct StubUserDatabase {
     published: Mutex<BTreeMap<String, u32>>,
     unconsulted: AtomicBool,
     unreadable: AtomicBool,
+    refuse_publish: AtomicBool,
     refuse_unpublish: AtomicBool,
     on_publish: Mutex<Option<PublishHook>>,
 }
@@ -1307,6 +1309,11 @@ impl StubUserDatabase {
     /// Make lookups ignore what is published, or consult it again.
     pub fn set_unconsulted(&self, unconsulted: bool) {
         self.unconsulted.store(unconsulted, Ordering::SeqCst);
+    }
+
+    /// Make every publication fail, or succeed again.
+    pub fn refuse_publish(&self, refuse: bool) {
+        self.refuse_publish.store(refuse, Ordering::SeqCst);
     }
 
     /// Make every removal of a publication fail, or succeed again.
@@ -1358,6 +1365,11 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
     fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
         if let Some(hook) = &*self.on_publish.lock() {
             hook(name);
+        }
+        if self.refuse_publish.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other(
+                "the user database refused the publication",
+            ));
         }
         self.published.lock().insert(name.to_owned(), base);
         Ok(())
