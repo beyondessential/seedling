@@ -40,19 +40,25 @@ Specs: PGDB (language/postgres.md) whole; PGDA (runtime/postgres/databases.md) A
 
 - Y9 withholds each instance of a pod that mounts a Postgres database and holds `postgres_database_unavailable` for it, naming the database as unmapped. With no mappings, "unmapped" is a definite answer. The mapping card adds the mapped and not-ready cases rather than building the withholding itself.
 
+## Where it stands
+
+The BSL surface and the record store are built, with their tests. What a script declares, and the names and passwords it hands its workloads, work end to end against an allocation installed for the evaluation.
+
+What is left is the runtime wiring: installing each app's allocation from its records when the daemon evaluates a definition, and recording an evaluation's proposals in the commit that adopts it. Until that is done, an evaluation inside the daemon that meets `app.postgres` throws "no Postgres name allocation is available to this evaluation", which is deliberate: a name invented there would be written into a workload's configuration as though a cluster held it.
+
 ## Steps
 
-- [ ] `ResourceType.PostgresDatabase`, and `postgres_database` as a wire resource type name
+- [x] `ResourceType.PostgresDatabase`, and `postgres_database` as a wire resource type name
 - [x] Spec connection bounds in PGDB, APP and PGDA's declarations
-- [ ] `app.postgres(name)` in static and action contexts; builder methods `min_major`, `extension`, `connections`, `port`, `description`, with their throws and immutability in the action context
-- [ ] `db.owner()`, `db.role(name)`, and the connection details table, with `role.url()` percent-encoding
-- [ ] Allocation records keyed `(app, database)` and `(app, database, role)`, with unique indices on the recorded database and role names, and passwords protected at rest like stored secret parameters
-- [ ] Proposals during evaluation: building, sanitising and shortening names, suffixes against recorded and same-evaluation names, reserved names refused, passwords from a CSPRNG in URI-safe characters
-- [ ] Recording proposals in the commit that adopts an evaluation: generations, background re-evaluations, the taken-meanwhile rejection and the re-proposal
-- [ ] Placeholder values for `definitions check`
-- [ ] Passwords as sensitive values: recorded ones in matching, proposed ones as derived values
-- [ ] `pod.mount(db)`, its port-clash throw, and `postgres_mounts` in pod descriptions
-- [ ] `postgres_database` in app descriptions, and in `/apps/plan` diffs
+- [x] `app.postgres(name)` in static and action contexts; builder methods `min_major`, `extension`, `connections`, `port`, `description`, with their throws and immutability in the action context
+- [x] `db.owner()`, `db.role(name)`, and the connection details table, with `role.url()` percent-encoding
+- [x] Allocation records keyed `(app, database, role)`, with unique indexes on the recorded database and role names, and passwords protected at rest like stored secret parameters (migration v97)
+- [x] Proposals during evaluation: building, sanitising and shortening names, suffixes against recorded and same-evaluation names, reserved names refused, passwords from a CSPRNG in URI-safe characters
+- [ ] Installing the app's allocation for each runtime evaluation, and recording its proposals in the commit that adopts it: generations, background re-evaluations, the taken-meanwhile rejection and the re-proposal
+- [x] Placeholder values for `definitions check`
+- [ ] Passwords as sensitive values: proposed ones are recorded as derived values of their evaluation; recorded ones still to join the app's sensitive values in matching
+- [x] `pod.mount(db)`, its port-clash throw, and `postgres_mounts` in pod descriptions
+- [x] `postgres_database` in app descriptions, and in `/apps/plan` diffs (the resource summary; the OI's own rendering still to check)
 - [ ] Withholding pods that mount a Postgres database, with `postgres_database_unavailable` (unmapped)
 - [ ] Discarding records on deregistration
 - [ ] CLI rendering of the new description members
