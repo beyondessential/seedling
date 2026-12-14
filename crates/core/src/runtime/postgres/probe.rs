@@ -109,6 +109,59 @@ fn classify(e: &tokio_postgres::Error) -> Reach {
     Reach::Failed(e.to_string())
 }
 
+/// Run `query` against the cluster whose socket is in `socket_dir`, giving up
+/// after the same time a reach does.
+async fn query(socket_dir: &Path, sql: &str) -> Result<Vec<tokio_postgres::Row>, String> {
+    let exchange = async {
+        let client = connect(socket_dir).await.map_err(|e| e.to_string())?;
+        client.query(sql, &[]).await.map_err(|e| e.to_string())
+    };
+    match tokio::time::timeout(REACH_TIMEOUT, exchange).await {
+        Ok(rows) => rows,
+        Err(_) => Err(format!(
+            "the cluster did not answer within {} seconds",
+            REACH_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// Have the cluster read its configuration file again.
+// spec: PGCL#applying-settings
+pub async fn reload(socket_dir: &Path) -> Result<(), String> {
+    query(socket_dir, "SELECT pg_reload_conf()").await.map(drop)
+}
+
+/// The settings in the cluster's configuration file that take effect only
+/// when it restarts, by name.
+///
+/// Read from the file as it stands rather than from the server's settings, so
+/// the answer does not depend on whether the server has finished a reload.
+// spec: PGCL#applying-settings
+pub async fn pending_restart(socket_dir: &Path) -> Result<Vec<String>, String> {
+    let rows = query(
+        socket_dir,
+        "SELECT DISTINCT name FROM pg_file_settings \
+         WHERE NOT applied AND error = 'setting could not be applied' ORDER BY name",
+    )
+    .await?;
+    rows.iter()
+        .map(|row| row.try_get::<_, String>(0).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// The memory, in bytes, the cluster's running shared buffers hold.
+// spec: PGCL#resource-parts
+pub async fn shared_buffers(socket_dir: &Path) -> Result<u64, String> {
+    let rows = query(
+        socket_dir,
+        "SELECT pg_size_bytes(current_setting('shared_buffers'))",
+    )
+    .await?;
+    let row = rows.first().ok_or("the cluster gave no answer")?;
+    let bytes: i64 = row.try_get(0).map_err(|e| e.to_string())?;
+    u64::try_from(bytes).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

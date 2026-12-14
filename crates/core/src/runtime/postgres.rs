@@ -16,4 +16,5 @@ pub mod paths;
 pub mod probe;
 pub mod settings;
 pub mod state;
+pub mod tuner;
 pub mod tuning;

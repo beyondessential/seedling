@@ -490,6 +490,9 @@ pub struct System {
     /// an unfiltered bridge, or one the container runtime isolates, dropping
     /// traffic the isolation rules admit.
     networks_checked: AtomicBool,
+    /// Applies each Postgres cluster's tuning.
+    // spec: PGCL#settings
+    pub postgres_tuner: crate::runtime::postgres::tuner::Tuner,
 }
 
 impl System {
@@ -717,6 +720,9 @@ impl System {
         let volume_store = volume_store::VolumeStore::new(data_dir, platform.storage)?
             .with_postgres_sockets(std::path::PathBuf::from(
                 crate::runtime::postgres::paths::SOCKET_ROOT,
+            ))
+            .with_postgres_conf(std::path::PathBuf::from(
+                crate::runtime::postgres::paths::CONF_ROOT,
             ));
 
         let system = Arc::new(Self {
@@ -734,6 +740,7 @@ impl System {
             metadata,
             session_mounts,
             networks_checked: AtomicBool::new(networks_checked),
+            postgres_tuner: Default::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -794,6 +801,7 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            postgres_tuner: Default::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -833,6 +841,7 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            postgres_tuner: Default::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -868,6 +877,7 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            postgres_tuner: Default::default(),
         }
     }
 }

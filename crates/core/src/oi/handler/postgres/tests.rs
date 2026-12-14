@@ -267,7 +267,7 @@ fn faults_that_cannot_be_read_leave_every_listed_cluster_unknown() {
 
 // spec: PGCL#clusters
 #[test]
-fn a_cluster_runs_its_workloads_under_its_key_with_its_data_and_socket_bound() {
+fn a_cluster_runs_its_workloads_under_its_key_with_its_data_socket_and_settings_bound() {
     let oi = TestOi::new();
     created(&oi);
     let reg = oi.state.registry.read();
@@ -284,7 +284,12 @@ fn a_cluster_runs_its_workloads_under_its_key_with_its_data_and_socket_bound() {
     let key = name.key();
     let resolved =
         crate::system::actuator::try_resolve_external_volumes(&oi.state.db, store, &key).unwrap();
-    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved.len(), 3);
+    // spec: PGCL#settings
+    let conf = &resolved[&seedling_protocol::names::ExternalVolumeName::new_unchecked(
+        crate::runtime::postgres::paths::CONF_VOLUME,
+    )];
+    assert!(conf.read_only);
 }
 
 // spec: PGM#creating-a-cluster
