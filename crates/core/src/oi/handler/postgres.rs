@@ -713,17 +713,25 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// The base image an update asks for, as the request read the cluster.
+struct RequestedBaseImage {
+    /// The base image the cluster was recorded with when the request was
+    /// read, so a change made meanwhile is neither overwritten unseen nor
+    /// taken for the one asked for.
+    from: String,
+    /// The image to move to, or `None` where the cluster already ran the one
+    /// asked for.
+    change: Option<NewBaseImage>,
+}
+
 /// A base image to move a cluster to, with what its probe read of it.
 struct NewBaseImage {
-    /// The base image the cluster was recorded with when the new one was
-    /// chosen, so a change made meanwhile is not overwritten unseen.
-    from: String,
     image: String,
     facts: image::ImageFacts,
 }
 
-/// The base image an update asks for, pulled and probed, or `None` where the
-/// cluster already runs it.
+/// The base image an update asks for, pulled and probed where the cluster
+/// does not already run it.
 ///
 /// Runs outside the cluster's lock: a pull takes minutes, and the lock holds
 /// up the cluster's every other change.
@@ -733,7 +741,7 @@ fn new_base_image(
     state: &OiState,
     name: &PostgresClusterName,
     requested: Option<String>,
-) -> Result<Option<NewBaseImage>, OiError> {
+) -> Result<RequestedBaseImage, OiError> {
     let record = existing(state, name)?;
     let image = match requested.as_deref().map(str::trim) {
         Some("") => return Err(invalid("base_image must not be empty")),
@@ -750,14 +758,16 @@ fn new_base_image(
     };
     check_registry(state, &image)?;
     if image == record.base_image {
-        return Ok(None);
+        return Ok(RequestedBaseImage {
+            from: record.base_image,
+            change: None,
+        });
     }
     let facts = probe_base_image(state, &image, Some(record.major))?;
-    Ok(Some(NewBaseImage {
+    Ok(RequestedBaseImage {
         from: record.base_image,
-        image,
-        facts,
-    }))
+        change: Some(NewBaseImage { image, facts }),
+    })
 }
 
 // spec: PGM#changing-a-cluster
@@ -769,10 +779,10 @@ pub(crate) fn update_cluster(
     let name = cluster_name(&params.name)?;
     let weight = params.budget_weight.map(budget_weight).transpose()?;
     let priority = params.priority.as_deref().map(app_priority).transpose()?;
-    let base_image = match params.base_image {
-        Some(requested) => new_base_image(state, &name, requested)?,
-        None => None,
-    };
+    let requested = params
+        .base_image
+        .map(|requested| new_base_image(state, &name, requested))
+        .transpose()?;
 
     let cluster = state.postgres_cluster_lock(&name);
     let _cluster = cluster.lock();
@@ -780,13 +790,19 @@ pub(crate) fn update_cluster(
     let key = record.key();
 
     let mut changes = Map::new();
+    // spec: PGM#changing-a-cluster
+    // Compared under the lock, so a request whose image the cluster already
+    // ran is a no-op only while it still runs it.
+    if let Some(requested) = &requested
+        && record.base_image != requested.from
+    {
+        return Err(invalid(format!(
+            "cluster {name}'s base image changed to {} while this request ran",
+            record.base_image
+        )));
+    }
+    let base_image = requested.and_then(|r| r.change);
     if let Some(new) = &base_image {
-        if record.base_image != new.from {
-            return Err(invalid(format!(
-                "cluster {name}'s base image changed to {} while this request ran",
-                record.base_image
-            )));
-        }
         changes.insert("base_image".to_owned(), json!(new.image));
     }
     if let Some(w) = weight {
