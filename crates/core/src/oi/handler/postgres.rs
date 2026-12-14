@@ -869,6 +869,7 @@ pub(crate) fn update_cluster(
             bundle,
             Source::built_in(),
             app,
+            None,
             generation,
         );
         if let Some(entry) = state.registry.read().get(key.as_str()) {
