@@ -2,6 +2,10 @@
 
 X9 builds PGCL's Settings section (resource parts, computed settings, overrides, applying settings), the Postgres budget methods, `awaiting_restart` with what awaits, the connection shortfall checks and `postgres_connections_unsustainable`, and the upgrade's override check. The BSL `connections(min, max)` is Y9's; mapping admission and per-database connection limits are the mapping card's. X9 supplies the capacity figure both use.
 
+## Sequencing
+
+X9 and Y9 build in parallel. Y9 merges into R9 first; X9 then updates from R9 and wires the declared connection bounds into the connection count, capacity checks and listing. Until then the connection inputs come through one seam (the bounds of the databases mapped to a cluster), stubbed to none, so everything else builds and tests without Y9. No database is mapped until the mapping card lands either, so the seam's real values arrive in two steps.
+
 ## Design notes
 
 ### Algorithm
@@ -40,3 +44,4 @@ X9 builds PGCL's Settings section (resource parts, computed settings, overrides,
 - [ ] Connection count and capacity, listing's `connections`, shortfall checks and fault
 - [ ] Upgrade override check
 - [ ] Console: budget, connections, what awaits a restart
+- [ ] After Y9 merges: update from R9, read declared bounds (default min 1, max 20) through the seam
