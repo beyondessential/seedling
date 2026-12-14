@@ -16,7 +16,7 @@ Fetches CloudNativePG's image catalog daily with back-off and the fetch fault, k
 
 Computes each cluster's settings with bestool's tuning, split by budget weight, applies operator overrides with the refused list and the check against the running cluster, and reports when a cluster awaits a restart. Follows the cluster card.
 
-## Declare Postgres databases in BSL
+## Declare Postgres databases in BSL · Y9
 
 `app.postgres` with its builder methods, roles and connection details, and `pod.mount(db)`. Names and passwords are proposed at evaluation, then recorded and made unique when the generation commits. Passwords are stored and redacted like secrets, and offline checks get placeholder values. App descriptions show databases and their mounts. Nothing reaches a cluster yet: that is the mapping card's.
 
