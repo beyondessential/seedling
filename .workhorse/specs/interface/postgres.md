@@ -38,7 +38,9 @@ Every event a method below emits carries the request's [actor](wire.md#actor-att
 | `budget_weight` | number | the cluster's [budget weight](../runtime/postgres/clusters.md#budget-weight) |
 | `priority` | string | the cluster's app priority |
 | `overrides` | object | the operator's setting overrides, keyed by setting name |
-| `awaiting_restart` | boolean | whether a changed setting waits for the cluster to [restart](../runtime/postgres/clusters.md#settings) |
+| `connections` | object | the cluster's [connections](../runtime/postgres/clusters.md#computed-settings): `capacity`, how many it can sustain, `count`, its connection count, and `minimum`, the sum of the connection minimums of the Postgres databases mapped to it |
+| `awaiting_restart` | object or null | what waits for the cluster to [restart](../runtime/postgres/clusters.md#applying-settings), with the members `settings` and `extensions`, each an array of names; `null` where nothing waits |
+| `awaiting_restart_known` | boolean | `false` where the runtime cannot tell what waits for a restart, in which case `awaiting_restart` is `null` |
 | `extensions` | array of string | the extension images the cluster runs, by extension name |
 | `databases` | integer | how many apps' Postgres databases are mapped to the cluster |
 | `held_databases` | integer | how many held databases the cluster holds |
@@ -60,6 +62,7 @@ If the server cannot read a cluster's record, it MUST answer with `internal`, an
 
 The server MUST reject a `name` another cluster has with `requirements_invalid`.
 The server MUST reject a request with `requirements_invalid` where `base_image` is absent and the host catalog lists no image for the major version.
+The server MUST reject a cluster that would leave another cluster short of its connections, as [resource parts](../runtime/postgres/clusters.md#resource-parts) specifies, with `requirements_invalid`, naming each cluster left short.
 The server MUST answer once the cluster is recorded and its start has begun, without waiting for it to run.
 On success the result is `{ "created": true }`, and the server MUST emit a `PostgresClusterCreated` event.
 
@@ -75,6 +78,7 @@ On success the result is `{ "created": true }`, and the server MUST emit a `Post
 | `priority` | string | no | the new app priority |
 
 A member left out leaves its value as it was.
+The server MUST reject a `budget_weight` that would leave a cluster short of its connections, as [resource parts](../runtime/postgres/clusters.md#resource-parts) specifies, with `requirements_invalid`, naming each cluster left short.
 On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresClusterUpdated` event.
 
 ### Overriding settings
@@ -89,7 +93,7 @@ On success the result is `{ "updated": true }`, and the server MUST emit a `Post
 
 The server MUST reject a request naming one setting in both `set` and `unset` with `requirements_invalid`.
 The server MUST reject an override of a setting the runtime manages with `requirements_invalid`, naming the setting.
-On success the result is `{ "updated": true, "awaiting_restart": <boolean> }`, and the server MUST emit a `PostgresClusterUpdated` event.
+On success the result is `{ "updated": true, "awaiting_restart": <object or null> }`, its `awaiting_restart` as the listing gives it, and the server MUST emit a `PostgresClusterUpdated` event.
 
 ### Restarting a cluster
 
@@ -113,6 +117,7 @@ On success the result is `{ "restarted": true }`, and the server MUST emit a `Po
 | `base_image` | string | no, default the host catalog's image for `major` | the base image to upgrade to |
 
 The server MUST reject a `major` that is not later than the cluster's with `requirements_invalid`.
+The server MUST reject an upgrade the cluster's overrides prevent with `requirements_invalid`, naming each override the target major version does not accept.
 The server MUST answer once the upgrade has succeeded or been rolled back.
 On success the result is `{ "upgraded": true, "held_id": <string> }`, giving the held volume holding the pre-upgrade snapshot.
 An upgrade rolled back, or whose rollback failed, MUST be answered with `internal`, its `message` giving the failure and whether the rollback succeeded.
@@ -140,6 +145,33 @@ The result is `{ "run_id": <string> }`, once the run has started, and the server
 The server MUST reject the request with `requirements_invalid` while a Postgres database is mapped to the cluster, and its `message` MUST name each such database's app and name.
 If the cluster's data cannot be held, the server MUST answer with `internal`.
 On success the result is `{ "deleted": true, "held_id": <string> }`, giving the held volume holding the cluster's data, and the server MUST emit a `PostgresClusterDeleted` event.
+
+## Postgres budget
+
+### Reading the budget
+
+`/postgres/budget/get` takes no parameters, and its result is an object giving the host's [Postgres budget](../runtime/postgres/clusters.md#resource-parts).
+
+| member | type | meaning |
+| --- | --- | --- |
+| `memory` | integer | the Postgres budget's memory, in bytes |
+| `processors` | integer | the Postgres budget's processors |
+| `default_memory` | integer | the memory the budget takes where no operator has set it, in bytes |
+| `default_processors` | integer | the processors the budget takes where no operator has set it |
+| `set` | boolean | whether an operator has set the budget |
+
+### Setting the budget
+
+`/postgres/budget/set` sets or clears the host's Postgres budget.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `memory` | integer or null | no | the budget's memory in bytes, greater than 0, or `null` for the default |
+| `processors` | integer or null | no | the budget's processors, greater than 0, or `null` for the default |
+
+A member left out leaves its value as it was.
+The server MUST reject a budget greater than the host's memory or processors, or one that would leave a cluster short of its connections, as [resource parts](../runtime/postgres/clusters.md#resource-parts) specifies, with `requirements_invalid`, naming the limit exceeded or each cluster left short.
+On success the result is `{ "updated": true }`, and the server MUST emit a `PostgresBudgetUpdated` event.
 
 ## Host catalog
 

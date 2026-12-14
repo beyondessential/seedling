@@ -178,6 +178,7 @@ A forward attachment's event carries `target_app` and `target_service`, and a re
 | `PostgresClusterUpgraded` | `cluster`, `major` (integer), `previous_major` (integer), `held_id` | as [major upgrades](../runtime/postgres/clusters.md#major-upgrades) specifies |
 | `PostgresClusterUpgradeFailed` | `cluster`, `major` (integer), `description` | as [major upgrades](../runtime/postgres/clusters.md#major-upgrades) specifies |
 | `PostgresClusterDeleted` | `cluster`, `held_id` | as [cluster deletion](../runtime/postgres/clusters.md#cluster-deletion) specifies |
+| `PostgresBudgetUpdated` | `memory` (integer or null), `processors` (integer or null) | an operator sets or clears the host's [Postgres budget](../runtime/postgres/clusters.md#resource-parts); `null` for a value returned to its default |
 | `PostgresCatalogChanged` | `kind` (string), `major` (integer), `name` (string, optional), `image` (string, optional), `library_dirs` (array, optional), `env` (object, optional) | as [host catalog](../runtime/postgres/clusters.md#host-catalog) specifies |
 | `PostgresDatabaseMapped` | `app`, `database`, `cluster`, `adopted` (boolean), `restored` (string, optional) | as [mappings](../runtime/postgres/databases.md#mappings) specifies |
 | `PostgresDatabaseRemapped` | `app`, `database`, `cluster`, `previous_cluster` (string), `held_database_id` | as [mappings](../runtime/postgres/databases.md#mappings) specifies |

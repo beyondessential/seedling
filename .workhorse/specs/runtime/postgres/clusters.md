@@ -14,7 +14,6 @@ Applies to the PostgreSQL servers the [runtime](../../overview.md#runtime) runs 
 | superuser | a PostgreSQL role that bypasses every permission check, as [PostgreSQL](https://www.postgresql.org/docs/18/role-attributes.html) defines |
 | extension image | a container image holding one PostgreSQL extension's files, laid out as CloudNativePG's [image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) define |
 | image catalog | a list of PostgreSQL base images by major version, each with its extension images, in CloudNativePG's [`ClusterImageCatalog`](https://cloudnative-pg.io/docs/current/image_catalog) form |
-| bestool's PostgreSQL tuning | the settings bestool's [`bestool-postgres`](https://github.com/beyondessential/bestool/tree/main/crates/postgres) tuning computes for a PostgreSQL server from its memory, processors and major version |
 | backup source, instance | a backup type with an optional instance that a machine agent registers, as Canopy's [device backups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#capabilities) (BAK) define |
 
 ## Terminology
@@ -143,40 +142,73 @@ The runtime MUST run a cluster with every extension image that supplies an exten
 The runtime MUST run a cluster with each library directory of each extension image it runs on PostgreSQL's library search path, and with each of those images' environment variables set, writing the directory the image is mounted at wherever a value holds `${image_root}`.
 The runtime MUST NOT start a cluster where two extension images it would run set one environment variable to different values, and MUST report the cluster as failed, naming the variable and both images.
 
-When a Postgres database mapped to a running cluster declares an extension the cluster does not run, the runtime MUST NOT restart the cluster for it: the database stays not ready, naming the extension, and the runtime MUST report the cluster as awaiting a restart until an operator restarts it.
+When a Postgres database mapped to a running cluster declares an extension the cluster does not run, the runtime MUST NOT restart the cluster for it: the database stays not ready, naming the extension, and the runtime MUST report the cluster as awaiting a restart, naming the extension, until an operator restarts it.
 
 > [!NOTE]
 > A restart interrupts every app on the cluster, so the operator chooses when one happens, and an extension an app no longer declares keeps working for the data that still uses it.
 
 ## Settings
 
-The runtime MUST compute each cluster's PostgreSQL settings from its part of the host's memory and processors, giving the values bestool's PostgreSQL tuning gives for those resources and the cluster's major version.
-A cluster's part is its budget weight divided by the sum of the weights of every cluster on the host.
+### Resource parts
+
+The Postgres budget is the memory and processors the host's clusters share.
+Where an operator has set the host's Postgres budget, it is what they set; otherwise the runtime MUST take it as what remains of the host's memory and processors once it sets aside headroom for the host and its apps.
+The runtime MUST reject a Postgres budget greater than the host's memory or processors.
+A cluster's part of the Postgres budget is its budget weight divided by the sum of the weights of every cluster on the host.
 A cluster created without a budget weight has a weight of 1.
 An operator MAY set a cluster's budget weight.
 
+The runtime MUST reserve each cluster's memory part for it, so that apps and other clusters cannot reclaim it.
+The runtime MUST meet a cluster's use of memory beyond its part by reclaiming the cluster's memory, and MUST NOT end a cluster's process for exceeding its part.
+Until a cluster restarts, the runtime MUST NOT reclaim below the memory its running settings hold, where its part shrinks below that.
+A cluster's processor part MUST NOT limit its use of processors, which is divided under contention by [app priority](../priority.md#contended-capacity) as any app's is.
+
+The runtime MUST reject a change to a cluster's budget weight, a new cluster, or a change to the Postgres budget, where it would leave any cluster unable to sustain the sum of the connection minimums of the Postgres databases mapped to it, naming each such cluster.
+Where a change to the host's own memory or processors leaves a cluster unable to sustain that sum, the runtime MUST hold a [`postgres_connections_unsustainable`](../faults.md#app-faults) fault against the cluster's key.
+
 > [!NOTE]
-> Giving bestool's values keeps a cluster's tuning in step with the hosts bestool tunes, and keeps bestool's own tuning check passing against it.
-> Equal weights split the host evenly, which is the expected arrangement; a weight lets an operator favour one cluster.
+> Reserving the part keeps an app's burst from evicting a cluster's cache.
+> Ending one of a cluster's processes puts the whole cluster through crash recovery, interrupting every app on it, so the part is held by reclaiming memory instead.
+> Equal weights split the budget evenly, which is the expected arrangement; a weight lets an operator favour one cluster.
+
+### Computed settings
+
+The runtime MUST compute each cluster's PostgreSQL settings from its memory part, its processor part, its major version and its connection count.
+
+A cluster's connection count is the sum of the connection maximums of the [Postgres databases](databases.md#mappings) mapped to it, with the connections the runtime keeps for itself and for operators' shells, and no more than the cluster can sustain.
+The runtime MUST compute how many connections each cluster can sustain from its memory part.
+
+> [!NOTE]
+> The default headroom, and the computation, start from the values [bestool's tuning](https://github.com/beyondessential/bestool/tree/main/crates/postgres) gives a PostgreSQL server, with its headroom for co-located workloads taken once from the host rather than from each cluster's part.
+
+### Overrides
 
 An operator MAY override a cluster's computed value for a setting, and MAY remove an override.
 The runtime MUST run a cluster with each override in place of the computed value.
-The runtime MUST reject an override of a setting it manages: `listen_addresses`, `port`, `unix_socket_directories`, `data_directory`, `config_file`, `hba_file`, `ident_file`, `password_encryption`, every setting whose name begins `ssl`, `archive_mode`, `archive_command`, `archive_library`, `restore_command`, `extension_control_path` and `dynamic_library_path`.
+Where an override replaces the connection count, the runtime MUST compute the cluster's other settings from the override.
+The runtime MUST reject an override of a setting it manages: `listen_addresses`, `port`, `unix_socket_directories`, `data_directory`, `config_file`, `hba_file`, `ident_file`, `password_encryption`, every setting whose name begins `ssl`, `archive_mode`, `archive_command`, `archive_library`, `restore_command`, `extension_control_path`, `dynamic_library_path` and `allow_alter_system`.
 The runtime MUST check an override against the running cluster, and MUST reject one that names a setting the cluster's PostgreSQL does not know or gives a value it refuses.
 The runtime MUST reject an override while the cluster is not running.
+The runtime MUST run every cluster with `ALTER SYSTEM` turned off, so that the runtime alone sets a cluster's settings, from its part, its connection count and its overrides.
 
-When a cluster's settings change, the runtime MUST apply them to the running cluster.
-A setting PostgreSQL applies only on a restart takes effect when the cluster next restarts, and until then the runtime MUST report the cluster as awaiting a restart.
+> [!NOTE]
+> A superuser can still write a cluster's configuration files directly, so turning `ALTER SYSTEM` off guards against a setting changed by hand going unrecorded, and is not a security boundary.
+
+### Applying settings
+
+When a cluster's part or settings change, the runtime MUST apply them to the running cluster without restarting it.
+A setting PostgreSQL applies only on a restart takes effect when the cluster next restarts, and until then the runtime MUST report the cluster as awaiting a restart, naming the setting.
 An operator MAY restart a cluster.
 
 > [!NOTE]
-> A host's resources change rarely, but the number of clusters changes each cluster's part, so creating or deleting a cluster can leave the others awaiting a restart.
+> A host's resources change rarely, but the number of clusters changes each cluster's part, and mapping a database changes a cluster's connection count, so either can leave a cluster awaiting a restart.
 
 ## Major upgrades
 
 An operator MAY upgrade a cluster to a later major version, naming a base image of that major version or taking the host catalog's image for it.
 The runtime MUST reject the upgrade unless the cluster's data is stored as a snapshottable volume, the host catalog lists an image for the target major version where the operator names none, and the cluster has, at the target major version, every extension that a database on the cluster holds or a Postgres database mapped to it declares, judged against the target base image and the host catalog.
 Before it stops anything, the runtime MUST pull the target base image and each extension image the cluster is to run with it, and MUST reject the upgrade where a pull fails.
+Once the target base image is pulled, and before it stops anything, the runtime MUST check each of the cluster's overrides against the target major version's PostgreSQL, and MUST reject the upgrade where one names a setting it does not know or gives a value it refuses, naming each such override.
 
 The runtime MUST record the upgrade durably, with the instances it stops, before it stops anything, and MUST record each step as it completes.
 An upgrade MUST:
