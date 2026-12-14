@@ -75,7 +75,9 @@ pub fn default_budget(host: HostResources) -> Budget {
 pub fn budget(host: HostResources, operator: OperatorBudget) -> Budget {
     let default = default_budget(host);
     Budget {
-        memory: operator.memory.map_or(default.memory, |m| m.min(host.memory)),
+        memory: operator
+            .memory
+            .map_or(default.memory, |m| m.min(host.memory)),
         processors: operator
             .processors
             .map_or(default.processors, |p| p.min(host.processors)),
@@ -338,7 +340,10 @@ mod tests {
     // spec: PGCL#resource-parts
     #[test]
     fn weights_split_the_budget_rather_than_the_host() {
-        let split = parts(budget(host(16, 8), OperatorBudget::default()), &[1.0, 1.0, 2.0]);
+        let split = parts(
+            budget(host(16, 8), OperatorBudget::default()),
+            &[1.0, 1.0, 2.0],
+        );
         assert_eq!(split[0].memory, 3 * GIB);
         assert_eq!(split[2].memory, 6 * GIB);
         assert!((split[2].processors - 2.0).abs() < f64::EPSILON);
@@ -376,7 +381,10 @@ mod tests {
             minimum: 2,
             maximum: 1_000_000,
         };
-        assert_eq!(connection_count(part, flood), capacity(part) + KEPT_CONNECTIONS);
+        assert_eq!(
+            connection_count(part, flood),
+            capacity(part) + KEPT_CONNECTIONS
+        );
         assert!(connection_count(part, Connections::default()) > SUPERUSER_RESERVED_CONNECTIONS);
     }
 

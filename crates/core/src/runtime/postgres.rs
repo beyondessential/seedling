@@ -14,5 +14,6 @@ pub mod image;
 pub mod names;
 pub mod paths;
 pub mod probe;
+pub mod settings;
 pub mod state;
 pub mod tuning;
