@@ -160,7 +160,8 @@ An operator MAY set a cluster's budget weight.
 
 The runtime MUST reserve each cluster's memory part for it, so that apps and other clusters cannot reclaim it.
 The runtime MUST meet a cluster's use of memory beyond its part by reclaiming the cluster's memory, and MUST NOT end a cluster's process for exceeding its part.
-Until a cluster restarts, the runtime MUST NOT reclaim below the memory its running settings hold, where its part shrinks below that.
+The runtime MUST NOT reclaim a cluster's memory below what its running settings hold, where that is more than its part.
+When the host itself runs out of memory, a cluster's processes are shed in the [kill order](../priority.md#kill-order) as any app's are.
 A cluster's processor part MUST NOT limit its use of processors, which is divided under contention by [app priority](../priority.md#contended-capacity) as any app's is.
 
 The runtime MUST reject a change to a cluster's budget weight, a new cluster, or a change to the Postgres budget, where it would take any cluster below sustaining the sum of the connection minimums of the Postgres databases mapped to it, or lower how many connections a cluster already below that sum can sustain, naming each such cluster.
