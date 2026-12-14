@@ -191,6 +191,8 @@ The runtime MUST run each cluster with its connection count as `max_connections`
 An operator MAY override a cluster's computed value for a setting, and MAY remove an override.
 The runtime MUST run a cluster with each override in place of the computed value.
 Where an operator overrides `max_connections`, the runtime MUST compute the cluster's other settings from the override in place of the connection count.
+The runtime MUST reject an override of `max_connections` below the sum of the connection minimums of the Postgres databases mapped to the cluster with the connections the runtime keeps for itself and for operators' shells, naming that sum.
+While an override of `max_connections` is in force, a cluster can sustain no more connections than the override leaves once the runtime's own and operators' shells are taken.
 The runtime MUST reject an override of a setting it manages: `listen_addresses`, `port`, `unix_socket_directories`, `data_directory`, `config_file`, `hba_file`, `ident_file`, `password_encryption`, every setting whose name begins `ssl`, `archive_mode`, `archive_command`, `archive_library`, `restore_command`, `extension_control_path`, `dynamic_library_path`, `allow_alter_system`, `logging_collector`, `log_destination`, `superuser_reserved_connections`, `reserved_connections`, `wal_level` and `max_wal_senders`.
 The runtime MUST check an override against the running cluster, and MUST reject one that names a setting the cluster's PostgreSQL does not know or gives a value it refuses.
 The runtime MUST reject setting an override while the cluster is not running, and MUST accept the removal of an override whatever the cluster's state.

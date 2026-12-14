@@ -94,6 +94,7 @@ On success the result is `{ "updated": true }`, and the server MUST emit a `Post
 The server MUST reject a request naming one setting in both `set` and `unset` with `requirements_invalid`.
 The server MUST reject an override of a setting the runtime manages, or one the cluster's PostgreSQL does not know or whose value it refuses, with `requirements_invalid`, naming the setting.
 The server MUST reject a request with `set` with `requirements_invalid` while the cluster is not running.
+The server MUST reject an override of `max_connections` below the connections the cluster promises, as [overrides](../runtime/postgres/clusters.md#overrides) specifies, with `requirements_invalid`, naming the sum it falls below.
 On success the result is `{ "updated": true, "awaiting_restart": <object or null>, "awaiting_restart_known": <boolean> }`, each as the listing gives it, and the server MUST emit a `PostgresClusterUpdated` event.
 
 ### Restarting a cluster
