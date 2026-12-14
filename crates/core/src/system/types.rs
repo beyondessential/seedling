@@ -242,6 +242,21 @@ pub struct ContainerSpec {
     pub id_range: Option<u32>,
 }
 
+/// What an image says about the user its containers run as: the user its
+/// configuration names, and its own user and group databases, through which
+/// the container runtime resolves a named user or group.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImageUserFiles {
+    /// The user the image's configuration names, if it names one.
+    pub configured_user: Option<String>,
+    /// The content of the image's `/etc/passwd`, or `None` where the image
+    /// has no such file.
+    pub passwd: Option<Vec<u8>>,
+    /// The content of the image's `/etc/group`, or `None` where the image has
+    /// no such file.
+    pub group: Option<Vec<u8>>,
+}
+
 /// What a command run inside a container wrote and how it ended.
 #[derive(Debug, Clone)]
 pub struct ExecOutput {

@@ -1,9 +1,9 @@
 use std::{
     collections::HashMap,
-    io,
+    io::{self, Read},
     net::Ipv6Addr,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    path::PathBuf,
+    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    path::{Path, PathBuf},
     pin::Pin,
     task::{Context, Poll},
     time::SystemTime,
@@ -13,19 +13,26 @@ use ipnet::Ipv6Net;
 use podman_rest_client::{
     Config, PodmanRestClient,
     v5::{
-        models::{NetworkCreateLibpod, StoreInfo, Subnet, VolumeCreateOptions},
+        models::{
+            Namespace, NetworkCreateLibpod, SpecGenerator, StoreInfo, Subnet, VolumeCreateOptions,
+        },
         params::{
             ContainerDeleteLibpod, ContainerListLibpod, ImageDeleteLibpod, ImagePullLibpod,
             NetworkDeleteLibpod, VolumeDeleteLibpod,
         },
     },
 };
+use rustix::{
+    fs::{self, FileType, Mode, OFlags, ResolveFlags},
+    io::Errno,
+};
 use seedling_core::system::{
     BoxError, BoxFuture, ContainerRuntime,
     translate::container::podman_args,
     types::{
         ContainerFilter, ContainerHealth, ContainerSpec, ContainerState, ContainerStatus,
-        ContainerSummary, ExecHandle, ExecOutput, ImageSummary, NetworkSummary, SPEC_HASH_LABEL,
+        ContainerSummary, ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary,
+        SPEC_HASH_LABEL,
     },
     volume_store::VolumeOwner,
 };
@@ -39,6 +46,15 @@ use tokio::{
 /// networks, which is on (`strict`) when the option is absent.
 const ISOLATE_OPTION: &str = "isolate";
 const ISOLATION_OFF: &str = "false";
+
+/// Label marking a container created only to read its image's files, which is
+/// never started. One found outside a probe was left by a probe that did not
+/// finish.
+const IMAGE_PROBE_LABEL: &str = "seedling.image-probe";
+
+/// The largest image user or group database read. A larger one is not read,
+/// leaving its image's user undetermined.
+const MAX_USER_DATABASE: u64 = 4 << 20;
 
 /// Whether netavark isolates a network with these options from other bridge
 /// networks. Any value but the one Seedling sets counts as isolating, so a
@@ -79,6 +95,9 @@ pub enum PodmanError {
 
 pub struct PodmanRuntime {
     client: PodmanRestClient,
+    /// Held through each image probe, so a probe removes only the probe
+    /// containers others left, never one in use.
+    probe_lock: tokio::sync::Mutex<()>,
 }
 
 /// Whether a `repo_tags` entry is podman's placeholder for "untagged".
@@ -110,7 +129,10 @@ impl PodmanRuntime {
             backtrace: std::backtrace::Backtrace::capture(),
         })?;
 
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            probe_lock: tokio::sync::Mutex::new(()),
+        })
     }
 
     /// The directories Podman keeps its containers' storage under, its
@@ -609,6 +631,129 @@ impl PodmanRuntime {
         }
     }
 
+    // spec: ACTU#user-namespaces
+    async fn image_user_files_impl(&self, reference: &str) -> Result<ImageUserFiles, PodmanError> {
+        let image = self
+            .client
+            .v5()
+            .images()
+            .image_inspect_libpod(reference)
+            .await
+            .map_err(map_api_err)?;
+        let configured_user = image
+            .config
+            .and_then(|config| config.user)
+            .filter(|user| !user.is_empty());
+
+        // The REST client decodes a container's archive as JSON, so it cannot
+        // fetch files out of one. Instead a container is created from the
+        // image, never started, and mounted, and the files are opened under
+        // its root with every symlink resolved inside it, as Podman's own
+        // user lookup resolves them. A probe that is dropped part-way, or a
+        // daemon that stops during one, leaves its container for the next
+        // probe to remove.
+        let _probing = self.probe_lock.lock().await;
+        self.remove_leftover_probes().await;
+        let created = self
+            .client
+            .v5()
+            .containers()
+            .container_create_libpod(SpecGenerator {
+                image: Some(reference.to_owned()),
+                labels: Some(HashMap::from([(
+                    IMAGE_PROBE_LABEL.to_owned(),
+                    "users".to_owned(),
+                )])),
+                // Never run, but an image with no command of its own cannot
+                // be created without one.
+                command: Some(vec!["true".to_owned()]),
+                image_volume_mode: Some("ignore".to_owned()),
+                netns: Some(Namespace {
+                    nsmode: Some("none".to_owned()),
+                    value: None,
+                }),
+                ..Default::default()
+            })
+            .await
+            .map_err(map_api_err)?;
+        let read = self.read_user_databases(&created.id).await;
+        if let Err(e) = self
+            .client
+            .v5()
+            .containers()
+            .container_unmount_libpod(&created.id)
+            .await
+        {
+            tracing::warn!(container = %created.id, "could not unmount an image probe container: {e}");
+        }
+        if let Err(e) = self.remove_container_impl(&created.id, true).await {
+            tracing::warn!(container = %created.id, "could not remove an image probe container; the next probe removes it: {e}");
+        }
+        let (passwd, group) = read?;
+        Ok(ImageUserFiles {
+            configured_user,
+            passwd,
+            group,
+        })
+    }
+
+    /// Mount the probe container `id` and read its `/etc/passwd` and
+    /// `/etc/group`.
+    async fn read_user_databases(
+        &self,
+        id: &str,
+    ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), PodmanError> {
+        let root = self
+            .client
+            .v5()
+            .containers()
+            .container_mount_libpod(id)
+            .await
+            .map_err(map_api_err)?;
+        tokio::task::spawn_blocking(move || {
+            let root = Path::new(&root);
+            Ok((
+                read_in_root(root, "etc/passwd")?,
+                read_in_root(root, "etc/group")?,
+            ))
+        })
+        .await
+        .map_err(|e| {
+            ProtocolSnafu {
+                message: format!("reading an image's user databases: {e}"),
+            }
+            .build()
+        })?
+        .map_err(|e: io::Error| {
+            ProtocolSnafu {
+                message: format!("reading an image's user databases: {e}"),
+            }
+            .build()
+        })
+    }
+
+    /// Remove the probe containers left by probes that did not finish.
+    async fn remove_leftover_probes(&self) {
+        let leftover = match self
+            .list_impl(ContainerFilter {
+                label_key: Some(IMAGE_PROBE_LABEL),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(leftover) => leftover,
+            Err(e) => {
+                tracing::warn!("could not list leftover image probe containers: {e}");
+                return;
+            }
+        };
+        for container in leftover {
+            if let Err(e) = self.remove_container_impl(&container.name, true).await {
+                tracing::warn!(container = %container.name, "could not remove a leftover image probe container: {e}");
+            }
+        }
+    }
+
     async fn list_images_impl(&self) -> Result<Vec<ImageSummary>, PodmanError> {
         let summaries = self
             .client
@@ -928,6 +1073,43 @@ fn supports_shifting(store: Option<&StoreInfo>) -> Result<bool, PodmanError> {
     }
 }
 
+/// The regular file at `rel` under `root`, with every symlink on the way
+/// resolved inside `root`, as a chroot would. `None` where the path names
+/// nothing there.
+// spec: ACTU#user-namespaces
+fn read_in_root(root: &Path, rel: &str) -> io::Result<Option<Vec<u8>>> {
+    let root_fd = fs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    // Non-blocking, so a FIFO standing at the path is not waited on.
+    let fd = match fs::openat2(
+        root_fd.as_fd(),
+        rel,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if FileType::from_raw_mode(fs::fstat(&fd)?.st_mode) != FileType::RegularFile {
+        return Err(io::Error::other(format!("/{rel} is not a regular file")));
+    }
+    let mut content = Vec::new();
+    std::fs::File::from(fd)
+        .take(MAX_USER_DATABASE + 1)
+        .read_to_end(&mut content)?;
+    if content.len() as u64 > MAX_USER_DATABASE {
+        return Err(io::Error::other(format!(
+            "/{rel} is larger than {MAX_USER_DATABASE} bytes"
+        )));
+    }
+    Ok(Some(content))
+}
+
 fn map_api_err(e: podman_rest_client::Error) -> PodmanError {
     ApiSnafu.into_error(Box::new(e))
 }
@@ -1109,6 +1291,17 @@ impl ContainerRuntime for PodmanRuntime {
                 .await
                 .map_err(map_api_err)?;
             supports_shifting(info.store.as_ref()).map_err(Into::into)
+        })
+    }
+
+    fn image_user_files<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<ImageUserFiles, BoxError>> {
+        Box::pin(async move {
+            self.image_user_files_impl(reference)
+                .await
+                .map_err(Into::into)
         })
     }
 
@@ -1485,5 +1678,71 @@ mod tests {
             exec_argv("app-web", &[], &[]),
             vec!["exec".to_owned(), "--".to_owned(), "app-web".to_owned()]
         );
+    }
+}
+
+#[cfg(test)]
+mod image_user_file_tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn an_images_user_database_is_read_from_under_its_root() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("etc")).unwrap();
+        std::fs::write(root.path().join("etc/passwd"), "app:x:70000:70000::/:/bin/sh\n").unwrap();
+
+        assert_eq!(
+            read_in_root(root.path(), "etc/passwd").unwrap().as_deref(),
+            Some(&b"app:x:70000:70000::/:/bin/sh\n"[..])
+        );
+        assert_eq!(read_in_root(root.path(), "etc/group").unwrap(), None);
+    }
+
+    // spec: ACTU#user-namespaces
+    // An absolute symlink in the image names a path in the image, never the
+    // host's file at that path.
+    #[test]
+    fn a_symlink_in_the_image_resolves_inside_its_root() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("etc")).unwrap();
+        std::fs::create_dir_all(root.path().join("usr/lib")).unwrap();
+        std::fs::write(root.path().join("usr/lib/group"), "staff:x:70001:app\n").unwrap();
+        symlink("/usr/lib/group", root.path().join("etc/group")).unwrap();
+        symlink("/etc/hostname", root.path().join("etc/passwd")).unwrap();
+
+        assert_eq!(
+            read_in_root(root.path(), "etc/group").unwrap().as_deref(),
+            Some(&b"staff:x:70001:app\n"[..])
+        );
+        assert_eq!(read_in_root(root.path(), "etc/passwd").unwrap(), None);
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn an_image_without_an_etc_directory_has_no_user_database() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(read_in_root(root.path(), "etc/passwd").unwrap(), None);
+        std::fs::write(root.path().join("etc"), "").unwrap();
+        assert_eq!(read_in_root(root.path(), "etc/passwd").unwrap(), None);
+    }
+
+    // spec: ACTU#user-namespaces
+    // Not waited on, and not read as an empty database.
+    #[test]
+    fn a_fifo_in_place_of_the_user_database_is_unreadable() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("etc")).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            root.path().join("etc/passwd"),
+            FileType::Fifo,
+            Mode::from_raw_mode(0o644),
+            0,
+        )
+        .unwrap();
+        assert!(read_in_root(root.path(), "etc/passwd").is_err());
     }
 }

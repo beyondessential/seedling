@@ -14,8 +14,8 @@ use crate::system::{
     priority::AppStandings,
     types::{
         ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, DataPlaneRules,
-        ExecHandle, ExecOutput, ImageSummary, NetworkSummary, ProxyConfig, ServiceRoute,
-        TransientUnitSpec, UnitState, UnitSummary,
+        ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary, ProxyConfig,
+        ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
     },
 };
 
@@ -172,6 +172,15 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// is a runtime that could not say, never a "no".
     // spec: ACTU#user-namespace-facilities
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>>;
+    /// The user the locally stored image `reference` is configured to run as,
+    /// and its own user and group databases. A file the image does not have
+    /// is `None`; an `Err` is a runtime that could not read the image, never
+    /// an image without the files.
+    // spec: ACTU#user-namespaces
+    fn image_user_files<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<ImageUserFiles, BoxError>>;
     /// Remove an image by reference (tag, digest ref, or image ID).
     /// Returns `true` when the image was removed, `false` when it was not
     /// present locally.

@@ -12,7 +12,7 @@ use crate::system::{
     priority::AppStandings,
     types::{
         ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, ExecHandle, ExecOutput,
-        ImageSummary, NetworkSummary, TransientUnitSpec, UnitState, UnitSummary,
+        ImageSummary, ImageUserFiles, NetworkSummary, TransientUnitSpec, UnitState, UnitSummary,
     },
 };
 
@@ -62,6 +62,13 @@ impl ContainerRuntime for UnavailableContainerRuntime {
     }
 
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn image_user_files<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<ImageUserFiles, BoxError>> {
         Box::pin(async { Err(unavailable()) })
     }
 

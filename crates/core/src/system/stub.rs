@@ -31,7 +31,7 @@ use super::{
     ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
-    types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
+    types::{ActiveState, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
     volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner},
 };
 
@@ -145,6 +145,13 @@ pub struct StubContainerRuntime {
     pull_faults: Mutex<HashMap<String, PullFault>>,
     /// The shell session containers asked for, in order.
     execs: Mutex<Vec<ContainerSpec>>,
+    /// What each image, by any reference to it, says about its user. An image
+    /// without an entry names no user and has no user or group database.
+    image_users: Mutex<HashMap<String, ImageUserFiles>>,
+    /// How many times an image's user files were read.
+    image_user_reads: AtomicUsize,
+    /// Whether reading an image's user files fails.
+    refuse_image_user_files: AtomicBool,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -199,7 +206,29 @@ impl StubContainerRuntime {
             refuse_network_creation: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
             execs: Mutex::default(),
+            image_users: Mutex::default(),
+            image_user_reads: AtomicUsize::new(0),
+            refuse_image_user_files: AtomicBool::new(false),
         }
+    }
+
+    /// Make the image `reference` name the user and carry the user and group
+    /// databases in `files`.
+    #[cfg(test)]
+    pub(crate) fn set_image_user_files(&self, reference: &str, files: ImageUserFiles) {
+        self.image_users.lock().insert(reference.to_owned(), files);
+    }
+
+    /// How many times an image's user files were read.
+    #[cfg(test)]
+    pub(crate) fn image_user_reads(&self) -> usize {
+        self.image_user_reads.load(Ordering::SeqCst)
+    }
+
+    /// Make every later read of an image's user files fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn refuse_image_user_files(&self, refuse: bool) {
+        self.refuse_image_user_files.store(refuse, Ordering::SeqCst);
     }
 
     /// How many shell session containers were asked for, though none starts.
@@ -464,6 +493,38 @@ impl ContainerRuntime for StubContainerRuntime {
 
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
         async move { Ok(true) }.boxed()
+    }
+
+    fn image_user_files<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<ImageUserFiles, BoxError>> {
+        async move {
+            self.image_user_reads.fetch_add(1, Ordering::SeqCst);
+            if self.refuse_image_user_files.load(Ordering::SeqCst) {
+                return Err(format!("reading the user files of {reference} refused").into());
+            }
+            let s = self.state.lock();
+            let image = s
+                .images
+                .values()
+                .find(|i| {
+                    i.tags.iter().any(|t| t == reference)
+                        || i.digests.iter().any(|d| d == reference)
+                        || i.id == reference
+                })
+                .ok_or_else(|| format!("no image {reference}"))?;
+            let users = self.image_users.lock();
+            Ok(image
+                .tags
+                .iter()
+                .chain(&image.digests)
+                .chain(std::iter::once(&image.id))
+                .find_map(|r| users.get(r))
+                .cloned()
+                .unwrap_or_default())
+        }
+        .boxed()
     }
 
     fn list_images<'a>(&'a self) -> BoxFuture<'a, Result<Vec<ImageSummary>, BoxError>> {
