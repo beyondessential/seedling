@@ -153,7 +153,7 @@ When a Postgres database mapped to a running cluster declares an extension the c
 
 The Postgres budget is the memory and processors the host's clusters share.
 Where an operator has set the host's Postgres budget, it is what they set; otherwise the runtime MUST take it as what remains of the host's memory and processors once it sets aside headroom for the host and its apps.
-The runtime MUST reject a Postgres budget greater than the host's memory or processors.
+The runtime MUST reject a Postgres budget greater than the host's memory or processors, and MUST take a budget an operator set earlier as no more than the host's memory and processors.
 A cluster's part of the Postgres budget is its budget weight divided by the sum of the weights of every cluster on the host.
 A cluster created without a budget weight has a weight of 1.
 An operator MAY set a cluster's budget weight.
