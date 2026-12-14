@@ -720,6 +720,30 @@ A cluster's data is a volume in Seedling's volume store, a BTRFS subvolume where
 Its socket is in `/run/seedling/postgres/<name>`, which only Seedling and the cluster can reach: Seedling connects as the `postgres` superuser over it, and every other connection is refused.
 Deleting a cluster stops it and holds its data as a held volume under its key, named `data`, to delete or restore like any other held volume.
 
+### Tuning
+
+Seedling tunes each cluster itself.
+It sets aside headroom for the host and its apps (4 GiB of memory and up to 4 processors, or half the memory on a host with less than 8 GiB), and splits the rest, the Postgres budget, between the clusters by their budget weights.
+Each cluster's settings (`shared_buffers`, `work_mem`, the parallel workers and the rest) are computed from its part, starting from the values bestool's tuning gives a server of that size.
+Its part of the memory is reserved for it against the apps' memory demands, and memory it uses beyond its part is reclaimed rather than its processes being stopped.
+
+```bash
+seedling-ctl postgres budget get
+seedling-ctl postgres budget set --memory 17179869184 --processors 6
+seedling-ctl postgres budget set --memory default
+seedling-ctl postgres clusters update main --budget-weight 2
+seedling-ctl postgres clusters settings main --set work_mem=64MB --unset jit
+```
+
+An override replaces one computed setting, and is checked against the cluster's own PostgreSQL first, so the cluster must be running to set one; removing one works in any state.
+The settings Seedling manages (the listening address and port, the socket, file paths, TLS, archiving, the extension paths, logging destination, reserved connections, WAL level and senders, and `allow_alter_system`) cannot be overridden, and `ALTER SYSTEM` is turned off, so overrides are the only way to change a cluster's settings.
+A change that PostgreSQL takes only on a restart shows in `clusters list` under `awaiting_restart`, with the settings it names, until the cluster is restarted.
+Creating or deleting a cluster changes every other cluster's part, so it can leave them awaiting a restart too.
+
+A cluster's connection count, run as `max_connections`, is the sum of the connection maximums of the databases mapped to it, within what its part can sustain, plus connections Seedling keeps for itself and for shells; `clusters list` gives each cluster's `connections` capacity, count and minimum.
+A budget weight, budget or new cluster that would leave a cluster unable to sustain its databases' connection minimums is refused, as is an override of `max_connections` below them.
+Where the host itself loses memory or processors and leaves a cluster short, the cluster holds a `postgres_connections_unsustainable` fault until it is not.
+
 ## The web interface (seedling-web)
 
 `seedling-web.service` is **enabled and started on install**. Its daemon

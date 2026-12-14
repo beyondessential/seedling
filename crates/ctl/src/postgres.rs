@@ -21,6 +21,42 @@ pub(super) enum PostgresCommand {
         #[command(subcommand)]
         command: CatalogCommand,
     },
+    /// The memory and processors the host's clusters share
+    Budget {
+        #[command(subcommand)]
+        command: BudgetCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum BudgetCommand {
+    /// Show the host's Postgres budget
+    Get,
+    /// Set the host's Postgres budget, or return a part of it to the default
+    Set {
+        /// The budget's memory in bytes, or `default`
+        #[arg(long, value_parser = parse_or_default::<u64>)]
+        memory: Option<OrDefault<u64>>,
+        /// The budget's processors, or `default`
+        #[arg(long, value_parser = parse_or_default::<u32>)]
+        processors: Option<OrDefault<u32>>,
+    },
+}
+
+/// A value, or `None` for the default.
+#[derive(Clone)]
+pub(super) struct OrDefault<T>(Option<T>);
+
+fn parse_or_default<T: std::str::FromStr>(s: &str) -> Result<OrDefault<T>, String>
+where
+    T::Err: std::fmt::Display,
+{
+    if s == "default" {
+        return Ok(OrDefault(None));
+    }
+    s.parse()
+        .map(|v| OrDefault(Some(v)))
+        .map_err(|e| format!("expected a number or `default`: {e}"))
 }
 
 #[derive(Subcommand)]
@@ -76,7 +112,7 @@ pub(super) enum ClustersCommand {
         /// The major version, which the base image must run (default the latest the host catalog lists)
         #[arg(long)]
         major: Option<u32>,
-        /// The cluster's part of the host's resources against other clusters (default 1)
+        /// The cluster's part of the host's Postgres budget against other clusters (default 1)
         #[arg(long)]
         budget_weight: Option<f64>,
         /// The cluster's app priority: high, normal or low (default high)
@@ -96,6 +132,16 @@ pub(super) enum ClustersCommand {
         budget_weight: Option<f64>,
         #[arg(long)]
         priority: Option<String>,
+    },
+    /// Set or remove a cluster's setting overrides
+    Settings {
+        name: PostgresClusterName,
+        /// An override to set, as SETTING=VALUE (repeatable)
+        #[arg(long = "set", value_parser = parse_env)]
+        set: Vec<(String, String)>,
+        /// A setting whose override to remove (repeatable)
+        #[arg(long = "unset")]
+        unset: Vec<String>,
     },
     /// Restart a cluster
     Restart {
@@ -150,6 +196,21 @@ pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
     match cmd {
         PostgresCommand::Clusters { command } => clusters(client, command).await,
         PostgresCommand::Catalog { command } => catalog(client, command).await,
+        PostgresCommand::Budget { command } => budget(client, command).await,
+    }
+}
+
+async fn budget(client: &OiClient, command: BudgetCommand) {
+    match command {
+        BudgetCommand::Get => {
+            print_result(client.request("/postgres/budget/get", json!({})).await);
+        }
+        BudgetCommand::Set { memory, processors } => {
+            let mut params = json!({});
+            set(&mut params, "memory", memory.map(|m| m.0));
+            set(&mut params, "processors", processors.map(|p| p.0));
+            print_result(client.request("/postgres/budget/set", params).await);
+        }
     }
 }
 
@@ -217,6 +278,14 @@ async fn clusters(client: &OiClient, command: ClustersCommand) {
             set(&mut params, "budget_weight", budget_weight);
             set(&mut params, "priority", priority);
             print_result(client.request("/postgres/clusters/update", params).await);
+        }
+        ClustersCommand::Settings { name, set, unset } => {
+            let params = json!({
+                "name": name,
+                "set": set.into_iter().collect::<BTreeMap<_, _>>(),
+                "unset": unset,
+            });
+            print_result(client.request("/postgres/clusters/settings", params).await);
         }
         ClustersCommand::Restart { name, yes } => {
             if !yes {
