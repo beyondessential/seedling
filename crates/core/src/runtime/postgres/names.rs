@@ -124,6 +124,15 @@ impl Names {
         self.proposed.borrow().clone()
     }
 
+    /// What this evaluation held, for the evaluated app to keep.
+    pub fn held(&self) -> Held {
+        Held {
+            app: self.app.clone(),
+            recorded: self.recorded.clone(),
+            proposed: self.proposals(),
+        }
+    }
+
     /// The values for `key`: those recorded for it, those already proposed
     /// for it in this evaluation, or a fresh proposal.
     // spec: PGDA#allocation
@@ -211,6 +220,40 @@ impl Names {
                     || proposed.values().any(|a| a.role_name == name)
             }
         }
+    }
+}
+
+/// What one evaluation held of its app's allocation: the values recorded when
+/// it ran, and those it proposed.
+///
+/// Kept with the evaluated app, so that the commit adopting the evaluation
+/// records exactly what it proposed, and so that running the app's script
+/// again to recover its closures hands them the values its resources were
+/// declared with.
+// spec: PGDA#allocation
+// spec: PGDB#connection-details
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    app: Option<String>,
+    recorded: BTreeMap<Key, Allocation>,
+    proposed: BTreeMap<Key, Allocation>,
+}
+
+impl Held {
+    /// What the evaluation proposed, for the commit that adopts it to record.
+    pub fn proposals(&self) -> &BTreeMap<Key, Allocation> {
+        &self.proposed
+    }
+
+    /// The allocation for running the script again: every value the
+    /// evaluation held, proposals included, given back as they were.
+    pub fn names(&self) -> Names {
+        let Some(app) = &self.app else {
+            return Names::placeholders();
+        };
+        let mut recorded = self.recorded.clone();
+        recorded.extend(self.proposed.clone());
+        Names::new(app.clone(), recorded, BTreeSet::new(), BTreeSet::new())
     }
 }
 
@@ -403,6 +446,29 @@ mod tests {
         let second = names.get(&Key::database("orders"));
         assert_eq!(first, second);
         assert_eq!(names.proposals().len(), 1);
+    }
+
+    // spec: PGDB#connection-details
+    #[test]
+    fn running_the_script_again_gives_back_what_the_evaluation_held() {
+        let recorded = BTreeMap::from([(
+            Key::database("orders"),
+            Allocation {
+                dbname: "shop_orders".into(),
+                role_name: "shop_orders".into(),
+                password: "recorded".into(),
+            },
+        )]);
+        let names = Names::new("shop", recorded, BTreeSet::new(), BTreeSet::new());
+        let owner = names.get(&Key::database("orders"));
+        let reporting = names.get(&Key::role("orders", "reporting"));
+        let held = names.held();
+        assert_eq!(held.proposals().len(), 1);
+
+        let again = held.names();
+        assert_eq!(again.get(&Key::database("orders")), owner);
+        assert_eq!(again.get(&Key::role("orders", "reporting")), reporting);
+        assert!(again.proposals().is_empty());
     }
 
     // spec: PGDB#connection-details

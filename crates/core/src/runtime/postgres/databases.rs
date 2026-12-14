@@ -12,7 +12,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use seedling_protocol::names::AppName;
 
 use crate::runtime::db::Db;
-use crate::runtime::postgres::names::{Allocation, Key};
+use crate::runtime::postgres::names::{Allocation, Key, Names};
 use crate::runtime::secrets::Cipher;
 
 /// The owner role's `role` column, which no declaration names.
@@ -114,6 +114,18 @@ pub fn taken_roles(db: &Db) -> rusqlite::Result<BTreeSet<String>> {
     rows.collect()
 }
 
+/// The allocation for evaluating `app`'s definition on this host: what is
+/// recorded for it, over every name recorded for any app.
+// spec: PGDA#allocation
+pub fn names(db: &Db, cipher: &Cipher, app: &AppName) -> rusqlite::Result<Names> {
+    Ok(Names::new(
+        app.as_str(),
+        recorded(db, cipher, app)?,
+        taken_databases(db)?,
+        taken_roles(db)?,
+    ))
+}
+
 /// Record `proposals` for `app`.
 ///
 /// The caller holds the transaction that commits the generation or other
@@ -157,13 +169,49 @@ pub fn record(
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
                 return Err(RecordError::NameTaken {
-                    name: allocation.role_name.clone(),
+                    name: taken_name(db, key, allocation)?,
                 });
             }
             Err(e) => return Err(RecordError::Failed(e)),
         }
     }
     Ok(())
+}
+
+/// Record `proposals` for `app` in a commit of their own, all of them or
+/// none, for an evaluation whose adoption records no generation.
+// spec: PGDA#allocation
+pub fn record_all(
+    db: &Db,
+    cipher: &Cipher,
+    app: &AppName,
+    proposals: &BTreeMap<Key, Allocation>,
+) -> Result<(), RecordError> {
+    let tx = db.conn.unchecked_transaction()?;
+    record(db, cipher, app, proposals)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Which of `allocation`'s names another record holds, for a recording the
+/// unique indexes refused.
+///
+/// Only the owner role's row holds the database's name, so the database name
+/// is the one taken only where an owner role was refused and another
+/// database's owner role holds it.
+fn taken_name(db: &Db, key: &Key, allocation: &Allocation) -> rusqlite::Result<String> {
+    let database_taken = key.role.is_none()
+        && db.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM postgres_database_names \
+             WHERE role = ?1 AND dbname = ?2)",
+            rusqlite::params![OWNER, allocation.dbname],
+            |row| row.get::<_, bool>(0),
+        )?;
+    Ok(if database_taken {
+        allocation.dbname.clone()
+    } else {
+        allocation.role_name.clone()
+    })
 }
 
 /// Discard every allocation recorded for `app`.
@@ -190,7 +238,6 @@ pub fn passwords(db: &Db, cipher: &Cipher, app: &AppName) -> rusqlite::Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::postgres::names::Names;
 
     fn db() -> Db {
         Db::open_in_memory().expect("the database opens")
@@ -253,7 +300,10 @@ mod tests {
             )]),
         )
         .expect_err("the same database name is refused");
-        assert!(matches!(err, RecordError::NameTaken { .. }), "got {err:?}");
+        assert!(
+            matches!(&err, RecordError::NameTaken { name } if name == "shop_orders"),
+            "got {err:?}"
+        );
     }
 
     // spec: PGDA#allocation
@@ -281,7 +331,10 @@ mod tests {
             )]),
         )
         .expect_err("the same role name is refused");
-        assert!(matches!(err, RecordError::NameTaken { .. }), "got {err:?}");
+        assert!(
+            matches!(&err, RecordError::NameTaken { name } if name == "shop_orders"),
+            "got {err:?}"
+        );
     }
 
     // spec: PGDA#allocation

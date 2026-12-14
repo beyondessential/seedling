@@ -126,6 +126,7 @@ mod tests {
             &bundle,
             &BTreeMap::new(),
             &crate::runtime::seeds::AppSeed::for_tests(),
+            crate::runtime::postgres::names::Names::placeholders(),
             &crate::ScriptLimits::default(),
         );
         assert!(error.is_none(), "{error:?}");

@@ -453,6 +453,9 @@ pub(crate) fn discover_images(
             &bundle,
             &stored_params,
             &seed,
+            // spec: PGDA#allocation
+            // A probe is adopted by nothing, so its proposals are discarded.
+            super::apps::postgres_names(state, &name)?,
             &state.script_limits,
         );
         // spec: IMGM#image-discovery

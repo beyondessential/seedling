@@ -407,7 +407,7 @@ pub(crate) fn rejections_of(
     last_good: Option<LastGood>,
     seed: &crate::runtime::seeds::AppSeed,
     not_installed: bool,
-) -> Vec<crate::runtime::apps::Rejection> {
+) -> Result<Vec<crate::runtime::apps::Rejection>, OiError> {
     let (proposed_app, validation) = evaluated;
     let awaited = validation
         .failure
@@ -420,12 +420,16 @@ pub(crate) fn rejections_of(
             validation.rejections.clone(),
         ),
         (Some(_), Some((bundle, values))) => {
+            // spec: PGDA#allocation
+            // A fallback validates and is adopted by nothing, so its
+            // proposals are discarded with it.
             let (last_app, fallback) = crate::runtime::apps::evaluate_validated(
                 app,
                 &bundle,
                 &values,
                 proposed,
                 seed,
+                super::apps::postgres_names(state, app)?,
                 &state.script_limits,
             );
             if fallback.failure.is_some() {
@@ -460,17 +464,22 @@ pub(crate) fn rejections_of(
         }
     }
     rejections.sort_by(|a, b| a.name.cmp(&b.name));
-    rejections
+    Ok(rejections)
 }
 
 /// Validate the values a parameter change would leave the app with, before
-/// anything is persisted.
+/// anything is persisted, giving what the evaluation with them proposed of
+/// the app's Postgres names for the change's commit to record.
 // spec: PRM#validation
+// spec: PGDA#allocation
 fn validate_proposed(
     state: &OiState,
     app: &AppName,
     proposed: &BTreeMap<String, SuppliedValue>,
-) -> Result<(), OiError> {
+) -> Result<
+    BTreeMap<crate::runtime::postgres::names::Key, crate::runtime::postgres::names::Allocation>,
+    OiError,
+> {
     let (bundle, seed, last_good, not_installed) = {
         let reg = state.registry.read();
         let entry = reg.get(app.as_str()).expect("confirmed registered");
@@ -494,6 +503,7 @@ fn validate_proposed(
         &values,
         proposed,
         &seed,
+        super::apps::postgres_names(state, app)?,
         &state.script_limits,
     );
     let rejections = rejections_of(
@@ -504,9 +514,9 @@ fn validate_proposed(
         last_good,
         &seed,
         not_installed,
-    );
+    )?;
     if rejections.is_empty() {
-        Ok(())
+        Ok(super::apps::postgres_proposals(&proposed_app))
     } else {
         Err(super::apps::validation_error(&rejections))
     }
@@ -543,7 +553,7 @@ pub(crate) fn set_params(
         return Ok(json!({ "generation": previous_generation }));
     }
 
-    validate_proposed(state, app, &params.params.proposed(&current))?;
+    let proposals = validate_proposed(state, app, &params.params.proposed(&current))?;
 
     let secret: BTreeMap<ParamName, bool> = edits
         .iter()
@@ -559,9 +569,10 @@ pub(crate) fn set_params(
 
     let (generation, stored) = state
         .db
-        .call(move |db| -> rusqlite::Result<_> {
-            // spec: GEN#generation-numbers — the stored values commit with their bump.
-            db.atomically(|db| {
+        .call(
+            move |db| -> Result<_, crate::runtime::postgres::databases::RecordError> {
+                // spec: GEN#generation-numbers — the stored values commit with their bump.
+                let tx = db.conn.unchecked_transaction()?;
                 let stored = store_edits(
                     db,
                     &cipher,
@@ -574,10 +585,13 @@ pub(crate) fn set_params(
                     let records: Vec<_> = stored.iter().map(StoredEdit::record).collect();
                     generations::bump_param_change(db, &app_owned, &records, &cipher)?
                 };
+                // spec: PGDA#allocation
+                crate::runtime::postgres::databases::record(db, &cipher, &app_owned, &proposals)?;
+                tx.commit()?;
                 Ok((generation, stored))
-            })
-        })
-        .map_err(|e| OiError::internal(format!("db error: {e}")))?;
+            },
+        )
+        .map_err(|e| super::apps::commit_error("db error", e))?;
 
     reload_and_persist_apperror(state, app, generation)?;
 

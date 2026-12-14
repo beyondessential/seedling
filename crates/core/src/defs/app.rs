@@ -79,6 +79,10 @@ pub(crate) fn capture_closures(
         .seed
         .as_ref()
         .map(crate::runtime::seeds::AppSeedFrame::enter);
+    // spec: PGDB#connection-details
+    let _names = app.postgres.as_ref().map(|held| {
+        crate::runtime::postgres::names::NamesFrame::install(std::rc::Rc::new(held.names()))
+    });
     let app_name = app.def.load().name.clone();
     fresh_app.def.rcu(|d| {
         let mut d = (**d).clone();
@@ -687,6 +691,11 @@ pub struct App {
     /// app's resources were declared with.
     // spec: RND#seeds
     pub(crate) seed: Option<crate::runtime::seeds::AppSeed>,
+    /// What the evaluation held of the app's Postgres names and passwords,
+    /// which evaluating its script again is given too, and which the commit
+    /// adopting it records the proposals of.
+    // spec: PGDA#allocation
+    pub(crate) postgres: Option<crate::runtime::postgres::names::Held>,
     /// The evaluation this app is declared by, which holds the selections
     /// its script gives its gates.
     evaluation: EvaluationId,
@@ -711,6 +720,7 @@ impl App {
             stored: Arc::new(parking_lot::Mutex::new(BTreeMap::new())),
             bundle,
             seed: None,
+            postgres: None,
             evaluation: EvaluationId::fresh(),
             reads: Arc::default(),
         }

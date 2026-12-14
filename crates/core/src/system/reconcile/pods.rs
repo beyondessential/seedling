@@ -58,6 +58,10 @@ pub(super) struct PodActuationUpdate {
     pub registry_failures: Vec<ResourceInstance>,
     /// Instances blocked from starting because a required external volume has no mapping.
     pub external_volume_failures: Vec<(ResourceInstance, String)>,
+    /// Instances blocked from starting because a Postgres database they mount
+    /// is not mapped.
+    // spec: PGDB#mounting
+    pub postgres_database_failures: Vec<(ResourceInstance, String)>,
     /// Instances whose start failed for reasons other than image pull or registry.
     pub start_failures: Vec<(ResourceInstance, String)>,
     /// Instances whose stop failed.
@@ -131,6 +135,7 @@ struct PodInstanceResult {
     unscheduled: Option<ResourceInstance>,
     registry_failure: Option<ResourceInstance>,
     external_volume_failure: Option<(ResourceInstance, String)>,
+    postgres_database_failure: Option<(ResourceInstance, String)>,
     start_failure: Option<(ResourceInstance, String)>,
     stop_failure: Option<(ResourceInstance, String)>,
     observe_failure: Option<(ResourceInstance, String)>,
@@ -281,6 +286,7 @@ async fn observe_one_pod<'a>(
         unscheduled: None,
         registry_failure: None,
         external_volume_failure: None,
+        postgres_database_failure: None,
         start_failure: None,
         stop_failure: None,
         observe_failure: None,
@@ -931,6 +937,19 @@ async fn actuate_one_pod(
                     result.external_volume_failure = Some((dr.instance.clone(), name.clone()));
                     format!("error: external_volume_unmapped {name}")
                 }
+                // spec: PGDB#mounting
+                Err(crate::system::actuator::ActuateError::PostgresDatabaseUnmapped {
+                    ref name,
+                    ..
+                }) => {
+                    error!(
+                        instance = %dr.instance.display_name,
+                        database = %name,
+                        "pods: Postgres database not mapped"
+                    );
+                    result.postgres_database_failure = Some((dr.instance.clone(), name.clone()));
+                    format!("error: postgres_database_unmapped {name}")
+                }
                 // spec: ACTU#ordering-and-workloads
                 // Not a failed start: the volume's pass runs in the volumes
                 // phase, and the start is tried again once it is in line.
@@ -1310,6 +1329,7 @@ pub(super) async fn observe_and_actuate(
         unscheduled: Vec::new(),
         registry_failures: Vec::new(),
         external_volume_failures: Vec::new(),
+        postgres_database_failures: Vec::new(),
         start_failures: Vec::new(),
         stop_failures: Vec::new(),
         observe_failures: Vec::new(),
@@ -1361,6 +1381,9 @@ pub(super) async fn observe_and_actuate(
         }
         if let Some(f) = result.external_volume_failure {
             update.external_volume_failures.push(f);
+        }
+        if let Some(f) = result.postgres_database_failure {
+            update.postgres_database_failures.push(f);
         }
         if let Some(f) = result.start_failure {
             update.start_failures.push(f);
