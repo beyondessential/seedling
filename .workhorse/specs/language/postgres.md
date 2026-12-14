@@ -4,7 +4,7 @@ id: PGDB
 
 # Postgres databases
 
-Applies to the BSL `PostgresDatabase` and `PostgresRole` types, through which a script declares the Postgres databases its app needs, the roles and extensions each needs, and hands their connection details to its workloads.
+Applies to the BSL `PostgresDatabase` and `PostgresRole` types, through which a script declares the Postgres databases its app needs, the roles, extensions and connections each needs, and hands their connection details to its workloads.
 
 ## Borrowed terms
 
@@ -52,6 +52,16 @@ A Postgres database that never calls it requires major version 18 or later.
 `db.extension(name: string)` MUST declare that the Postgres database needs the extension `name`, and MUST return `db`.
 `name` MUST be between 1 and 63 characters long and consist of lowercase ASCII letters, ASCII digits, `_` and `-`, and `extension` MUST throw otherwise.
 Declaring an extension already declared MUST leave the declaration as it was.
+
+`db.connections(min: number, max: number)` MUST set the connections the Postgres database needs, and MUST return `db`.
+`min` is the number of connections the app needs to the database to work, and `max` the most its roles hold open at once.
+`min` and `max` MUST be positive integers with `min` no greater than `max`, and `connections` MUST throw otherwise.
+Calling `connections` again MUST replace the earlier bounds.
+A Postgres database that never calls it needs a minimum of 1 connection and a maximum of 20.
+The runtime MUST NOT let the Postgres database's roles hold more than `max` connections to it open at once.
+
+> [!NOTE]
+> A cluster's [settings](../runtime/postgres/clusters.md#settings) are sized from the connections its databases need, so the bounds decide whether a database fits on a cluster as well as what it can hold there.
 
 `db.port(port: number)` MUST set the port at which a pod reaches the Postgres database, and MUST return `db`.
 `port` follows the [port rules](overview.md#ports).
