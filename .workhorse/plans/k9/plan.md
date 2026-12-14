@@ -96,7 +96,6 @@ The VM carries the image's sysctls, AppArmor and lockdown settings, so what pass
 - [x] Verify rootful podman with explicit ID maps creates the container's network, mount, IPC, UTS and PID namespaces owned by its user namespace (a granted `NET_BIND_SERVICE` binds port 80, `NET_ADMIN` configures the pod network); if not, create the network namespace from inside the user namespace
 - [x] Verify ID-mapped overlay layers with explicit maps on the VM's kernel, and settle the image-mapping probe
 - [x] Verify a granted `SYS_PTRACE` works within a container's user namespace under `kernel.yama.ptrace_scope = 2`, and record the result in the CTR note if it doesn't
-- [ ] Check whether the NAT64 translator can run namespaced with a daemon-owned TUN device; if so, add it to the ACTU list (deferred: the spec keeps it outside, and nothing else depends on it)
 - [x] Add `libnss-systemd` and `systemd-userdbd` to the deb's `Depends`, and to `docs/deploying.md`
 - [x] Range table migration and allocator, with the undetermined variant split from "free"
 - [x] userdb publication, republish at start, removal by recorded name; reserved `seedling-` prefix
@@ -115,7 +114,7 @@ The VM carries the image's sysctls, AppArmor and lockdown settings, so what pass
 - [x] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
 - [x] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults
 - [x] Run the daemon end to end in the VM: proxy, resolver and a two-instance Deployment on distinct published ranges (`ps` names them), ID-mapped `nosuid,nodev` BTRFS volume with on-disk IDs matching the container's, NFS bind volume refused at creation by the real probe, republish after `/run/userdb` was lost, and `user_namespaces_unavailable` filed and cleared with `nsswitch.conf`
-- [ ] Run the CIS compliance scan in the VM with workloads running (needs the ComplianceAsCode content the linux-images CI builds)
+- Run the CIS compliance scan in the VM with workloads running: moved to its own card, A10
 
 ## Later (krun)
 
