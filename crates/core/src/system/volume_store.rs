@@ -244,20 +244,6 @@ pub trait VolumeStorage: Send + Sync + 'static {
     ) -> BoxFuture<'a, std::io::Result<()>>;
 }
 
-/// Give everything under `path`, then `path` itself, to `uid` and `gid`. A
-/// symlink is given away itself and never followed, so nothing outside the
-/// tree changes hands. The root goes last, so a walk cut short leaves the root
-/// still someone else's and is done again in full.
-#[cfg(unix)]
-pub fn give_tree(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(path)?.is_dir() {
-        for entry in std::fs::read_dir(path)? {
-            give_tree(&entry?.path(), uid, gid)?;
-        }
-    }
-    std::os::unix::fs::lchown(path, Some(uid), Some(gid))
-}
-
 /// Whether `path` is a directory the daemon may act on as its own
 /// storage, `false` when nothing is there at all.
 ///

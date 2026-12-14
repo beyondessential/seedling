@@ -58,11 +58,9 @@ impl VolumeStorage for HostVolumeStorage {
     ) -> BoxFuture<'a, std::io::Result<()>> {
         async move {
             let path = path.to_owned();
-            tokio::task::spawn_blocking(move || {
-                seedling_core::system::volume_store::give_tree(&path, uid, gid)
-            })
-            .await
-            .map_err(std::io::Error::other)?
+            tokio::task::spawn_blocking(move || crate::confined::give_tree(&path, uid, gid))
+                .await
+                .map_err(std::io::Error::other)?
         }
         .boxed()
     }
