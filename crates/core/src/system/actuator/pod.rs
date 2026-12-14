@@ -381,7 +381,8 @@ impl Actuator {
         standing: WorkloadStanding,
         build_argv: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)]) -> Vec<String>,
     ) -> Result<Option<String>, ActuateError> {
-        self.ensure_image_available(image).await?;
+        self.ensure_image_available_for(&instance.app, image)
+            .await?;
 
         // spec: ACTU#deployment-and-job-instances
         // Each anonymous volume is recorded against the instance before its

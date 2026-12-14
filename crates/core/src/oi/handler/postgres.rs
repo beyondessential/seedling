@@ -17,7 +17,10 @@ use serde_json::{Map, Value, json};
 
 use super::definition::block_on;
 use crate::{
-    defs::resource::ResourceKind,
+    defs::{
+        container::{check_image_ref, image_registry},
+        resource::ResourceKind,
+    },
     oi::{handler::RequestCtx, state::OiState},
     runtime::{
         apps::{AppKind, AppPhase, AppRegistry, seeds::store_app_seed, transition_phase},
@@ -25,17 +28,20 @@ use crate::{
         faults::{self, FaultScope},
         gates, generations, history,
         postgres::{
+            catalog as runtime_catalog,
             clusters::{self, ClusterRecord},
             definition, image, paths,
             probe::{self, Reach},
             state::{self as cluster_state, Observed},
         },
         priority::{self, AppPriority},
-        restart_gens,
+        registries, restart_gens,
         seeds::{AppSeed, Seed},
     },
     system::types::{ContainerFilter, ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL},
 };
+
+pub(crate) mod catalog;
 
 /// The major version below which a cluster is refused.
 const MIN_MAJOR: u32 = 18;
@@ -67,6 +73,28 @@ const RESTART_POLL_MAX: Duration = Duration::from_secs(4);
 
 fn invalid(message: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::RequirementsInvalid, message.into())
+}
+
+/// Refuse `image` where it is no full image reference, or where its registry
+/// is outside the registry allowlist, naming the registry.
+// spec: PGCL#images
+// spec: PGM#requests
+fn check_registry(state: &OiState, image: &str) -> Result<(), OiError> {
+    check_image_ref(image).map_err(invalid)?;
+    let registry =
+        image_registry(image).ok_or_else(|| invalid(format!("image {image} names no registry")))?;
+    let allowed = state
+        .db
+        .call(registries::list_allowed_registries)
+        .map_err(|e| OiError::internal(format!("reading the registry allowlist: {e}")))?;
+    if allowed.iter().any(|r| r == registry) {
+        Ok(())
+    } else {
+        Err(OiError::new(
+            ErrorCode::RegistryNotAllowed,
+            format!("registry {registry} of image {image} is not on the registry allowlist"),
+        ))
+    }
 }
 
 // spec: PGM#requests
@@ -233,6 +261,10 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
         })
         .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
 
+    // spec: PGM#listing-clusters
+    // An unreadable catalog leaves no cluster's standing against it known,
+    // which the listing does not paper over.
+    let host_catalog = catalog::read(state)?;
     let crash_loops = crash_looping_apps(state);
     let standings = standings(state, &records, &crash_loops);
     // spec: PGM#listing-clusters
@@ -255,6 +287,13 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             }
             None => AppPriority::default(),
         };
+        // spec: PGCL#images
+        let (behind, behind_known) =
+            match runtime_catalog::behind(&host_catalog, record.major, record.version.as_deref()) {
+                runtime_catalog::Behind::By(version) => (Value::String(version), true),
+                runtime_catalog::Behind::UpToDate => (Value::Null, true),
+                runtime_catalog::Behind::Unknown => (Value::Null, false),
+            };
         let observed = cluster_state::observe(standing.phase, standing.crash_looping, || {
             // Only a cluster `reach_all` connected to reaches here, and it
             // connected to every cluster this decision asks about. A missing
@@ -269,10 +308,8 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             "major": record.major,
             "version": observed.version,
             "base_image": record.base_image,
-            // The host catalog arrives with its own card; until then no
-            // cluster can be judged behind it.
-            "behind": Value::Null,
-            "behind_known": false,
+            "behind": behind,
+            "behind_known": behind_known,
             "state": observed.state.as_str(),
             "budget_weight": record.budget_weight,
             "priority": priority.as_str(),
@@ -458,48 +495,17 @@ fn probe_image(state: &OiState, image: &str, limit: Duration) -> Result<ExecOutp
     }
 }
 
-// spec: PGM#creating-a-cluster
-// spec: PGCL#clusters
-pub(crate) fn create_cluster(
+/// Pull `image` and learn what it runs, refusing it where its major version
+/// is below the minimum, is not `major` where one is wanted, or cannot be
+/// determined.
+// spec: PGCL#images
+fn probe_base_image(
     state: &OiState,
-    params: CreateParams,
-    ctx: &RequestCtx,
-) -> HandlerResult {
-    let name = cluster_name(&params.name)?;
-    if let Some(major) = params.major
-        && major < MIN_MAJOR
-    {
-        return Err(invalid(format!(
-            "the major version must be {MIN_MAJOR} or later, got {major}"
-        )));
-    }
-    let weight = budget_weight(params.budget_weight.unwrap_or(1.0))?;
-    // spec: PRIO#priority-setting
-    let priority = match params.priority.as_deref() {
-        Some(p) => app_priority(p)?,
-        None => AppPriority::High,
-    };
-    // spec: PGM#creating-a-cluster
-    // The host catalog lists no images until it is fetched, so a cluster
-    // needs a base image named.
-    let base_image = match params.base_image.as_deref().map(str::trim) {
-        Some(image) if !image.is_empty() => image.to_owned(),
-        _ => {
-            return Err(invalid(
-                "base_image is required: the host catalog lists no image to default to",
-            ));
-        }
-    };
-
-    // Refuse a name already taken before pulling anything. The check that
-    // decides is the one under the lock below.
-    if taken_name(state, &name)? {
-        return Err(invalid(format!("a cluster named {name} already exists")));
-    }
-
-    // spec: PGCL#images
-    pull(state, &base_image, PULL_WAIT)?;
-    let output = probe_image(state, &base_image, PROBE_WAIT)?;
+    image: &str,
+    major: Option<u32>,
+) -> Result<image::ImageFacts, OiError> {
+    pull(state, image, PULL_WAIT)?;
+    let output = probe_image(state, image, PROBE_WAIT)?;
     let facts = image::parse_probe(&output)
         .map_err(|e| invalid(format!("the base image is refused: {e}")))?;
     if facts.major < MIN_MAJOR {
@@ -508,7 +514,7 @@ pub(crate) fn create_cluster(
             facts.version
         )));
     }
-    if let Some(major) = params.major
+    if let Some(major) = major
         && major != facts.major
     {
         return Err(invalid(format!(
@@ -516,11 +522,66 @@ pub(crate) fn create_cluster(
             facts.version
         )));
     }
+    Ok(facts)
+}
+
+// spec: PGM#creating-a-cluster
+// spec: PGCL#clusters
+pub(crate) fn create_cluster(
+    state: &OiState,
+    params: CreateParams,
+    ctx: &RequestCtx,
+) -> HandlerResult {
+    let name = cluster_name(&params.name)?;
+    let weight = budget_weight(params.budget_weight.unwrap_or(1.0))?;
+    // spec: PRIO#priority-setting
+    let priority = match params.priority.as_deref() {
+        Some(p) => app_priority(p)?,
+        None => AppPriority::High,
+    };
+    // spec: PGM#creating-a-cluster
+    // spec: PGCL#clusters
+    let (major, base_image) = match params.base_image.as_deref().map(str::trim) {
+        Some(image) if !image.is_empty() => (params.major, image.to_owned()),
+        _ => {
+            let catalog = catalog::read(state)?;
+            let major = match params.major {
+                Some(major) => major,
+                None => catalog.latest_major().ok_or_else(|| {
+                    invalid("the host catalog lists no base image to default to; name a base_image")
+                })?,
+            };
+            let entry = catalog.base_image(major).ok_or_else(|| {
+                invalid(format!(
+                    "the host catalog lists no base image for major version {major}; name a base_image"
+                ))
+            })?;
+            (Some(major), entry.image.clone())
+        }
+    };
+    if let Some(major) = major
+        && major < MIN_MAJOR
+    {
+        return Err(invalid(format!(
+            "the major version must be {MIN_MAJOR} or later, got {major}"
+        )));
+    }
+    // spec: PGCL#images
+    check_registry(state, &base_image)?;
+
+    // Refuse a name already taken before pulling anything. The check that
+    // decides is the one under the lock below.
+    if taken_name(state, &name)? {
+        return Err(invalid(format!("a cluster named {name} already exists")));
+    }
+
+    let facts = probe_base_image(state, &base_image, major)?;
 
     let record = ClusterRecord {
         name: name.clone(),
         major: facts.major,
         base_image: base_image.clone(),
+        version: Some(facts.version.clone()),
         uid: facts.uid,
         gid: facts.gid,
         budget_weight: weight,
@@ -632,21 +693,96 @@ pub(crate) fn create_cluster(
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateParams {
     name: String,
+    /// Left out: unchanged. `null`: the host catalog's current image for the
+    /// cluster's major version.
+    #[serde(default, deserialize_with = "present")]
+    base_image: Option<Option<String>>,
     #[serde(default)]
     budget_weight: Option<f64>,
     #[serde(default)]
     priority: Option<String>,
 }
 
+/// A member that is present, `null` included, as `Some`; serde's default
+/// takes `null` for a member left out.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// The base image an update asks for, as the request read the cluster.
+struct RequestedBaseImage {
+    /// The base image the cluster was recorded with when the request was
+    /// read, so a change made meanwhile is neither overwritten unseen nor
+    /// taken for the one asked for.
+    from: String,
+    /// The image to move to, or `None` where the cluster already ran the one
+    /// asked for.
+    change: Option<NewBaseImage>,
+}
+
+/// A base image to move a cluster to, with what its probe read of it.
+struct NewBaseImage {
+    image: String,
+    facts: image::ImageFacts,
+}
+
+/// The base image an update asks for, pulled and probed where the cluster
+/// does not already run it.
+///
+/// Runs outside the cluster's lock: a pull takes minutes, and the lock holds
+/// up the cluster's every other change.
+// spec: PGCL#images
+// spec: PGM#changing-a-cluster
+fn new_base_image(
+    state: &OiState,
+    name: &PostgresClusterName,
+    requested: Option<String>,
+) -> Result<RequestedBaseImage, OiError> {
+    let record = existing(state, name)?;
+    let image = match requested.as_deref().map(str::trim) {
+        Some("") => return Err(invalid("base_image must not be empty")),
+        Some(image) => image.to_owned(),
+        None => catalog::read(state)?
+            .base_image(record.major)
+            .map(|e| e.image.clone())
+            .ok_or_else(|| {
+                invalid(format!(
+                    "the host catalog lists no base image for major version {}",
+                    record.major
+                ))
+            })?,
+    };
+    check_registry(state, &image)?;
+    if image == record.base_image {
+        return Ok(RequestedBaseImage {
+            from: record.base_image,
+            change: None,
+        });
+    }
+    let facts = probe_base_image(state, &image, Some(record.major))?;
+    Ok(RequestedBaseImage {
+        from: record.base_image,
+        change: Some(NewBaseImage { image, facts }),
+    })
+}
+
 // spec: PGM#changing-a-cluster
 pub(crate) fn update_cluster(
-    state: &OiState,
+    state: &Arc<OiState>,
     params: UpdateParams,
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = cluster_name(&params.name)?;
     let weight = params.budget_weight.map(budget_weight).transpose()?;
     let priority = params.priority.as_deref().map(app_priority).transpose()?;
+    let requested = params
+        .base_image
+        .map(|requested| new_base_image(state, &name, requested))
+        .transpose()?;
 
     let cluster = state.postgres_cluster_lock(&name);
     let _cluster = cluster.lock();
@@ -654,6 +790,21 @@ pub(crate) fn update_cluster(
     let key = record.key();
 
     let mut changes = Map::new();
+    // spec: PGM#changing-a-cluster
+    // Compared under the lock, so a request whose image the cluster already
+    // ran is a no-op only while it still runs it.
+    if let Some(requested) = &requested
+        && record.base_image != requested.from
+    {
+        return Err(invalid(format!(
+            "cluster {name}'s base image changed to {} while this request ran",
+            record.base_image
+        )));
+    }
+    let base_image = requested.and_then(|r| r.change);
+    if let Some(new) = &base_image {
+        changes.insert("base_image".to_owned(), json!(new.image));
+    }
     if let Some(w) = weight {
         changes.insert("budget_weight".to_owned(), json!(w));
     }
@@ -664,8 +815,40 @@ pub(crate) fn update_cluster(
         return Err(invalid("the request changes nothing"));
     }
 
-    let name_owned = name.clone();
-    state
+    // spec: PGCL#images
+    // The cluster's definition is rendered from its record, so a new base
+    // image is a new definition, evaluated before anything is written.
+    let rebuilt = match &base_image {
+        None => None,
+        Some(new) => {
+            let mut next = record.clone();
+            next.base_image = new.image.clone();
+            next.version = Some(new.facts.version.clone());
+            next.uid = new.facts.uid;
+            next.gid = new.facts.gid;
+            let bundle = definition::bundle(&next);
+            let seed = registered_seed(state, &key)?;
+            let (app, script_error) = crate::runtime::apps::evaluate(
+                &key,
+                &bundle,
+                &BTreeMap::new(),
+                &seed,
+                &state.script_limits,
+            );
+            if let Some(e) = script_error {
+                return Err(OiError::internal(format!(
+                    "the built-in cluster definition does not evaluate: {e}"
+                )));
+            }
+            Some((next, bundle, app, seed))
+        }
+    };
+
+    let (name_owned, key_owned) = (name.clone(), key.clone());
+    let written = rebuilt
+        .as_ref()
+        .map(|(next, bundle, ..)| (next.clone(), Arc::clone(bundle)));
+    let generation = state
         .db
         .call(move |db| {
             db.atomically(|db| {
@@ -674,17 +857,126 @@ pub(crate) fn update_cluster(
                 }
                 // spec: PRIO#priority-setting
                 if let Some(p) = priority {
-                    priority::save_app_priority(db, &key, p)?;
+                    priority::save_app_priority(db, &key_owned, p)?;
                 }
-                Ok(())
+                let Some((next, bundle)) = written else {
+                    return Ok(None);
+                };
+                clusters::set_base_image(
+                    db,
+                    &name_owned,
+                    &next.base_image,
+                    next.version.as_deref().unwrap_or_default(),
+                    next.uid,
+                    next.gid,
+                )?;
+                // spec: PGCL#clusters
+                generations::bump_script_update(db, &key_owned, &bundle, &Source::built_in(), None)
+                    .map(Some)
             })
         })
         .map_err(|e| OiError::internal(format!("recording the change: {e}")))?;
 
+    if let (Some((_, bundle, app, seed)), Some(generation)) = (rebuilt, generation) {
+        super::apps::record_initial_run(state, &key, &bundle, &seed, generation, &app, None);
+        // Durable; now observable.
+        state.registry.write().replace_definition(
+            &key,
+            bundle,
+            Source::built_in(),
+            app,
+            None,
+            generation,
+        );
+        if let Some(entry) = state.registry.read().get(key.as_str()) {
+            super::apps::sync_fault_state(&state.db, entry);
+        }
+    }
+
     // spec: PGCL#clusters
     ctx.events.postgres_cluster_updated(&name, changes);
+
+    if let Some(new) = base_image {
+        restart_on_new_base_image(state, &record, &key, ctx, &new.image);
+    }
     state.tick_notify.notify_one();
     Ok(json!({ "updated": true }))
+}
+
+/// Restart the cluster on the base image just recorded, and announce the
+/// restart once it has happened.
+///
+/// The restart is recorded only now, after the new definition is in the
+/// registry, so a container carrying its generation runs the new image. The
+/// update answers once the change is recorded, as a create does, without
+/// waiting for the cluster to run; a thread waits for that, and announces it.
+///
+/// The change is durable and announced by now, so nothing here fails the
+/// request: a new definition replaces the cluster's container whether or not
+/// its restart is recorded, and a restart that cannot be recorded only goes
+/// unannounced.
+// spec: PGCL#images
+// spec: PGM#changing-a-cluster
+fn restart_on_new_base_image(
+    state: &Arc<OiState>,
+    record: &ClusterRecord,
+    key: &AppName,
+    ctx: &RequestCtx,
+    image: &str,
+) {
+    let key_owned = key.clone();
+    let generation = match state
+        .db
+        .call(move |db| restart_gens::bump_restart_gen(db, &key_owned, definition::DEPLOYMENT))
+    {
+        Ok(generation) => generation,
+        Err(e) => {
+            tracing::error!(
+                cluster = %record.name,
+                image,
+                "recording the cluster's restart on its new base image failed; it moves to the image \
+                 all the same, but its restart goes unannounced: {e}"
+            );
+            return;
+        }
+    };
+    let (state, record, key, events) = (
+        Arc::clone(state),
+        record.clone(),
+        key.clone(),
+        ctx.events.clone(),
+    );
+    std::thread::spawn(
+        move || match await_restart(&state, &record, &key, generation) {
+            Ok(Restarted::Yes) => {
+                events.postgres_cluster_restarted(&record.name, "base_image");
+            }
+            Ok(Restarted::NotYet(observed)) => {
+                tracing::warn!(
+                    cluster = %record.name,
+                    state = observed.as_str(),
+                    "the cluster is not yet running on its new base image; its restart goes on unannounced"
+                );
+            }
+            Err(e) => {
+                tracing::info!(cluster = %record.name, "the cluster went before its restart on a new base image: {}", e.message);
+            }
+        },
+    );
+}
+
+/// The seed the cluster's app is registered with.
+fn registered_seed(state: &OiState, key: &AppName) -> Result<AppSeed, OiError> {
+    state
+        .registry
+        .read()
+        .get(key.as_str())
+        .map(|entry| entry.seed.clone())
+        .ok_or_else(|| {
+            OiError::internal(format!(
+                "cluster {key}'s workloads are not registered, so its definition cannot change"
+            ))
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -853,13 +1145,45 @@ pub(crate) fn restart_cluster(
         (record, key, generation)
     };
 
+    match await_restart(state, &record, &key, generation)? {
+        Restarted::Yes => {
+            // spec: PGCL#clusters
+            ctx.events.postgres_cluster_restarted(&name, "operator");
+            Ok(json!({ "restarted": true }))
+        }
+        Restarted::NotYet(observed) => Err(OiError::internal(format!(
+            "cluster {name} is not running again yet; it is {}, and the restart goes on",
+            observed.as_str()
+        ))),
+    }
+}
+
+/// How a wait for a restart ended.
+enum Restarted {
+    /// The cluster runs again in a container carrying the restart's
+    /// generation or a later one.
+    Yes,
+    /// The wait ran out with the cluster in this state.
+    NotYet(cluster_state::ClusterState),
+}
+
+/// Wait up to [`RESTART_WAIT`] for the restart recorded as `generation` to be
+/// applied, answering `not_found` where the cluster is deleted meanwhile.
+// spec: PGM#restarting-a-cluster
+fn await_restart(
+    state: &OiState,
+    record: &ClusterRecord,
+    key: &AppName,
+    generation: u64,
+) -> Result<Restarted, OiError> {
+    let name = &record.name;
     let deadline = Instant::now() + RESTART_WAIT;
     let mut pauses = restart_pauses();
     loop {
         // The cluster's lock is not held across the wait, so a deletion may
         // land in it, and the wait is for nothing once it has.
-        still_recorded(state, &name, &key)?;
-        let started_with = started_with(state, &key);
+        still_recorded(state, name, key)?;
+        let started_with = started_with(state, key);
         if let StartedWith::Unknown(reason) = &started_with {
             tracing::debug!(cluster = %name, %reason, "could not tell whether the cluster's container has been replaced");
         }
@@ -868,18 +1192,13 @@ pub(crate) fn restart_cluster(
         // gone and its replacement's server answers, so a cluster that was
         // down when the restart was asked for is answered for too, and the
         // answer still means the cluster is running again.
-        if replaced(&started_with, generation) && answering(state, &record) {
-            // spec: PGCL#clusters
-            ctx.events.postgres_cluster_restarted(&name, "operator");
-            return Ok(json!({ "restarted": true }));
+        if replaced(&started_with, generation) && answering(state, record) {
+            return Ok(Restarted::Yes);
         }
         let now = Instant::now();
         if now >= deadline {
-            let observed = observe(state, &record, &crash_looping_apps(state)).state;
-            return Err(OiError::internal(format!(
-                "cluster {name} is not running again yet; it is {}, and the restart goes on",
-                observed.as_str()
-            )));
+            let observed = observe(state, record, &crash_looping_apps(state)).state;
+            return Ok(Restarted::NotYet(observed));
         }
         // spec: PGM#restarting-a-cluster
         // The last pause ends at the deadline, so the answer comes at it.

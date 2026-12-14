@@ -232,6 +232,16 @@ pub trait VolumeStorage: Send + Sync + 'static {
         root: &'a Path,
         rel: &'a ConfinedPath,
     ) -> BoxFuture<'a, Result<RmdirOutcome, ConfinedWriteError>>;
+
+    /// Give everything under the directory at `path` to the user `uid` and
+    /// the group `gid`, and the directory itself last, following no symlink.
+    /// Modes are left as they are.
+    fn give_tree_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>>;
 }
 
 /// Whether `path` is a directory the daemon may act on as its own
@@ -412,6 +422,36 @@ impl VolumeStore {
 
     pub async fn give_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
         self.storage.give_to(path, uid, gid).await
+    }
+
+    /// Give the Postgres cluster `name`'s data, and everything in it, to the
+    /// user `uid` and the group `gid`, where its directory is not theirs
+    /// already: a cluster whose base image changed to one running PostgreSQL
+    /// as another user finds its data that user's when it next starts.
+    ///
+    /// The directory itself is read first, so a start that finds it as it
+    /// should be pays for a look.
+    // spec: PGCL#images
+    #[cfg(unix)]
+    pub async fn ensure_postgres_data_given_to(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        uid: u32,
+        gid: u32,
+    ) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let path = self.path(&crate::runtime::postgres::paths::data_volume(name));
+        let meta = tokio::fs::symlink_metadata(&path).await?;
+        if !meta.is_dir() {
+            return Err(std::io::Error::other(format!(
+                "the cluster's data at {} is not a directory",
+                path.display()
+            )));
+        }
+        if meta.uid() == uid && meta.gid() == gid {
+            return Ok(());
+        }
+        self.storage.give_tree_to(&path, uid, gid).await
     }
 
     /// Make the Postgres cluster `name`'s socket directory stand, given to

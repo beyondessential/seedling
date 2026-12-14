@@ -1,5 +1,7 @@
 //! Postgres clusters: the PostgreSQL servers the host runs for apps' databases.
 
+use std::collections::BTreeMap;
+
 use clap::Subcommand;
 use seedling_protocol::{client::OiClient, names::PostgresClusterName};
 use serde::Serialize;
@@ -14,6 +16,51 @@ pub(super) enum PostgresCommand {
         #[command(subcommand)]
         command: ClustersCommand,
     },
+    /// The host catalog of Postgres images
+    Catalog {
+        #[command(subcommand)]
+        command: CatalogCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum CatalogCommand {
+    /// List the host catalog
+    List,
+    /// Add an entry to the host catalog, replacing any of the same kind, major and name
+    Add {
+        /// base or extension
+        kind: String,
+        /// The major version the image is for
+        major: u32,
+        /// The image
+        image: String,
+        /// An extension image's name
+        #[arg(long)]
+        name: Option<String>,
+        /// A library directory of an extension image, a path within the image (repeatable)
+        #[arg(long = "library-dir")]
+        library_dirs: Vec<String>,
+        /// An environment variable of an extension image, as NAME=VALUE (repeatable)
+        #[arg(long = "env", value_parser = parse_env)]
+        env: Vec<(String, String)>,
+    },
+    /// Remove an entry an operator added, bringing back the fetched one it replaced
+    Remove {
+        /// base or extension
+        kind: String,
+        /// The major version the image is for
+        major: u32,
+        /// An extension image's name
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+fn parse_env(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .ok_or_else(|| format!("expected NAME=VALUE, got {s:?}"))
 }
 
 #[derive(Subcommand)]
@@ -23,10 +70,10 @@ pub(super) enum ClustersCommand {
     /// Create a cluster
     Create {
         name: PostgresClusterName,
-        /// The base image: an image of PostgreSQL 18 or later
+        /// The base image: an image of PostgreSQL 18 or later (default the host catalog's for the major version)
         #[arg(long)]
         base_image: Option<String>,
-        /// The major version, which the base image must run
+        /// The major version, which the base image must run (default the latest the host catalog lists)
         #[arg(long)]
         major: Option<u32>,
         /// The cluster's part of the host's resources against other clusters (default 1)
@@ -36,9 +83,15 @@ pub(super) enum ClustersCommand {
         #[arg(long)]
         priority: Option<String>,
     },
-    /// Change a cluster's budget weight or app priority
+    /// Change a cluster's base image, budget weight or app priority
     Update {
         name: PostgresClusterName,
+        /// A new base image of the cluster's major version; the cluster restarts on it
+        #[arg(long, conflicts_with = "catalog_image")]
+        base_image: Option<String>,
+        /// Take the host catalog's current image for the cluster's major version
+        #[arg(long)]
+        catalog_image: bool,
         #[arg(long)]
         budget_weight: Option<f64>,
         #[arg(long)]
@@ -94,7 +147,43 @@ fn set(params: &mut Value, key: &str, value: Option<impl Serialize>) {
 
 // spec: CLI#postgres
 pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
-    let PostgresCommand::Clusters { command } = cmd;
+    match cmd {
+        PostgresCommand::Clusters { command } => clusters(client, command).await,
+        PostgresCommand::Catalog { command } => catalog(client, command).await,
+    }
+}
+
+async fn catalog(client: &OiClient, command: CatalogCommand) {
+    match command {
+        CatalogCommand::List => {
+            print_result(client.request("/postgres/catalog/list", json!({})).await);
+        }
+        CatalogCommand::Add {
+            kind,
+            major,
+            image,
+            name,
+            library_dirs,
+            env,
+        } => {
+            let mut params = json!({ "kind": kind, "major": major, "image": image });
+            set(&mut params, "name", name);
+            // Neither given, an extension entry takes the fetched entry's.
+            if !library_dirs.is_empty() || !env.is_empty() {
+                params["library_dirs"] = json!(library_dirs);
+                params["env"] = json!(env.into_iter().collect::<BTreeMap<_, _>>());
+            }
+            print_result(client.request("/postgres/catalog/add", params).await);
+        }
+        CatalogCommand::Remove { kind, major, name } => {
+            let mut params = json!({ "kind": kind, "major": major });
+            set(&mut params, "name", name);
+            print_result(client.request("/postgres/catalog/remove", params).await);
+        }
+    }
+}
+
+async fn clusters(client: &OiClient, command: ClustersCommand) {
     match command {
         ClustersCommand::List => {
             print_result(client.request("/postgres/clusters/list", json!({})).await);
@@ -115,10 +204,16 @@ pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
         }
         ClustersCommand::Update {
             name,
+            base_image,
+            catalog_image,
             budget_weight,
             priority,
         } => {
             let mut params = json!({ "name": name });
+            set(&mut params, "base_image", base_image);
+            if catalog_image {
+                params["base_image"] = Value::Null;
+            }
             set(&mut params, "budget_weight", budget_weight);
             set(&mut params, "priority", priority);
             print_result(client.request("/postgres/clusters/update", params).await);

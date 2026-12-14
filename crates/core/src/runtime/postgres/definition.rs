@@ -27,6 +27,9 @@ pub const DEPLOYMENT: &str = "postgres";
 /// The data and the socket directory are external volumes the runtime binds
 /// for every cluster, so the definition cannot reach any other storage and no
 /// operator mapping can bind them.
+///
+/// The deployment is replaced rather than rolled when its definition or
+/// restart generation changes, so two servers never run on one data directory.
 const TEMPLATE: &str = r#"
 app.description("Postgres cluster");
 
@@ -41,6 +44,7 @@ app.deployment("@DEPLOYMENT@")
     .tcp(@PORT@, postgres.port(@PORT@))
     .mount("@DATA_MOUNT@", data)
     .mount("@SOCKET_MOUNT@", run)
+    .on_update(OnUpdate.Replace)
     .stop_signal("SIGINT")
     .stop_timeout("60s");
 "#;
@@ -169,6 +173,7 @@ app.deployment("postgres")
     .tcp(5432, postgres.port(5432))
     .mount("/var/lib/postgresql/data", data)
     .mount("/run/postgresql", run)
+    .on_update(OnUpdate.Replace)
     .stop_signal("SIGINT")
     .stop_timeout("60s");
 "##

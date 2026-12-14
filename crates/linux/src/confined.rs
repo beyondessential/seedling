@@ -203,6 +203,56 @@ pub fn own_root(path: &Path, owner: VolumeOwner) -> Result<(), ConfinedWriteErro
     own(fd.as_fd(), owner, path)
 }
 
+/// Give everything under the directory at `path`, then the directory itself,
+/// to `uid` and `gid`. Modes are left as they are.
+///
+/// Each directory is opened relative to the one above it, never through a
+/// symlink, and each entry is given away through the directory it was read
+/// from, so a name swapped for a symlink while the walk runs is given away
+/// itself rather than followed out of the tree. An entry gone before it is
+/// reached has nothing to give. The root goes last, so a walk cut short
+/// leaves the root still someone else's and is done again in full.
+// spec: PGCL#images
+pub fn give_tree(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+    let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
+    let root = fs::open(path, TREE_DIR, Mode::empty())?;
+    give_contents(root.as_fd(), uid, gid)?;
+    fs::fchown(&root, Some(uid), Some(gid))?;
+    Ok(())
+}
+
+/// How [`give_tree`] opens a directory: to read, and only where the name is a
+/// directory and not a symlink to one.
+const TREE_DIR: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+fn give_contents(dir: BorrowedFd<'_>, uid: Uid, gid: Gid) -> std::io::Result<()> {
+    for entry in fs::Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == c"." || name == c".." {
+            continue;
+        }
+        let given = match fs::openat(dir, name, TREE_DIR, Mode::empty()) {
+            Ok(child) => give_contents(child.as_fd(), uid, gid)
+                .and_then(|()| fs::fchown(&child, Some(uid), Some(gid)).map_err(Into::into)),
+            // Not a directory, or a symlink: given away itself.
+            Err(rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP) => {
+                fs::chownat(dir, name, Some(uid), Some(gid), AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(Into::into)
+            }
+            Err(e) => Err(e.into()),
+        };
+        match given {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
 /// Classify what the kernel said about a confined resolution.
 fn resolve_error(e: rustix::io::Errno, path: PathBuf) -> ConfinedWriteError {
     // EXDEV is returned when RESOLVE_BENEATH detects an escape.
@@ -849,6 +899,48 @@ mod tests {
         let other = (OTHER.uid, OTHER.gid);
         assert_eq!(owner_of(&dir.path().join("f")), other);
         assert_eq!(owner_of(dir.path()), other);
+    }
+
+    // spec: PGCL#images
+    #[test]
+    #[ignore = "needs CAP_CHOWN over IDs 10001 and 10002, as root or under `podman unshare`"]
+    fn giving_a_tree_gives_everything_in_it_and_nothing_a_symlink_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("f"), b"x").unwrap();
+        let root = dir.path().join("data");
+        std::fs::create_dir_all(root.join("base/1")).unwrap();
+        std::fs::write(root.join("base/1/f"), b"x").unwrap();
+        std::fs::write(root.join("PG_VERSION"), b"18").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("base/out")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("f"), root.join("out-file")).unwrap();
+
+        give_tree(&root, OTHER.uid, OTHER.gid).unwrap();
+
+        let other = (OTHER.uid, OTHER.gid);
+        for path in [
+            "",
+            "base",
+            "base/1",
+            "base/1/f",
+            "PG_VERSION",
+            "base/out",
+            "out-file",
+        ] {
+            assert_eq!(owner_of(&root.join(path)), other, "{path}");
+        }
+        let mine = (me().uid, me().gid);
+        assert_eq!(owner_of(outside.path()), mine);
+        assert_eq!(owner_of(&outside.path().join("f")), mine);
+    }
+
+    #[test]
+    fn giving_a_tree_refuses_a_symlink_standing_at_its_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = dir.path().join("data");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        assert!(give_tree(&link, me().uid, me().gid).is_err());
     }
 
     /// Both outcomes reach the `chownat`: with `CAP_CHOWN` over `OTHER` the

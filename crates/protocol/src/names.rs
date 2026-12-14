@@ -253,6 +253,26 @@ impl PostgresClusterName {
     }
 }
 
+/// Check a PostgreSQL extension's name: 1 to 63 lowercase ASCII letters,
+/// digits, `_` and `-`. The error says why the name is refused.
+// spec: PGDB#builder-methods
+pub fn check_postgres_extension_name(name: &str) -> Result<(), String> {
+    if !(1..=63).contains(&name.len()) {
+        return Err(format!(
+            "extension name {name:?} must be 1 to 63 characters long"
+        ));
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "extension name {name:?} must hold only lowercase ASCII letters, digits, _ and -"
+        ));
+    }
+    Ok(())
+}
+
 bsl_name_newtype! {
     /// Canonical name of a BSL action within an app.
     ///
@@ -521,6 +541,23 @@ mod tests {
         let key = PostgresClusterName::new("main").unwrap().key();
         assert_eq!(key.as_str(), "_postgres/main");
         assert!(AppName::new(key.as_str()).is_err());
+    }
+
+    // spec: PGDB#builder-methods
+    #[test]
+    fn extension_names_follow_the_extension_name_rules() {
+        for ok in [
+            "vector",
+            "pg-ivm",
+            "pg_stat_statements",
+            "a",
+            &"x".repeat(63),
+        ] {
+            assert!(check_postgres_extension_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "Vector", "pg ivm", "pg.ivm", "é", &"x".repeat(64)] {
+            assert!(check_postgres_extension_name(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

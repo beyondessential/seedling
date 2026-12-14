@@ -1345,6 +1345,16 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         }
     }
 
+    /// Nothing: a test runs as a user who cannot give files away.
+    fn give_tree_to<'a>(
+        &'a self,
+        _path: &'a std::path::Path,
+        _uid: u32,
+        _gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>> {
+        async { Ok(()) }.boxed()
+    }
+
     fn create<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {
         async move {
             if let Some(parent) = path.parent() {

@@ -470,6 +470,27 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+    // spec: EVT#postgres-events
+    PostgresCatalogChanged {
+        timestamp: Timestamp,
+        /// `base` or `extension`.
+        kind: String,
+        major: u32,
+        /// The extension image's name, absent for a base image.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The image added, absent where an entry was removed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// An added extension entry's library directories.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        library_dirs: Option<Vec<String>>,
+        /// An added extension entry's environment variables.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        env: Option<std::collections::BTreeMap<String, String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
     // spec: ACTU#held-volumes
     HeldVolumeRestored {
         timestamp: Timestamp,
@@ -718,6 +739,26 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+}
+
+/// A change to the host catalog, as `PostgresCatalogChanged` reports it.
+#[derive(Debug, Clone)]
+pub struct PostgresCatalogChange {
+    /// `base` or `extension`.
+    pub kind: String,
+    pub major: u32,
+    /// The extension image's name, `None` for a base image.
+    pub name: Option<String>,
+    /// The entry added, `None` where one was removed.
+    pub added: Option<PostgresCatalogImage>,
+}
+
+/// The image of an entry added to the host catalog.
+#[derive(Debug, Clone)]
+pub struct PostgresCatalogImage {
+    pub image: String,
+    pub library_dirs: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The target of a site ingress attachment, as an event reports it.
@@ -1254,6 +1295,41 @@ impl EventSender {
             timestamp: now(),
             cluster: cluster.clone(),
             held_id,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_catalog_changed(
+        &self,
+        change: PostgresCatalogChange,
+        actor: Option<Arc<Actor>>,
+    ) {
+        let PostgresCatalogChange {
+            kind,
+            major,
+            name,
+            added,
+        } = change;
+        let (image, library_dirs, env) = match added {
+            None => (None, None, None),
+            Some(added) => {
+                let extension = name.is_some();
+                (
+                    Some(added.image),
+                    extension.then_some(added.library_dirs),
+                    extension.then_some(added.env),
+                )
+            }
+        };
+        self.emit(OiEvent::PostgresCatalogChanged {
+            timestamp: now(),
+            kind,
+            major,
+            name,
+            image,
+            library_dirs,
+            env,
             actor,
         });
     }
@@ -2016,6 +2092,12 @@ impl EventSenderWithActor {
     ) {
         self.inner
             .postgres_cluster_deleted(cluster, held_id, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_catalog_changed(&self, change: PostgresCatalogChange) {
+        self.inner
+            .postgres_catalog_changed(change, Some(Arc::clone(&self.actor)));
     }
 
     // spec: ACTU#held-volumes

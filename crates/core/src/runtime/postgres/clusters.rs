@@ -9,6 +9,9 @@ pub struct ClusterRecord {
     pub name: PostgresClusterName,
     pub major: u32,
     pub base_image: String,
+    /// The PostgreSQL version the base image runs, such as `18.1`; `None` for
+    /// a cluster recorded before versions were.
+    pub version: Option<String>,
     /// The user the base image runs PostgreSQL as.
     pub uid: u32,
     /// That user's group.
@@ -28,6 +31,7 @@ impl ClusterRecord {
             name: PostgresClusterName::new(name).unwrap(),
             major: 18,
             base_image: "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie".to_owned(),
+            version: Some("18.1".to_owned()),
             uid: 26,
             gid: 26,
             budget_weight: 1.0,
@@ -36,7 +40,7 @@ impl ClusterRecord {
     }
 }
 
-const COLUMNS: &str = "name, major, base_image, uid, gid, budget_weight, created_at";
+const COLUMNS: &str = "name, major, base_image, uid, gid, budget_weight, created_at, version";
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClusterRecord> {
     Ok(ClusterRecord {
@@ -47,6 +51,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClusterRecord> {
         gid: row.get(4)?,
         budget_weight: row.get(5)?,
         created_at: row.get(6)?,
+        version: row.get(7)?,
     })
 }
 
@@ -57,7 +62,7 @@ pub fn insert(db: &Db, record: &ClusterRecord) -> rusqlite::Result<bool> {
     let written = db.conn.execute(
         &format!(
             "INSERT INTO postgres_clusters ({COLUMNS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT(name) DO NOTHING"
         ),
         params![
@@ -68,6 +73,7 @@ pub fn insert(db: &Db, record: &ClusterRecord) -> rusqlite::Result<bool> {
             record.gid,
             record.budget_weight,
             record.created_at,
+            record.version,
         ],
     )?;
     Ok(written == 1)
@@ -116,6 +122,25 @@ pub fn set_budget_weight(db: &Db, name: &PostgresClusterName, weight: f64) -> ru
     written(db.conn.execute(
         "UPDATE postgres_clusters SET budget_weight = ?2 WHERE name = ?1",
         params![name, weight],
+    )?)
+}
+
+/// Record the cluster's new base image, with what its probe read of it.
+/// Refuses where no cluster of that name is recorded, as `set_budget_weight`
+/// does and for the same reason.
+// spec: PGCL#images
+pub fn set_base_image(
+    db: &Db,
+    name: &PostgresClusterName,
+    image: &str,
+    version: &str,
+    uid: u32,
+    gid: u32,
+) -> rusqlite::Result<()> {
+    written(db.conn.execute(
+        "UPDATE postgres_clusters SET base_image = ?2, version = ?3, uid = ?4, gid = ?5 \
+         WHERE name = ?1",
+        params![name, image, version, uid, gid],
     )?)
 }
 
