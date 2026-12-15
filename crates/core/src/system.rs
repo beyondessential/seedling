@@ -893,7 +893,8 @@ impl System {
             journal,
             translator: Arc::new(stub::StubTranslatorHost::default()),
             users: Arc::new(stub::StubUserDatabase::default()),
-            resolver_health: Arc::new(resolver::HttpResolverHealth),
+            // The stub runtime's resolver container serves nothing to ask.
+            resolver_health: Arc::new(stub::StubResolverHealth),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
