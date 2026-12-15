@@ -23,7 +23,7 @@ use crate::{
         definition::Source,
         desired::OperationProgress,
         generations,
-        postgres::names::{Names, NamesFrame},
+        postgres::names::{Key, Names, NamesFrame},
         scaling,
         secrets::Cipher,
     },
@@ -1469,6 +1469,19 @@ fn run_definition(
     let names_frame = NamesFrame::install(std::rc::Rc::clone(&names));
     let (mut app, mut result) = run_seeded_definition(name, bundle, params, validate, limits);
     drop(names_frame);
+    // spec: PGDA#allocation
+    // A database or role the script declared without reading its connection
+    // details is given its proposal too, so the commit adopting this graph
+    // records every declaration.
+    for resource in app.def.load().resources.values() {
+        if let crate::defs::resource::Resource::PostgresDatabase(db) = resource {
+            let database = db.name.as_str();
+            names.get(&Key::database(database));
+            for role in &db.def.lock().roles {
+                names.get(&Key::role(database, role.as_str()));
+            }
+        }
+    }
     app.seed = Some(seed.clone());
     app.postgres = Some(names.held());
     // spec: SEC#redaction

@@ -134,20 +134,23 @@ fn a_name_another_app_holds_is_suffixed() {
     let oi = TestOi::new();
     oi.call("/apps/create", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
         .expect("the first app registers");
-    // `shop` with database `orders_x` and `shop_orders` with database `x`
-    // build the same names.
-    let script = r#"app.postgres("x");"#;
+    // `shop` with database `orders-xyz` and `shop-orders` with database
+    // `xyz` build the same names.
+    let script = r#"app.postgres("xyz");"#;
     oi.call("/apps/create", json!({ "app": "shop-orders", "script": script }))
         .expect("the second app registers");
     let records = recorded(&oi, "shop-orders");
-    let owner = &records[&Key::database("x")];
-    assert_eq!(owner.dbname, "shop_orders_x");
+    let owner = &records[&Key::database("xyz")];
+    assert_eq!(owner.dbname, "shop_orders_xyz");
 
-    let script = r#"app.postgres("orders-x");"#;
+    let script = r#"app.postgres("orders-xyz");"#;
     oi.call("/apps/update", json!({ "app": "shop", "script": script }))
         .expect("the update applies");
     let records = recorded(&oi, "shop");
-    assert_eq!(records[&Key::database("orders-x")].dbname, "shop_orders_x_2");
+    assert_eq!(
+        records[&Key::database("orders-xyz")].dbname,
+        "shop_orders_xyz_2"
+    );
 }
 
 // spec: PGDA#allocation
@@ -193,3 +196,4 @@ fn a_recorded_password_is_sensitive_after_its_role_is_no_longer_declared() {
     let message = format!("connecting with {password}");
     assert!(!sensitive.mask(&message).contains(&password));
 }
+

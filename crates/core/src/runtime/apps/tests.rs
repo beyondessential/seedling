@@ -531,6 +531,7 @@ fn replace_definition_installs_bundle_and_source() {
         &bundle,
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert!(err.is_none());
@@ -1078,6 +1079,7 @@ fn script_error_at(files: &[(&str, &str)]) -> ScriptError {
         &Arc::new(bundle),
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     err.expect("the script throws")
