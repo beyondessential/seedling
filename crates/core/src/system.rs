@@ -929,6 +929,7 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -966,6 +967,7 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            image_users: image_users::ImageUsers::default(),
         }
     }
 }
