@@ -1288,6 +1288,37 @@ pub fn try_resolve_external_volumes(
     Ok(resolved)
 }
 
+/// The Postgres databases `pod` mounts that no mapping places on a cluster:
+/// every one it mounts, since the runtime keeps no mapping of a Postgres
+/// database to a cluster.
+// spec: PGDB#mounting
+fn unmapped_postgres_databases(pod: &crate::defs::pod::PodDef) -> Vec<String> {
+    pod.postgres_mounts
+        .iter()
+        .map(|mount| mount.database.as_str().to_owned())
+        .collect()
+}
+
+/// Refuse to start `instance` while a Postgres database it mounts is in
+/// `unmapped`.
+// spec: PGDB#mounting
+// spec: FLT#workload-faults
+fn withhold_for_postgres(
+    instance: &ResourceInstance,
+    unmapped: &[String],
+) -> Result<(), ActuateError> {
+    let Some(name) = unmapped.first() else {
+        return Ok(());
+    };
+    tracing::warn!(
+        app = %instance.app,
+        instance = %instance.display_name,
+        database = %name,
+        "Postgres database not mapped, blocking start"
+    );
+    Err(PostgresDatabaseUnmappedSnafu { name: name.clone() }.build())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1786,35 +1817,4 @@ mod tests {
 
         assert_eq!(stub.owner(&root.join("f")), Some(OWNER));
     }
-}
-
-/// The Postgres databases `pod` mounts that no mapping places on a cluster:
-/// every one it mounts, since the runtime keeps no mapping of a Postgres
-/// database to a cluster.
-// spec: PGDB#mounting
-fn unmapped_postgres_databases(pod: &crate::defs::pod::PodDef) -> Vec<String> {
-    pod.postgres_mounts
-        .iter()
-        .map(|mount| mount.database.as_str().to_owned())
-        .collect()
-}
-
-/// Refuse to start `instance` while a Postgres database it mounts is in
-/// `unmapped`.
-// spec: PGDB#mounting
-// spec: FLT#workload-faults
-fn withhold_for_postgres(
-    instance: &ResourceInstance,
-    unmapped: &[String],
-) -> Result<(), ActuateError> {
-    let Some(name) = unmapped.first() else {
-        return Ok(());
-    };
-    tracing::warn!(
-        app = %instance.app,
-        instance = %instance.display_name,
-        database = %name,
-        "Postgres database not mapped, blocking start"
-    );
-    Err(PostgresDatabaseUnmappedSnafu { name: name.clone() }.build())
 }
