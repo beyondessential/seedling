@@ -2532,6 +2532,8 @@ impl Reconciler {
                 "user_namespaces_undetermined",
                 &format!("could not be established: {what}; {HELD}"),
             );
+            // Neither facility was found missing.
+            self.clear_system_fault("user_namespaces_unavailable");
             false
         } else {
             self.clear_system_fault("user_namespaces_unavailable");
@@ -5139,6 +5141,10 @@ mod tests {
         assert!(
             kinds.contains(&fault("user_namespaces_undetermined")),
             "{kinds:?}"
+        );
+        assert!(
+            !kinds.contains(&fault("user_namespaces_unavailable")),
+            "neither facility was found missing: {kinds:?}"
         );
 
         users.set_unreadable(false);
