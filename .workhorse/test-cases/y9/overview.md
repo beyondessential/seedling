@@ -49,10 +49,10 @@ The scenarios that verify Y9. A ticked case has an automated test; nothing here 
 - [x] A reserved Postgres database or role name is never allocated (verifies spec: IDN#reserved-names)
 - [x] Recording refuses a database or role name another record holds (verifies spec: PGDA#allocation)
 - [ ] Proposals are recorded by the commit that makes the evaluation's resource graph the app's current one, generation or not (verifies spec: PGDA#allocation)
-- [ ] A plan and a definition check discard their proposals (verifies spec: PGDA#allocation)
+- [x] A plan and a definition check discard their proposals (verifies spec: PGDA#allocation)
 - [ ] A request whose proposed name was taken meanwhile is rejected with `requirements_invalid`, leaving the generation as it was (verifies spec: PGDA#allocation)
 - [ ] An evaluation the runtime made of its own accord whose proposed name was taken meanwhile is evaluated again with fresh proposals (verifies spec: PGDA#allocation)
-- [ ] Records outlive a definition that stops declaring the database or role (verifies spec: PGDA#allocation)
+- [x] Records outlive a definition that stops declaring the database or role (verifies spec: PGDA#allocation)
 - [x] Deregistration discards an app's records (verifies spec: PGDA#allocation)
 
 ## Mounting
@@ -60,12 +60,12 @@ The scenarios that verify Y9. A ticked case has an automated test; nothing here 
 - [ ] `pod.mount(db)` records the mount, and the pod's description lists it as `database:port` (verifies spec: PGDB#mounting)
 - [ ] Mounting a database at a port the pod already mounts throws, leaving the earlier mount as it was (verifies spec: PGDB#mounting)
 - [ ] Mounting a service at a port a mounted database holds throws, and the reverse (verifies spec: PGDB#mounting)
-- [ ] An instance of a pod that mounts an unmapped database is withheld, under `postgres_database_unavailable` naming it unmapped (verifies spec: PGDB#mounting)
+- [x] An instance of a pod that mounts an unmapped database is withheld, under `postgres_database_unavailable` naming it unmapped (verifies spec: PGDB#mounting)
 
 ## Descriptions and secrets
 
 - [ ] An app's description reports a `postgres_database` with its minimum major, connections, port, extensions, roles and description (verifies spec: APPS#resources)
 - [ ] A plan's diff reports a Postgres database added, removed or modified, naming the members that differ (verifies spec: PRM#change-planning)
 - [ ] A role's password is withheld wherever a sensitive value is, in responses, events and descriptions (verifies spec: SEC#redaction)
-- [ ] A recorded password matches as one of its app's sensitive values, whether or not the definition still declares the role (verifies spec: SEC#matching)
+- [x] A recorded password matches as one of its app's sensitive values, whether or not the definition still declares the role (verifies spec: SEC#matching)
 - [ ] A proposed password is withheld from anything built from the evaluation that proposed it (verifies spec: SEC#matching)

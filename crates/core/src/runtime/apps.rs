@@ -574,15 +574,17 @@ impl AppRegistry {
             return Reevaluated::Done(ReloadOutcome::NotRegistered);
         };
         let (app, raw_error) = evaluate(name, &bundle, params, &seed, names, limits);
-        let entry = self
-            .entries
-            .get(name.as_str())
-            .expect("checked just above");
+        let entry = self.entries.get(name.as_str()).expect("checked just above");
         // spec: PGDA#allocation
         // Only an evaluation that would be published has proposals worth
         // recording; a failed one that is not is dropped with them.
         let published = raw_error.is_none() || entry.provisional;
-        if published && app.postgres.as_ref().is_some_and(|held| !held.proposals().is_empty()) {
+        if published
+            && app
+                .postgres
+                .as_ref()
+                .is_some_and(|held| !held.proposals().is_empty())
+        {
             return Reevaluated::Unrecorded(Unrecorded {
                 app,
                 error: raw_error,
@@ -801,8 +803,9 @@ impl AppRegistry {
             let (app, raw_error) = match tracked.consult(db, cipher) {
                 Err(refusal) => (App::with_bundle(Arc::clone(&bundle)), Some(refusal)),
                 Ok(standing) => {
-                    let (app, raw_error) =
-                        evaluate_recorded_at_load(db, cipher, &name, &bundle, &stored, &seed, limits);
+                    let (app, raw_error) = evaluate_recorded_at_load(
+                        db, cipher, &name, &bundle, &stored, &seed, limits,
+                    );
                     tracked.record(db, cipher, standing, raw_error.as_ref(), &app.def.load());
                     (app, raw_error)
                 }
@@ -916,7 +919,10 @@ fn evaluate_recorded_at_load(
 
     let failed = |why: String| {
         tracing::error!(app = %name, "{why}");
-        (App::with_bundle(Arc::clone(bundle)), Some(ScriptError::failed(why)))
+        (
+            App::with_bundle(Arc::clone(bundle)),
+            Some(ScriptError::failed(why)),
+        )
     };
     for _ in 0..PROPOSAL_ATTEMPTS {
         let names = match databases::names(db, cipher, name) {
@@ -935,7 +941,9 @@ fn evaluate_recorded_at_load(
                 tracing::info!(app = %name, taken = %taken, "a proposed Postgres name was taken meanwhile; evaluating again");
             }
             Err(RecordError::Failed(e)) => {
-                return failed(format!("the app's Postgres names could not be recorded: {e}"));
+                return failed(format!(
+                    "the app's Postgres names could not be recorded: {e}"
+                ));
             }
         }
     }
@@ -1197,7 +1205,9 @@ fn reevaluate_recorded(
             Err(e) => {
                 let why = format!("the app's Postgres names could not be read: {e}");
                 tracing::error!(app = %name, "{why}");
-                return registry.write().keep_previous(name, ScriptError::failed(why));
+                return registry
+                    .write()
+                    .keep_previous(name, ScriptError::failed(why));
             }
         };
         let evaluated = match registry.write().reevaluate(name, params, names, limits) {
@@ -1212,7 +1222,9 @@ fn reevaluate_recorded(
                 .as_ref()
                 .map(|held| held.proposals().clone())
                 .unwrap_or_default();
-            db.call(move |db| crate::runtime::postgres::databases::record_all(db, &cipher, &name, &proposals))
+            db.call(move |db| {
+                crate::runtime::postgres::databases::record_all(db, &cipher, &name, &proposals)
+            })
         };
         match recorded {
             Ok(()) => return registry.write().adopt_recorded(name, evaluated),
@@ -1222,13 +1234,18 @@ fn reevaluate_recorded(
             Err(crate::runtime::postgres::databases::RecordError::Failed(e)) => {
                 let why = format!("the app's Postgres names could not be recorded: {e}");
                 tracing::error!(app = %name, "{why}");
-                return registry.write().keep_previous(name, ScriptError::failed(why));
+                return registry
+                    .write()
+                    .keep_previous(name, ScriptError::failed(why));
             }
         }
     }
-    let why = "the Postgres names the definition proposed kept being taken before they could be recorded";
+    let why =
+        "the Postgres names the definition proposed kept being taken before they could be recorded";
     tracing::error!(app = %name, "{why}");
-    registry.write().keep_previous(name, ScriptError::failed(why.to_owned()))
+    registry
+        .write()
+        .keep_previous(name, ScriptError::failed(why.to_owned()))
 }
 
 /// Record that an evaluation of `name`'s definition that the runtime has

@@ -1803,7 +1803,10 @@ fn unmapped_postgres_databases(pod: &crate::defs::pod::PodDef) -> Vec<String> {
 /// `unmapped`.
 // spec: PGDB#mounting
 // spec: FLT#workload-faults
-fn withhold_for_postgres(instance: &ResourceInstance, unmapped: &[String]) -> Result<(), ActuateError> {
+fn withhold_for_postgres(
+    instance: &ResourceInstance,
+    unmapped: &[String],
+) -> Result<(), ActuateError> {
     let Some(name) = unmapped.first() else {
         return Ok(());
     };

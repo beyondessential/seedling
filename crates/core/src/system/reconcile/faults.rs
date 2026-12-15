@@ -296,9 +296,7 @@ impl Reconciler {
             "postgres_database_unavailable",
             &update.postgres_database_failures,
             &update.unit_healthy,
-            |app, database| {
-                format!("Postgres database '{database}' is not mapped for app '{app}'")
-            },
+            |app, database| format!("Postgres database '{database}' is not mapped for app '{app}'"),
         );
     }
 

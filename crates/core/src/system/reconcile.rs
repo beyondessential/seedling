@@ -4300,9 +4300,9 @@ mod tests {
         reconciler.file_postgres_database_faults(&app, &withheld);
         let faults: Vec<_> = {
             let app = app.clone();
-            oi.state.db.call(move |db| {
-                crate::runtime::faults::list_active_faults(db, Some(&app)).unwrap()
-            })
+            oi.state
+                .db
+                .call(move |db| crate::runtime::faults::list_active_faults(db, Some(&app)).unwrap())
         }
         .into_iter()
         .filter(|f| f.kind == "postgres_database_unavailable")
@@ -4313,7 +4313,9 @@ mod tests {
             "{}",
             faults[0].description
         );
-        assert!(crate::runtime::faults::WITHHOLDING_KINDS.contains(&"postgres_database_unavailable"));
+        assert!(
+            crate::runtime::faults::WITHHOLDING_KINDS.contains(&"postgres_database_unavailable")
+        );
 
         let started = pods::PodActuationUpdate {
             unit_healthy: vec![instance],

@@ -36,8 +36,11 @@ fn recorded(oi: &TestOi, app: &str) -> BTreeMap<Key, Allocation> {
 #[test]
 fn registration_records_the_names_its_evaluation_proposed() {
     let oi = TestOi::new();
-    oi.call("/apps/create", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
-        .expect("the app registers");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": ORDERS_SCRIPT }),
+    )
+    .expect("the app registers");
 
     let records = recorded(&oi, "shop");
     let owner = &records[&Key::database("orders")];
@@ -53,8 +56,11 @@ fn registration_records_the_names_its_evaluation_proposed() {
 #[test]
 fn an_update_keeps_the_recorded_names_and_records_new_ones() {
     let oi = TestOi::new();
-    oi.call("/apps/create", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
-        .expect("the app registers");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": ORDERS_SCRIPT }),
+    )
+    .expect("the app registers");
     let before = recorded(&oi, "shop");
 
     let script = format!(r#"{ORDERS_SCRIPT} app.postgres("orders").role("etl");"#);
@@ -75,16 +81,25 @@ fn an_update_keeps_the_recorded_names_and_records_new_ones() {
 #[test]
 fn records_outlive_a_definition_that_stops_declaring_the_database() {
     let oi = TestOi::new();
-    oi.call("/apps/create", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
-        .expect("the app registers");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": ORDERS_SCRIPT }),
+    )
+    .expect("the app registers");
     let before = recorded(&oi, "shop");
 
-    oi.call("/apps/update", json!({ "app": "shop", "script": MINIMAL_SCRIPT }))
-        .expect("the update applies");
+    oi.call(
+        "/apps/update",
+        json!({ "app": "shop", "script": MINIMAL_SCRIPT }),
+    )
+    .expect("the update applies");
     assert_eq!(recorded(&oi, "shop"), before);
 
-    oi.call("/apps/update", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
-        .expect("the update applies");
+    oi.call(
+        "/apps/update",
+        json!({ "app": "shop", "script": ORDERS_SCRIPT }),
+    )
+    .expect("the update applies");
     assert_eq!(recorded(&oi, "shop"), before);
 }
 
@@ -132,13 +147,19 @@ fn a_parameter_change_records_what_its_evaluation_proposed() {
 #[test]
 fn a_name_another_app_holds_is_suffixed() {
     let oi = TestOi::new();
-    oi.call("/apps/create", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
-        .expect("the first app registers");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": ORDERS_SCRIPT }),
+    )
+    .expect("the first app registers");
     // `shop` with database `orders-xyz` and `shop-orders` with database
     // `xyz` build the same names.
     let script = r#"app.postgres("xyz");"#;
-    oi.call("/apps/create", json!({ "app": "shop-orders", "script": script }))
-        .expect("the second app registers");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop-orders", "script": script }),
+    )
+    .expect("the second app registers");
     let records = recorded(&oi, "shop-orders");
     let owner = &records[&Key::database("xyz")];
     assert_eq!(owner.dbname, "shop_orders_xyz");
@@ -157,8 +178,11 @@ fn a_name_another_app_holds_is_suffixed() {
 #[test]
 fn deregistration_discards_the_apps_records() {
     let oi = TestOi::new();
-    oi.call("/apps/create", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
-        .expect("the app registers");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": ORDERS_SCRIPT }),
+    )
+    .expect("the app registers");
     oi.call("/apps/remove", json!({ "app": "shop" }))
         .expect("the app is removed");
     assert!(recorded(&oi, "shop").is_empty());
@@ -168,13 +192,19 @@ fn deregistration_discards_the_apps_records() {
 #[test]
 fn a_recorded_password_is_sensitive_after_its_role_is_no_longer_declared() {
     let oi = TestOi::new();
-    oi.call("/apps/create", json!({ "app": "shop", "script": ORDERS_SCRIPT }))
-        .expect("the app registers");
+    oi.call(
+        "/apps/create",
+        json!({ "app": "shop", "script": ORDERS_SCRIPT }),
+    )
+    .expect("the app registers");
     let password = recorded(&oi, "shop")[&Key::role("orders", "reporting")]
         .password
         .clone();
-    oi.call("/apps/update", json!({ "app": "shop", "script": MINIMAL_SCRIPT }))
-        .expect("the update applies");
+    oi.call(
+        "/apps/update",
+        json!({ "app": "shop", "script": MINIMAL_SCRIPT }),
+    )
+    .expect("the update applies");
 
     let (app, cipher) = (AppName::new("shop").unwrap(), Arc::clone(&oi.state.cipher));
     let def = oi
@@ -196,4 +226,3 @@ fn a_recorded_password_is_sensitive_after_its_role_is_no_longer_declared() {
     let message = format!("connecting with {password}");
     assert!(!sensitive.mask(&message).contains(&password));
 }
-
