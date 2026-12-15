@@ -1692,7 +1692,11 @@ mod image_user_file_tests {
     fn an_images_user_database_is_read_from_under_its_root() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("etc")).unwrap();
-        std::fs::write(root.path().join("etc/passwd"), "app:x:70000:70000::/:/bin/sh\n").unwrap();
+        std::fs::write(
+            root.path().join("etc/passwd"),
+            "app:x:70000:70000::/:/bin/sh\n",
+        )
+        .unwrap();
 
         assert_eq!(
             read_in_root(root.path(), "etc/passwd").unwrap().as_deref(),

@@ -38,7 +38,9 @@ use crate::{
 
 mod pod;
 
-pub(crate) use pod::{check_mounts_mappable, pod_network_name, pod_network_name_of, unit_name};
+pub(crate) use pod::{
+    check_image_ids_mapped, check_mounts_mappable, pod_network_name, pod_network_name_of, unit_name,
+};
 mod pull;
 
 pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes};
@@ -107,6 +109,17 @@ pub enum ActuateError {
         target: String,
         storage: std::path::PathBuf,
         source: std::io::Error,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: ACTU#failures-to-start
+    // spec: ACTU#user-namespaces
+    #[snafu(display(
+        "image {image} runs the container as {} ID {}, outside the IDs 0 to 65535 its user namespace maps",
+        unmapped.kind, unmapped.id
+    ))]
+    ImageIdUnmapped {
+        image: String,
+        unmapped: super::image_users::UnmappedId,
         backtrace: snafu::Backtrace,
     },
     #[snafu(display("{source}"))]

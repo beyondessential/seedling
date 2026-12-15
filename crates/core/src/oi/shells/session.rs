@@ -1186,6 +1186,16 @@ impl AppShellHost {
             return Err(e.to_string());
         }
 
+        // spec: ACTU#user-namespaces
+        // spec: ACTU#failures-to-start
+        if let Err(e) =
+            crate::system::actuator::check_image_ids_mapped(&state.driver, &container_spec).await
+        {
+            tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+            super::remove_session_network(state, &net_name).await;
+            return Err(e.to_string());
+        }
+
         // spec: SHL#session-startup
         if stop.is_requested() {
             super::remove_session_network(state, &net_name).await;

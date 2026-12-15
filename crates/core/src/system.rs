@@ -23,6 +23,7 @@ pub mod actuator;
 pub mod backends;
 pub mod host_probes;
 pub mod host_report;
+pub mod image_users;
 pub mod isolation;
 pub mod metadata_endpoint;
 pub mod metrics;
@@ -502,6 +503,8 @@ pub struct System {
     /// an unfiltered bridge, or one the container runtime isolates, dropping
     /// traffic the isolation rules admit.
     networks_checked: AtomicBool,
+    /// What each image resolves each container user to.
+    image_users: image_users::ImageUsers,
 }
 
 impl System {
@@ -510,6 +513,42 @@ impl System {
         translate::container::VolumeRoots {
             named: Some(self.volume_store.volumes_dir()),
             tmpfs: self.tmpfs.root(),
+        }
+    }
+
+    /// The ID the container `spec` would run as that its user namespace does
+    /// not map, resolved through its image's own user and group databases.
+    /// `None` where every ID is mapped, or where the image's databases could
+    /// not be read: the container runtime then refuses such a container
+    /// itself as it starts it, naming no ID, so an unreadable image does not
+    /// hold back a container that would run.
+    // spec: ACTU#user-namespaces
+    pub async fn unmapped_image_id(
+        &self,
+        spec: &types::ContainerSpec,
+    ) -> Option<image_users::UnmappedId> {
+        let image_id = match self.container.local_image_id(&spec.image).await {
+            Ok(Some(id)) => id,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(image = %spec.image, "cannot tell which image to resolve the container's user in: {e}");
+                return None;
+            }
+        };
+        let user = spec.user.as_deref();
+        if let Some(unmapped) = self.image_users.get(&image_id, user) {
+            return unmapped;
+        }
+        match self.container.image_user_files(&image_id).await {
+            Ok(files) => {
+                let unmapped = image_users::unmapped_id(user, &files);
+                self.image_users.insert(&image_id, user, unmapped);
+                unmapped
+            }
+            Err(e) => {
+                tracing::warn!(image = %spec.image, "cannot read the image's user and group databases: {e}");
+                None
+            }
         }
     }
 
@@ -785,6 +824,7 @@ impl System {
             metadata,
             session_mounts,
             networks_checked: AtomicBool::new(networks_checked),
+            image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -847,6 +887,7 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
     }

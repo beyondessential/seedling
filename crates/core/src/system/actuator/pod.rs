@@ -26,8 +26,8 @@ use crate::{
 };
 
 use super::{
-    ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, ProcessSnafu,
-    RegistrySnafu, UnfitPodNetworkSnafu, VolumeMappabilityUndeterminedSnafu,
+    ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, ImageIdUnmappedSnafu,
+    ProcessSnafu, RegistrySnafu, UnfitPodNetworkSnafu, VolumeMappabilityUndeterminedSnafu,
     VolumeNotMappableSnafu,
 };
 
@@ -451,6 +451,7 @@ impl Actuator {
             .context(RegistrySnafu)?;
         let mut spec = build_spec(net_name, net_prefix, &mounts);
         check_mounts_mappable(&self.driver, &spec).await?;
+        check_image_ids_mapped(&self.driver, &spec).await?;
 
         // spec: ACTU#user-namespaces
         // Recorded and published before the container is created, and kept
@@ -663,6 +664,23 @@ pub(crate) async fn check_mounts_mappable(
         }
     }
     Ok(())
+}
+
+/// Refuse a container whose image would run it as a user, group or
+/// supplementary group its user namespace does not map.
+// spec: ACTU#user-namespaces
+pub(crate) async fn check_image_ids_mapped(
+    driver: &System,
+    spec: &ContainerSpec,
+) -> Result<(), ActuateError> {
+    match driver.unmapped_image_id(spec).await {
+        Some(unmapped) => ImageIdUnmappedSnafu {
+            image: spec.image.clone(),
+            unmapped,
+        }
+        .fail(),
+        None => Ok(()),
+    }
 }
 
 /// Remove the storage of every anonymous volume created for the pod instance

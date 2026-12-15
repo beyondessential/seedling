@@ -7557,6 +7557,98 @@ mod tests {
         );
     }
 
+    /// Run one tick's pods phase for an app whose one deployment runs nginx as
+    /// `user`, in an image whose user database holds `passwd`. Returns the
+    /// instance's name and the descriptions of the app's active faults.
+    fn start_as_image_user(
+        user: &str,
+        passwd: &str,
+    ) -> (
+        crate::oi::test_support::TestOi,
+        Arc<crate::system::stub::StubContainerRuntime>,
+        String,
+        Vec<(String, String)>,
+        tempfile::TempDir,
+    ) {
+        let (oi, containers, dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": format!(r#"
+                app.deployment("web").image("docker.io/library/nginx:1.29").user("{user}");
+            "#) }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        containers.set_image_user_files(
+            "docker.io/library/nginx:1.29",
+            crate::system::types::ImageUserFiles {
+                configured_user: None,
+                passwd: Some(passwd.into()),
+                group: None,
+            },
+        );
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .flat_map(|snapshot| &snapshot.desired.resources)
+            .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            .map(|resource| resource.instance.display_name.clone())
+            .expect("the deployment's instance is desired");
+        run_pods(&oi, &mut reconciler, 1);
+        let app = AppName::new_unchecked("app");
+        let faults = oi.state.db.call(move |db| {
+            crate::runtime::faults::list_active_faults(db, Some(&app))
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.kind, f.description))
+                .collect()
+        });
+        (oi, containers, web, faults, dir)
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: ACTU#failures-to-start
+    #[test]
+    fn a_pod_whose_image_user_resolves_outside_its_user_namespace_is_refused_naming_the_id() {
+        let (oi, _containers, web, faults, _dir) =
+            start_as_image_user("app", "app:x:70000:70000::/:/bin/sh\n");
+        assert!(!container_exists(&oi, &web), "{web} was started");
+        assert!(
+            faults
+                .iter()
+                .any(|(kind, why)| kind == "start_failed" && why.contains("user ID 70000")),
+            "{faults:?}"
+        );
+        let held = oi
+            .state
+            .db
+            .call(move |db| {
+                crate::runtime::id_ranges::recorded(
+                    db,
+                    &crate::runtime::id_ranges::Holder::pod(web),
+                )
+            })
+            .unwrap();
+        assert!(held.is_none(), "no range was allocated for it");
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn a_pod_whose_image_user_resolves_within_its_user_namespace_starts() {
+        let (oi, containers, web, faults, _dir) =
+            start_as_image_user("app", "app:x:1000:1000::/:/bin/sh\n");
+        assert!(container_exists(&oi, &web), "{faults:?}");
+        assert_eq!(containers.image_user_reads(), 1);
+    }
+
     /// Install an app running one deployment, for an iteration to bring the
     /// infrastructure up for.
     fn install_one_deployment(oi: &crate::oi::test_support::TestOi) {
