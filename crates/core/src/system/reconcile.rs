@@ -7571,6 +7571,8 @@ mod tests {
     // spec: UPD#stale-instances
     // A running pod is kept while it is on its holder's recorded range, and
     // replaced onto that range once it is found on another, or on none.
+    // The replace strategy starts the replacement under the stopped instance's
+    // own name, where a rolling update would start it beside it.
     #[test]
     fn a_running_pod_off_its_recorded_range_is_replaced_onto_it() {
         use crate::{
@@ -7582,7 +7584,9 @@ mod tests {
         oi.call(
             "/apps/create",
             serde_json::json!({ "app": "app", "script": r#"
-                app.deployment("web").image("docker.io/library/nginx:1.29");
+                app.deployment("web")
+                    .image("docker.io/library/nginx:1.29")
+                    .on_update(OnUpdate.Replace);
             "# }),
         )
         .unwrap();
