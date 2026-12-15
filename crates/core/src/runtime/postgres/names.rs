@@ -437,7 +437,13 @@ mod tests {
             BTreeSet::from(["shop_orders".to_owned()]),
             BTreeSet::new(),
         );
-        assert_eq!(names.get(&Key::database("orders")).expect("a name is free").dbname, "shop_orders_2");
+        assert_eq!(
+            names
+                .get(&Key::database("orders"))
+                .expect("a name is free")
+                .dbname,
+            "shop_orders_2"
+        );
     }
 
     // spec: PGDA#allocation
@@ -446,8 +452,14 @@ mod tests {
         let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
         // The owner role of `db_reporting` and the `reporting` role of `db`
         // build the same name, so the second one proposed is suffixed.
-        let first = names.get(&Key::database("db-reporting")).expect("a name is free").role_name;
-        let second = names.get(&Key::role("db", "reporting")).expect("a name is free").role_name;
+        let first = names
+            .get(&Key::database("db-reporting"))
+            .expect("a name is free")
+            .role_name;
+        let second = names
+            .get(&Key::role("db", "reporting"))
+            .expect("a name is free")
+            .role_name;
         assert_eq!(first, "shop_db_reporting");
         assert_eq!(second, "shop_db_reporting_2");
     }
@@ -457,7 +469,9 @@ mod tests {
     fn every_role_of_a_database_shares_its_database_name() {
         let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
         let owner = names.get(&Key::database("orders")).expect("a name is free");
-        let role = names.get(&Key::role("orders", "reporting")).expect("a name is free");
+        let role = names
+            .get(&Key::role("orders", "reporting"))
+            .expect("a name is free");
         assert_eq!(owner.dbname, role.dbname);
         assert_ne!(owner.role_name, role.role_name);
         assert_ne!(owner.password, role.password);
@@ -504,16 +518,15 @@ mod tests {
         )]);
         let names = Names::new("shop", recorded, BTreeSet::new(), BTreeSet::new());
         let owner = names.get(&Key::database("orders")).expect("a name is free");
-        let reporting = names.get(&Key::role("orders", "reporting")).expect("a name is free");
+        let reporting = names
+            .get(&Key::role("orders", "reporting"))
+            .expect("a name is free");
         let held = names.held();
         assert_eq!(held.proposals().len(), 1);
 
         let again = held.names();
         assert_eq!(again.get(&Key::database("orders")), Ok(owner));
-        assert_eq!(
-            again.get(&Key::role("orders", "reporting")),
-            Ok(reporting)
-        );
+        assert_eq!(again.get(&Key::role("orders", "reporting")), Ok(reporting));
         assert!(again.proposals().is_empty());
     }
 
