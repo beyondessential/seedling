@@ -1830,7 +1830,6 @@ impl Reconciler {
         let proxy_range = self
             .actuator
             .ensure_id_range(crate::runtime::id_ranges::Holder::proxy());
-        let proxy_base = proxy_range.as_ref().ok().copied();
         let (pod_updates, vol_observations, caddy_result) = tokio::join!(
             // spec: AUTO#job-completion
             // Pass written_obs so the pod phase can detect completed Jobs: if
@@ -1849,22 +1848,18 @@ impl Reconciler {
             ),
             phases::run_volumes_phase(&self.observer, &self.actuator, &self.db, &apps),
             async {
-                match proxy_base {
-                    Some(base) => Some(
-                        tokio::time::timeout(
-                            INFRA_ENSURE_TIMEOUT,
-                            caddy::ensure_caddy_running(
-                                &*self.driver.container,
-                                &*self.driver.process,
-                                &self.node_prefix,
-                                &self.data_dir,
-                                base,
-                            ),
-                        )
-                        .await,
+                let base = proxy_range?;
+                Ok(tokio::time::timeout(
+                    INFRA_ENSURE_TIMEOUT,
+                    caddy::ensure_caddy_running(
+                        &*self.driver.container,
+                        &*self.driver.process,
+                        &self.node_prefix,
+                        &self.data_dir,
+                        base,
                     ),
-                    None => None,
-                }
+                )
+                .await)
             },
         );
 
@@ -1891,9 +1886,9 @@ impl Reconciler {
 
         // --- Process caddy result ---
         // spec: AUTO#ingress-and-network-repair
-        let caddy_result = match (caddy_result, proxy_range) {
-            (Some(result), _) => Some(result),
-            (None, Err(e)) => {
+        let caddy_result = match caddy_result {
+            Ok(result) => Some(result),
+            Err::<_, crate::system::actuator::ActuateError>(e) => {
                 error!(error = %e, "cannot allocate the proxy's ID range; skipping nftables and proxy this tick");
                 if !e.is_facility_failure() {
                     self.file_system_fault(
@@ -1903,7 +1898,6 @@ impl Reconciler {
                 }
                 None
             }
-            (None, Ok(_)) => unreachable!("the proxy is ensured whenever its range is allocated"),
         };
         let caddy_addrs = match caddy_result {
             None => None,
