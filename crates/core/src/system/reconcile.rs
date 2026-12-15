@@ -5148,6 +5148,15 @@ mod tests {
         );
 
         users.set_unreadable(false);
+        users.set_unenumerable(true);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            kinds.contains(&fault("user_namespaces_undetermined")),
+            "a database that answers lookups but cannot be read in full: {kinds:?}"
+        );
+
+        users.set_unenumerable(false);
         oi.block_on(reconciler.tick());
         let kinds = active_kinds(&oi, "_system");
         assert!(

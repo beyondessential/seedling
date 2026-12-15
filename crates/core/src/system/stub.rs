@@ -1356,6 +1356,7 @@ pub struct StubUserDatabase {
     published: Mutex<BTreeMap<String, u32>>,
     unconsulted: AtomicBool,
     unreadable: AtomicBool,
+    unenumerable: AtomicBool,
     refuse_publish: AtomicBool,
     refuse_unpublish: AtomicBool,
     on_publish: Mutex<Option<PublishHook>>,
@@ -1387,6 +1388,12 @@ impl StubUserDatabase {
         self.unreadable.store(unreadable, Ordering::SeqCst);
     }
 
+    /// Make reading every ID the database holds fail while single lookups
+    /// still answer, or succeed again.
+    pub fn set_unenumerable(&self, unenumerable: bool) {
+        self.unenumerable.store(unenumerable, Ordering::SeqCst);
+    }
+
     fn readable(&self) -> Result<(), String> {
         if self.unreadable.load(Ordering::SeqCst) {
             Err("the user database cannot be read".to_owned())
@@ -1403,6 +1410,9 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
 
     fn taken(&self) -> Result<crate::runtime::id_ranges::TakenIds, String> {
         self.readable()?;
+        if self.unenumerable.load(Ordering::SeqCst) {
+            return Err("the user database cannot be enumerated".to_owned());
+        }
         let mut taken = crate::runtime::id_ranges::TakenIds::new();
         taken.add(0, 65536);
         Ok(taken)

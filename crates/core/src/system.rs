@@ -609,9 +609,23 @@ impl System {
             .maps_images_without_copying()
             .await
             .map_err(|e| e.to_string());
+        // spec: ACTU#user-namespaces
+        // The allocator reads every ID the database holds, so a database that
+        // answers single lookups but cannot be read in full is not
+        // established either.
         let users = Arc::clone(&self.users);
-        let resolves =
-            db.call(move |db| crate::runtime::id_ranges::user_database_resolves(db, &*users));
+        let readable = tokio::task::spawn_blocking(move || users.taken().map(drop))
+            .await
+            .map_err(|e| e.to_string())
+            .flatten()
+            .map_err(|e| format!("reading every ID it holds: {e}"));
+        let resolves = match readable {
+            Ok(()) => {
+                let users = Arc::clone(&self.users);
+                db.call(move |db| crate::runtime::id_ranges::user_database_resolves(db, &*users))
+            }
+            Err(e) => Err(e),
+        };
 
         let mut found = UserNamespaceFacilities::default();
         for (facility, present) in [(IMAGES, images), (USERS, resolves)] {
