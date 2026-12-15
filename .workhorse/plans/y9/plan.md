@@ -42,9 +42,14 @@ Specs: PGDB (language/postgres.md) whole; PGDA (runtime/postgres/databases.md) A
 
 ## Where it stands
 
-The BSL surface and the record store are built, with their tests. What a script declares, and the names and passwords it hands its workloads, work end to end against an allocation installed for the evaluation.
+Built end to end within this card's scope. Every evaluation is given its app's allocation: the daemon's from the app's records, `definitions check` and template previews placeholders. Each evaluation keeps what it held on the evaluated app, so action closures re-run with the same values.
 
-What is left is the runtime wiring: installing each app's allocation from its records when the daemon evaluates a definition, and recording an evaluation's proposals in the commit that adopts it. Until that is done, an evaluation inside the daemon that meets `app.postgres` throws "no Postgres name allocation is available to this evaluation", which is deliberate: a name invented there would be written into a workload's configuration as though a cluster held it.
+Recording follows the commit that adopts the evaluation:
+
+- Registration, update and parameter change record their evaluation's proposals in the generation's transaction, and a name taken meanwhile refuses the request with `requirements_invalid`, leaving the generation as it was. For a parameter change, the evaluation recorded is the validating one, since the re-evaluation after the commit gives back what it recorded.
+- `reload` (host constants, seed rotation, allowlist changes) evaluates under the registry lock as before, but hands back an evaluation that proposed anything instead of publishing it. Its proposals are recorded in a commit of their own outside the lock, and it is published only if the entry still holds the bundle, seed and generation it evaluated; otherwise the outcome is `Superseded`. A name taken meanwhile evaluates again with fresh proposals, up to a cap, after which the previous definition is kept with a script error.
+- Loading the registry at startup records the same way before the entry exists.
+- Plans, fallbacks in validation, image probes, generation reconstruction and checks discard their proposals.
 
 ## Steps
 
@@ -54,12 +59,12 @@ What is left is the runtime wiring: installing each app's allocation from its re
 - [x] `db.owner()`, `db.role(name)`, and the connection details table, with `role.url()` percent-encoding
 - [x] Allocation records keyed `(app, database, role)`, with unique indexes on the recorded database and role names, and passwords protected at rest like stored secret parameters (migration v97)
 - [x] Proposals during evaluation: building, sanitising and shortening names, suffixes against recorded and same-evaluation names, reserved names refused, passwords from a CSPRNG in URI-safe characters
-- [ ] Installing the app's allocation for each runtime evaluation, and recording its proposals in the commit that adopts it: generations, background re-evaluations, the taken-meanwhile rejection and the re-proposal
+- [x] Installing the app's allocation for each runtime evaluation, and recording its proposals in the commit that adopts it: generations, background re-evaluations, the taken-meanwhile rejection and the re-proposal
 - [x] Placeholder values for `definitions check`
-- [ ] Passwords as sensitive values: proposed ones are recorded as derived values of their evaluation; recorded ones still to join the app's sensitive values in matching
+- [x] Passwords as sensitive values: proposed ones are recorded as derived values of their evaluation; recorded ones join the app's sensitive values in matching
 - [x] `pod.mount(db)`, its port-clash throw, and `postgres_mounts` in pod descriptions
-- [x] `postgres_database` in app descriptions, and in `/apps/plan` diffs (the resource summary; the OI's own rendering still to check)
-- [ ] Withholding pods that mount a Postgres database, with `postgres_database_unavailable` (unmapped)
-- [ ] Discarding records on deregistration
-- [ ] CLI rendering of the new description members
-- [ ] Docs in `docs/` for definition authors
+- [x] `postgres_database` in app descriptions, and in `/apps/plan` diffs (both built from the resource summary)
+- [x] Withholding pods that mount a Postgres database, with `postgres_database_unavailable` (unmapped)
+- [x] Discarding records on deregistration
+- [x] CLI rendering of the new description members: `apps show` prints the description as the OI gives it, which the resource summary already covers
+- [x] Docs in `docs/` for definition authors

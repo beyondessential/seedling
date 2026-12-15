@@ -1356,6 +1356,61 @@ mod tests {
         })
     }
 
+    /// A pod mounting a Postgres database that no mapping places on a
+    /// cluster is not started, and the refusal names the database.
+    // spec: PGDB#mounting
+    #[test]
+    fn a_pod_mounting_an_unmapped_postgres_database_is_not_started() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let actuator = Actuator::new(
+            Arc::clone(&oi.state.driver),
+            oi.state.node_prefix,
+            Arc::new(crate::runtime::registry::DbInstanceRegistry::new(
+                oi.state.db.clone(),
+            )),
+            Vec::new(),
+            oi.state.db.clone(),
+            oi.state.event_tx.clone(),
+        );
+        let job = crate::defs::job::Job {
+            name: Arc::new("migrate".to_owned()),
+            def: Default::default(),
+            frozen: false,
+            anon_id: None,
+        };
+        {
+            let def = job.def.lock();
+            let mut pod = def.pod.lock();
+            pod.container.lock().image = Some(POSTGRES_IMAGE.to_owned());
+            let db = crate::defs::postgres::PostgresDatabase::new(
+                crate::defs::resource::ResourceName::new("orders".into()),
+            );
+            pod.postgres_mounts
+                .push(crate::defs::postgres::PostgresMount::from(&db));
+        }
+        let instance = ResourceInstance::new_singleton(
+            AppName::new("shop").unwrap(),
+            ResourceKind::Job,
+            "migrate",
+        );
+        let err = oi
+            .block_on(async {
+                actuator
+                    .start(
+                        &instance,
+                        &Resource::Job(job),
+                        AppPriority::default(),
+                        &GateKeyDigests::default(),
+                    )
+                    .await
+            })
+            .expect_err("the start is withheld");
+        assert!(
+            matches!(&err, ActuateError::PostgresDatabaseUnmapped { name, .. } if name == "orders"),
+            "{err}"
+        );
+    }
+
     /// The socket directory does not outlive a host restart, and the mount
     /// does not make it: the start after one must put it back, as the
     /// cluster's own, rather than leaving the container runtime to make it as

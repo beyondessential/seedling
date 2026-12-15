@@ -2984,3 +2984,5 @@ pub(crate) mod checks;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod postgres_tests;

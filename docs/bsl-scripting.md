@@ -64,6 +64,7 @@ In the dynamic context, `app.resource_method(name)` returns a _reference_ to an 
 | `app.job(name?)` | Job builder | One-off container workload; `name` optional in dynamic context |
 | `app.volume(name?)` | Volume builder | Persistent directory; `name` optional |
 | `app.external_volume(name)` | `ExternalVolume` | Volume provided by the control plane |
+| `app.postgres(name)` | `PostgresDatabase` | A database the runtime keeps on a Postgres cluster; see [Postgres databases](#postgres-databases). In an action closure it refers to the static one and throws if there is none |
 | `app.on_action(name, fn, opts?)` | `Action` | Operator-invokable action |
 | `app.on_shell(name, fn, opts?)` | `Action` | Interactive shell for operators |
 | `app.gate(name)` | Gate builder | A step the runtime keeps satisfied; see [Gates](#gates) |
@@ -139,6 +140,7 @@ app.deployment("worker")
     .stop_timeout("30s")              // before SIGKILL, in whole seconds (default 90s)
     .mount("/data", vol)              // bind volume into container
     .mount(svc.port(5432))            // bind service port into network namespace
+    .mount(orders_db)                 // reach a Postgres database at localmount on its port
     .http(8080, http_svc.route("/"))  // expose pod port to HTTP route
     .tcp(5432, db_svc.port(5432))     // expose pod port to TCP service
     .udp(5353, dns_svc)
@@ -186,6 +188,33 @@ let keys = app.volume("keys")
 A tmpfs volume follows a change of owner on its next pass; any other volume keeps the owner it was created with.
 
 A volume with no `owner` belongs to root, its own directory included, and stays that way whichever container mounts it first. A container running as a non-root user cannot create files in such a volume, so give the volumes it writes to the `owner` its image runs as, whether or not anything is declared in them.
+
+### Postgres databases
+
+```rhai
+let orders = app.postgres("orders")
+    .min_major(18)                    // the oldest major version it runs on; 18 if never called
+    .extension("vector")              // an extension it needs; one call per extension
+    .connections(2, 40)               // minimum and maximum connections; 1 and 20 if never called
+    .port(5432)                       // where pods reach it; 5432 if never called
+    .description("Order history");
+
+let reporting = orders.role("reporting");  // a role beside the owner role
+
+app.deployment("api")
+    .image("ghcr.io/example/api:v3")
+    .mount(orders)
+    .env("DATABASE_URL", orders.url())     // the owner role's connection URI
+    .env("REPORTING_URL", reporting.url());
+```
+
+Every database has an owner role, `orders.owner()`, and any number of roles declared with `role(name)`. The connection details are methods: `dbname()`, `host()` (always `localmount`) and `port()` on the database, `name()`, `password()` and `url()` on a role, with `orders.url()` short for `orders.owner().url()`. A pod mounts the database to reach it, at `localmount` on its port.
+
+The database and role names, and each role's password, are the runtime's own. The first registration, update or parameter change whose definition declares a database or role allocates them, and they stay the same from then on: every evaluation, action closure and validator sees the same values, and they are kept after the definition stops declaring the database, until the app is removed. A password is treated as a secret wherever it appears.
+
+`seedling-ctl definitions check` has no host to allocate from, so it gives placeholder names and passwords of the same form, the same on every run.
+
+Until the database is mapped onto a cluster, a pod that mounts it is not started, and its instances hold the `postgres_database_unavailable` fault.
 
 ### Parameter
 

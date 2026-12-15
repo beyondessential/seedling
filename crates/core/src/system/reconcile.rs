@@ -4281,6 +4281,53 @@ mod tests {
     }
 
     // spec: FLT#workload-faults
+    // spec: PGDB#mounting
+    #[test]
+    fn postgres_database_unavailable_names_the_database_and_clears_when_the_instance_starts() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let reconciler = test_reconciler(&oi);
+        let app = AppName::new("demo").unwrap();
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            app.clone(),
+            crate::defs::resource::ResourceKind::Deployment,
+            "web",
+        );
+        let withheld = pods::PodActuationUpdate {
+            postgres_database_failures: vec![(instance.clone(), "orders".to_owned())],
+            ..Default::default()
+        };
+        reconciler.file_postgres_database_faults(&app, &withheld);
+        reconciler.file_postgres_database_faults(&app, &withheld);
+        let faults: Vec<_> = {
+            let app = app.clone();
+            oi.state.db.call(move |db| {
+                crate::runtime::faults::list_active_faults(db, Some(&app)).unwrap()
+            })
+        }
+        .into_iter()
+        .filter(|f| f.kind == "postgres_database_unavailable")
+        .collect();
+        assert_eq!(faults.len(), 1, "one fault per instance: {faults:?}");
+        assert!(
+            faults[0].description.contains("'orders' is not mapped"),
+            "{}",
+            faults[0].description
+        );
+        assert!(crate::runtime::faults::WITHHOLDING_KINDS.contains(&"postgres_database_unavailable"));
+
+        let started = pods::PodActuationUpdate {
+            unit_healthy: vec![instance],
+            ..Default::default()
+        };
+        reconciler.file_postgres_database_faults(&app, &started);
+        assert!(
+            !active_kinds(&oi, "demo")
+                .iter()
+                .any(|(kind, _)| kind == "postgres_database_unavailable")
+        );
+    }
+
+    // spec: FLT#workload-faults
     #[test]
     fn image_pull_failed_is_keyed_by_reference_and_clears_when_the_image_is_present() {
         let oi = crate::oi::test_support::TestOi::with_app("demo");
