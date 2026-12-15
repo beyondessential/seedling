@@ -221,7 +221,7 @@ impl PodDef {
                     )
                     .into());
                 }
-                if let Some(earlier) = pod.postgres_mounts.iter().find(|m| m.port == svc.port) {
+                if let Some(earlier) = pod.postgres_mounts.iter().find(|m| m.port() == svc.port) {
                     return Err(format!(
                         "cannot mount port {} of service '{}': the pod already mounts Postgres \
                          database '{}' at that port",
@@ -249,22 +249,26 @@ impl PodDef {
                 // A mount is reached at `localmount` on its port number, so a
                 // port already mounted would leave one of the two unreachable;
                 // the earlier mount stands.
-                if let Some(earlier) = pod.postgres_mounts.iter().find(|m| m.port == mount.port) {
+                if let Some(earlier) = pod
+                    .postgres_mounts
+                    .iter()
+                    .find(|m| m.port() == mount.port())
+                {
                     return Err(format!(
                         "cannot mount Postgres database '{}' at port {}: the pod already mounts \
                          Postgres database '{}' at that port",
                         mount.database,
-                        mount.port.get(),
+                        mount.port().get(),
                         earlier.database
                     )
                     .into());
                 }
-                if let Some(earlier) = pod.service_mounts.iter().find(|m| m.port == mount.port) {
+                if let Some(earlier) = pod.service_mounts.iter().find(|m| m.port == mount.port()) {
                     return Err(format!(
                         "cannot mount Postgres database '{}' at port {}: the pod already mounts \
                          port {} of service '{}'",
                         mount.database,
-                        mount.port.get(),
+                        mount.port().get(),
                         earlier.port.get(),
                         earlier.service.name()
                     )

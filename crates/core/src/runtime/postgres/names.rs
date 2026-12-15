@@ -479,6 +479,34 @@ mod tests {
 
     // spec: PGDA#allocation
     #[test]
+    fn roles_reached_before_their_database_share_its_database_name() {
+        let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+        let etl = names
+            .get(&Key::role("orders", "etl"))
+            .expect("a name is free");
+        let reporting = names
+            .get(&Key::role("orders", "reporting"))
+            .expect("a name is free");
+        let owner = names.get(&Key::database("orders")).expect("a name is free");
+        assert_eq!(owner.dbname, "shop_orders");
+        assert_eq!(etl.dbname, owner.dbname);
+        assert_eq!(reporting.dbname, owner.dbname);
+    }
+
+    // spec: PGDA#allocation
+    // spec: IDN#reserved-names
+    #[test]
+    fn a_name_no_suffix_frees_from_a_reserved_prefix_is_refused() {
+        let names = Names::new("pg", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+        let refused = names
+            .get(&Key::database("orders"))
+            .expect_err("every role name built from `pg` is reserved");
+        assert!(refused.to_string().contains("pg_orders"), "{refused}");
+        assert!(names.proposals().is_empty());
+    }
+
+    // spec: PGDA#allocation
+    #[test]
     fn a_recorded_allocation_is_given_back_unchanged() {
         let recorded = BTreeMap::from([(
             Key::database("orders"),

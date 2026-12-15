@@ -235,3 +235,25 @@ fn volume_writes(app: &defs::app::App, name: &str) -> std::collections::BTreeMap
         })
         .collect()
 }
+
+// spec: PGDB#mounting
+#[test]
+fn a_mount_is_reached_at_the_port_the_database_is_left_with() {
+    let app = run_test_script_app(
+        r#"
+        let db = app.postgres("orders");
+        app.deployment("web").image("docker.io/library/nginx:1.29").mount(db);
+        db.port(6000);
+    "#,
+    );
+    let def = app.def.load();
+    let (_, web) = def
+        .resources
+        .iter()
+        .find(|(id, _)| id.kind == ResourceKind::Deployment && *id.name == "web")
+        .expect("the deployment was declared");
+    let defs::summary::ResourceSummary::Deployment(summary) = web.summary(&def) else {
+        panic!("expected a deployment summary");
+    };
+    assert_eq!(summary.pod.postgres_mounts, vec!["orders:6000".to_owned()]);
+}

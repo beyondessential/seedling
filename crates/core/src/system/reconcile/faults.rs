@@ -316,14 +316,25 @@ impl Reconciler {
         let failures = failures.to_vec();
         let started = started.to_vec();
         self.db.call(move |db| {
+            // One reading serves the whole pass. A list that cannot be read
+            // says nothing about which faults are held, so nothing is filed
+            // or cleared on it: filing would duplicate, clearing would guess.
+            let active = match faults::list_active_faults(db, Some(&app)) {
+                Ok(active) => active,
+                Err(e) => {
+                    tracing::warn!(app = %app, "could not read active faults to sync {kind}: {e}");
+                    return;
+                }
+            };
+            let held = |inst_hex: &str| {
+                active
+                    .iter()
+                    .filter(move |f| f.kind == kind && f.instance_id.as_deref() == Some(inst_hex))
+            };
             for (instance, name) in &failures {
                 let inst_hex = instance.id.to_hex();
                 let kind_str = instance.kind.type_name().to_owned();
-                let already_filed = faults::list_active_faults(db, Some(&app))
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|f| f.kind == kind && f.instance_id.as_deref() == Some(&inst_hex));
-                if !already_filed
+                if held(&inst_hex).next().is_none()
                     && let Err(e) = faults::file_fault(
                         db,
                         &app,
@@ -339,12 +350,7 @@ impl Reconciler {
             }
             for instance in &started {
                 let inst_hex = instance.id.to_hex();
-                let cleared: Vec<_> = faults::list_active_faults(db, Some(&app))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|f| f.kind == kind && f.instance_id.as_deref() == Some(&inst_hex))
-                    .collect();
-                for f in cleared {
+                for f in held(&inst_hex) {
                     if let Err(e) = faults::clear_fault(db, &f.id, &app) {
                         tracing::warn!(app = %app, fault_id = %f.id, "failed to clear {kind} fault: {e}");
                     }

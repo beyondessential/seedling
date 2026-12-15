@@ -591,7 +591,7 @@ impl PodDef {
         let mut postgres_mounts: Vec<String> = self
             .postgres_mounts
             .iter()
-            .map(|m| format!("{}:{}", m.database.as_str(), m.port.get()))
+            .map(|m| format!("{}:{}", m.database.as_str(), m.port().get()))
             .collect();
         postgres_mounts.sort();
 

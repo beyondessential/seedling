@@ -373,14 +373,25 @@ impl CustomType for PostgresRole {
 #[derive(Debug, Clone)]
 pub struct PostgresMount {
     pub database: ResourceName,
-    pub port: Port,
+    /// The database's declaration, shared with it, so that a port set after
+    /// the mount is the one the mount is reached at.
+    def: Holder<PostgresDatabaseDef>,
+}
+
+impl PostgresMount {
+    /// The port the pod reaches the database at: the database's own, as the
+    /// definition leaves it.
+    // spec: PGDB#mounting
+    pub fn port(&self) -> Port {
+        self.def.lock().port
+    }
 }
 
 impl From<&PostgresDatabase> for PostgresMount {
     fn from(db: &PostgresDatabase) -> Self {
         Self {
             database: db.name.clone(),
-            port: db.def.lock().port,
+            def: std::sync::Arc::clone(&db.def),
         }
     }
 }
