@@ -214,6 +214,7 @@ fn kind_slug(kind: ResourceKind) -> &'static str {
         ResourceKind::ExternalVolume => "ext-volume",
         ResourceKind::ExternalService => "ext-service",
         ResourceKind::Action => "action",
+        ResourceKind::PostgresDatabase => "postgres-database",
     }
 }
 

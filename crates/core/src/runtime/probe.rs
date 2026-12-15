@@ -548,7 +548,8 @@ fn run_probe(
     let eval_result = crate::defs::app::with_action_call_table(actions.clone(), outer, || {
         let _guard = ActionClosureGuard::new(action_def, op_id.0.clone(), HashMap::new())
             .with_active_rt(active_rt)
-            .with_operation_seed(&seed, &probe_sensitive);
+            .with_operation_seed(&seed, &probe_sensitive)
+            .with_postgres_names(app.postgres.as_ref());
         // spec: IMG#image-discovery
         let _probe_guard = ProbeGuard::new();
         // spec: IMG#image-discovery
@@ -887,6 +888,40 @@ mod tests {
             preload.images
         );
         assert!(response.all_images.contains("ghcr.io/example/foo:1.2.3"));
+    }
+
+    // spec: PGDB#connection-details
+    #[test]
+    fn an_action_closure_reads_the_connection_details_its_evaluation_held() {
+        let (engine, ast, mut app) = setup_engine_and_app(
+            r#"
+            let db = app.postgres("orders");
+            app.on_action("migrate", |rt, _param| {
+                let url = db.url();
+                if !url.contains("/testapp_orders") { throw url; }
+            });
+        "#,
+        );
+        let names = crate::runtime::postgres::names::Names::new(
+            "testapp",
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        names
+            .get(&crate::runtime::postgres::names::Key::database("orders"))
+            .expect("a name is free");
+        app.postgres = Some(names.held());
+
+        let registry: Arc<dyn InstanceRegistry> = Arc::new(EphemeralInstanceRegistry::new());
+        let response =
+            probe(&engine, &ast, &app, registry, &ProbeRequest::default()).expect("probe");
+        let migrate = response
+            .per_handler
+            .iter()
+            .find(|h| h.name == "migrate")
+            .expect("migrate probe");
+        assert_eq!(migrate.error, None);
     }
 
     // spec: IMG#image-discovery

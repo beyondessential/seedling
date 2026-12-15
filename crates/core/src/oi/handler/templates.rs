@@ -354,11 +354,15 @@ pub(crate) fn preview_template(
     let preview_app = AppName::new_unchecked(display_name.clone());
     // A preview's derived values go nowhere, so any seed will do.
     let seed = crate::runtime::seeds::AppSeed::throwaway();
+    // spec: PGDB#connection-details
+    // A preview's definition is not registered, so it has no host to
+    // allocate from and is given placeholders, as a check is.
     let (app, err) = evaluate(
         &preview_app,
         &bundle,
         &empty_params,
         &seed,
+        crate::runtime::postgres::names::Names::placeholders(),
         &state.script_limits,
     );
     let def = app.def.load();

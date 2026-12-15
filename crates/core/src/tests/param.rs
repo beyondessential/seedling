@@ -784,6 +784,7 @@ fn rejections(
         &crate::runtime::apps::canonical_values(&proposed),
         &proposed,
         &crate::runtime::seeds::AppSeed::for_tests(),
+        crate::runtime::postgres::names::Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert_eq!(outcome.failure, None, "evaluates");

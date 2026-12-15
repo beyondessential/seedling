@@ -598,6 +598,7 @@ pub(crate) fn create_cluster(
         &bundle,
         &BTreeMap::new(),
         &app_seed,
+        super::apps::postgres_names(state, &key)?,
         &state.script_limits,
     );
     if let Some(e) = script_error {
@@ -833,6 +834,7 @@ pub(crate) fn update_cluster(
                 &bundle,
                 &BTreeMap::new(),
                 &seed,
+                super::apps::postgres_names(state, &key)?,
                 &state.script_limits,
             );
             if let Some(e) = script_error {

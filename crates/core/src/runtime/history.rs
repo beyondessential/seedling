@@ -1332,6 +1332,7 @@ pub(crate) fn resource_kind_str(kind: ResourceKind) -> &'static str {
         ResourceKind::ExternalVolume => "ExternalVolume",
         ResourceKind::ExternalService => "ExternalService",
         ResourceKind::Action => "Action",
+        ResourceKind::PostgresDatabase => "PostgresDatabase",
     }
 }
 
@@ -1346,6 +1347,7 @@ pub(crate) fn parse_resource_kind(s: &str) -> Result<ResourceKind, rusqlite::Err
         "ExternalVolume" => Ok(ResourceKind::ExternalVolume),
         "ExternalService" => Ok(ResourceKind::ExternalService),
         "Action" => Ok(ResourceKind::Action),
+        "PostgresDatabase" => Ok(ResourceKind::PostgresDatabase),
         other => Err(rusqlite::Error::FromSqlConversionFailure(
             0,
             rusqlite::types::Type::Text,

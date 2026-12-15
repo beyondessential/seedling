@@ -531,6 +531,7 @@ fn replace_definition_installs_bundle_and_source() {
         &bundle,
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert!(err.is_none());
@@ -754,11 +755,14 @@ fn failed_reload_keeps_the_previous_definition() {
     )
     .unwrap();
 
-    let outcome = reg.reevaluate(
+    let Reevaluated::Done(outcome) = reg.reevaluate(
         &app("myapp"),
         &BTreeMap::from([("mode".to_owned(), "broken".to_owned())]),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
-    );
+    ) else {
+        panic!("a definition that proposes no Postgres names is not held back for recording");
+    };
 
     assert!(
         matches!(outcome, ReloadOutcome::KeptPrevious(_)),
@@ -891,11 +895,14 @@ fn reload_of_unknown_app_is_noop() {
     // No panic, no registration — and not reported as applied, since a caller
     // gating destructive work on `is_applied` must not be told the registry
     // holds a definition it never stored.
-    let outcome = reg.reevaluate(
+    let Reevaluated::Done(outcome) = reg.reevaluate(
         &app("ghost"),
         &BTreeMap::new(),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
-    );
+    ) else {
+        panic!("an unregistered app has nothing to record");
+    };
     assert!(matches!(outcome, ReloadOutcome::NotRegistered));
     assert!(!outcome.is_applied());
     assert!(!reg.is_registered("ghost"));
@@ -1072,6 +1079,7 @@ fn script_error_at(files: &[(&str, &str)]) -> ScriptError {
         &Arc::new(bundle),
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     err.expect("the script throws")

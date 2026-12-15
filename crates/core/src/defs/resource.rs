@@ -7,6 +7,7 @@ use super::{
     deployment::Deployment,
     ingress::Ingress,
     job::Job,
+    postgres::PostgresDatabase,
     service::{ExternalService, Service},
     volume::{ExternalVolume, Volume},
 };
@@ -37,11 +38,12 @@ pub enum ResourceKind {
     ExternalVolume = 6,
     ExternalService = 7,
     Action = 8,
+    PostgresDatabase = 9,
 }
 
 impl ResourceKind {
     /// Every resource type.
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Parameter,
         Self::Service,
         Self::Ingress,
@@ -51,6 +53,7 @@ impl ResourceKind {
         Self::ExternalVolume,
         Self::ExternalService,
         Self::Action,
+        Self::PostgresDatabase,
     ];
 
     /// The name a message uses for this resource type on the wire, and the
@@ -67,6 +70,7 @@ impl ResourceKind {
             Self::ExternalVolume => "external_volume",
             Self::ExternalService => "external_service",
             Self::Action => "action",
+            Self::PostgresDatabase => "postgres_database",
         }
     }
 
@@ -107,6 +111,11 @@ impl ResourceKind {
         // `app.select(#{ types: [ResourceType.Action] })` returns an
         // empty collection. Action invocation goes through Action.call.
         map.insert("Action".into(), Dynamic::from(Self::Action));
+        // spec: CONST#resourcetype
+        map.insert(
+            "PostgresDatabase".into(),
+            Dynamic::from(Self::PostgresDatabase),
+        );
         map
     }
 }
@@ -121,6 +130,7 @@ pub enum Resource {
     Volume(Volume),
     ExternalVolume(ExternalVolume),
     ExternalService(ExternalService),
+    PostgresDatabase(PostgresDatabase),
 }
 
 impl Resource {
@@ -133,6 +143,7 @@ impl Resource {
             Self::Volume(_) => ResourceKind::Volume,
             Self::ExternalVolume(_) => ResourceKind::ExternalVolume,
             Self::ExternalService(_) => ResourceKind::ExternalService,
+            Self::PostgresDatabase(_) => ResourceKind::PostgresDatabase,
         }
     }
 
@@ -148,6 +159,7 @@ impl Resource {
                 .expect("volumes stored in AppDef always have a name"),
             Self::ExternalVolume(v) => &v.name,
             Self::ExternalService(s) => &s.name,
+            Self::PostgresDatabase(db) => &db.name,
         }
     }
 
@@ -161,6 +173,7 @@ impl Resource {
             Self::Volume(v) => v.def.lock().description.clone(),
             Self::ExternalVolume(v) => v.def.lock().description.clone(),
             Self::ExternalService(s) => s.def.lock().description.clone(),
+            Self::PostgresDatabase(db) => db.def.lock().description.clone(),
         }
     }
 
@@ -176,6 +189,10 @@ impl Resource {
             Self::Volume(v) => v.def.lock().canopy_type.clone(),
             Self::ExternalVolume(v) => v.def.lock().canopy_type.clone(),
             Self::ExternalService(s) => s.def.lock().canopy_type.clone(),
+            // spec: PGDB#builder-methods
+            // A Postgres database belongs to its app's own Canopy
+            // application, and offers no `canopy_type` to declare otherwise.
+            Self::PostgresDatabase(_) => None,
         }
     }
 
@@ -191,6 +208,8 @@ impl Resource {
             Self::Volume(v) => v.def.lock().canopy_type = declared,
             Self::ExternalVolume(v) => v.def.lock().canopy_type = declared,
             Self::ExternalService(s) => s.def.lock().canopy_type = declared,
+            // spec: PGDB#builder-methods
+            Self::PostgresDatabase(_) => {}
         }
     }
 
@@ -205,6 +224,7 @@ impl Resource {
             ResourceKind::Volume => value.try_cast().map(Self::Volume),
             ResourceKind::ExternalVolume => value.try_cast().map(Self::ExternalVolume),
             ResourceKind::ExternalService => value.try_cast().map(Self::ExternalService),
+            ResourceKind::PostgresDatabase => value.try_cast().map(Self::PostgresDatabase),
             ResourceKind::Parameter | ResourceKind::Action => None,
         }
     }
@@ -218,6 +238,7 @@ impl Resource {
             Self::Volume(v) => Dynamic::from(v.clone()),
             Self::ExternalVolume(v) => Dynamic::from(v.clone()),
             Self::ExternalService(s) => Dynamic::from(s.clone()),
+            Self::PostgresDatabase(db) => Dynamic::from(db.clone()),
         }
     }
 }
@@ -245,6 +266,7 @@ mod tests {
             (ResourceKind::Volume, "volume"),
             (ResourceKind::ExternalVolume, "external_volume"),
             (ResourceKind::ExternalService, "external_service"),
+            (ResourceKind::PostgresDatabase, "postgres_database"),
         ];
         for (kind, name) in named {
             assert_eq!(kind.type_name(), name);

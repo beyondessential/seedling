@@ -504,6 +504,10 @@ fn evaluate(
         samples,
         &apps::supplied_values(samples),
         &AppSeed::throwaway(),
+        // spec: PGDB#connection-details
+        // A check has no host to allocate from, so every Postgres connection
+        // detail it reads is a placeholder of the same form.
+        seedling_core::runtime::postgres::names::Names::placeholders(),
         limits,
     );
     let mut rejections = match evaluated.failure {

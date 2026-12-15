@@ -2541,6 +2541,8 @@ impl Reconciler {
             self.file_health_check_faults(&app_name, &pod_update);
             // spec: FLT#workload-faults
             self.file_external_volume_faults(&app_name, &pod_update);
+            // spec: FLT#workload-faults
+            self.file_postgres_database_faults(&app_name, &pod_update);
             self.file_instance_registry_faults(&app_name, &pod_update);
             self.file_pod_actuation_faults(&app_name, &pod_update);
             for dep_name in &pod_update.rolling_deployments {
@@ -4276,6 +4278,55 @@ mod tests {
                 .collect()
         });
         assert_eq!(held, vec!["kept.example.com".to_owned()]);
+    }
+
+    // spec: FLT#workload-faults
+    // spec: PGDB#mounting
+    #[test]
+    fn postgres_database_unavailable_names_the_database_and_clears_when_the_instance_starts() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let reconciler = test_reconciler(&oi);
+        let app = AppName::new("demo").unwrap();
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            app.clone(),
+            crate::defs::resource::ResourceKind::Deployment,
+            "web",
+        );
+        let withheld = pods::PodActuationUpdate {
+            postgres_database_failures: vec![(instance.clone(), "orders".to_owned())],
+            ..Default::default()
+        };
+        reconciler.file_postgres_database_faults(&app, &withheld);
+        reconciler.file_postgres_database_faults(&app, &withheld);
+        let faults: Vec<_> = {
+            let app = app.clone();
+            oi.state
+                .db
+                .call(move |db| crate::runtime::faults::list_active_faults(db, Some(&app)).unwrap())
+        }
+        .into_iter()
+        .filter(|f| f.kind == "postgres_database_unavailable")
+        .collect();
+        assert_eq!(faults.len(), 1, "one fault per instance: {faults:?}");
+        assert!(
+            faults[0].description.contains("'orders' is not mapped"),
+            "{}",
+            faults[0].description
+        );
+        assert!(
+            crate::runtime::faults::WITHHOLDING_KINDS.contains(&"postgres_database_unavailable")
+        );
+
+        let started = pods::PodActuationUpdate {
+            unit_healthy: vec![instance],
+            ..Default::default()
+        };
+        reconciler.file_postgres_database_faults(&app, &started);
+        assert!(
+            !active_kinds(&oi, "demo")
+                .iter()
+                .any(|(kind, _)| kind == "postgres_database_unavailable")
+        );
     }
 
     // spec: FLT#workload-faults

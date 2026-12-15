@@ -95,6 +95,16 @@ impl AppSeed {
         Self::Ready(Seed::from_bytes([9; SEED_LEN]))
     }
 
+    /// Whether `other` is this very seed, as the runtime holds it, rather than
+    /// one replacing it.
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ready(a), Self::Ready(b)) => Arc::ptr_eq(&a.0, &b.0),
+            (Self::Unreadable(a), Self::Unreadable(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     /// A seed for an evaluation whose derived values go nowhere, such as a
     /// preview of a definition that is not registered.
     pub fn throwaway() -> Self {

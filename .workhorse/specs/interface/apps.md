@@ -217,7 +217,7 @@ Whenever an instance's `health` changes, the runtime MUST emit an `InstanceHealt
 | `volume` | `readonly` (boolean), `tmpfs` (boolean), `owner` (`{ "uid": <integer>, "gid": <integer> }`, the volume's [owner](../language/volume.md#ownership)), `writes` (object of path to contents, or to `null` for a [redacted](#redacted-values) write), `exported` (boolean), `export_description` (string or null), `description` (string or null) |
 | `external_volume` | `description` (string or null) |
 | `external_service` | `description` (string or null) |
-| `postgres_database` | `min_major` (integer), `port` (integer), `extensions` (array of strings), `roles` (array of strings, the additional roles' declared names), `description` (string or null) |
+| `postgres_database` | `min_major` (integer), `connections` (`{ "min": <integer>, "max": <integer> }`, the [connection bounds](../language/postgres.md#builder-methods) it takes, declared or default), `port` (integer), `extensions` (array of strings), `roles` (array of strings, the additional roles' declared names), `description` (string or null) |
 
 A `container` object has these members.
 

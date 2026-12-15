@@ -50,7 +50,7 @@ The runtime MUST protect a password at rest as it protects [stored secret parame
 
 ## Declarations
 
-What an app's definition declares of its Postgres databases, their roles, extensions, ports and minimum major versions, the runtime MUST take from the latest successful evaluation of the app's current definition, and MUST record durably with it.
+What an app's definition declares of its Postgres databases, their roles, extensions, connection bounds, ports and minimum major versions, the runtime MUST take from the latest successful evaluation of the app's current definition, and MUST record durably with it.
 While the definition fails to evaluate, or its evaluation is withheld by a [breaker](../engine-limits.md#breakers), the runtime MUST go on acting on what it recorded.
 A failed or withheld evaluation MUST NOT stop a role from logging in, hold a database, or make a mapping count as unmapped.
 

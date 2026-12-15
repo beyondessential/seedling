@@ -108,6 +108,7 @@ pub mod json;
 pub mod param;
 pub mod param_def;
 pub mod pod;
+pub mod postgres;
 pub mod purl;
 pub mod quantity;
 pub mod regex;
@@ -139,6 +140,8 @@ pub fn register(engine: &mut Engine) {
     engine.build_type::<gate::Gate>();
     engine.build_type::<volume::Volume>();
     engine.build_type::<volume::ExternalVolume>();
+    engine.build_type::<postgres::PostgresDatabase>();
+    engine.build_type::<postgres::PostgresRole>();
     engine.build_type::<runtime::RuntimeInstance>();
     engine.build_type::<runtime::Started>();
     engine.build_type::<runtime::Termination>();

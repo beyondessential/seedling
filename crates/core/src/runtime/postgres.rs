@@ -8,8 +8,10 @@
 
 pub mod catalog;
 pub mod clusters;
+pub mod databases;
 pub mod definition;
 pub mod image;
+pub mod names;
 pub mod paths;
 pub mod probe;
 pub mod state;

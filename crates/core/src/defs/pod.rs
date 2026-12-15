@@ -7,6 +7,7 @@ use super::{
     app::AppDef,
     container::ContainerDef,
     gate::{AfterTarget, after_targets},
+    postgres::{PostgresDatabase, PostgresMount},
     resource::{Resource, ResourceId},
     service::{BoundService, HttpService, HttpServiceRoute, Service, ServicePort},
     take::take_string_array,
@@ -32,6 +33,9 @@ fn refuse_external(service: &BoundService) -> Result<(), Box<EvalAltResult>> {
 pub struct PodDef {
     pub container: Holder<ContainerDef>,
     pub service_mounts: Vec<ServicePort>,
+    /// The Postgres databases the pod mounts.
+    // spec: PGDB#mounting
+    pub postgres_mounts: Vec<PostgresMount>,
     pub http_bindings: Vec<HttpBinding>,
     pub tcp_bindings: Vec<TcpUdpBinding>,
     pub udp_bindings: Vec<TcpUdpBinding>,
@@ -217,7 +221,60 @@ impl PodDef {
                     )
                     .into());
                 }
+                if let Some(earlier) = pod.postgres_mounts.iter().find(|m| m.port() == svc.port) {
+                    return Err(format!(
+                        "cannot mount port {} of service '{}': the pod already mounts Postgres \
+                         database '{}' at that port",
+                        svc.port.get(),
+                        svc.service.name(),
+                        earlier.database
+                    )
+                    .into());
+                }
                 pod.service_mounts.push(svc);
+                drop(pod);
+                Ok(this.clone())
+            },
+        );
+
+        // spec: PGDB#mounting
+        builder.with_fn(
+            "mount",
+            move |this: &mut T, db: PostgresDatabase| -> Result<T, Box<EvalAltResult>> {
+                this.ensure_unfrozen()?;
+                let mount = PostgresMount::from(&db);
+                let holder = ext(this);
+                let mut pod = holder.lock();
+                // spec: PGDB#mounting
+                // A mount is reached at `localmount` on its port number, so a
+                // port already mounted would leave one of the two unreachable;
+                // the earlier mount stands.
+                if let Some(earlier) = pod
+                    .postgres_mounts
+                    .iter()
+                    .find(|m| m.port() == mount.port())
+                {
+                    return Err(format!(
+                        "cannot mount Postgres database '{}' at port {}: the pod already mounts \
+                         Postgres database '{}' at that port",
+                        mount.database,
+                        mount.port().get(),
+                        earlier.database
+                    )
+                    .into());
+                }
+                if let Some(earlier) = pod.service_mounts.iter().find(|m| m.port == mount.port()) {
+                    return Err(format!(
+                        "cannot mount Postgres database '{}' at port {}: the pod already mounts \
+                         port {} of service '{}'",
+                        mount.database,
+                        mount.port().get(),
+                        earlier.port.get(),
+                        earlier.service.name()
+                    )
+                    .into());
+                }
+                pod.postgres_mounts.push(mount);
                 drop(pod);
                 Ok(this.clone())
             },
