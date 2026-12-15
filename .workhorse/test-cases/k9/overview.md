@@ -8,7 +8,7 @@
 - [ ] A setuid executable or device node created on a volume by container root has no effect in any container mounting it (verifies spec: ACTU#volume-mounts)
 - [x] A script granting a refused capability, such as `SYS_TIME`, throws (verifies spec: CTR#privileges)
 - [x] `container.user("70000")` and `container.user("0:70000")` throw (verifies spec: CTR#privileges)
-- [ ] An image whose named user resolves above 65535 does not start, and `start_failed` names the ID (verifies spec: ACTU#user-namespaces)
+- [x] An image whose named user resolves above 65535 does not start, and `start_failed` names the ID (verifies spec: ACTU#user-namespaces)
 
 ## ID ranges
 

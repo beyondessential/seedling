@@ -57,6 +57,7 @@ Per filesystem holding volume storage, probe once whether an ID-mapped clone mou
 - Remove from the accepted `cap_add` set: `AUDIT_CONTROL`, `AUDIT_READ`, `AUDIT_WRITE`, `BLOCK_SUSPEND`, `BPF`, `LINUX_IMMUTABLE`, `MAC_ADMIN`, `MAC_OVERRIDE`, `MKNOD`, `PERFMON`, `SYS_MODULE`, `SYS_PACCT`, `SYS_RAWIO`, `SYS_TIME`, `SYS_TTY_CONFIG`, `SYSLOG`, `WAKE_ALARM`. Every use of these is checked against the initial user namespace.
 - `container.user` with a numeric uid or gid above 65535 throws.
 - An image-named user that resolves outside the range fails at start with `start_failed` naming the ID.
+- The image's user is resolved before the range is allocated, from its configured user and its own `/etc/passwd` and `/etc/group`, read by creating (never starting) and mounting a probe container and opening the files under its root with symlinks resolved inside it. Results are cached per image ID and user. A name the image does not have, or databases that can't be read, are left to podman's own start failure, so an unreadable image never holds back a container that would run.
 - Update fixtures and tests that use the removed capabilities, and the web UI and CLI capability lists if they enumerate them.
 
 ### Directories
@@ -109,7 +110,7 @@ The VM carries the image's sysctls, AppArmor and lockdown settings, so what pass
 - [x] `id_ranges_unpublished` fault with back-off
 - [x] Unfit-container detection on observation (no namespace, no recorded range, wrong mapping); replace, except the proxy through a proxy upgrade, running Jobs left to finish, live shell sessions left to end
 - [x] Capability set trimmed (`LEASE` included); numeric user/group bound in `container.user`
-- [ ] An image-named user or group resolving outside 0 to 65535 is refused before start, with `start_failed` naming the ID (today podman's own start failure reports it, as `container_start_failed`)
+- [x] An image-named user or group resolving outside 0 to 65535 is refused before start, with `start_failed` naming the ID (pods) or the error naming it (app shells)
 - [x] Data directory and tmpfs location at `0700`
 - [x] Spec citations on the new code (`// spec: ACTU#user-namespaces`, `ACTU#volume-mounts`, `LINUX#container-id-ranges`, `CTR#privileges`)
 - [x] Docs in `docs/` for operators: finding a container's processes and files by `seedling-` name, the new faults

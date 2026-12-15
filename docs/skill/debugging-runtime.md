@@ -250,3 +250,8 @@ Faults that hold containers back:
 - `volume_not_mappable` (per instance, withholding): a volume the instance
   mounts is on a filesystem that cannot be ID-mapped, such as NFS or most FUSE
   filesystems. Move the data to local storage and remap the external volume.
+- `start_failed` naming a user, group or supplementary group ID above 65535:
+  the container's `user`, or the image's own configured user, resolves
+  through the image's `/etc/passwd` or `/etc/group` to an ID the namespace
+  does not map. Set `.user(...)` to an ID within 0 to 65535, or rebuild the
+  image with one.
