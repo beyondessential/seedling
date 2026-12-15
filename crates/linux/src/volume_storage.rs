@@ -1,7 +1,7 @@
 //! Volume storage on Linux: BTRFS subvolumes when the data directory is on
 //! BTRFS, the snapshotting volume store, and plain directories otherwise.
 
-use std::{collections::HashMap, os::unix::fs::MetadataExt as _, path::Path, sync::Mutex};
+use std::{collections::HashMap, path::Path, sync::Mutex};
 
 use futures_util::FutureExt;
 use seedling_core::system::{
@@ -16,10 +16,31 @@ use snafu::IntoError;
 /// Volumes as BTRFS subvolumes or plain directories.
 pub struct HostVolumeStorage {
     btrfs: bool,
-    /// Whether each filesystem, by device, can be ID-mapped, once probed. A
-    /// filesystem mounted later at the same path is another device, so is
-    /// probed afresh.
-    mappable: Mutex<HashMap<u64, Mappability>>,
+    /// Whether each mounted filesystem, by its device and mount ID, can be
+    /// ID-mapped, once probed. Device numbers are given out again once a
+    /// filesystem is unmounted, so a filesystem mounted later on a reused one
+    /// is still another mount, and is probed afresh.
+    mappable: Mutex<HashMap<MountIdentity, Mappability>>,
+}
+
+/// A mounted filesystem: its device number and mount ID.
+type MountIdentity = (u32, u32, u64);
+
+/// `STATX_MNT_ID_UNIQUE`: ask for the mount ID that is never given out again,
+/// where the kernel has one, rather than the one reused after an unmount.
+const STATX_MNT_ID_UNIQUE: u32 = 0x4000;
+
+/// Which mounted filesystem `path` is on.
+fn mount_identity(path: &Path) -> std::io::Result<MountIdentity> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+
+    let stat = statx(
+        CWD,
+        path,
+        AtFlags::empty(),
+        StatxFlags::MNT_ID | StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE),
+    )?;
+    Ok((stat.stx_dev_major, stat.stx_dev_minor, stat.stx_mnt_id))
 }
 
 impl HostVolumeStorage {
@@ -42,8 +63,11 @@ impl VolumeStorage for HostVolumeStorage {
     // spec: ACTU#volume-mounts
     fn id_mappable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<Mappability>> {
         async move {
-            let device = tokio::fs::metadata(path).await?.dev();
-            if let Some(known) = self.mappable.lock().expect("not poisoned").get(&device) {
+            let owned = path.to_owned();
+            let mount = tokio::task::spawn_blocking(move || mount_identity(&owned))
+                .await
+                .map_err(std::io::Error::other)??;
+            if let Some(known) = self.mappable.lock().expect("not poisoned").get(&mount) {
                 return Ok(known.clone());
             }
             let owned = path.to_owned();
@@ -53,7 +77,7 @@ impl VolumeStorage for HostVolumeStorage {
             self.mappable
                 .lock()
                 .expect("not poisoned")
-                .insert(device, probed.clone());
+                .insert(mount, probed.clone());
             Ok(probed)
         }
         .boxed()
