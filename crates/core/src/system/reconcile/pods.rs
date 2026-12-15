@@ -1102,8 +1102,8 @@ fn image_ref_for_instance(definition: &Resource) -> Option<String> {
 /// Whether a running instance's container is stale: the desired hash is known,
 /// and either the observed one differs or is absent (the container predates the
 /// spec-hash label), or the container is not on its holder's recorded ID range.
-/// A Job's container that is unchanged but in no user namespace is not stale,
-/// as it is left to finish.
+/// A Job's container that is unchanged but off its range is not stale, as it is
+/// left to finish.
 // spec: UPD#stale-instances
 fn spec_stale(
     observed: Option<&str>,
@@ -1119,10 +1119,9 @@ fn spec_stale(
         return true;
     }
     // spec: ACTU#user-namespaces
-    // spec: ACTU#failures-to-start
-    // A running Job whose container is unfit only for being in no user
-    // namespace is left to finish, not restarted at once as a stale Job is.
-    if job && observed_range.is_none() {
+    // A running Job whose container is unfit only for its user namespace is
+    // left to finish, not restarted at once as a stale Job is.
+    if job {
         return false;
     }
     // spec: ACTU#user-namespaces
@@ -1714,13 +1713,11 @@ mod update_tests {
     fn a_container_off_its_recorded_range_is_stale() {
         const RANGE: Option<u32> = Some(524288);
         const OTHER: Option<u32> = Some(589824);
-        for job in [false, true] {
-            assert!(spec_stale(Some("h"), Some("h"), OTHER, RANGE, job));
-            assert!(
-                spec_stale(Some("h"), Some("h"), RANGE, None, job),
-                "a holder with no recorded range has no container on it"
-            );
-        }
+        assert!(spec_stale(Some("h"), Some("h"), OTHER, RANGE, false));
+        assert!(
+            spec_stale(Some("h"), Some("h"), RANGE, None, false),
+            "a holder with no recorded range has no container on it"
+        );
         assert!(
             spec_stale(Some("h"), Some("h"), None, RANGE, false),
             "a Deployment in no user namespace"
@@ -1731,9 +1728,12 @@ mod update_tests {
     // spec: ACTU#user-namespaces
     // spec: ACTU#failures-to-start
     #[test]
-    fn a_job_unchanged_but_in_no_user_namespace_is_left_to_finish() {
-        assert!(!spec_stale(Some("h"), Some("h"), None, Some(524288), true));
+    fn a_job_unchanged_but_off_its_range_is_left_to_finish() {
+        const RANGE: Option<u32> = Some(524288);
+        assert!(!spec_stale(Some("h"), Some("h"), None, RANGE, true));
         assert!(!spec_stale(Some("h"), Some("h"), None, None, true));
+        assert!(!spec_stale(Some("h"), Some("h"), Some(589824), RANGE, true));
+        assert!(!spec_stale(Some("h"), Some("h"), RANGE, None, true));
     }
 
     // spec: UPD#jobs
