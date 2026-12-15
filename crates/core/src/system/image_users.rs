@@ -145,6 +145,11 @@ pub fn unmapped_id(user: Option<&str>, files: &ImageUserFiles) -> Option<Unmappe
 /// An image ID and the user a container names, if any.
 type ImageUser = (String, Option<String>);
 
+/// How many resolutions [`ImageUsers`] keeps. Every pulled image is a new
+/// image ID, so without a bound the cache would grow for as long as the
+/// daemon runs.
+const CACHED_RESOLUTIONS: usize = 1024;
+
 /// What each image, by image ID, resolves each container user to, so an
 /// image's databases are read once rather than at every start.
 #[derive(Default)]
@@ -160,10 +165,14 @@ impl ImageUsers {
             .copied()
     }
 
+    /// Keep what `image_id` resolves `user` to. A full cache is emptied
+    /// first: what it held is read again from the image as it is next needed.
     pub(crate) fn insert(&self, image_id: &str, user: Option<&str>, unmapped: Option<UnmappedId>) {
-        self.resolved
-            .lock()
-            .insert((image_id.to_owned(), user.map(str::to_owned)), unmapped);
+        let mut resolved = self.resolved.lock();
+        if resolved.len() >= CACHED_RESOLUTIONS {
+            resolved.clear();
+        }
+        resolved.insert((image_id.to_owned(), user.map(str::to_owned)), unmapped);
     }
 }
 
@@ -274,6 +283,20 @@ big:x:70002:
             unmapped(IdKind::SupplementaryGroup, 70001)
         );
         assert_eq!(unmapped_id(Some("lowapp:1000"), &only_supplementary), None);
+    }
+
+    #[test]
+    fn the_cache_of_resolutions_is_bounded() {
+        let cache = ImageUsers::default();
+        for n in 0..=CACHED_RESOLUTIONS {
+            cache.insert(&format!("sha256:{n}"), None, None);
+        }
+        assert!(cache.resolved.lock().len() <= CACHED_RESOLUTIONS);
+        assert_eq!(
+            cache.get(&format!("sha256:{CACHED_RESOLUTIONS}"), None),
+            Some(None),
+            "the latest resolution is kept"
+        );
     }
 
     // spec: ACTU#user-namespaces
