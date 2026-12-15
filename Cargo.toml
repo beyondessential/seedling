@@ -20,7 +20,7 @@ toml = "1.2.1"
 tower-http = { version = "0.7.1", features = ["set-header"] }
 wtransport = "0.7.2"
 clap = { version = "4.6.8", features = ["derive"] }
-if-addrs = "0.15.0"
+if-addrs = "0.16.0"
 crossterm = "0.29.0"
 dirs = "7.0.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["io", "channel"] }
