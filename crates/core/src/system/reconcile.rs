@@ -3918,6 +3918,7 @@ mod tests {
             ObservationFact::ContainerUnhealthy,
             ObservationFact::ContainerPresentIndeterminate,
             ObservationFact::ContainerSpecHash("h".into()),
+            ObservationFact::ContainerIdRange(524288),
             ObservationFact::NetworkPresent,
             ObservationFact::NetworkMissing,
             ObservationFact::VolumePresent,
@@ -7564,6 +7565,72 @@ mod tests {
             "{:?}",
             active_kinds(&oi, "app")
         );
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: UPD#stale-instances
+    // A running pod is kept while it is on its holder's recorded range, and
+    // replaced onto that range once it is found on another, or on none.
+    #[test]
+    fn a_running_pod_off_its_recorded_range_is_replaced_onto_it() {
+        use crate::{
+            runtime::id_ranges::{Holder, RANGE_SIZE, recorded},
+            system::types::ID_RANGE_LABEL,
+        };
+
+        let (oi, containers, _dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"
+                app.deployment("web").image("docker.io/library/nginx:1.29");
+            "# }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .flat_map(|snapshot| &snapshot.desired.resources)
+            .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            .map(|resource| resource.instance.display_name.clone())
+            .expect("the deployment's instance is desired");
+        let running = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(oi.state.driver.container.inspect(&web))
+                .unwrap()
+                .map(|state| (state.pid, state.id_range))
+        };
+        run_pods(&oi, &mut reconciler, 1);
+        let holder = Holder::pod(web.clone());
+        let base = oi
+            .state
+            .db
+            .call(move |db| recorded(db, &holder))
+            .unwrap()
+            .expect("the started pod's range is recorded")
+            .base;
+        let started = running(&oi).expect("started");
+        assert_eq!(started.1, Some(base), "labelled with its range");
+
+        run_pods(&oi, &mut reconciler, 2);
+        assert_eq!(running(&oi), Some(started), "left running on its range");
+
+        let other = (base + RANGE_SIZE).to_string();
+        for label in [Some(other.as_str()), None] {
+            let before = running(&oi).expect("running").0;
+            containers.relabel(&web, ID_RANGE_LABEL, label);
+            run_pods(&oi, &mut reconciler, 3);
+            let after = running(&oi).expect("started again");
+            assert_ne!(after.0, before, "replaced off range {label:?}");
+            assert_eq!(after.1, Some(base), "onto its recorded range");
+        }
     }
 
     /// Run one tick's pods phase for an app whose one deployment runs nginx as

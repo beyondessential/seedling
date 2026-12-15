@@ -23,8 +23,8 @@ use crate::{
     system::{
         translate::proxy::{node_metadata_addr, node_mount_addr},
         types::{
-            APP_LABEL, ContainerSpec, HealthCheckSpec, Mount, MountSource, ResolvedExternalMount,
-            SPEC_HASH_LABEL,
+            APP_LABEL, ContainerSpec, HealthCheckSpec, ID_RANGE_LABEL, Mount, MountSource,
+            ResolvedExternalMount, SPEC_HASH_LABEL,
         },
     },
 };
@@ -147,15 +147,18 @@ pub fn job_spec(
 }
 
 /// The flags that run a container in a user namespace mapping its user and
-/// group IDs 0 to 65535 onto the ID range starting at `base`.
+/// group IDs 0 to 65535 onto the ID range starting at `base`, and label it with
+/// that range so it can be read back off the container.
 // spec: ACTU#user-namespaces
-pub fn id_map_args(base: u32) -> [String; 4] {
+pub fn id_map_args(base: u32) -> [String; 6] {
     let map = format!("0:{base}:{}", crate::runtime::id_ranges::RANGE_SIZE);
     [
         "--uidmap".to_string(),
         map.clone(),
         "--gidmap".to_string(),
         map,
+        "--label".to_string(),
+        format!("{ID_RANGE_LABEL}={base}"),
     ]
 }
 
@@ -325,10 +328,15 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
 /// excluding the [`SPEC_HASH_LABEL`] label itself (which would be circular).
 /// The hash covers the complete desired container configuration: image, command,
 /// args, env, mounts, health, hosts, and all other labels.
+///
+/// The ID range the container is started on is left out: it is not part of
+/// the definition, and is compared on its own through [`ID_RANGE_LABEL`].
 pub fn spec_hash(spec: &ContainerSpec) -> String {
     use sha2::{Digest, Sha256};
     let mut hashable = spec.clone();
     hashable.labels.remove(SPEC_HASH_LABEL);
+    hashable.labels.remove(ID_RANGE_LABEL);
+    hashable.id_range = None;
     let mut args = podman_args(&hashable);
 
     // `stop_signal` and `stop_timeout_secs` are applied as systemd unit

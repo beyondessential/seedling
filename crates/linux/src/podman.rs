@@ -31,8 +31,8 @@ use seedling_core::system::{
     translate::container::podman_args,
     types::{
         ContainerFilter, ContainerHealth, ContainerSpec, ContainerState, ContainerStatus,
-        ContainerSummary, ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary,
-        SPEC_HASH_LABEL,
+        ContainerSummary, ExecHandle, ExecOutput, ID_RANGE_LABEL, ImageSummary, ImageUserFiles,
+        NetworkSummary, SPEC_HASH_LABEL,
     },
     volume_store::VolumeOwner,
 };
@@ -217,6 +217,7 @@ impl PodmanRuntime {
                 })
             });
 
+        let labels = data.config.as_ref().and_then(|c| c.labels.as_ref());
         Ok(Some(ContainerState {
             status,
             health,
@@ -227,12 +228,11 @@ impl PodmanRuntime {
             pod_addr,
             pod_addr_v4,
             image_id: data.image.clone(),
-            spec_hash: data
-                .config
-                .as_ref()
-                .and_then(|c| c.labels.as_ref())
-                .and_then(|l| l.get(SPEC_HASH_LABEL))
-                .cloned(),
+            spec_hash: labels.and_then(|l| l.get(SPEC_HASH_LABEL)).cloned(),
+            // spec: ACTU#user-namespaces
+            id_range: labels
+                .and_then(|l| l.get(ID_RANGE_LABEL))
+                .and_then(|v| v.parse().ok()),
         }))
     }
 

@@ -31,7 +31,7 @@ use super::{
     ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
-    types::{ActiveState, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
+    types::{ActiveState, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
     volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner},
 };
 
@@ -300,6 +300,23 @@ impl StubContainerRuntime {
         self.seed_container_on(name, "", labels);
     }
 
+    /// Set the label `key` of the container `name` to `value`, or remove it
+    /// for `None`, as a container started with other labels would carry.
+    #[cfg(test)]
+    pub(crate) fn relabel(&self, name: &str, key: &str, value: Option<&str>) {
+        let mut s = self.state.lock();
+        let labels = &mut s
+            .containers
+            .get_mut(name)
+            .expect("the container exists")
+            .spec
+            .labels;
+        match value {
+            Some(value) => labels.insert(key.to_owned(), value.to_owned()),
+            None => labels.remove(key),
+        };
+    }
+
     /// [`Self::seed_container`], connected to `network`.
     #[cfg(test)]
     pub(crate) fn seed_container_on(&self, name: &str, network: &str, labels: &[(&str, &str)]) {
@@ -394,6 +411,11 @@ impl ContainerRuntime for StubContainerRuntime {
                 pod_addr_v4: None,
                 image_id: Some(c.image_id.clone()),
                 spec_hash: c.spec.labels.get(SPEC_HASH_LABEL).cloned(),
+                id_range: c
+                    .spec
+                    .labels
+                    .get(ID_RANGE_LABEL)
+                    .and_then(|v| v.parse().ok()),
             }))
         }
         .boxed()
@@ -2067,6 +2089,7 @@ mod image_argv_tests {
         let run = RunArgv::parse(&crate::system::translate::container::podman_args(&spec));
         assert_eq!(run.name.as_deref(), Some("app-web-1"));
         assert_eq!(run.network.as_deref(), Some("seedling-app-web-1"));
+        labels.insert(super::ID_RANGE_LABEL.to_owned(), "524288".to_owned());
         assert_eq!(run.labels, labels);
         assert_eq!(run.image.as_deref(), Some("docker.io/library/nginx:1.29"));
     }

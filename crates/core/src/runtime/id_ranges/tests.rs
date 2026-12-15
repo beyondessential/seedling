@@ -405,3 +405,16 @@ fn every_holder_is_recorded_under_its_stored_kind_and_id() {
     let expected: Vec<Holder> = cases.into_iter().map(|(holder, ..)| holder).collect();
     assert_eq!(read, expected);
 }
+
+// spec: ACTU#user-namespaces
+#[test]
+fn a_container_is_on_its_recorded_range_only_when_both_are_the_same_range() {
+    assert!(on_recorded_range(Some(POOL_FIRST), Some(POOL_FIRST)));
+    assert!(!on_recorded_range(
+        Some(POOL_FIRST),
+        Some(POOL_FIRST + RANGE_SIZE)
+    ));
+    assert!(!on_recorded_range(None, Some(POOL_FIRST)));
+    assert!(!on_recorded_range(Some(POOL_FIRST), None));
+    assert!(!on_recorded_range(None, None));
+}

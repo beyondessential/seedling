@@ -978,6 +978,12 @@ fn podman_args_map_the_container_onto_its_id_range() {
     assert_eq!(args[gid + 1], "0:589824:65536");
     let image = args.iter().position(|a| a == &spec.image).unwrap();
     assert!(uid < image && gid < image);
+    let label = args
+        .iter()
+        .position(|a| a == "seedling.id-range=589824")
+        .unwrap();
+    assert_eq!(args[label - 1], "--label");
+    assert!(label < image);
 }
 
 // spec: ACTU#user-namespaces
@@ -985,6 +991,33 @@ fn podman_args_map_the_container_onto_its_id_range() {
 fn podman_args_without_a_range_carry_no_id_maps() {
     let args = podman_args(&base_spec());
     assert!(!args.iter().any(|a| a == "--uidmap" || a == "--gidmap"));
+    assert!(!args.iter().any(|a| a.starts_with("seedling.id-range=")));
+}
+
+// spec: ACTU#user-namespaces
+// The range is compared on its own, so a container keeps its spec hash
+// whichever range it is started on, or none, ID-mapped mounts included.
+#[test]
+fn spec_hash_leaves_out_the_id_range() {
+    let spec = ContainerSpec {
+        mounts: vec![Mount {
+            source: MountSource::Volume("data".to_string()),
+            target: "/data".to_string(),
+            read_only: false,
+        }],
+        ..base_spec()
+    };
+    let on = |id_range| ContainerSpec {
+        id_range,
+        ..spec.clone()
+    };
+    assert_eq!(spec_hash(&on(None)), spec_hash(&on(Some(524_288))));
+    assert_eq!(spec_hash(&on(Some(524_288))), spec_hash(&on(Some(589_824))));
+    let mut labelled = on(None);
+    labelled
+        .labels
+        .insert(ID_RANGE_LABEL.to_string(), "524288".to_string());
+    assert_eq!(spec_hash(&labelled), spec_hash(&on(None)));
 }
 
 // spec: ACTU#volume-mounts

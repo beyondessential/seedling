@@ -357,6 +357,30 @@ async fn observe_one_pod<'a>(
         None
     };
 
+    // spec: ACTU#user-namespaces
+    let recorded_id_range = if is_running {
+        match actuator.recorded_id_range(&dr.instance) {
+            Ok(base) => base,
+            Err(e) => {
+                error!(
+                    instance = %dr.instance.display_name,
+                    error = %e,
+                    "pods: cannot read the recorded ID range, skipping instance"
+                );
+                result.observe_failure = Some((
+                    dr.instance.clone(),
+                    format!("cannot read the ID range record: {e}"),
+                ));
+                return PodObservation::Failed {
+                    dr,
+                    result: Box::new(result),
+                };
+            }
+        }
+    } else {
+        None
+    };
+
     // spec: UPD#stale-instances
     let observed_spec_hash = facts.iter().find_map(|(f, _)| {
         if let ObservationFact::ContainerSpecHash(h) = f {
@@ -365,26 +389,21 @@ async fn observe_one_pod<'a>(
             None
         }
     });
-    let spec_stale = match spec_stale(
+    // spec: ACTU#user-namespaces
+    let observed_id_range = facts.iter().find_map(|(f, _)| {
+        if let ObservationFact::ContainerIdRange(base) = f {
+            Some(*base)
+        } else {
+            None
+        }
+    });
+    let spec_stale = spec_stale(
         observed_spec_hash.as_deref(),
         desired_spec_hash.as_deref(),
+        observed_id_range,
+        recorded_id_range,
         matches!(dr.definition, Resource::Job(_)),
-        || actuator.spec_hash_without_id_range(&dr.instance, &dr.definition, gate_keys),
-    ) {
-        Ok(stale) => stale,
-        Err(e) => {
-            error!(
-                instance = %dr.instance.display_name,
-                error = %e,
-                "pods: cannot work out the spec hash in no user namespace, skipping instance"
-            );
-            result.observe_failure = Some((dr.instance.clone(), e.to_string()));
-            return PodObservation::Failed {
-                dr,
-                result: Box::new(result),
-            };
-        }
-    };
+    );
 
     result.observed = Some(dr.instance.clone());
     for (fact, _ts) in &facts {
@@ -1080,43 +1099,34 @@ fn image_ref_for_instance(definition: &Resource) -> Option<String> {
     }
 }
 
-/// Whether a running instance's container is stale: the desired hash is known
-/// and the observed one differs or is absent (the container predates the
-/// spec-hash label). A Job's container unfit only for
-/// the user namespace it lacks is not stale, as it is left to finish.
-/// `unmapped` looks up the hash a Job's definition yields in no user namespace;
-/// its `Err` is returned, as staleness is then not known.
+/// Whether a running instance's container is stale: the desired hash is known,
+/// and either the observed one differs or is absent (the container predates the
+/// spec-hash label), or the container is not on its holder's recorded ID range.
+/// A Job's container that is unchanged but in no user namespace is not stale,
+/// as it is left to finish.
 // spec: UPD#stale-instances
-fn spec_stale<E>(
+fn spec_stale(
     observed: Option<&str>,
     desired: Option<&str>,
+    observed_range: Option<u32>,
+    recorded_range: Option<u32>,
     job: bool,
-    unmapped: impl FnOnce() -> Result<Option<String>, E>,
-) -> Result<bool, E> {
-    let stale = match (observed, desired) {
-        (Some(observed), Some(desired)) => observed != desired,
-        (None, Some(_)) => true,
-        _ => false,
+) -> bool {
+    let Some(desired) = desired else {
+        return false;
     };
+    if observed != Some(desired) {
+        return true;
+    }
     // spec: ACTU#user-namespaces
     // spec: ACTU#failures-to-start
     // A running Job whose container is unfit only for being in no user
     // namespace is left to finish, not restarted at once as a stale Job is.
-    if stale && job {
-        let unmapped = unmapped()?;
-        return Ok(!unfit_only_for_its_user_namespace(
-            observed,
-            unmapped.as_deref(),
-        ));
+    if job && observed_range.is_none() {
+        return false;
     }
-    Ok(stale)
-}
-
-/// Whether a running container's spec hash is the one its current definition
-/// yields in no user namespace: unchanged but for the user namespace it lacks.
-// spec: ACTU#user-namespaces
-fn unfit_only_for_its_user_namespace(observed: Option<&str>, unmapped: Option<&str>) -> bool {
-    matches!((observed, unmapped), (Some(observed), Some(unmapped)) if observed == unmapped)
+    // spec: ACTU#user-namespaces
+    !crate::runtime::id_ranges::on_recorded_range(observed_range, recorded_range)
 }
 
 /// The instances of a Deployment whose start waits, because the replace
@@ -1682,40 +1692,48 @@ mod update_tests {
         assert!(starts_held_by_stale_instances(OnUpdate::Replace, &[&oa, &ob]).is_empty());
     }
 
-    // spec: ACTU#failures-to-start
     // spec: UPD#stale-instances
     #[test]
-    fn a_jobs_staleness_is_not_known_while_its_unmapped_hash_cannot_be_looked_up() {
-        let failed = || Err::<Option<String>, _>("the record cannot be read");
-        assert_eq!(
-            spec_stale(Some("old"), Some("new"), true, failed),
-            Err("the record cannot be read"),
-            "a failed lookup is not a Job unfit for more than its user namespace"
-        );
-        assert_eq!(
-            spec_stale(Some("old"), Some("new"), false, failed),
-            Ok(true),
-            "a Deployment is not looked up"
-        );
-        assert_eq!(
-            spec_stale(Some("old"), Some("new"), true, || Ok::<_, &str>(Some(
-                "old".to_owned()
-            ))),
-            Ok(false)
-        );
-        assert_eq!(
-            spec_stale(Some("old"), Some("new"), true, || Ok::<_, &str>(None)),
-            Ok(true)
-        );
+    fn a_container_whose_spec_hash_differs_or_is_absent_is_stale() {
+        const RANGE: Option<u32> = Some(524288);
+        for job in [false, true] {
+            assert!(spec_stale(Some("old"), Some("new"), RANGE, RANGE, job));
+            assert!(spec_stale(None, Some("new"), RANGE, RANGE, job));
+            assert!(spec_stale(Some("old"), Some("new"), None, RANGE, job));
+            assert!(!spec_stale(Some("new"), Some("new"), RANGE, RANGE, job));
+            assert!(
+                !spec_stale(Some("old"), None, None, None, job),
+                "nothing is known to compare against"
+            );
+        }
     }
 
     // spec: ACTU#user-namespaces
+    // spec: UPD#stale-instances
     #[test]
-    fn a_container_is_unfit_only_for_its_user_namespace_when_its_hash_is_the_unmapped_one() {
-        assert!(unfit_only_for_its_user_namespace(Some("abc"), Some("abc")));
-        assert!(!unfit_only_for_its_user_namespace(Some("abc"), Some("def")));
-        assert!(!unfit_only_for_its_user_namespace(None, Some("abc")));
-        assert!(!unfit_only_for_its_user_namespace(Some("abc"), None));
+    fn a_container_off_its_recorded_range_is_stale() {
+        const RANGE: Option<u32> = Some(524288);
+        const OTHER: Option<u32> = Some(589824);
+        for job in [false, true] {
+            assert!(spec_stale(Some("h"), Some("h"), OTHER, RANGE, job));
+            assert!(
+                spec_stale(Some("h"), Some("h"), RANGE, None, job),
+                "a holder with no recorded range has no container on it"
+            );
+        }
+        assert!(
+            spec_stale(Some("h"), Some("h"), None, RANGE, false),
+            "a Deployment in no user namespace"
+        );
+        assert!(spec_stale(Some("h"), Some("h"), None, None, false));
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: ACTU#failures-to-start
+    #[test]
+    fn a_job_unchanged_but_in_no_user_namespace_is_left_to_finish() {
+        assert!(!spec_stale(Some("h"), Some("h"), None, Some(524288), true));
+        assert!(!spec_stale(Some("h"), Some("h"), None, None, true));
     }
 
     // spec: UPD#jobs

@@ -257,6 +257,7 @@ fn running(image: &str, hash: &str) -> ContainerState {
         pod_addr_v4: None,
         image_id: Some(image.to_owned()),
         spec_hash: Some(hash.to_owned()),
+        id_range: None,
     }
 }
 

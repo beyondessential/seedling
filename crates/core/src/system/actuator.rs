@@ -216,8 +216,6 @@ pub enum SpecHashError {
     },
     #[snafu(display("cannot read the pod network record: {source}"))]
     PodNetwork { source: rusqlite::Error },
-    #[snafu(display("cannot read the ID range record: {source}"))]
-    IdRangeRecord { source: rusqlite::Error },
     #[snafu(display("registry lookup failed: {source}"))]
     Registry {
         source: crate::runtime::registry::RegistryError,
@@ -462,12 +460,6 @@ pub enum TmpfsUpdate {
 // ---------------------------------------------------------------------------
 // Actuator
 // ---------------------------------------------------------------------------
-
-/// The desired spec hash of a pod instance whose range holder has no recorded
-/// ID range: not a hash of anything, so no running container matches it and
-/// the container is replaced, onto a range allocated as it starts.
-// spec: ACTU#user-namespaces
-const UNALLOCATED_ID_RANGE_HASH: &str = "unallocated-id-range";
 
 pub struct Actuator {
     driver: Arc<System>,
@@ -1088,7 +1080,8 @@ impl Actuator {
     /// spec, and for an instance whose pod network has no recorded prefix.
     ///
     /// This mirrors the hash stamped on the container at start time and lets the
-    /// observer detect config drift for any field — not just the image.
+    /// observer detect config drift for any field — not just the image. The ID
+    /// range is not part of it: see [`Actuator::recorded_id_range`].
     ///
     /// `gate_keys` holds the digests of the keys of the app's gates, of which
     /// the hash carries those the workload is ordered directly after.
@@ -1098,30 +1091,6 @@ impl Actuator {
         instance: &ResourceInstance,
         resource: &Resource,
         gate_keys: &GateKeyDigests,
-    ) -> Result<Option<String>, SpecHashError> {
-        self.spec_hash_on(instance, resource, gate_keys, true)
-    }
-
-    /// The spec hash this instance's current definition yields for a
-    /// container in no user namespace: what a container started before
-    /// containers ran in user namespaces carries when its definition is
-    /// otherwise unchanged.
-    // spec: ACTU#user-namespaces
-    pub fn spec_hash_without_id_range(
-        &self,
-        instance: &ResourceInstance,
-        resource: &Resource,
-        gate_keys: &GateKeyDigests,
-    ) -> Result<Option<String>, SpecHashError> {
-        self.spec_hash_on(instance, resource, gate_keys, false)
-    }
-
-    fn spec_hash_on(
-        &self,
-        instance: &ResourceInstance,
-        resource: &Resource,
-        gate_keys: &GateKeyDigests,
-        with_id_range: bool,
     ) -> Result<Option<String>, SpecHashError> {
         if !matches!(resource, Resource::Deployment(_) | Resource::Job(_)) {
             return Ok(None);
@@ -1142,27 +1111,11 @@ impl Actuator {
         else {
             return Ok(None);
         };
-        // spec: ACTU#user-namespaces
-        // A container whose holder has no recorded range is unfit, so the
-        // desired hash is one no container's can equal.
-        let holder = crate::runtime::id_ranges::Holder::pod(instance.display_name.clone());
-        let id_range = if with_id_range {
-            let Some(range) = self
-                .db
-                .call(move |db| crate::runtime::id_ranges::recorded(db, &holder))
-                .context(spec_hash_error::IdRangeRecordSnafu)?
-            else {
-                return Ok(Some(UNALLOCATED_ID_RANGE_HASH.to_owned()));
-            };
-            Some(range.base)
-        } else {
-            None
-        };
         let external =
             try_resolve_external_volumes(&self.db, &self.driver.volume_store, &instance.app)
                 .context(spec_hash_error::ExternalVolumesSnafu)?;
 
-        let mut spec = match resource {
+        let spec = match resource {
             Resource::Deployment(dep) => {
                 let def = dep.def.lock();
                 let raw_mounts = def.pod.lock().service_mounts.clone();
@@ -1215,9 +1168,18 @@ impl Actuator {
             }
             _ => return Ok(None),
         };
-        spec.id_range = id_range;
 
         Ok(Some(spec_hash(&spec)))
+    }
+
+    /// The first ID of the range recorded for the instance's pod, which its
+    /// running container is fit only while it is on.
+    // spec: ACTU#user-namespaces
+    pub fn recorded_id_range(&self, instance: &ResourceInstance) -> rusqlite::Result<Option<u32>> {
+        let holder = crate::runtime::id_ranges::Holder::pod(instance.display_name.clone());
+        self.db
+            .call(move |db| crate::runtime::id_ranges::recorded(db, &holder))
+            .map(|range| range.map(|range| range.base))
     }
 }
 

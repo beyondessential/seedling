@@ -159,6 +159,14 @@ pub struct IdRange {
     pub released: bool,
 }
 
+/// Whether a container started on the range at `observed` (none when it is in
+/// no user namespace) is on its holder's range as recorded at `recorded`. A
+/// holder with no recorded range has no container on it.
+// spec: ACTU#user-namespaces
+pub fn on_recorded_range(observed: Option<u32>, recorded: Option<u32>) -> bool {
+    observed.is_some() && observed == recorded
+}
+
 /// IDs the host already holds, as ranges of `(first, count)`.
 #[derive(Debug, Clone, Default)]
 pub struct TakenIds {

@@ -133,15 +133,11 @@ fn slot_unit(container: &str) -> String {
 
 /// Fingerprint of what a resolver container is started with: its Corefile and
 /// the address it listens at. The image is compared separately, by id.
-fn config_hash(corefile: &str, resolver_ip: &Ipv6Addr, id_range: u32) -> String {
+fn config_hash(corefile: &str, resolver_ip: &Ipv6Addr) -> String {
     let mut hasher = Sha256::new();
     hasher.update(corefile.as_bytes());
     hasher.update([0]);
     hasher.update(resolver_ip.octets());
-    // spec: ACTU#user-namespaces
-    // A resolver on another range, or none, is stale and started again.
-    hasher.update([0]);
-    hasher.update(id_range.to_be_bytes());
     hasher
         .finalize()
         .iter()
@@ -155,13 +151,26 @@ enum Running {
     UpToDate,
     StaleImage,
     StaleConfig,
+    /// On another ID range than the resolver's recorded one, or in no user
+    /// namespace.
+    // spec: ACTU#user-namespaces
+    OffRange,
 }
 
-fn assess_running(state: &ContainerState, desired_image_id: &str, desired_config: &str) -> Running {
+fn assess_running(
+    state: &ContainerState,
+    desired_image_id: &str,
+    desired_config: &str,
+    id_range: u32,
+) -> Running {
     if state.image_id.as_deref() != Some(desired_image_id) {
         Running::StaleImage
     } else if state.spec_hash.as_deref() != Some(desired_config) {
         Running::StaleConfig
+    } else if !crate::runtime::id_ranges::on_recorded_range(state.id_range, Some(id_range)) {
+        // spec: ACTU#user-namespaces
+        // A resolver on another range, or none, is stale and started again.
+        Running::OffRange
     } else {
         Running::UpToDate
     }
@@ -211,13 +220,12 @@ async fn start_slot(
 
     let corefile_path = data_dir.join("Corefile");
     let corefile_str = corefile_path.to_string_lossy().into_owned();
-    let [uidmap, uid_value, gidmap, gid_value] = id_map_args(id_range);
 
     process
         .start_transient(TransientUnitSpec {
             name: unit_name,
             description: "seedling CoreDNS resolver".to_owned(),
-            exec_start: vec![
+            exec_start: [
                 "podman".to_owned(),
                 "run".to_owned(),
                 "--rm".to_owned(),
@@ -228,11 +236,11 @@ async fn start_slot(
                 "--read-only".to_owned(),
                 "--pids-limit".to_owned(),
                 "32".to_owned(),
-                // spec: ACTU#user-namespaces
-                uidmap,
-                uid_value,
-                gidmap,
-                gid_value,
+            ]
+            .into_iter()
+            // spec: ACTU#user-namespaces
+            .chain(id_map_args(id_range))
+            .chain([
                 "--name".to_owned(),
                 container_name.to_owned(),
                 "--network".to_owned(),
@@ -247,7 +255,8 @@ async fn start_slot(
                 RESOLVER_IMAGE.to_owned(),
                 "-conf".to_owned(),
                 "/Corefile".to_owned(),
-            ],
+            ])
+            .collect(),
             restart: TransientRestart::Always,
             log_extra_fields: vec![(INFRA_FIELD.to_owned(), "resolver".to_owned())],
             kill_signal: None,
@@ -398,7 +407,7 @@ pub async fn ensure_resolver_running(
     let corefile_content =
         super::config::generate_corefile(upstreams, nat64_active, force_dns64_translation);
     std::fs::write(&corefile_path, &corefile_content).context(IoSnafu)?;
-    let desired_config = config_hash(&corefile_content, &resolver_ip, id_range);
+    let desired_config = config_hash(&corefile_content, &resolver_ip);
 
     // 3. Read active container from DB (default blue).
     let mut active = {
@@ -444,7 +453,7 @@ pub async fn ensure_resolver_running(
 
     match active_state {
         Some(state) if matches!(state.status, ContainerStatus::Running) => {
-            let assessment = assess_running(&state, &desired_id, &desired_config);
+            let assessment = assess_running(&state, &desired_id, &desired_config, id_range);
             if assessment == Running::UpToDate {
                 if health.is_healthy(&resolver_ip).await {
                     inline_health_fail_count.store(0, Ordering::Relaxed);
@@ -531,6 +540,8 @@ mod tests {
     use super::*;
     use crate::system::types::ContainerHealth;
 
+    const RANGE: u32 = 524288;
+
     fn running(image_id: Option<&str>, spec_hash: Option<&str>) -> ContainerState {
         ContainerState {
             status: ContainerStatus::Running,
@@ -543,6 +554,7 @@ mod tests {
             pod_addr_v4: None,
             image_id: image_id.map(str::to_owned),
             spec_hash: spec_hash.map(str::to_owned),
+            id_range: Some(RANGE),
         }
     }
 
@@ -551,19 +563,26 @@ mod tests {
     fn config_hash_follows_corefile_and_address() {
         let a: Ipv6Addr = "fd5e:a5:bac1:fd00::53".parse().unwrap();
         let b: Ipv6Addr = "fd5e:a5:bac1:fd00::35".parse().unwrap();
-        let base = config_hash("forward . 1.1.1.1\n", &a, 524288);
-        assert_eq!(base, config_hash("forward . 1.1.1.1\n", &a, 524288));
-        assert_ne!(base, config_hash("forward . 8.8.8.8\n", &a, 524288));
-        assert_ne!(base, config_hash("forward . 1.1.1.1\n", &b, 524288));
+        let base = config_hash("forward . 1.1.1.1\n", &a);
+        assert_eq!(base, config_hash("forward . 1.1.1.1\n", &a));
+        assert_ne!(base, config_hash("forward . 8.8.8.8\n", &a));
+        assert_ne!(base, config_hash("forward . 1.1.1.1\n", &b));
     }
 
     // spec: ACTU#user-namespaces
     #[test]
-    fn config_hash_follows_the_id_range() {
-        let a: Ipv6Addr = "fd5e:a5:bac1:fd00::53".parse().unwrap();
-        assert_ne!(
-            config_hash("forward . 1.1.1.1\n", &a, 524288),
-            config_hash("forward . 1.1.1.1\n", &a, 589824)
+    fn running_resolver_on_another_range_or_none_is_stale() {
+        let on = |id_range| ContainerState {
+            id_range,
+            ..running(Some("img"), Some("cfg"))
+        };
+        assert_eq!(
+            assess_running(&on(Some(RANGE + 65536)), "img", "cfg", RANGE),
+            Running::OffRange
+        );
+        assert_eq!(
+            assess_running(&on(None), "img", "cfg", RANGE),
+            Running::OffRange
         );
     }
 
@@ -571,29 +590,44 @@ mod tests {
     #[test]
     fn running_resolver_with_changed_config_is_stale() {
         let state = running(Some("img"), Some("old"));
-        assert_eq!(assess_running(&state, "img", "new"), Running::StaleConfig);
+        assert_eq!(
+            assess_running(&state, "img", "new", RANGE),
+            Running::StaleConfig
+        );
     }
 
     // spec: DNS#resolver-replacement
     #[test]
     fn running_resolver_without_a_config_label_is_stale() {
         let state = running(Some("img"), None);
-        assert_eq!(assess_running(&state, "img", "new"), Running::StaleConfig);
+        assert_eq!(
+            assess_running(&state, "img", "new", RANGE),
+            Running::StaleConfig
+        );
     }
 
     // spec: DNS#resolver-replacement
     #[test]
     fn running_resolver_on_another_image_is_stale() {
         let state = running(Some("old-img"), Some("cfg"));
-        assert_eq!(assess_running(&state, "img", "cfg"), Running::StaleImage);
+        assert_eq!(
+            assess_running(&state, "img", "cfg", RANGE),
+            Running::StaleImage
+        );
         let state = running(None, Some("cfg"));
-        assert_eq!(assess_running(&state, "img", "cfg"), Running::StaleImage);
+        assert_eq!(
+            assess_running(&state, "img", "cfg", RANGE),
+            Running::StaleImage
+        );
     }
 
     #[test]
     fn running_resolver_matching_image_and_config_is_up_to_date() {
         let state = running(Some("img"), Some("cfg"));
-        assert_eq!(assess_running(&state, "img", "cfg"), Running::UpToDate);
+        assert_eq!(
+            assess_running(&state, "img", "cfg", RANGE),
+            Running::UpToDate
+        );
     }
 
     #[test]

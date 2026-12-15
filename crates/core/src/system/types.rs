@@ -19,6 +19,13 @@ use serde::{Deserialize, Serialize};
 /// running container, so both sides name it from here.
 pub const SPEC_HASH_LABEL: &str = "seedling.spec-hash";
 
+/// Label carrying the first host ID of the ID range a container was started
+/// on, in decimal. Written wherever a container is given its user namespace and
+/// read back off the running container, so a later observation can tell
+/// whether it is still on its range holder's recorded range.
+// spec: ACTU#user-namespaces
+pub const ID_RANGE_LABEL: &str = "seedling.id-range";
+
 /// Label naming the app a workload container belongs to. Written by the
 /// translation that builds a container's spec and read by the startup sweep,
 /// which keeps a pod network only while a container of a registered app uses
@@ -54,6 +61,10 @@ pub struct ContainerState {
     /// The [`SPEC_HASH_LABEL`] value from the running container, if present.
     /// Used to detect config drift without re-running the spec computation.
     pub spec_hash: Option<String>,
+    /// The [`ID_RANGE_LABEL`] value from the container, if present and a
+    /// number: the first host ID of the range it was started on.
+    // spec: ACTU#user-namespaces
+    pub id_range: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -937,6 +948,10 @@ pub enum ObservationFact {
     ContainerPresentIndeterminate,
     /// The spec hash label read from the running container.
     ContainerSpecHash(String),
+    /// The first host ID of the ID range the running container was started
+    /// on, read from its label.
+    // spec: ACTU#user-namespaces
+    ContainerIdRange(u32),
 
     // Network
     NetworkPresent,
@@ -1052,6 +1067,7 @@ impl ObservationFact {
             // The remaining unit facts are consumed only within a single tick
             // for actuation decisions and have no oracle mapping.
             ObservationFact::ContainerSpecHash(_)
+            | ObservationFact::ContainerIdRange(_)
             | ObservationFact::ContainerPresentIndeterminate
             | ObservationFact::NetworkPresent
             | ObservationFact::NetworkMissing
