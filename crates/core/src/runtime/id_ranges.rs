@@ -513,6 +513,10 @@ pub fn settle(db: &Db, users: &dyn UserDatabase) -> rusqlite::Result<Vec<(IdRang
 /// this runtime publishes: it consults the published records, and a published
 /// range's first ID resolves to its record's name. An `Err` is a database that
 /// could not be asked, never a "no".
+///
+/// A published range that does not resolve has lost its publication, as when
+/// the directory holding the records is cleared while the runtime runs, so
+/// every held range is marked for [`settle`] to publish again.
 // spec: ACTU#user-namespace-facilities
 pub fn user_database_resolves(db: &Db, users: &dyn UserDatabase) -> Result<bool, String> {
     if !users.consults_published_records()? {
@@ -522,7 +526,11 @@ pub fn user_database_resolves(db: &Db, users: &dyn UserDatabase) -> Result<bool,
     let Some(sample) = ranges.iter().find(|r| r.published && !r.released) else {
         return Ok(true);
     };
-    Ok(users.uid_name(sample.base)?.as_deref() == Some(sample.record_name.as_str()))
+    if users.uid_name(sample.base)?.as_deref() == Some(sample.record_name.as_str()) {
+        return Ok(true);
+    }
+    mark_all_unpublished(db).map_err(|e| format!("marking the ID ranges for publishing: {e}"))?;
+    Ok(false)
 }
 
 #[cfg(test)]

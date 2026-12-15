@@ -304,6 +304,28 @@ fn the_user_database_resolves_only_when_it_consults_and_finds_a_published_range(
 }
 
 // spec: ACTU#user-namespaces
+// spec: ACTU#user-namespace-facilities
+#[test]
+fn a_publication_lost_while_running_is_published_again() {
+    let db = db();
+    let users = FakeUsers::default();
+    let range = ensure(&db, &users, &Holder::proxy()).unwrap();
+    users.published.lock().unwrap().clear();
+
+    assert_eq!(user_database_resolves(&db, &users), Ok(false));
+    assert!(
+        !recorded(&db, &Holder::proxy()).unwrap().unwrap().published,
+        "the lost publication is marked for publishing"
+    );
+    assert!(settle(&db, &users).unwrap().is_empty());
+    assert_eq!(
+        users.published.lock().unwrap().get(&range.record_name),
+        Some(&range.base)
+    );
+    assert_eq!(user_database_resolves(&db, &users), Ok(true));
+}
+
+// spec: ACTU#user-namespaces
 #[test]
 fn a_recorded_unpublished_range_is_published_on_the_next_ensure() {
     let db = db();
