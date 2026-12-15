@@ -94,10 +94,11 @@ pub enum ActuateError {
         "the volume mounted at {target} cannot be ID-mapped: its storage, {}, is on a {fstype} filesystem",
         storage.display()
     ))]
+    // Boxed, so the error stays small on hosts whose paths are wider.
     VolumeNotMappable {
         target: String,
-        storage: std::path::PathBuf,
-        fstype: String,
+        storage: Box<std::path::Path>,
+        fstype: Box<str>,
         backtrace: snafu::Backtrace,
     },
     // spec: ACTU#volume-mounts
@@ -107,7 +108,7 @@ pub enum ActuateError {
     ))]
     VolumeMappabilityUndetermined {
         target: String,
-        storage: std::path::PathBuf,
+        storage: Box<std::path::Path>,
         source: std::io::Error,
         backtrace: snafu::Backtrace,
     },

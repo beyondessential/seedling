@@ -142,11 +142,14 @@ pub fn unmapped_id(user: Option<&str>, files: &ImageUserFiles) -> Option<Unmappe
     first_unmapped(&resolve(user, files)?)
 }
 
+/// An image ID and the user a container names, if any.
+type ImageUser = (String, Option<String>);
+
 /// What each image, by image ID, resolves each container user to, so an
 /// image's databases are read once rather than at every start.
 #[derive(Default)]
 pub struct ImageUsers {
-    resolved: Mutex<HashMap<(String, Option<String>), Option<UnmappedId>>>,
+    resolved: Mutex<HashMap<ImageUser, Option<UnmappedId>>>,
 }
 
 impl ImageUsers {
