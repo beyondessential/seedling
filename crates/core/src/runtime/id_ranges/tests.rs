@@ -104,6 +104,28 @@ fn choose_block_starts_at_the_pool_and_skips_held_and_taken_blocks() {
 
 // spec: LINUX#container-id-ranges
 #[test]
+fn choose_block_skips_blocks_under_overlapping_and_unordered_spans() {
+    let mut taken = TakenIds::new();
+    taken.add_id(POOL_FIRST + 3 * RANGE_SIZE);
+    taken.add(POOL_FIRST, RANGE_SIZE + 5);
+    taken.add(POOL_FIRST + 10, 20);
+    taken.add_id(POOL_FIRST + 3 * RANGE_SIZE - 1);
+    assert_eq!(
+        choose_block(&taken, &[POOL_FIRST + 4 * RANGE_SIZE]),
+        Some(POOL_FIRST + 5 * RANGE_SIZE)
+    );
+    let mut wide = TakenIds::new();
+    wide.add(POOL_FIRST, 3 * RANGE_SIZE);
+    wide.add_id(POOL_FIRST + 1);
+    assert_eq!(
+        choose_block(&wide, &[]),
+        Some(POOL_FIRST + 3 * RANGE_SIZE),
+        "a short span inside a wide one does not end it"
+    );
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
 fn choose_block_never_overlaps_a_subordinate_range() {
     let mut taken = TakenIds::new();
     taken.add(POOL_FIRST - 10, 100_000);

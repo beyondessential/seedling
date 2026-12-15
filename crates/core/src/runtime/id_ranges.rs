@@ -182,6 +182,24 @@ impl TakenIds {
         self.add(id, 1);
     }
 
+    /// The held IDs as disjoint `[start, end)` spans in ascending order.
+    fn merged(&self) -> Vec<(u64, u64)> {
+        let mut spans: Vec<(u64, u64)> = self
+            .spans
+            .iter()
+            .map(|&(first, count)| (u64::from(first), u64::from(first) + u64::from(count)))
+            .collect();
+        spans.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
+        for (start, end) in spans {
+            match merged.last_mut() {
+                Some((_, last_end)) if start <= *last_end => *last_end = (*last_end).max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        merged
+    }
+
     /// Whether any ID of `[first, first + count)` is held.
     pub fn overlaps(&self, first: u32, count: u32) -> bool {
         let end = u64::from(first) + u64::from(count);
@@ -197,13 +215,23 @@ impl TakenIds {
 // spec: ACTU#user-namespaces
 // spec: LINUX#container-id-ranges
 pub fn choose_block(taken: &TakenIds, held: &[u32]) -> Option<u32> {
+    // A host can hold tens of thousands of spans and the pool has as many
+    // blocks, so both are walked once, in order, rather than every span
+    // checked against every block.
+    let held: std::collections::HashSet<u32> = held.iter().copied().collect();
+    let mut spans = taken.merged().into_iter().peekable();
     let mut base = POOL_FIRST;
     loop {
         let last = base.checked_add(RANGE_SIZE - 1)?;
         if last > POOL_LAST {
             return None;
         }
-        if !held.contains(&base) && !taken.overlaps(base, RANGE_SIZE) {
+        let (start, end) = (u64::from(base), u64::from(last) + 1);
+        while spans.next_if(|&(_, span_end)| span_end <= start).is_some() {}
+        let overlapped = spans
+            .peek()
+            .is_some_and(|&(span_start, _)| span_start < end);
+        if !held.contains(&base) && !overlapped {
             return Some(base);
         }
         base = base.checked_add(RANGE_SIZE)?;
