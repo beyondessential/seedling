@@ -348,9 +348,13 @@ mod tests {
             taken_databases(&db).unwrap(),
             taken_roles(&db).unwrap(),
         );
-        names.get(&Key::database("orders"));
-        names.get(&Key::role("orders", "reporting"));
-        names.get(&Key::role("orders", "etl"));
+        for key in [
+            Key::database("orders"),
+            Key::role("orders", "reporting"),
+            Key::role("orders", "etl"),
+        ] {
+            names.get(&key).expect("a name is free");
+        }
         record(&db, &cipher, &app(), &names.proposals()).expect("one database's roles record");
     }
 
@@ -397,7 +401,13 @@ mod tests {
             taken_roles(&db).unwrap(),
         );
         // `shop-2` sanitises to `shop_2`, so its names do not meet `shop`'s.
-        assert_eq!(names.get(&Key::database("orders")).dbname, "shop_2_orders");
+        assert_eq!(
+            names
+                .get(&Key::database("orders"))
+                .expect("a name is free")
+                .dbname,
+            "shop_2_orders"
+        );
         record(&db, &cipher, &other, &names.proposals()).expect("they record beside the first");
     }
 }

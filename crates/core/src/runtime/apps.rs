@@ -1493,9 +1493,24 @@ fn run_definition(
     for resource in app.def.load().resources.values() {
         if let crate::defs::resource::Resource::PostgresDatabase(db) = resource {
             let database = db.name.as_str();
-            names.get(&Key::database(database));
-            for role in &db.def.lock().roles {
-                names.get(&Key::role(database, role.as_str()));
+            let mut keys = vec![Key::database(database)];
+            keys.extend(
+                db.def
+                    .lock()
+                    .roles
+                    .iter()
+                    .map(|role| Key::role(database, role.as_str())),
+            );
+            for key in keys {
+                // A declaration whose name cannot be allocated fails the
+                // evaluation: it is a database the app asked for and has
+                // not got, and its workloads would be configured to reach
+                // a name belonging to nothing.
+                if let Err(e) = names.get(&key)
+                    && result.failure.is_none()
+                {
+                    result = Validation::failed(ScriptError::failed(e.to_string()));
+                }
             }
         }
     }

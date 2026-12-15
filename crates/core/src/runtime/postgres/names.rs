@@ -17,6 +17,14 @@ use rand::Rng as _;
 // spec: PGDA#allocation
 const IDENTIFIER_LIMIT: usize = 63;
 
+/// How far the suffixes that make a name free are tried.
+///
+/// A host holding a thousand names built from one app and database name is
+/// not a collision to work around but a sign something is wrong, and a name
+/// no suffix can free is reported rather than searched for forever.
+// spec: PGDA#allocation
+const SUFFIX_LIMIT: u32 = 1000;
+
 /// The app name a check with no host builds its placeholder names from.
 // spec: PGDB#connection-details
 const PLACEHOLDER_APP: &str = "app";
@@ -136,48 +144,49 @@ impl Names {
     /// The values for `key`: those recorded for it, those already proposed
     /// for it in this evaluation, or a fresh proposal.
     // spec: PGDA#allocation
-    pub fn get(&self, key: &Key) -> Allocation {
+    pub fn get(&self, key: &Key) -> Result<Allocation, Unallocatable> {
         if let Some(recorded) = self.recorded.get(key) {
-            return recorded.clone();
+            return Ok(recorded.clone());
         }
         if let Some(proposed) = self.proposed.borrow().get(key) {
-            return proposed.clone();
+            return Ok(proposed.clone());
         }
-        let allocation = self.propose(key);
+        let allocation = self.propose(key)?;
         self.proposed
             .borrow_mut()
             .insert(key.clone(), allocation.clone());
-        allocation
+        Ok(allocation)
     }
 
     /// A fresh proposal for `key`, over the names already taken.
-    fn propose(&self, key: &Key) -> Allocation {
+    fn propose(&self, key: &Key) -> Result<Allocation, Unallocatable> {
         let Some(app) = self.app.as_deref() else {
-            return Allocation {
+            return Ok(Allocation {
                 dbname: build(&[PLACEHOLDER_APP, &key.database]),
                 role_name: self.placeholder_role_name(key),
                 password: PLACEHOLDER_PASSWORD.to_owned(),
-            };
+            });
+        };
+        // spec: PGDA#allocation
+        // Every role of one database shares the database's name, so a role
+        // reached before the database itself takes the database key's
+        // proposal rather than making one of its own.
+        let dbname = match &key.role {
+            None => self.free(build(&[app, &key.database]), Taken::Database)?,
+            Some(_) => self.get(&Key::database(&key.database))?.dbname,
         };
         // The owner role's name is the database's, allocated apart from it so
         // that a database name and a role name of the same text do not have
         // to be free together.
-        let dbname = match self.recorded.get(&Key::database(&key.database)) {
-            Some(recorded) => recorded.dbname.clone(),
-            None => match self.proposed.borrow().get(&Key::database(&key.database)) {
-                Some(proposed) => proposed.dbname.clone(),
-                None => self.free(build(&[app, &key.database]), Taken::Database),
-            },
-        };
         let role_name = match &key.role {
-            None => self.free(build(&[app, &key.database]), Taken::Role),
-            Some(role) => self.free(build(&[app, &key.database, role]), Taken::Role),
+            None => self.free(build(&[app, &key.database]), Taken::Role)?,
+            Some(role) => self.free(build(&[app, &key.database, role]), Taken::Role)?,
         };
-        Allocation {
+        Ok(Allocation {
             dbname,
             role_name,
             password: password(),
-        }
+        })
     }
 
     fn placeholder_role_name(&self, key: &Key) -> String {
@@ -189,18 +198,22 @@ impl Names {
 
     /// `name`, or the first name after it that no record and no earlier
     /// proposal of this evaluation holds.
+    ///
+    /// Suffixing escapes a name another record holds, and a reserved name of
+    /// its own, but not a reserved prefix, which every suffixed candidate
+    /// keeps. Such a name has no free form, and that is the answer.
     // spec: PGDA#allocation
-    fn free(&self, name: String, taken: Taken) -> String {
+    fn free(&self, name: String, taken: Taken) -> Result<String, Unallocatable> {
         if !self.is_taken(&name, taken) {
-            return name;
+            return Ok(name);
         }
-        for suffix in 2u32.. {
+        for suffix in 2..=SUFFIX_LIMIT {
             let candidate = with_suffix(&name, suffix);
             if !self.is_taken(&candidate, taken) {
-                return candidate;
+                return Ok(candidate);
             }
         }
-        unreachable!("a free name is found long before the suffixes run out")
+        Err(Unallocatable { name, taken })
     }
 
     /// Whether `name` is a recorded name, or one proposed earlier in this
@@ -258,10 +271,40 @@ impl Held {
 }
 
 /// Which of the two name spaces a name is checked against.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Taken {
     Database,
     Role,
+}
+
+impl Taken {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Database => "database",
+            Self::Role => "role",
+        }
+    }
+}
+
+/// A name the runtime cannot allocate: every form of it is reserved or
+/// already held.
+// spec: PGDA#allocation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unallocatable {
+    name: String,
+    taken: Taken,
+}
+
+impl std::fmt::Display for Unallocatable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no Postgres {} name is free for '{}': every name built from it is reserved or \
+             already held",
+            self.taken.noun(),
+            self.name
+        )
+    }
 }
 
 /// `parts` joined and made into a PostgreSQL identifier: lowercased, with
@@ -349,7 +392,7 @@ pub fn installed() -> Option<std::rc::Rc<Names>> {
 // spec: PGDB#connection-details
 pub fn get(key: &Key) -> Result<Allocation, String> {
     match installed() {
-        Some(names) => Ok(names.get(key)),
+        Some(names) => names.get(key).map_err(|e| e.to_string()),
         None => Err("no Postgres name allocation is available to this evaluation".to_owned()),
     }
 }
@@ -394,7 +437,7 @@ mod tests {
             BTreeSet::from(["shop_orders".to_owned()]),
             BTreeSet::new(),
         );
-        assert_eq!(names.get(&Key::database("orders")).dbname, "shop_orders_2");
+        assert_eq!(names.get(&Key::database("orders")).expect("a name is free").dbname, "shop_orders_2");
     }
 
     // spec: PGDA#allocation
@@ -403,8 +446,8 @@ mod tests {
         let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
         // The owner role of `db_reporting` and the `reporting` role of `db`
         // build the same name, so the second one proposed is suffixed.
-        let first = names.get(&Key::database("db-reporting")).role_name;
-        let second = names.get(&Key::role("db", "reporting")).role_name;
+        let first = names.get(&Key::database("db-reporting")).expect("a name is free").role_name;
+        let second = names.get(&Key::role("db", "reporting")).expect("a name is free").role_name;
         assert_eq!(first, "shop_db_reporting");
         assert_eq!(second, "shop_db_reporting_2");
     }
@@ -413,8 +456,8 @@ mod tests {
     #[test]
     fn every_role_of_a_database_shares_its_database_name() {
         let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
-        let owner = names.get(&Key::database("orders"));
-        let role = names.get(&Key::role("orders", "reporting"));
+        let owner = names.get(&Key::database("orders")).expect("a name is free");
+        let role = names.get(&Key::role("orders", "reporting")).expect("a name is free");
         assert_eq!(owner.dbname, role.dbname);
         assert_ne!(owner.role_name, role.role_name);
         assert_ne!(owner.password, role.password);
@@ -432,7 +475,7 @@ mod tests {
             },
         )]);
         let names = Names::new("shop", recorded, BTreeSet::new(), BTreeSet::new());
-        let got = names.get(&Key::database("orders"));
+        let got = names.get(&Key::database("orders")).expect("a name is free");
         assert_eq!(got.dbname, "kept_name");
         assert_eq!(got.password, "kept_password");
         assert!(names.proposals().is_empty());
@@ -442,8 +485,8 @@ mod tests {
     #[test]
     fn a_proposal_is_given_back_unchanged_within_one_evaluation() {
         let names = Names::new("shop", BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
-        let first = names.get(&Key::database("orders"));
-        let second = names.get(&Key::database("orders"));
+        let first = names.get(&Key::database("orders")).expect("a name is free");
+        let second = names.get(&Key::database("orders")).expect("a name is free");
         assert_eq!(first, second);
         assert_eq!(names.proposals().len(), 1);
     }
@@ -460,14 +503,17 @@ mod tests {
             },
         )]);
         let names = Names::new("shop", recorded, BTreeSet::new(), BTreeSet::new());
-        let owner = names.get(&Key::database("orders"));
-        let reporting = names.get(&Key::role("orders", "reporting"));
+        let owner = names.get(&Key::database("orders")).expect("a name is free");
+        let reporting = names.get(&Key::role("orders", "reporting")).expect("a name is free");
         let held = names.held();
         assert_eq!(held.proposals().len(), 1);
 
         let again = held.names();
-        assert_eq!(again.get(&Key::database("orders")), owner);
-        assert_eq!(again.get(&Key::role("orders", "reporting")), reporting);
+        assert_eq!(again.get(&Key::database("orders")), Ok(owner));
+        assert_eq!(
+            again.get(&Key::role("orders", "reporting")),
+            Ok(reporting)
+        );
         assert!(again.proposals().is_empty());
     }
 
@@ -478,9 +524,10 @@ mod tests {
         let second = Names::placeholders();
         let key = Key::role("orders", "reporting");
         assert_eq!(first.get(&key), second.get(&key));
-        assert_eq!(first.get(&key).dbname, "app_orders");
-        assert_eq!(first.get(&key).role_name, "app_orders_reporting");
-        assert_eq!(first.get(&key).password.len(), password().len());
+        let got = first.get(&key).expect("a placeholder is free");
+        assert_eq!(got.dbname, "app_orders");
+        assert_eq!(got.role_name, "app_orders_reporting");
+        assert_eq!(got.password.len(), password().len());
     }
 
     // spec: PGDA#allocation
