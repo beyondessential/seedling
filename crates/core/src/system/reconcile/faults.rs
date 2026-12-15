@@ -326,15 +326,13 @@ impl Reconciler {
                     return;
                 }
             };
-            let held = |inst_hex: &str| {
-                active
-                    .iter()
-                    .filter(move |f| f.kind == kind && f.instance_id.as_deref() == Some(inst_hex))
+            let held = |f: &faults::FaultRecord, inst_hex: &str| {
+                f.kind == kind && f.instance_id.as_deref() == Some(inst_hex)
             };
             for (instance, name) in &failures {
                 let inst_hex = instance.id.to_hex();
                 let kind_str = instance.kind.type_name().to_owned();
-                if held(&inst_hex).next().is_none()
+                if !active.iter().any(|f| held(f, &inst_hex))
                     && let Err(e) = faults::file_fault(
                         db,
                         &app,
@@ -350,7 +348,7 @@ impl Reconciler {
             }
             for instance in &started {
                 let inst_hex = instance.id.to_hex();
-                for f in held(&inst_hex) {
+                for f in active.iter().filter(|f| held(f, &inst_hex)) {
                     if let Err(e) = faults::clear_fault(db, &f.id, &app) {
                         tracing::warn!(app = %app, fault_id = %f.id, "failed to clear {kind} fault: {e}");
                     }
