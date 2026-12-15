@@ -7,10 +7,10 @@ use std::{collections::HashMap, fmt};
 
 use parking_lot::Mutex;
 
-use crate::system::types::ImageUserFiles;
+use crate::{runtime::id_ranges::RANGE_SIZE, system::types::ImageUserFiles};
 
 /// The highest user or group ID a container's user namespace maps.
-const HIGHEST_MAPPED_ID: u32 = 65535;
+pub(crate) const HIGHEST_MAPPED_ID: u32 = RANGE_SIZE - 1;
 
 /// Which of a process's IDs is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

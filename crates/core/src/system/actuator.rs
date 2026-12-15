@@ -115,8 +115,8 @@ pub enum ActuateError {
     // spec: ACTU#failures-to-start
     // spec: ACTU#user-namespaces
     #[snafu(display(
-        "image {image} runs the container as {} ID {}, outside the IDs 0 to 65535 its user namespace maps",
-        unmapped.kind, unmapped.id
+        "image {image} runs the container as {} ID {}, outside the IDs 0 to {} its user namespace maps",
+        unmapped.kind, unmapped.id, super::image_users::HIGHEST_MAPPED_ID
     ))]
     ImageIdUnmapped {
         image: String,
