@@ -7558,11 +7558,13 @@ mod tests {
     }
 
     /// Run one tick's pods phase for an app whose one deployment runs nginx as
-    /// `user`, in an image whose user database holds `passwd`. Returns the
-    /// instance's name and the descriptions of the app's active faults.
+    /// `user`, in an image whose user database holds `passwd` and can be read
+    /// where `readable`. Returns the instance's name and the descriptions of
+    /// the app's active faults.
     fn start_as_image_user(
         user: &str,
         passwd: &str,
+        readable: bool,
     ) -> (
         crate::oi::test_support::TestOi,
         Arc<crate::system::stub::StubContainerRuntime>,
@@ -7593,6 +7595,7 @@ mod tests {
                 group: None,
             },
         );
+        containers.refuse_image_user_files(!readable);
         oi.install("app");
         let mut reconciler = test_reconciler(&oi);
         let (apps, _) = reconciler.snapshot_all_apps();
@@ -7619,7 +7622,7 @@ mod tests {
     #[test]
     fn a_pod_whose_image_user_resolves_outside_its_user_namespace_is_refused_naming_the_id() {
         let (oi, _containers, web, faults, _dir) =
-            start_as_image_user("app", "app:x:70000:70000::/:/bin/sh\n");
+            start_as_image_user("app", "app:x:70000:70000::/:/bin/sh\n", true);
         assert!(!container_exists(&oi, &web), "{web} was started");
         assert!(
             faults
@@ -7644,7 +7647,18 @@ mod tests {
     #[test]
     fn a_pod_whose_image_user_resolves_within_its_user_namespace_starts() {
         let (oi, containers, web, faults, _dir) =
-            start_as_image_user("app", "app:x:1000:1000::/:/bin/sh\n");
+            start_as_image_user("app", "app:x:1000:1000::/:/bin/sh\n", true);
+        assert!(container_exists(&oi, &web), "{faults:?}");
+        assert_eq!(containers.image_user_reads(), 1);
+    }
+
+    // spec: ACTU#user-namespaces
+    // An image whose databases cannot be read is left to the container
+    // runtime, which refuses an unmapped user itself as it starts it.
+    #[test]
+    fn a_pod_whose_image_databases_cannot_be_read_is_left_to_the_container_runtime() {
+        let (oi, containers, web, faults, _dir) =
+            start_as_image_user("app", "app:x:70000:70000::/:/bin/sh\n", false);
         assert!(container_exists(&oi, &web), "{faults:?}");
         assert_eq!(containers.image_user_reads(), 1);
     }
