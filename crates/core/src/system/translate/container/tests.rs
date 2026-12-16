@@ -676,6 +676,25 @@ fn podman_args_tmpfs_and_bind_mounts() {
     assert_eq!(volume_args, ["/host/data:/data:ro", "/host/rw:/rw"]);
 }
 
+// spec: PGCL#extensions
+#[test]
+fn podman_args_image_mount_is_read_only() {
+    let mut spec = bare_spec();
+    spec.mounts = vec![Mount {
+        source: MountSource::Image("ghcr.io/example/ext:1".to_owned()),
+        target: "/extensions/ext".to_string(),
+        read_only: true,
+    }];
+
+    let args = podman_args(&spec);
+
+    let mount_pos = args.iter().position(|a| a == "--mount").unwrap();
+    assert_eq!(
+        args[mount_pos + 1],
+        "type=image,source=ghcr.io/example/ext:1,destination=/extensions/ext,readonly=true"
+    );
+}
+
 #[test]
 fn podman_args_entrypoint_override_clears_image_entrypoint() {
     let mut spec = bare_spec();

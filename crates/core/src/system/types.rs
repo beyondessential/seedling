@@ -274,6 +274,9 @@ pub enum MountSource {
     Volume(String),
     Bind(PathBuf),
     Tmpfs,
+    /// The root of an image, mounted read-only.
+    // spec: PGCL#extensions
+    Image(String),
 }
 
 #[derive(Debug, Clone)]

@@ -214,6 +214,14 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
                 args.push("--volume".to_string());
                 args.push(s);
             }
+            // spec: PGCL#extensions
+            MountSource::Image(reference) => {
+                args.push("--mount".to_string());
+                args.push(format!(
+                    "type=image,source={reference},destination={},readonly=true",
+                    mount.target
+                ));
+            }
             MountSource::Bind(path) => {
                 let mut s = format!("{}:{}", path.display(), mount.target);
                 if mount.read_only {
