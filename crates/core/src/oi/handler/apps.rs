@@ -1595,17 +1595,6 @@ pub(crate) fn postgres_names(
         .map_err(|e| OiError::internal(format!("reading the app's Postgres names: {e}")))
 }
 
-/// What `app`'s evaluation leaves to record of its Postgres databases, for the
-/// commit adopting it, `succeeded` saying whether the evaluation ran to the end.
-// spec: PGDA#allocation
-// spec: PGDA#declarations
-pub(crate) fn postgres_recording(
-    app: &crate::defs::app::App,
-    succeeded: bool,
-) -> crate::runtime::postgres::databases::Recording {
-    crate::runtime::postgres::databases::Recording::of(app, succeeded)
-}
-
 /// The refusal of a commit that could not record its evaluation's Postgres
 /// proposals, `context` naming what the commit was.
 // spec: PGDA#allocation
@@ -1703,7 +1692,8 @@ pub(crate) fn register_resolved(
     let bundle_owned = Arc::clone(&bundle);
     let source_owned = source.clone();
     let cipher = Arc::clone(&state.cipher);
-    let recording = postgres_recording(&app, script_error.is_none());
+    let recording =
+        crate::runtime::postgres::databases::Recording::of(&app, script_error.is_none());
     let generation = state
         .db
         .call(
@@ -2352,7 +2342,7 @@ pub(crate) fn update_app(
         .keys()
         .map(|id| (id.kind, id.name.as_str().to_owned()))
         .collect();
-    let recording = postgres_recording(&app, applied);
+    let recording = crate::runtime::postgres::databases::Recording::of(&app, applied);
     // spec: PGDA#mappings
     // Checked and committed under one hold of the tuning, so that the
     // connections the new declarations need are not taken by another change in

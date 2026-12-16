@@ -513,7 +513,7 @@ fn validate_proposed(
         not_installed,
     )?;
     if rejections.is_empty() {
-        Ok(super::apps::postgres_recording(
+        Ok(crate::runtime::postgres::databases::Recording::of(
             &proposed_app,
             validation.failure.is_none(),
         ))
