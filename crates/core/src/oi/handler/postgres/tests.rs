@@ -950,11 +950,21 @@ fn a_probe_that_does_not_finish_in_time_is_internal_and_its_container_removed() 
 #[test]
 fn the_cluster_locks_kept_are_those_in_use() {
     let oi = TestOi::new();
+    // A request for a cluster that does not exist is refused before any lock
+    // is taken for it.
     for name in ["gone-one", "gone-two", "gone-three"] {
         let (code, _) = oi
             .call("/postgres/clusters/restart", json!({ "name": name }))
             .unwrap_err();
         assert_eq!(code, "not_found");
+    }
+    assert!(oi.state.postgres_clusters.lock().is_empty());
+
+    for name in ["gone-one", "gone-two", "gone-three"] {
+        drop(
+            oi.state
+                .postgres_cluster_lock(&PostgresClusterName::new(name).unwrap()),
+        );
     }
     // Only the lock last taken is left, and it goes with the next.
     assert_eq!(oi.state.postgres_clusters.lock().len(), 1);

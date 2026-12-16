@@ -29,7 +29,7 @@ use crate::{
         gates, generations, history,
         postgres::{
             catalog as runtime_catalog,
-            clusters::{self, ClusterRecord},
+            clusters::{self, ClusterRecord, RunningImage},
             definition, image, mappings, paths,
             probe::{self, Reach},
             state::{self as cluster_state, Observed},
@@ -759,6 +759,21 @@ struct RequestedBaseImage {
     change: Option<NewBaseImage>,
 }
 
+/// What rendering a cluster's definition and planning its extension images
+/// rest on, so that work done before the cluster's lock is known to still
+/// hold once the lock is taken.
+// spec: PGCL#extensions
+// spec: PGCL#images
+fn rests_on(record: &ClusterRecord) -> (u32, String, u32, u32, Vec<RunningImage>) {
+    (
+        record.major,
+        record.base_image.clone(),
+        record.uid,
+        record.gid,
+        record.extension_images.clone(),
+    )
+}
+
 /// A base image to move a cluster to, with what its probe read of it.
 struct NewBaseImage {
     image: String,
@@ -819,29 +834,11 @@ pub(crate) fn update_cluster(
         .map(|requested| new_base_image(state, &name, requested))
         .transpose()?;
 
-    let cluster = state.postgres_cluster_lock(&name);
-    let _cluster = cluster.lock();
-    let _changes = state.driver.postgres_tuner.hold_changes();
-    let record = existing(state, &name)?;
-    let key = record.key();
-    // spec: PGM#changing-a-cluster
-    if let Some(w) = weight {
-        tuning::check_weight(state, &name, w)?;
-    }
-
+    let (ran, base_image) = match requested {
+        Some(requested) => (Some(requested.from), requested.change),
+        None => (None, None),
+    };
     let mut changes = Map::new();
-    // spec: PGM#changing-a-cluster
-    // Compared under the lock, so a request whose image the cluster already
-    // ran is a no-op only while it still runs it.
-    if let Some(requested) = &requested
-        && record.base_image != requested.from
-    {
-        return Err(invalid(format!(
-            "cluster {name}'s base image changed to {} while this request ran",
-            record.base_image
-        )));
-    }
-    let base_image = requested.and_then(|r| r.change);
     if let Some(new) = &base_image {
         changes.insert("base_image".to_owned(), json!(new.image));
     }
@@ -855,13 +852,21 @@ pub(crate) fn update_cluster(
         return Err(invalid("the request changes nothing"));
     }
 
+    let planned = existing(state, &name)?;
+    let key = planned.key();
     // spec: PGCL#images
     // The cluster's definition is rendered from its record, so a new base
     // image is a new definition, evaluated before anything is written.
+    //
+    // Rendered before the lock and the tuning hold, as the base image's own
+    // pull is: working out the extension images pulls and runs an image for
+    // each of the host catalog's entries, and the hold is what every app's
+    // definition and parameter changes wait on. What it rested on is checked
+    // under them.
     let rebuilt = match &base_image {
         None => None,
         Some(new) => {
-            let mut next = record.clone();
+            let mut next = planned.clone();
             next.base_image = new.image.clone();
             next.version = Some(new.facts.version.clone());
             next.uid = new.facts.uid;
@@ -886,6 +891,32 @@ pub(crate) fn update_cluster(
             Some((next, bundle, app, seed))
         }
     };
+
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
+    let _changes = state.driver.postgres_tuner.hold_changes();
+    let record = existing(state, &name)?;
+    // spec: PGM#changing-a-cluster
+    // Compared under the lock, so a request whose image the cluster already
+    // ran is a no-op only while it still runs it.
+    if let Some(ran) = &ran
+        && record.base_image != *ran
+    {
+        return Err(invalid(format!(
+            "cluster {name}'s base image changed to {} while this request ran",
+            record.base_image
+        )));
+    }
+    if rebuilt.is_some() && rests_on(&record) != rests_on(&planned) {
+        return Err(invalid(format!(
+            "cluster {name} changed while this request rendered its definition; \
+             ask for the change again"
+        )));
+    }
+    // spec: PGM#changing-a-cluster
+    if let Some(w) = weight {
+        tuning::check_weight(state, &name, w)?;
+    }
 
     let (name_owned, key_owned) = (name.clone(), key.clone());
     let written = rebuilt
@@ -1166,22 +1197,42 @@ pub(crate) fn restart_cluster(
     let name = cluster_name(&params.name)?;
     // Nothing that waits on the cluster itself runs under the lock, which
     // this cluster's every other change waits on.
+    let planned = existing(state, &name)?;
+    let running = |record: &ClusterRecord| {
+        phase_of(state, &record.key()).is_some_and(|p| *p.lock() == AppPhase::Installed)
+    };
+    // Asked before the planning, so a cluster that is not running its
+    // workloads is refused without pulling anything; the lock's own check
+    // below is the one the restart rests on.
+    if !running(&planned) {
+        return Err(invalid(format!(
+            "cluster {name} is not running its workloads"
+        )));
+    }
+    // spec: PGCL#extensions
+    // The extension images are worked out only now, as a restart is
+    // recorded, so a cluster keeps the images it started with until then.
+    // Working them out pulls and runs an image for each of the host
+    // catalog's entries and connects to every database on the cluster, so it
+    // happens before the lock, and what it rested on is checked under it.
+    let images = extensions::plan_images(state, &planned)?;
+
     let (record, key, generation) = {
         let cluster = state.postgres_cluster_lock(&name);
         let _cluster = cluster.lock();
         let record = existing(state, &name)?;
         let key = record.key();
-        let installed = phase_of(state, &key).is_some_and(|p| *p.lock() == AppPhase::Installed);
-        if !installed {
+        if !running(&record) {
             return Err(invalid(format!(
                 "cluster {name} is not running its workloads"
             )));
         }
-
-        // spec: PGCL#extensions
-        // The extension images are worked out only now, as a restart is
-        // recorded, so a cluster keeps the images it started with until then.
-        let images = extensions::plan_images(state, &record)?;
+        if rests_on(&record) != rests_on(&planned) {
+            return Err(invalid(format!(
+                "cluster {name} changed while this request worked out its extension images; \
+                 ask for the restart again"
+            )));
+        }
         extensions::apply_images(state, &record, images)?;
 
         // spec: CTL#deployment-restart
