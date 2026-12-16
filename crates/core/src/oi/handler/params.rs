@@ -476,10 +476,7 @@ fn validate_proposed(
     state: &OiState,
     app: &AppName,
     proposed: &BTreeMap<String, SuppliedValue>,
-) -> Result<
-    BTreeMap<crate::runtime::postgres::names::Key, crate::runtime::postgres::names::Allocation>,
-    OiError,
-> {
+) -> Result<crate::runtime::postgres::databases::Recording, OiError> {
     let (bundle, seed, last_good, not_installed) = {
         let reg = state.registry.read();
         let entry = reg.get(app.as_str()).expect("confirmed registered");
@@ -516,7 +513,10 @@ fn validate_proposed(
         not_installed,
     )?;
     if rejections.is_empty() {
-        Ok(super::apps::postgres_proposals(&proposed_app))
+        Ok(super::apps::postgres_recording(
+            &proposed_app,
+            validation.failure.is_none(),
+        ))
     } else {
         Err(super::apps::validation_error(&rejections))
     }
@@ -553,7 +553,7 @@ pub(crate) fn set_params(
         return Ok(json!({ "generation": previous_generation }));
     }
 
-    let proposals = validate_proposed(state, app, &params.params.proposed(&current))?;
+    let recording = validate_proposed(state, app, &params.params.proposed(&current))?;
 
     let secret: BTreeMap<ParamName, bool> = edits
         .iter()
@@ -586,7 +586,8 @@ pub(crate) fn set_params(
                     generations::bump_param_change(db, &app_owned, &records, &cipher)?
                 };
                 // spec: PGDA#allocation
-                crate::runtime::postgres::databases::record(db, &cipher, &app_owned, &proposals)?;
+                // spec: PGDA#declarations
+                recording.record(db, &cipher, &app_owned)?;
                 tx.commit()?;
                 Ok((generation, stored))
             },

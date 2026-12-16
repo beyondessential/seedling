@@ -1595,19 +1595,15 @@ pub(crate) fn postgres_names(
         .map_err(|e| OiError::internal(format!("reading the app's Postgres names: {e}")))
 }
 
-/// What `app`'s evaluation proposed of its Postgres names and passwords, for
-/// the commit adopting it to record.
+/// What `app`'s evaluation leaves to record of its Postgres databases, for the
+/// commit adopting it, `succeeded` saying whether the evaluation ran to the end.
 // spec: PGDA#allocation
-pub(crate) fn postgres_proposals(
+// spec: PGDA#declarations
+pub(crate) fn postgres_recording(
     app: &crate::defs::app::App,
-) -> std::collections::BTreeMap<
-    crate::runtime::postgres::names::Key,
-    crate::runtime::postgres::names::Allocation,
-> {
-    app.postgres
-        .as_ref()
-        .map(|held| held.proposals().clone())
-        .unwrap_or_default()
+    succeeded: bool,
+) -> crate::runtime::postgres::databases::Recording {
+    crate::runtime::postgres::databases::Recording::of(app, succeeded)
 }
 
 /// The refusal of a commit that could not record its evaluation's Postgres
@@ -1707,7 +1703,7 @@ pub(crate) fn register_resolved(
     let bundle_owned = Arc::clone(&bundle);
     let source_owned = source.clone();
     let cipher = Arc::clone(&state.cipher);
-    let proposals = postgres_proposals(&app);
+    let recording = postgres_recording(&app, script_error.is_none());
     let generation = state
         .db
         .call(
@@ -1726,7 +1722,8 @@ pub(crate) fn register_resolved(
                 )?;
                 persist_app_fields(db, &name_owned, generation, false, false)?;
                 // spec: PGDA#allocation
-                crate::runtime::postgres::databases::record(db, &cipher, &name_owned, &proposals)?;
+                // spec: PGDA#declarations
+                recording.record(db, &cipher, &name_owned)?;
                 tx.commit()?;
                 Ok(generation)
             },
@@ -2332,7 +2329,7 @@ pub(crate) fn update_app(
         .keys()
         .map(|id| (id.kind, id.name.as_str().to_owned()))
         .collect();
-    let proposals = postgres_proposals(&app);
+    let recording = postgres_recording(&app, applied);
     let (generation, stored) = state
         .db
         .call(
@@ -2374,7 +2371,8 @@ pub(crate) fn update_app(
                 // spec: CTL#resource-stop
                 stopped::discard_undeclared(db, &name_owned, &declared)?;
                 // spec: PGDA#allocation
-                crate::runtime::postgres::databases::record(db, &cipher, &name_owned, &proposals)?;
+                // spec: PGDA#declarations
+                recording.record(db, &cipher, &name_owned)?;
                 tx.commit()?;
                 Ok((generation, stored))
             },
