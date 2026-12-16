@@ -133,10 +133,10 @@ pub enum ActuateError {
         backtrace: snafu::Backtrace,
     },
     // spec: PGDA#mappings
-    #[snafu(display("cannot read the mapping of Postgres database '{name}': {source}"))]
+    #[snafu(display("cannot read the mapping of Postgres database '{name}': {message}"))]
     PostgresMappingRead {
         name: String,
-        source: rusqlite::Error,
+        message: String,
         backtrace: snafu::Backtrace,
     },
     // spec: PGCL#reaching-a-cluster
@@ -1368,7 +1368,13 @@ impl Actuator {
             let mapping = self
                 .db
                 .call(move |db| crate::runtime::postgres::mappings::get(db, &app, &database))
-                .context(PostgresMappingReadSnafu { name: name.clone() })?;
+                .map_err(|e| {
+                    PostgresMappingReadSnafu {
+                        name: name.clone(),
+                        message: e.to_string(),
+                    }
+                    .build()
+                })?;
             let standing = if mapping.is_none() {
                 Some("is not mapped".to_owned())
             } else {
