@@ -438,10 +438,23 @@ impl VolumeStore {
     /// enter, and is readable by the cluster's user through its mount. The
     /// file is replaced whole, so the cluster never reads half of one.
     // spec: PGCL#settings
-    #[cfg(unix)]
     pub async fn write_postgres_conf(
         &self,
         name: &seedling_protocol::names::PostgresClusterName,
+        text: &str,
+    ) -> std::io::Result<bool> {
+        self.write_postgres_conf_file(name, crate::runtime::postgres::paths::CONF_FILE, text)
+            .await
+    }
+
+    /// As [`Self::write_postgres_conf`], for the file `file` of the cluster's
+    /// configuration directory.
+    // spec: PGDA#readiness
+    #[cfg(unix)]
+    pub async fn write_postgres_conf_file(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        file: &'static str,
         text: &str,
     ) -> std::io::Result<bool> {
         let root = self.postgres_conf.clone();
@@ -454,17 +467,14 @@ impl VolumeStore {
                 std::fs::DirBuilder::new().mode(0o755).create(&dir)?;
             }
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
-            let path = dir.join(crate::runtime::postgres::paths::CONF_FILE);
+            let path = dir.join(file);
             match std::fs::read_to_string(&path) {
                 Ok(current) if current == text => return Ok(false),
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
-            let temp = dir.join(format!(
-                ".{}.tmp",
-                crate::runtime::postgres::paths::CONF_FILE
-            ));
+            let temp = dir.join(format!(".{file}.tmp"));
             std::fs::write(&temp, text.as_bytes())?;
             std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o644))?;
             std::fs::rename(&temp, &path)?;
@@ -475,9 +485,10 @@ impl VolumeStore {
     }
 
     #[cfg(not(unix))]
-    pub async fn write_postgres_conf(
+    pub async fn write_postgres_conf_file(
         &self,
         _name: &seedling_protocol::names::PostgresClusterName,
+        _file: &'static str,
         _text: &str,
     ) -> std::io::Result<bool> {
         todo!(

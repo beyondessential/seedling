@@ -12,6 +12,7 @@ pub mod clusters;
 pub mod databases;
 pub mod declarations;
 pub mod definition;
+pub mod hba;
 pub mod image;
 pub mod mappings;
 pub mod names;

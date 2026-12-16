@@ -6,7 +6,7 @@ use seedling_bundle::Bundle;
 
 use super::{
     clusters::ClusterRecord,
-    paths::{CONF_FILE, CONF_VOLUME, DATA_VOLUME, PORT, SOCKET_VOLUME},
+    paths::{CONF_FILE, CONF_VOLUME, DATA_VOLUME, HBA_FILE, PORT, SOCKET_VOLUME},
 };
 
 /// Where the data volume is mounted in the cluster's container.
@@ -60,9 +60,11 @@ app.deployment("@DEPLOYMENT@")
 /// configuration file can change them, and every other setting read from the
 /// configuration file the runtime writes.
 ///
+/// The authentication rules are the runtime's to write, in the configuration
+/// directory, from the databases mapped to the cluster.
+///
 /// The superuser is reached only over the socket, whose directory only the
-/// runtime's own containers mount; every other connection is refused until a
-/// database is mapped.
+/// runtime's own containers mount.
 // spec: PGCL#reaching-a-cluster
 // spec: PGCL#overrides
 const ENTRY: &str = r#"set -eu
@@ -73,14 +75,9 @@ if [ ! -s "$pgdata/PG_VERSION" ]; then
     --locale-provider=builtin --builtin-locale=C.UTF-8 \
     --auth-local=trust --auth-host=reject
 fi
-cat > @DATA_MOUNT@/pg_hba.conf <<'HBA'
-local all postgres trust
-local all all reject
-host all all all reject
-HBA
 exec postgres -D "$pgdata" \
   -c config_file=@CONF_MOUNT@/@CONF_FILE@ \
-  -c hba_file=@DATA_MOUNT@/pg_hba.conf \
+  -c hba_file=@CONF_MOUNT@/@HBA_FILE@ \
   -c listen_addresses='*' \
   -c port=@PORT@ \
   -c unix_socket_directories=@SOCKET_MOUNT@ \
@@ -112,6 +109,7 @@ pub fn script(record: &ClusterRecord) -> String {
         .replace("@CONF_VOLUME@", CONF_VOLUME)
         .replace("@CONF_MOUNT@", CONF_MOUNT)
         .replace("@CONF_FILE@", CONF_FILE)
+        .replace("@HBA_FILE@", HBA_FILE)
         .replace(
             "@SUPERUSER_RESERVED@",
             &super::tuning::SUPERUSER_RESERVED_CONNECTIONS.to_string(),
@@ -194,7 +192,7 @@ let conf = app.external_volume("conf");
 app.deployment("postgres")
     .image("ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie")
     .user("26:26")
-    .command(["/bin/sh", "-c", "set -eu\nexport PATH=\"/usr/lib/postgresql/18/bin:$PATH\"\npgdata=/var/lib/postgresql/data/pgdata\nif [ ! -s \"$pgdata/PG_VERSION\" ]; then\n  initdb --pgdata=\"$pgdata\" --username=postgres --encoding=UTF8 --locale=C \\\n    --locale-provider=builtin --builtin-locale=C.UTF-8 \\\n    --auth-local=trust --auth-host=reject\nfi\ncat > /var/lib/postgresql/data/pg_hba.conf <<'HBA'\nlocal all postgres trust\nlocal all all reject\nhost all all all reject\nHBA\nexec postgres -D \"$pgdata\" \\\n  -c config_file=/run/seedling/postgresql.conf \\\n  -c hba_file=/var/lib/postgresql/data/pg_hba.conf \\\n  -c listen_addresses='*' \\\n  -c port=5432 \\\n  -c unix_socket_directories=/run/postgresql \\\n  -c password_encryption=scram-sha-256 \\\n  -c allow_alter_system=off \\\n  -c logging_collector=off \\\n  -c log_destination=stderr \\\n  -c superuser_reserved_connections=3 \\\n  -c reserved_connections=0 \\\n  -c wal_level=replica \\\n  -c max_wal_senders=10\n"])
+    .command(["/bin/sh", "-c", "set -eu\nexport PATH=\"/usr/lib/postgresql/18/bin:$PATH\"\npgdata=/var/lib/postgresql/data/pgdata\nif [ ! -s \"$pgdata/PG_VERSION\" ]; then\n  initdb --pgdata=\"$pgdata\" --username=postgres --encoding=UTF8 --locale=C \\\n    --locale-provider=builtin --builtin-locale=C.UTF-8 \\\n    --auth-local=trust --auth-host=reject\nfi\nexec postgres -D \"$pgdata\" \\\n  -c config_file=/run/seedling/postgresql.conf \\\n  -c hba_file=/run/seedling/pg_hba.conf \\\n  -c listen_addresses='*' \\\n  -c port=5432 \\\n  -c unix_socket_directories=/run/postgresql \\\n  -c password_encryption=scram-sha-256 \\\n  -c allow_alter_system=off \\\n  -c logging_collector=off \\\n  -c log_destination=stderr \\\n  -c superuser_reserved_connections=3 \\\n  -c reserved_connections=0 \\\n  -c wal_level=replica \\\n  -c max_wal_senders=10\n"])
     .tcp(5432, postgres.port(5432))
     .mount("/var/lib/postgresql/data", data)
     .mount("/run/postgresql", run)

@@ -28,6 +28,9 @@ pub const CONF_VOLUME: &str = "conf";
 /// The configuration file in a cluster's configuration directory.
 pub const CONF_FILE: &str = "postgresql.conf";
 
+/// The authentication rules file in a cluster's configuration directory.
+pub const HBA_FILE: &str = "pg_hba.conf";
+
 /// The cluster's data volume, in the volume store.
 // spec: PGCL#clusters
 pub fn data_volume(name: &PostgresClusterName) -> VolumeName {

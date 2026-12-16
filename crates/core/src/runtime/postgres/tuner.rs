@@ -8,7 +8,7 @@ use seedling_protocol::names::{AppName, PostgresClusterName};
 
 use super::{
     clusters::{self, ClusterRecord},
-    probe, settings,
+    hba, paths, probe, settings,
     tuning::{self, Connections, HostResources, OperatorBudget, Part},
 };
 use crate::runtime::{
@@ -217,18 +217,33 @@ impl Tuner {
                 continue;
             };
             let socket = vol_store.postgres_socket_dir(&cluster.name);
-            match vol_store.write_postgres_conf(&cluster.name, &t.conf).await {
-                Ok(true) => {
-                    // A cluster that is not running reads the file when it
-                    // starts, so a failed reload leaves nothing behind.
-                    if let Err(e) = probe::reload(&socket).await {
-                        tracing::debug!(cluster = %cluster.name, "not reloading the cluster's settings: {e}");
-                    }
+            let conf_changed = vol_store.write_postgres_conf(&cluster.name, &t.conf).await;
+            // spec: PGDA#roles
+            // The rules are rebuilt whole from the mappings, so where they
+            // cannot be read the file stays as it was rather than being
+            // written without the databases it could not read.
+            let hba_changed = match self.hba_text(db, &cluster.name).await {
+                Ok(text) => {
+                    vol_store
+                        .write_postgres_conf_file(&cluster.name, paths::HBA_FILE, &text)
+                        .await
                 }
-                Ok(false) => {}
                 Err(e) => {
+                    tracing::error!(cluster = %cluster.name, "reading the cluster's authentication rules: {e}");
+                    Ok(false)
+                }
+            };
+            for written in [&conf_changed, &hba_changed] {
+                if let Err(e) = written {
                     tracing::error!(cluster = %cluster.name, "writing the cluster's settings: {e}");
                 }
+            }
+            // A cluster that is not running reads the files when it starts, so
+            // a failed reload leaves nothing behind.
+            if (matches!(conf_changed, Ok(true)) || matches!(hba_changed, Ok(true)))
+                && let Err(e) = probe::reload(&socket).await
+            {
+                tracing::debug!(cluster = %cluster.name, "not reloading the cluster's settings: {e}");
             }
             applied.reservations.insert(
                 cluster.key(),
@@ -292,6 +307,18 @@ impl Tuner {
         self.changes.lock()
     }
 
+    /// The authentication rules `name` runs with, from the databases live on it.
+    // spec: PGDA#roles
+    async fn hba_text(
+        &self,
+        db: &DbHandle,
+        name: &PostgresClusterName,
+    ) -> rusqlite::Result<String> {
+        let name = name.clone();
+        db.call(move |db| hba::rules(db, &name))
+            .map(|rules| hba::render(&rules))
+    }
+
     /// Write the configuration file of the cluster `name` before it starts.
     // spec: PGCL#settings
     pub async fn prepare(
@@ -312,8 +339,16 @@ impl Tuner {
         vol_store
             .write_postgres_conf(name, &t.conf)
             .await
+            .map_err(|e| format!("writing cluster {name}'s settings: {e}"))?;
+        let hba = self
+            .hba_text(db, name)
+            .await
+            .map_err(|e| format!("reading cluster {name}'s authentication rules: {e}"))?;
+        vol_store
+            .write_postgres_conf_file(name, paths::HBA_FILE, &hba)
+            .await
             .map(drop)
-            .map_err(|e| format!("writing cluster {name}'s settings: {e}"))
+            .map_err(|e| format!("writing cluster {name}'s authentication rules: {e}"))
     }
 }
 

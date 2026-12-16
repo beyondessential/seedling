@@ -107,7 +107,7 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 - [x] Readiness pass in the reconcile iteration before actuation, with creation, role rules, connection limit and password check
 - [x] `postgres_database_not_ready` converged from the pass, withheld when the pass is incomplete
 - [x] Actuator withholding from the pass's result, with `postgres_database_unavailable` naming unmapped or not ready
-- [ ] Runtime-rendered hba file, reloaded in `Tuner::apply` and written in `prepare`; entry script and `hba_file` updated
+- [x] Runtime-rendered hba file, reloaded in `Tuner::apply` and written in `prepare`; entry script and `hba_file` updated
 
 ### Mount translation
 

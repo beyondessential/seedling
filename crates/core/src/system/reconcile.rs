@@ -4330,7 +4330,10 @@ mod tests {
             "web",
         );
         let withheld = pods::PodActuationUpdate {
-            postgres_database_failures: vec![(instance.clone(), "orders".to_owned())],
+            postgres_database_failures: vec![(
+                instance.clone(),
+                "'orders' is not mapped".to_owned(),
+            )],
             ..Default::default()
         };
         reconciler.file_postgres_database_faults(&app, &withheld);
@@ -4346,7 +4349,9 @@ mod tests {
         .collect();
         assert_eq!(faults.len(), 1, "one fault per instance: {faults:?}");
         assert!(
-            faults[0].description.contains("'orders' is not mapped"),
+            faults[0]
+                .description
+                .contains("Postgres database 'orders' is not mapped"),
             "{}",
             faults[0].description
         );
