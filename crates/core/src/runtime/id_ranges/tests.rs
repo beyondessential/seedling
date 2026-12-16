@@ -15,7 +15,9 @@ struct FakeUsers {
     taken: Mutex<TakenIds>,
     names: Mutex<Vec<String>>,
     published: Mutex<BTreeMap<String, u32>>,
-    /// Groups of the host's own, by ID.
+    /// Users of the host's own, by ID, looked up ahead of the publications.
+    users: Mutex<BTreeMap<u32, String>>,
+    /// Groups of the host's own, by ID, looked up ahead of the publications.
     groups: Mutex<BTreeMap<u32, String>>,
     locked: std::sync::Arc<AtomicBool>,
     published_unlocked: AtomicBool,
@@ -51,6 +53,9 @@ impl UserDatabase for FakeUsers {
     }
 
     fn uid_name(&self, uid: u32) -> Result<Option<String>, String> {
+        if let Some(user) = self.users.lock().unwrap().get(&uid) {
+            return Ok(Some(user.clone()));
+        }
         Ok(self
             .published
             .lock()
@@ -433,6 +438,38 @@ fn a_range_whose_first_id_a_host_group_took_is_given_up() {
     );
     let fresh = ensure(&db, &users, &holder).unwrap();
     assert_ne!(fresh.base, lost.base);
+}
+
+// spec: LINUX#container-id-ranges
+// spec: ACTU#user-namespaces
+#[test]
+fn a_range_given_up_under_a_host_account_that_hides_it_loses_its_publication() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    let lost = ensure(&db, &users, &holder).unwrap();
+    users
+        .users
+        .lock()
+        .unwrap()
+        .insert(lost.base, "vm-guest".to_owned());
+    users
+        .groups
+        .lock()
+        .unwrap()
+        .insert(lost.base, "vm-guest".to_owned());
+
+    assert_eq!(user_database_resolves(&db, &users), Ok(false));
+    assert!(settle(&db, &users).unwrap().is_empty());
+    assert!(recorded(&db, &holder).unwrap().is_none(), "given up");
+    assert!(
+        !users
+            .published
+            .lock()
+            .unwrap()
+            .contains_key(&lost.record_name),
+        "its own publication is removed though the lookups never found it"
+    );
 }
 
 // spec: LINUX#container-id-ranges

@@ -278,7 +278,8 @@ pub trait UserDatabase: Send + Sync + 'static {
     fn publish(&self, name: &str, base: u32) -> std::io::Result<()>;
 
     /// Remove the publication of a range of `base` under `name`; removing one
-    /// that is not there succeeds.
+    /// that is not there succeeds. What another publisher has put under `base`
+    /// is left in place.
     fn unpublish(&self, name: &str, base: u32) -> std::io::Result<()>;
 }
 
@@ -488,7 +489,6 @@ fn publish_again(db: &Db, users: &dyn UserDatabase, range: &IdRange) -> Result<b
     let undetermined = RangeError::Undetermined;
     let user = users.uid_name(range.base).map_err(undetermined)?;
     let group = users.gid_name(range.base).map_err(undetermined)?;
-    let own = |name: &Option<String>| name.as_deref() == Some(range.record_name.as_str());
     if let Some(other) = [&user, &group]
         .into_iter()
         .flatten()
@@ -500,14 +500,15 @@ fn publish_again(db: &Db, users: &dyn UserDatabase, range: &IdRange) -> Result<b
             %other,
             "an ID range's first ID resolves to another record, so the range is given up"
         );
-        if own(&user) || own(&group) {
-            users
-                .unpublish(&range.record_name, range.base)
-                .map_err(|source| RangeError::Publish {
-                    name: range.record_name.clone(),
-                    source,
-                })?;
-        }
+        // What remains of its own publication is removed whatever the
+        // lookups found: one consulted ahead of the published records hides
+        // them, and once the record is gone nothing else names them.
+        users
+            .unpublish(&range.record_name, range.base)
+            .map_err(|source| RangeError::Publish {
+                name: range.record_name.clone(),
+                source,
+            })?;
         delete(db, range.base)?;
         return Ok(false);
     }

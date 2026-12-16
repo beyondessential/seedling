@@ -73,6 +73,27 @@ fn unpublish_removes_every_file_and_tolerates_absence() {
 
 // spec: LINUX#container-id-ranges
 #[test]
+fn unpublish_leaves_links_another_publisher_put_under_the_first_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let users = db(&dir);
+    users.publish("seedling-proxy-9", 589_824).unwrap();
+    let root = dir.path().join("userdb");
+    fs::remove_file(root.join("589824.user")).unwrap();
+    symlink("vm-guest.user", root.join("589824.user")).unwrap();
+    fs::remove_file(root.join("589824.group")).unwrap();
+    fs::write(root.join("589824.group"), "{}\n").unwrap();
+
+    users.unpublish("seedling-proxy-9", 589_824).unwrap();
+    let mut left: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["589824.group", "589824.user"]);
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
 fn taken_includes_subordinate_ranges_and_existing_users() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("subuid"), "ubuntu:600000:65536\n").unwrap();

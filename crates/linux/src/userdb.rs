@@ -288,14 +288,32 @@ impl UserDatabase for HostUserDatabase {
     // spec: LINUX#container-id-ranges
     fn unpublish(&self, name: &str, base: u32) -> io::Result<()> {
         let [user_path, group_path, uid_link, gid_link, membership] = self.paths(name, base);
-        for path in [uid_link, gid_link, membership, user_path, group_path] {
-            match fs::remove_file(&path) {
-                Ok(()) => {}
+        // A link under the range's first ID is removed only while it points at
+        // this record, so one another publisher has put there since stays.
+        for (link, target) in [(uid_link, "user"), (gid_link, "group")] {
+            match fs::read_link(&link) {
+                Ok(points_at) if points_at == Path::new(&format!("{name}.{target}")) => {
+                    remove_if_present(&link)?;
+                }
+                Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // Not a link, so not one this runtime wrote.
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
                 Err(e) => return Err(e),
             }
         }
+        for path in [membership, user_path, group_path] {
+            remove_if_present(&path)?;
+        }
         Ok(())
+    }
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
