@@ -36,10 +36,14 @@ fn supplied_by(
     dir: &str,
 ) -> Result<BTreeSet<String>, OiError> {
     let key = image.unwrap_or(runner).to_owned();
-    let lookup = key.clone();
+    let local_id = || {
+        block_on(state.container_runtime.local_image_id(&key))
+            .map_err(|e| OiError::internal(format!("looking up the image {key}: {e}")))
+    };
+    let (lookup, id) = (key.clone(), local_id()?);
     if let Some(known) = state
         .db
-        .call(move |db| extensions::indexed(db, &lookup))
+        .call(move |db| extensions::indexed(db, &lookup, id.as_deref()))
         .map_err(|e| OiError::internal(format!("reading the extension index: {e}")))?
     {
         return Ok(known);
@@ -69,10 +73,10 @@ fn supplied_by(
     };
     let found = extensions::parse_listing(&output)
         .map_err(|e| OiError::internal(format!("listing the extensions of {key}: {e}")))?;
-    let (indexed_key, indexed_found) = (key, found.clone());
+    let (indexed_key, indexed_id, indexed_found) = (key.clone(), local_id()?, found.clone());
     state
         .db
-        .call(move |db| extensions::index(db, &indexed_key, &indexed_found))
+        .call(move |db| extensions::index(db, &indexed_key, indexed_id.as_deref(), &indexed_found))
         .map_err(|e| OiError::internal(format!("recording the extension index: {e}")))?;
     Ok(found)
 }

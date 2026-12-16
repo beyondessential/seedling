@@ -249,14 +249,21 @@ pub fn parse_listing(output: &ExecOutput) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-/// The extensions recorded for `image`, where they have been read.
-pub fn indexed(db: &Db, image: &str) -> rusqlite::Result<Option<BTreeSet<String>>> {
+/// The extensions recorded for `image`, where they have been read from the
+/// local copy that has the id `image_id` (`None` where there is no local
+/// copy).
+pub fn indexed(
+    db: &Db,
+    image: &str,
+    image_id: Option<&str>,
+) -> rusqlite::Result<Option<BTreeSet<String>>> {
     use rusqlite::OptionalExtension as _;
     let text: Option<String> = db
         .conn
         .query_row(
-            "SELECT extensions FROM postgres_extension_index WHERE image = ?1",
-            [image],
+            "SELECT extensions FROM postgres_extension_index \
+             WHERE image = ?1 AND image_id IS ?2",
+            rusqlite::params![image, image_id],
             |row| row.get(0),
         )
         .optional()?;
@@ -268,13 +275,21 @@ pub fn indexed(db: &Db, image: &str) -> rusqlite::Result<Option<BTreeSet<String>
     .transpose()
 }
 
-/// Record the extensions `image` holds.
-pub fn index(db: &Db, image: &str, extensions: &BTreeSet<String>) -> rusqlite::Result<()> {
+/// Record the extensions `image` holds, as read from its local copy with the
+/// id `image_id`.
+pub fn index(
+    db: &Db,
+    image: &str,
+    image_id: Option<&str>,
+    extensions: &BTreeSet<String>,
+) -> rusqlite::Result<()> {
     db.conn.execute(
-        "INSERT INTO postgres_extension_index (image, extensions) VALUES (?1, ?2) \
-         ON CONFLICT (image) DO UPDATE SET extensions = excluded.extensions",
+        "INSERT INTO postgres_extension_index (image, image_id, extensions) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (image) DO UPDATE SET \
+             image_id = excluded.image_id, extensions = excluded.extensions",
         rusqlite::params![
             image,
+            image_id,
             serde_json::to_string(extensions).expect("a set of names serialises")
         ],
     )?;

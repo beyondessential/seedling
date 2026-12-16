@@ -185,8 +185,20 @@ fn an_extension_images_listing_runs_in_the_runner_with_the_image_mounted_read_on
 #[test]
 fn an_index_is_kept_per_image_and_replaced_by_a_later_read() {
     let db = Db::open_in_memory().unwrap();
-    assert_eq!(indexed(&db, "img").unwrap(), None);
-    index(&db, "img", &names(&["a"])).unwrap();
-    index(&db, "img", &names(&["a", "b"])).unwrap();
-    assert_eq!(indexed(&db, "img").unwrap(), Some(names(&["a", "b"])));
+    assert_eq!(indexed(&db, "img", None).unwrap(), None);
+    index(&db, "img", None, &names(&["a"])).unwrap();
+    index(&db, "img", None, &names(&["a", "b"])).unwrap();
+    assert_eq!(indexed(&db, "img", None).unwrap(), Some(names(&["a", "b"])));
+}
+
+#[test]
+fn an_index_is_not_taken_for_an_image_whose_local_copy_has_changed() {
+    let db = Db::open_in_memory().unwrap();
+    index(&db, "img", Some("sha256:one"), &names(&["a"])).unwrap();
+    assert_eq!(
+        indexed(&db, "img", Some("sha256:one")).unwrap(),
+        Some(names(&["a"]))
+    );
+    assert_eq!(indexed(&db, "img", Some("sha256:two")).unwrap(), None);
+    assert_eq!(indexed(&db, "img", None).unwrap(), None);
 }

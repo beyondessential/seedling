@@ -45,8 +45,8 @@ fn setup(extension: &str) -> TestOi {
     )
     .expect("maps");
     oi.state.db.call(|db| {
-        extensions::index(db, BASE, &names(&["citext", "plpgsql"])).unwrap();
-        extensions::index(db, POSTGIS, &names(&["postgis"])).unwrap();
+        extensions::index(db, BASE, None, &names(&["citext", "plpgsql"])).unwrap();
+        extensions::index(db, POSTGIS, None, &names(&["postgis"])).unwrap();
     });
     oi
 }

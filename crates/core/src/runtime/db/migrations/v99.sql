@@ -52,8 +52,11 @@ CREATE TABLE IF NOT EXISTS postgres_database_objects (
 ALTER TABLE postgres_clusters ADD COLUMN extension_images TEXT NOT NULL DEFAULT '[]';
 
 -- The extensions an image holds, as a JSON array of the names of its control
--- files, read once per image reference and never from a read that failed.
+-- files, read once per image reference and never from a read that failed. The
+-- local image id it was read from is kept, so that a reference pulled again
+-- with other contents is read again.
 CREATE TABLE IF NOT EXISTS postgres_extension_index (
     image      TEXT NOT NULL PRIMARY KEY,
+    image_id   TEXT,
     extensions TEXT NOT NULL
 );
