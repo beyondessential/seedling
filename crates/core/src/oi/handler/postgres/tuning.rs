@@ -173,25 +173,12 @@ async fn missing_extensions(
     name: &PostgresClusterName,
     socket: &std::path::Path,
 ) -> Result<Vec<String>, String> {
-    use crate::runtime::postgres::{admin::Session, declarations, mappings};
+    use crate::runtime::postgres::{admin::Session, declarations};
 
     let lookup = name.clone();
     let declared = state
         .db
-        .call(
-            move |db| -> rusqlite::Result<std::collections::BTreeSet<String>> {
-                let mut out = std::collections::BTreeSet::new();
-                for mapping in mappings::to_cluster(db, &lookup)? {
-                    if let Some(d) =
-                        declarations::recorded_one(db, &mapping.app, &mapping.database)?
-                        && d.declared
-                    {
-                        out.extend(d.extensions);
-                    }
-                }
-                Ok(out)
-            },
-        )
+        .call(move |db| declarations::declared_on_cluster(db, &lookup))
         .map_err(|e| format!("reading the extensions mapped databases declare: {e}"))?;
     if declared.is_empty() {
         return Ok(Vec::new());

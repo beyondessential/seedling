@@ -7,12 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use seedling_protocol::names::AppName;
+use seedling_protocol::names::{AppName, PostgresClusterName};
 
 use crate::defs::app::AppDef;
 use crate::defs::postgres::Connections;
 use crate::defs::resource::Resource;
-use crate::runtime::db::Db;
+use crate::runtime::{db::Db, postgres::mappings};
 
 /// What one Postgres database's declaration says.
 // spec: PGDA#declarations
@@ -105,6 +105,24 @@ pub fn keys(db: &Db) -> rusqlite::Result<BTreeSet<(AppName, String)>> {
         .prepare("SELECT DISTINCT app, database FROM postgres_database_declarations")?;
     stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
+}
+
+/// The extensions that the databases mapped to `cluster`, and still declared
+/// by their apps, declare.
+// spec: PGDA#declarations
+pub fn declared_on_cluster(
+    db: &Db,
+    cluster: &PostgresClusterName,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for mapping in mappings::to_cluster(db, cluster)? {
+        if let Some(d) = recorded_one(db, &mapping.app, &mapping.database)?
+            && d.declared
+        {
+            out.extend(d.extensions);
+        }
+    }
+    Ok(out)
 }
 
 /// What is recorded for the database `app` calls `database`.

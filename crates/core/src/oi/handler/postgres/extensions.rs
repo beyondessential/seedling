@@ -12,7 +12,7 @@ use crate::{
         admin::Session,
         catalog::Kind,
         clusters::{ClusterRecord, RunningImage},
-        declarations, extensions, mappings,
+        declarations, extensions,
     },
 };
 
@@ -102,17 +102,7 @@ pub(crate) fn plan_images(
     let lookup = record.name.clone();
     let mut needed = state
         .db
-        .call(move |db| -> rusqlite::Result<BTreeSet<String>> {
-            let mut needed = BTreeSet::new();
-            for mapping in mappings::to_cluster(db, &lookup)? {
-                if let Some(d) = declarations::recorded_one(db, &mapping.app, &mapping.database)?
-                    && d.declared
-                {
-                    needed.extend(d.extensions);
-                }
-            }
-            Ok(needed)
-        })
+        .call(move |db| declarations::declared_on_cluster(db, &lookup))
         .map_err(|e| OiError::internal(format!("reading the declared extensions: {e}")))?;
     match block_on(held_on(state, record)) {
         Some(held) => needed.extend(held),
