@@ -347,6 +347,74 @@ fn a_publication_lost_while_running_is_published_again() {
     assert_eq!(user_database_resolves(&db, &users), Ok(true));
 }
 
+// spec: LINUX#container-id-ranges
+#[test]
+fn a_range_is_published_again_under_the_lock() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    ensure(&db, &users, &holder).unwrap();
+    mark_all_unpublished(&db).unwrap();
+    users.published.lock().unwrap().clear();
+    assert!(settle(&db, &users).unwrap().is_empty());
+    assert!(!users.published_unlocked.load(Ordering::SeqCst));
+}
+
+// spec: LINUX#container-id-ranges
+// spec: ACTU#user-namespaces
+#[test]
+fn a_range_taken_by_another_allocator_while_unpublished_is_given_up() {
+    let db = db();
+    let users = FakeUsers::default();
+    let (web, api) = (Holder::pod("web"), Holder::pod("api"));
+    let lost = ensure(&db, &users, &web).unwrap();
+    let other = ensure(&db, &users, &api).unwrap();
+    mark_all_unpublished(&db).unwrap();
+    {
+        let mut published = users.published.lock().unwrap();
+        published.clear();
+        published.insert("vm-guest".to_owned(), lost.base);
+    }
+    users.taken.lock().unwrap().add_id(lost.base);
+
+    assert!(settle(&db, &users).unwrap().is_empty());
+    assert!(recorded(&db, &web).unwrap().is_none(), "given up");
+    assert!(
+        recorded(&db, &api).unwrap().unwrap().published,
+        "a range still free is published again"
+    );
+    assert!(
+        !users
+            .published
+            .lock()
+            .unwrap()
+            .contains_key(&lost.record_name)
+    );
+
+    let fresh = ensure(&db, &users, &web).unwrap();
+    assert_ne!(fresh.base, lost.base);
+    assert_ne!(fresh.base, other.base);
+}
+
+// spec: LINUX#container-id-ranges
+#[test]
+fn ensure_gives_up_a_recorded_range_another_allocator_took_and_allocates_afresh() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    let lost = ensure(&db, &users, &holder).unwrap();
+    set_published(&db, lost.base, false).unwrap();
+    {
+        let mut published = users.published.lock().unwrap();
+        published.clear();
+        published.insert("vm-guest".to_owned(), lost.base);
+    }
+    users.taken.lock().unwrap().add_id(lost.base);
+    let fresh = ensure(&db, &users, &holder).unwrap();
+    assert_ne!(fresh.base, lost.base);
+    assert!(fresh.published);
+}
+
 // spec: ACTU#user-namespaces
 #[test]
 fn a_recorded_unpublished_range_is_published_on_the_next_ensure() {

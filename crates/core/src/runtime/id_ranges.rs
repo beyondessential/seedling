@@ -429,11 +429,10 @@ pub fn ensure(db: &Db, users: &dyn UserDatabase, holder: &Holder) -> Result<IdRa
             // back: finish that, and give it a fresh one.
             finish_release(db, users, &range)?;
         } else {
-            if !range.published {
-                publish(db, users, &range)?;
+            if range.published || publish_again(db, users, &range)? {
                 range.published = true;
+                return Ok(range);
             }
-            return Ok(range);
         }
     }
 
@@ -472,6 +471,32 @@ pub fn ensure(db: &Db, users: &dyn UserDatabase, holder: &Holder) -> Result<IdRa
         range.published = true;
         return Ok(range);
     }
+}
+
+/// Publish a range already held again, under the host's password file lock.
+/// Returns whether it was published: a range whose first ID resolves to
+/// another record was taken by another allocator while it was not published,
+/// so it is given up instead, its record removed, and its holder is given a
+/// fresh range the next time one is ensured for it.
+// spec: LINUX#container-id-ranges
+fn publish_again(db: &Db, users: &dyn UserDatabase, range: &IdRange) -> Result<bool, RangeError> {
+    let _lock = users.lock().map_err(RangeError::Lock)?;
+    if let Some(other) = users
+        .uid_name(range.base)
+        .map_err(RangeError::Undetermined)?
+        .filter(|name| *name != range.record_name)
+    {
+        tracing::warn!(
+            holder = %range.holder,
+            base = range.base,
+            %other,
+            "an ID range was taken by another allocator while it was not published, so it is given up"
+        );
+        delete(db, range.base)?;
+        return Ok(false);
+    }
+    publish(db, users, range)?;
+    Ok(true)
 }
 
 fn publish(db: &Db, users: &dyn UserDatabase, range: &IdRange) -> Result<(), RangeError> {
@@ -521,7 +546,8 @@ pub fn mark_all_unpublished(db: &Db) -> rusqlite::Result<()> {
 }
 
 /// Bring every recorded range's publication to where its record says it
-/// should be: a held range not yet published is published, and a released
+/// should be: a held range not yet published is published again, or given up
+/// when another allocator has taken its block, and a released
 /// one has its publication removed, then its record. Returns each range that
 /// could not be settled, with why.
 // spec: ACTU#user-namespaces
@@ -532,7 +558,7 @@ pub fn settle(db: &Db, users: &dyn UserDatabase) -> rusqlite::Result<Vec<(IdRang
         let outcome = if range.released {
             finish_release(db, users, &range)
         } else if !range.published {
-            publish(db, users, &range)
+            publish_again(db, users, &range).map(drop)
         } else {
             Ok(())
         };

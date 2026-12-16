@@ -210,6 +210,8 @@ The runtime MUST draw each [ID range](../runtime/actuation.md#id-range) from the
 The runtime MUST NOT draw a block that overlaps a subordinate ID range listed in `/etc/subuid` or `/etc/subgid`.
 The runtime MUST hold the host's password file lock from checking that a block is free until the block is published, or until it abandons the allocation.
 If publishing a newly allocated block fails, the runtime MUST abandon the allocation before it releases the lock.
+The runtime MUST also hold the lock while it publishes a range it holds again.
+If the first ID of a range it is about to publish again resolves to a record other than its own, the runtime MUST give that range up without publishing it.
 
 The runtime MUST publish each range it holds as drop-in records in `/run/userdb/`, laid out as [nss-systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/nss-systemd.html) reads them:
 
