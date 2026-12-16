@@ -218,8 +218,19 @@ impl Tuner {
     /// read: what the clusters run with stays as it was.
     // spec: PGCL#applying-settings
     pub async fn apply(&self, db: &DbHandle, vol_store: &VolumeStore) -> Result<Applied, String> {
-        let _pass = self.pass.lock().await;
         let host = host_resources().ok_or("the host's memory and processors cannot be read")?;
+        self.apply_for(host, db, vol_store).await
+    }
+
+    /// As [`Self::apply`], for a host with the resources `host`.
+    // spec: PGCL#applying-settings
+    pub async fn apply_for(
+        &self,
+        host: HostResources,
+        db: &DbHandle,
+        vol_store: &VolumeStore,
+    ) -> Result<Applied, String> {
+        let _pass = self.pass.lock().await;
         let inputs = db
             .call(Inputs::read)
             .map_err(|e| format!("reading the clusters' tuning: {e}"))?;

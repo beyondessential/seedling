@@ -48,6 +48,7 @@ fn serve(oi: &TestOi, name: &str, server: &Server) {
         .volume_store
         .postgres_socket_dir(&PostgresClusterName::new(name).unwrap());
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&at);
     std::os::unix::fs::symlink(server.sockets(), at).unwrap();
 }
 
@@ -421,4 +422,120 @@ fn an_adoption_needs_the_database_the_cluster_holds_under_the_recorded_name() {
             "the database is taken over by its own owner role"
         );
     });
+}
+
+const IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
+
+fn settings(oi: &TestOi, params: Value) -> Result<Value, (String, String)> {
+    oi.call("/postgres/clusters/settings", params)
+}
+
+// spec: PGCL#overrides
+#[test]
+fn an_override_of_max_connections_below_the_mapped_minimums_is_refused() {
+    let Some(server) = Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let oi = TestOi::new();
+    oi.call(
+        "/postgres/clusters/create",
+        json!({ "name": "main", "base_image": IMAGE }),
+    )
+    .expect("the cluster is created");
+    serve(&oi, "main", &server);
+    app_with(&oi, r#"app.postgres("orders").connections(30, 50);"#);
+    map(&oi, "main").unwrap();
+    let lowest = crate::runtime::postgres::tuning::lowest_max_connections(
+        crate::runtime::postgres::tuning::Connections {
+            minimum: 30,
+            maximum: 50,
+        },
+    );
+
+    let refused = settings(
+        &oi,
+        json!({ "name": "main", "set": { "max_connections": (lowest - 1).to_string() } }),
+    )
+    .unwrap_err();
+
+    assert_eq!(refused.0, "requirements_invalid");
+    assert!(refused.1.contains(&lowest.to_string()), "{}", refused.1);
+    let accepted = settings(
+        &oi,
+        json!({ "name": "main", "set": { "max_connections": lowest.to_string() } }),
+    );
+    assert!(accepted.is_ok(), "{accepted:?}");
+}
+
+// spec: PGCL#resource-parts
+// spec: FLT#app-faults
+#[test]
+fn a_host_that_shrinks_below_a_clusters_minimums_files_the_fault_until_it_can_sustain_them() {
+    use crate::runtime::postgres::{tuner, tuning::HostResources};
+
+    const GIB: u64 = 1 << 30;
+    let oi = TestOi::new();
+    oi.call(
+        "/postgres/clusters/create",
+        json!({ "name": "main", "base_image": IMAGE }),
+    )
+    .expect("the cluster is created");
+    app_with(&oi, r#"app.postgres("orders").connections(200, 200);"#);
+    map(&oi, "main").unwrap();
+    let key = PostgresClusterName::new("main").unwrap().key();
+    let apply = |host: HostResources| {
+        oi.block_on(oi.state.driver.postgres_tuner.apply_for(
+            host,
+            &oi.state.db,
+            &oi.state.driver.volume_store,
+        ))
+        .expect("applies")
+    };
+    let held = |key: &seedling_protocol::names::AppName| {
+        let key = key.clone();
+        oi.state
+            .db
+            .call(move |db| crate::runtime::faults::list_active_faults(db, Some(&key)).unwrap())
+            .into_iter()
+            .filter(|f| f.kind == tuner::SHORT_FAULT)
+            .count()
+    };
+
+    apply(HostResources {
+        memory: 64 * GIB,
+        processors: 16,
+    });
+    assert_eq!(held(&key), 0, "a host that sustains them holds nothing");
+
+    apply(HostResources {
+        memory: GIB,
+        processors: 1,
+    });
+    assert_eq!(held(&key), 1, "the shrunken host cannot sustain them");
+
+    apply(HostResources {
+        memory: 64 * GIB,
+        processors: 16,
+    });
+    assert_eq!(held(&key), 0, "the fault clears once they can be sustained");
+
+    apply(HostResources {
+        memory: GIB,
+        processors: 1,
+    });
+    assert_eq!(held(&key), 1);
+    oi.state.db.call(|db| {
+        crate::runtime::postgres::mappings::remove(
+            db,
+            &seedling_protocol::names::AppName::new("shop").unwrap(),
+            "orders",
+        )
+        .unwrap()
+    });
+    apply(HostResources {
+        memory: GIB,
+        processors: 1,
+    });
+    assert_eq!(held(&key), 0, "a cluster with nothing mapped is not short");
 }

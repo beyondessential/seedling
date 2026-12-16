@@ -125,8 +125,8 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 - [x] `tuner::mapped_connections` summing the mapped databases' recorded bounds; `connections.minimum` in the listing follows
 - [x] Admission through `tuner::shortfalls` for map, remap and request declaration changes
-- [ ] Test: a `max_connections` override below the mapped minimums is refused
-- [ ] Test: a host shrinking below a cluster's minimums files `postgres_connections_unsustainable`, cleared once it can sustain them or is deleted
+- [x] Test: a `max_connections` override below the mapped minimums is refused
+- [x] Test: a host shrinking below a cluster's minimums files `postgres_connections_unsustainable`, cleared once it can sustain them or is deleted
 
 ### Wrap-up
 
