@@ -293,18 +293,28 @@ pub trait ResolverHealth: Send + Sync {
     fn is_healthy<'a>(&'a self, addr: &'a Ipv6Addr) -> BoxFuture<'a, bool>;
 }
 
-/// Asks the resolver over its HTTP health endpoint.
-pub struct HttpResolverHealth;
+/// Asks the resolver over its HTTP health endpoint, through one client kept
+/// for every check, so its connection is reused from one check to the next.
+pub struct HttpResolverHealth {
+    client: reqwest::Client,
+}
+
+impl Default for HttpResolverHealth {
+    fn default() -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap_or_default(),
+        }
+    }
+}
 
 impl ResolverHealth for HttpResolverHealth {
     fn is_healthy<'a>(&'a self, addr: &'a Ipv6Addr) -> BoxFuture<'a, bool> {
         async move {
             let health_url = format!("http://[{addr}]:8080/health");
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(2))
-                .build()
-                .unwrap_or_default();
-            client
+            self.client
                 .get(&health_url)
                 .send()
                 .await
