@@ -178,6 +178,87 @@ async fn a_connection_maximum_past_what_postgres_holds_is_set_as_the_most_it_hol
     );
 }
 
+/// A database placed by an operator, owned by a role of another host, with
+/// the roles the adoption would take over.
+async fn placed(server: &Server) -> Session {
+    let admin = Session::connect(&server.sockets(), "postgres")
+        .await
+        .unwrap();
+    admin
+        .run_for_tests(
+            "placed",
+            "CREATE ROLE foreign_owner LOGIN SUPERUSER; \
+             CREATE ROLE app_orders LOGIN SUPERUSER CREATEDB PASSWORD 'old'",
+        )
+        .await
+        .unwrap();
+    admin
+        .create_database("app_orders", "foreign_owner")
+        .await
+        .unwrap();
+    admin
+}
+
+// spec: PGDA#adoption-of-placed-databases
+#[tokio::test]
+async fn an_adoption_the_cluster_cannot_hold_leaves_the_placed_database_alone() {
+    let server = server!();
+    let (_dir, handle) = handle();
+    let admin = placed(&server).await;
+    let live = live(&[]);
+    let all: Vec<_> = live.roles.iter().map(|r| r.declared.clone()).collect();
+    handle
+        .call(move |db| mappings::record_objects(db, &app(), "orders", &all))
+        .unwrap();
+
+    // The cluster runs an older major than the database needs, which is read
+    // off the cluster and changes nothing.
+    let refused = adopt(&server.sockets(), &cluster(17), &handle, &live)
+        .await
+        .expect_err("the cluster cannot hold it");
+
+    assert!(
+        matches!(refused, NotAdopted::Untouched(_)),
+        "{refused:?}, so the caller cannot tell the database was left alone"
+    );
+    assert!(refused.reason().contains("major version 17"), "{refused:?}");
+    // The operator's role is as they left it: its password is not reset, and
+    // its attributes are not cut back.
+    assert_eq!(admin.password_is("app_orders", "old").await, Ok(Some(true)));
+    assert_eq!(
+        admin
+            .role_attributes("app_orders")
+            .await
+            .unwrap()
+            .map(|a| a.superuser),
+        Some(true)
+    );
+}
+
+// spec: PGDA#adoption-of-placed-databases
+#[tokio::test]
+async fn an_adoption_that_has_begun_says_so_rather_than_reading_as_untouched() {
+    let server = server!();
+    let (_dir, handle) = handle();
+    let admin = placed(&server).await;
+
+    // Nothing records the objects as this database's, which the readiness
+    // check at the end of the takeover refuses.
+    let refused = adopt(&server.sockets(), &cluster(18), &handle, &live(&[]))
+        .await
+        .expect_err("the objects are not recorded as the database's");
+
+    assert!(
+        matches!(refused, NotAdopted::TakenOver(_)),
+        "{refused:?}, so the caller would undo a mapping the database now needs"
+    );
+    // The takeover did happen: the role's password is the recorded one.
+    assert_eq!(
+        admin.password_is("app_orders", "owner-password").await,
+        Ok(Some(true))
+    );
+}
+
 // spec: PGDA#readiness
 #[tokio::test]
 async fn a_database_no_longer_mapped_to_the_cluster_is_left_alone() {
@@ -434,7 +515,8 @@ async fn a_placed_database_is_taken_over_on_the_same_terms_as_one_the_runtime_ma
         .unwrap()
         .run_for_tests(
             "populate",
-            "CREATE TABLE t (id int); ALTER TABLE t OWNER TO foreign_owner",
+            "CREATE TABLE t (id int); ALTER TABLE t OWNER TO foreign_owner; \
+             CREATE COLLATION c (locale = 'C'); ALTER COLLATION c OWNER TO foreign_owner",
         )
         .await
         .unwrap();
@@ -465,12 +547,23 @@ async fn a_placed_database_is_taken_over_on_the_same_terms_as_one_the_runtime_ma
         admin.password_is("app_orders", "owner-password").await,
         Ok(Some(true))
     );
-    let table_owner = Session::connect(&server.sockets(), "app_orders")
+    let inside = Session::connect(&server.sockets(), "app_orders")
         .await
-        .unwrap()
+        .unwrap();
+    let table_owner = inside
         .query_text("SELECT tableowner FROM pg_tables WHERE tablename = $1", "t")
         .await;
     assert_eq!(table_owner.as_deref(), Some("app_orders"));
+    // A kind of object the ownership sweep does not name still follows the
+    // database, through the reassignment of what its own owner held.
+    let collation_owner = inside
+        .query_text(
+            "SELECT r.rolname FROM pg_collation c JOIN pg_roles r ON r.oid = c.collowner \
+             WHERE c.collname = $1",
+            "c",
+        )
+        .await;
+    assert_eq!(collation_owner.as_deref(), Some("app_orders"));
     assert_eq!(
         placement(&server.sockets(), "missing").await,
         Ok(Placement::Absent)

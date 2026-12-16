@@ -277,6 +277,33 @@ async fn restrict_default_databases(admin: &Session) -> Result<(), String> {
     Ok(())
 }
 
+/// Why `cluster` cannot hold the database `live`, where it cannot. These are
+/// the checks that read the cluster and change nothing, so an adoption makes
+/// them before it takes anything over.
+// spec: PGDA#readiness
+fn cannot_hold(
+    cluster: &ClusterRecord,
+    live: &Live,
+    available: &BTreeSet<String>,
+) -> Option<String> {
+    if cluster.major < live.declared.min_major {
+        return Some(format!(
+            "cluster {} runs major version {}, and the database needs at least {}",
+            cluster.name, cluster.major, live.declared.min_major
+        ));
+    }
+    live.declared
+        .extensions
+        .iter()
+        .find(|extension| !available.contains(*extension))
+        .map(|missing| {
+            format!(
+                "cluster {} does not run the extension {missing}",
+                cluster.name
+            )
+        })
+}
+
 fn not_ready(reason: impl Into<String>) -> Result<Standing, String> {
     Ok(Standing::NotReady(reason.into()))
 }
@@ -289,24 +316,8 @@ async fn ready(
     live: &Live,
     available: &BTreeSet<String>,
 ) -> Result<Standing, String> {
-    // spec: PGDA#readiness
-    if cluster.major < live.declared.min_major {
-        return not_ready(format!(
-            "cluster {} runs major version {}, and the database needs at least {}",
-            cluster.name, cluster.major, live.declared.min_major
-        ));
-    }
-    // spec: PGDA#readiness
-    if let Some(missing) = live
-        .declared
-        .extensions
-        .iter()
-        .find(|extension| !available.contains(*extension))
-    {
-        return not_ready(format!(
-            "cluster {} does not run the extension {missing}",
-            cluster.name
-        ));
+    if let Some(reason) = cannot_hold(cluster, live, available) {
+        return not_ready(reason);
     }
 
     let recorded = {
@@ -424,26 +435,73 @@ pub async fn adopt(
     cluster: &ClusterRecord,
     db: &DbHandle,
     live: &Live,
-) -> Result<(), String> {
-    let admin = Session::connect(sockets, "postgres").await?;
-    for role in &live.roles {
-        ensure_role(&admin, role).await?;
-        for group in admin.memberships(&role.name).await? {
-            admin.revoke_membership(&group, &role.name).await?;
+) -> Result<(), NotAdopted> {
+    let admin = Session::connect(sockets, "postgres")
+        .await
+        .map_err(NotAdopted::Untouched)?;
+    let available: BTreeSet<String> = admin
+        .available_extensions()
+        .await
+        .map_err(NotAdopted::Untouched)?
+        .into_iter()
+        .collect();
+    // spec: PGDA#adoption-of-placed-databases
+    // Asked before anything is taken over: the takeover sets the roles'
+    // passwords and hands over what they own, neither of which can be put
+    // back, so a cluster that cannot hold the database is found while the
+    // database is still the operator's.
+    if let Some(reason) = cannot_hold(cluster, live, &available) {
+        return Err(NotAdopted::Untouched(reason));
+    }
+
+    let taken_over = async {
+        let owner = live.owner();
+        let held_by = admin.database_owner(&live.dbname).await?;
+        for role in &live.roles {
+            ensure_role(&admin, role).await?;
+            for group in admin.memberships(&role.name).await? {
+                admin.revoke_membership(&group, &role.name).await?;
+            }
+        }
+        if held_by.as_deref() != Some(owner.name.as_str()) {
+            admin.set_database_owner(&live.dbname, &owner.name).await?;
+        }
+        let inside = Session::connect(sockets, &live.dbname).await?;
+        // spec: PGDA#adoption-of-placed-databases
+        // Everything the database's own owner held follows the database,
+        // which covers the kinds of object a placed database can hold, and
+        // then whatever a role of another host still owns of the kinds an
+        // app's database holds.
+        if let Some(previous) = held_by.filter(|held| held != owner.name.as_str()) {
+            inside.reassign_owned(&previous, &owner.name).await?;
+        }
+        inside.take_ownership(&owner.name).await?;
+        match ready(sockets, &admin, cluster, db, live, &available).await? {
+            Standing::Ready => Ok(()),
+            Standing::NotReady(reason) => Err(reason),
         }
     }
-    let owner = live.owner();
-    if admin.database_owner(&live.dbname).await?.as_deref() != Some(owner.name.as_str()) {
-        admin.set_database_owner(&live.dbname, &owner.name).await?;
-    }
-    Session::connect(sockets, &live.dbname)
-        .await?
-        .take_ownership(&owner.name)
-        .await?;
-    let available: BTreeSet<String> = admin.available_extensions().await?.into_iter().collect();
-    match ready(sockets, &admin, cluster, db, live, &available).await? {
-        Standing::Ready => Ok(()),
-        Standing::NotReady(reason) => Err(reason),
+    .await;
+    taken_over.map_err(NotAdopted::TakenOver)
+}
+
+/// Why an adoption did not finish.
+// spec: PGDA#adoption-of-placed-databases
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotAdopted {
+    /// The cluster cannot hold the database, found before anything was taken
+    /// over, so the database is as the operator left it.
+    Untouched(String),
+    /// The takeover had begun, so the database and its roles are the
+    /// runtime's now, and it is not ready for the reason given.
+    TakenOver(String),
+}
+
+impl NotAdopted {
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Untouched(reason) | Self::TakenOver(reason) => reason,
+        }
     }
 }
 

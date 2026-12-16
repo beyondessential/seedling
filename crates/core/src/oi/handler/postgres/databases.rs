@@ -342,18 +342,36 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
 
     if params.adopt {
         let sockets = state.driver.volume_store.postgres_socket_dir(&record.name);
-        if let Err(e) = block_on(readiness::adopt(&sockets, &record, &state.db, &live)) {
-            let (app, db_name) = (params.app.clone(), database.clone());
-            if let Err(undo) = state
-                .db
-                .call(move |db| db.atomically(|db| mappings::remove(db, &app, &db_name)))
-            {
-                tracing::error!(app = %params.app, %database, "removing a mapping whose adoption failed: {undo}");
+        match block_on(readiness::adopt(&sockets, &record, &state.db, &live)) {
+            Ok(()) => {}
+            // spec: PGDA#adoption-of-placed-databases
+            // Nothing was taken over, so the mapping goes and the database is
+            // left as the operator had it.
+            Err(readiness::NotAdopted::Untouched(reason)) => {
+                let (app, db_name) = (params.app.clone(), database.clone());
+                if let Err(undo) = state
+                    .db
+                    .call(move |db| db.atomically(|db| mappings::remove(db, &app, &db_name)))
+                {
+                    tracing::error!(app = %params.app, %database, "removing a mapping whose adoption failed: {undo}");
+                }
+                return Err(OiError::internal(format!(
+                    "adopting the database on cluster {} failed, so it is not mapped: {reason}",
+                    record.name
+                )));
             }
-            return Err(OiError::internal(format!(
-                "adopting the database on cluster {} failed, so it is not mapped: {e}",
-                record.name
-            )));
+            // spec: PGDA#adoption-of-placed-databases
+            // The database and its roles are the runtime's by now, so the
+            // mapping stands and what is left of the takeover is the
+            // readiness pass's, which reports it as not ready meanwhile.
+            Err(readiness::NotAdopted::TakenOver(reason)) => {
+                tracing::warn!(
+                    app = %params.app,
+                    %database,
+                    cluster = %record.name,
+                    "the database was taken over and is not ready: {reason}"
+                );
+            }
         }
     }
 
@@ -542,26 +560,43 @@ pub(crate) fn remap_database(
     }
 
     let sockets = state.driver.volume_store.postgres_socket_dir(&target.name);
-    if let Err(e) = block_on(readiness::adopt(&sockets, &target, &state.db, &live)) {
-        let (app, db_name, back, was_adopted) = (
-            params.app.clone(),
-            database.clone(),
-            mapping.cluster.clone(),
-            mapping.adopted,
-        );
-        let undone = state.db.call(move |db| {
-            db.atomically(|db| {
-                mappings::move_to(db, &app, &db_name, &back, was_adopted)?;
-                Ok(())
-            })
-        });
-        if let Err(undo) = undone {
-            tracing::error!(app = %params.app, %database, "restoring a mapping whose remapping failed: {undo}");
+    match block_on(readiness::adopt(&sockets, &target, &state.db, &live)) {
+        Ok(()) => {}
+        // spec: PGDA#adoption-of-placed-databases
+        // Nothing on the target was taken over, so the mapping goes back as
+        // it was.
+        Err(readiness::NotAdopted::Untouched(reason)) => {
+            let (app, db_name, back, was_adopted) = (
+                params.app.clone(),
+                database.clone(),
+                mapping.cluster.clone(),
+                mapping.adopted,
+            );
+            let undone = state.db.call(move |db| {
+                db.atomically(|db| {
+                    mappings::move_to(db, &app, &db_name, &back, was_adopted)?;
+                    Ok(())
+                })
+            });
+            if let Err(undo) = undone {
+                tracing::error!(app = %params.app, %database, "restoring a mapping whose remapping failed: {undo}");
+            }
+            return Err(OiError::internal(format!(
+                "adopting the database on cluster {} failed, so it stays mapped to {}: {reason}",
+                target.name, mapping.cluster
+            )));
         }
-        return Err(OiError::internal(format!(
-            "adopting the database on cluster {} failed, so it stays mapped to {}: {e}",
-            target.name, mapping.cluster
-        )));
+        // spec: PGDA#adoption-of-placed-databases
+        // The target's database is the runtime's by now, so moving the
+        // mapping back would leave it taken over and managed by nothing.
+        Err(readiness::NotAdopted::TakenOver(reason)) => {
+            tracing::warn!(
+                app = %params.app,
+                %database,
+                cluster = %target.name,
+                "the database was taken over on the new cluster and is not ready: {reason}"
+            );
+        }
     }
 
     tracing::info!(app = %params.app, %database, from = %mapping.cluster, to = %target_name, "remapped a Postgres database");
