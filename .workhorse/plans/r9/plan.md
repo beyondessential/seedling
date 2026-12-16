@@ -101,5 +101,7 @@ Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (r
 ## Follow-on work
 
 - Client certificate authentication for database roles, from Seedling's internal CA.
+  - One certificate per Postgres database, able to log in as any of that database's own declared roles through a user name map, since one process often connects as several roles and a certificate per role isolates nothing there. The map covers only roles Seedling recorded for that database; app-created roles stay out, as roles cannot create roles.
+  - Rotation by reissuing the certificate: the server checks a client certificate only at the handshake, so open connections outlive the swap, and workloads pick up the new files on a reload (or restart, for workloads with no reload). How the runtime tells a workload to reload is open.
 - Seedling rotating role passwords itself.
 - WAL archiving, point-in-time restore and cluster metrics, as R9's breakdown entries.
