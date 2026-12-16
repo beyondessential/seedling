@@ -872,3 +872,33 @@ verifiable with `gh attestation verify <file> -R beyondessential/seedling`.
 Running the daemon from a tarball means creating the state directories, the
 systemd unit, and the log rotation yourself; the package is the supported way to
 run the daemon.
+
+### Postgres databases
+
+An app declares its Postgres databases in its definition, and an operator maps each one onto a cluster.
+
+```bash
+seedling-ctl postgres databases list
+seedling-ctl postgres databases map shop orders main
+seedling-ctl postgres databases map shop orders main --adopt
+seedling-ctl postgres databases remap shop orders other --yes
+seedling-ctl postgres databases unmap shop orders --yes
+```
+
+`databases list` gives each database its recorded names (never a password), its cluster, and whether it is ready; where it is not, `not_ready` says why.
+While a database is mapped and its app is installed, Seedling creates the database and its roles on the cluster, creates the extensions the definition declares, sets each role's password, and restricts the roles to their own database and a connection limit of the declared maximum.
+It does this before the app's pods start, and again whenever a definition changes, so a password or role changed by hand is put back.
+A database or role that the cluster already holds under a recorded name, which Seedling did not create, is left alone and the database is not ready until you adopt it or remove the object.
+
+`--adopt` takes over a database an operator placed on the cluster under the recorded database name, as a restored backup would be: its roles are brought in line (no superuser, no database or role creation, no memberships), its objects are given to the owner role, and each role gets its recorded password.
+`remap` changes the mapping to a cluster that holds the database placed there by adoption, and `unmap` removes the mapping; each is refused while an instance of a pod that mounts the database is running.
+Holding the database on the cluster afterwards is not available yet, so a mapping change is refused where the cluster still holds the database, and so is deregistering an app that has a mapping.
+Uninstalling an app leaves its databases on their clusters under their recorded names, and a reinstall carries on with them.
+
+A cluster cannot be deleted while a database is mapped to it.
+
+#### Extensions
+
+A cluster runs the extension images of the host catalog that supply the extensions its databases hold or declare and that its base image does not.
+Seedling works the set out when a restart is recorded, whether you restart the cluster or change its base image, so mapping a database that declares a new extension leaves it not ready and the cluster under `awaiting_restart.extensions` until you restart it.
+Two extension images that set one environment variable to different values stop the cluster from starting, and the failure names the variable and both images.
