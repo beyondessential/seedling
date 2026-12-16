@@ -7909,6 +7909,30 @@ mod tests {
         );
     }
 
+    // spec: ACTU#user-namespaces
+    // spec: FLT#workload-faults
+    #[test]
+    fn a_range_release_the_database_refuses_does_not_fail_a_pods_stop() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, _dir) = with_stub_containers();
+        let mut reconciler = test_reconciler(&oi);
+        let (job, _) = run_anonymous_job_with_anonymous_volume(&oi, &mut reconciler, "app");
+
+        rename_table(&oi, "id_ranges", "hidden_id_ranges");
+        oi.block_on(reconciler.actuator.stop_pod_instance(&job, &[]))
+            .expect("the pod is gone, so its stop is done");
+        rename_table(&oi, "hidden_id_ranges", "id_ranges");
+
+        let held = || {
+            let holder = Holder::pod(job.display_name.clone());
+            oi.state.db.call(move |db| recorded(db, &holder)).unwrap()
+        };
+        assert!(held().is_some(), "the range is left held");
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Pods(&HashSet::new())));
+        assert!(held().is_none(), "the sweep of ended holders releases it");
+    }
+
     // spec: ACTU#deployment-and-job-instances
     // spec: TRD#teardown
     // An uninstall stops a pod an operation left standing from its recorded

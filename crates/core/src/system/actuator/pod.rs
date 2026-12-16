@@ -626,7 +626,13 @@ impl Actuator {
                 ) => {
                     tracing::warn!(instance = %instance.display_name, "the ID range is released, and its publication is left for settling: {e}");
                 }
-                Err(e) => return Err(e),
+                // spec: ACTU#user-namespaces
+                // Everything of the instance is gone, so the stop is done; a
+                // range left held is released by the reconciler's sweep of
+                // ended holders once the instance is not to run.
+                Err(e) => {
+                    tracing::warn!(instance = %instance.display_name, "the ID range could not be released, and is left for the sweep of ended holders: {e}");
+                }
             }
         }
 
