@@ -72,9 +72,14 @@ async fn a_live_database_is_created_with_its_roles_and_made_ready() {
     let (_dir, handle) = handle();
     let live = live(&["plpgsql"]);
 
-    let standings = pass(&server.sockets(), &cluster(18), &handle, &[live.clone()])
-        .await
-        .expect("the pass runs");
+    let standings = pass(
+        &server.sockets(),
+        &cluster(18),
+        &handle,
+        std::slice::from_ref(&live),
+    )
+    .await
+    .expect("the pass runs");
 
     assert_eq!(
         standings[&(app(), "orders".to_owned())],
@@ -125,9 +130,14 @@ async fn a_database_that_is_ready_is_left_as_it_is() {
     let server = server!();
     let (_dir, handle) = handle();
     let live = live(&[]);
-    pass(&server.sockets(), &cluster(18), &handle, &[live.clone()])
-        .await
-        .unwrap();
+    pass(
+        &server.sockets(),
+        &cluster(18),
+        &handle,
+        std::slice::from_ref(&live),
+    )
+    .await
+    .unwrap();
     let admin = Session::connect(&server.sockets(), "postgres")
         .await
         .unwrap();
@@ -160,9 +170,14 @@ async fn a_drifted_password_limit_and_role_are_corrected() {
     let server = server!();
     let (_dir, handle) = handle();
     let live = live(&[]);
-    pass(&server.sockets(), &cluster(18), &handle, &[live.clone()])
-        .await
-        .unwrap();
+    pass(
+        &server.sockets(),
+        &cluster(18),
+        &handle,
+        std::slice::from_ref(&live),
+    )
+    .await
+    .unwrap();
     let admin = Session::connect(&server.sockets(), "postgres")
         .await
         .unwrap();
@@ -277,14 +292,24 @@ async fn a_role_the_definition_stopped_declaring_cannot_log_in_but_is_kept() {
     let server = server!();
     let (_dir, handle) = handle();
     let mut live = live(&[]);
-    pass(&server.sockets(), &cluster(18), &handle, &[live.clone()])
-        .await
-        .unwrap();
+    pass(
+        &server.sockets(),
+        &cluster(18),
+        &handle,
+        std::slice::from_ref(&live),
+    )
+    .await
+    .unwrap();
     live.roles[1].retired = true;
 
-    pass(&server.sockets(), &cluster(18), &handle, &[live.clone()])
-        .await
-        .unwrap();
+    pass(
+        &server.sockets(),
+        &cluster(18),
+        &handle,
+        std::slice::from_ref(&live),
+    )
+    .await
+    .unwrap();
 
     let admin = Session::connect(&server.sockets(), "postgres")
         .await
