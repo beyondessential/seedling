@@ -91,8 +91,18 @@ impl Inputs {
         let mut shifted = self.clone();
         for (cluster, remove, add) in changes {
             let held = shifted.connections.entry((*cluster).clone()).or_default();
-            held.minimum = held.minimum.saturating_sub(remove.minimum) + add.minimum;
-            held.maximum = held.maximum.saturating_sub(remove.maximum) + add.maximum;
+            // Saturating, because the bounds come from a definition: a
+            // declaration naming a maximum near the whole range must leave a
+            // sum the shortfall check still refuses, not one that wrapped
+            // past it.
+            held.minimum = held
+                .minimum
+                .saturating_sub(remove.minimum)
+                .saturating_add(add.minimum);
+            held.maximum = held
+                .maximum
+                .saturating_sub(remove.maximum)
+                .saturating_add(add.maximum);
         }
         shifted
     }
@@ -442,6 +452,33 @@ mod tests {
         let mut helps = after.clone();
         helps.clusters[1].budget_weight = 2.0;
         assert!(shortfalls(&tune(HOST, &after), &tune(HOST, &helps)).is_empty());
+    }
+
+    // spec: PGDA#mappings
+    #[test]
+    fn a_shifted_sum_saturates_rather_than_wrapping_past_a_shortfall() {
+        let mut before = inputs(&[("alpha", 1.0)]);
+        before.connections.insert(
+            name("alpha"),
+            Connections {
+                minimum: 1,
+                maximum: 20,
+            },
+        );
+        let huge = Connections {
+            minimum: u32::MAX,
+            maximum: u32::MAX,
+        };
+
+        let after = before.shifted(&[(&name("alpha"), Connections::default(), huge)]);
+
+        assert_eq!(after.connections[&name("alpha")].minimum, u32::MAX);
+        assert_eq!(after.connections[&name("alpha")].maximum, u32::MAX);
+        assert_eq!(
+            shortfalls(&tune(HOST, &before), &tune(HOST, &after)),
+            vec![name("alpha")],
+            "a minimum no host sustains is a shortfall"
+        );
     }
 
     // spec: PGCL#overrides
