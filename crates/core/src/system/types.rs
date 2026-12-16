@@ -31,6 +31,13 @@ pub const APP_LABEL: &str = "seedling.app";
 /// both sides name it from here.
 pub const INSTANCE_LABEL: &str = "seedling.instance";
 
+/// Label carrying the names of the Postgres databases a container's pod
+/// mounts, comma separated, absent where it mounts none. Written by the
+/// translation that builds a container's spec and read by whoever looks for a
+/// running pod that mounts a database, so both sides name it from here.
+// spec: PGDA#removing-a-mapping
+pub const POSTGRES_DATABASES_LABEL: &str = "seedling.postgres-databases";
+
 /// Label carrying the restart generation a container was started with, absent
 /// where no restart has been recorded for its deployment. Written by the
 /// translation that builds a container's spec and read back off the running

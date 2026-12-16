@@ -10,20 +10,16 @@ use serde_json::{Value, json};
 
 use super::{cluster_name, existing, invalid, tuning};
 use crate::{
-    defs::resource::Resource,
     oi::{handler::RequestCtx, handler::definition::block_on, state::OiState},
-    runtime::{
-        history,
-        postgres::{
-            clusters::ClusterRecord,
-            databases::recorded as recorded_names,
-            declarations::{self, Declared},
-            mappings::{self, Mapping},
-            readiness::{self, Placement},
-            tuning::Connections,
-        },
+    runtime::postgres::{
+        clusters::ClusterRecord,
+        databases::recorded as recorded_names,
+        declarations::{self, Declared},
+        mappings::{self, Mapping},
+        readiness::{self, Placement},
+        tuning::Connections,
     },
-    system::types::{ContainerFilter, ContainerStatus, INSTANCE_LABEL},
+    system::types::{APP_LABEL, ContainerFilter, ContainerStatus, POSTGRES_DATABASES_LABEL},
 };
 
 /// What an operator is told where holding is asked of, until it is available.
@@ -100,69 +96,32 @@ fn mapping_of(state: &OiState, app: &AppName, database: &str) -> Result<Option<M
         .map_err(|e| read_error("the database's mapping", e))
 }
 
-/// Whether an instance of a pod that mounts `database` is active.
+/// The running container of a pod of `app` that mounts `database`, by name.
 ///
-/// What cannot be told is an error: an instance that could not be looked at
-/// is not one that is not running.
+/// The pod names its databases on its container, so a pod an action or a
+/// shell started is found as one the definition names is. What cannot be told
+/// is an error: a container that could not be looked at is not one that is
+/// not running.
 // spec: PGDA#removing-a-mapping
 fn mounting_instance_active(
     state: &OiState,
     app: &AppName,
     database: &str,
 ) -> Result<Option<String>, String> {
-    let mounting: Vec<(crate::defs::resource::ResourceKind, String)> = {
-        let reg = state.registry.read();
-        let Some(entry) = reg.get(app.as_str()) else {
-            return Ok(None);
-        };
-        let def = entry.app.def.load();
-        def.resources
-            .values()
-            .filter_map(|resource| {
-                let pod = match resource {
-                    Resource::Deployment(d) => std::sync::Arc::clone(&d.def.lock().pod),
-                    Resource::Job(j) => std::sync::Arc::clone(&j.def.lock().pod),
-                    _ => return None,
-                };
-                let mounts = pod
-                    .lock()
-                    .postgres_mounts
-                    .iter()
-                    .any(|m| m.database.as_str() == database);
-                mounts.then(|| (resource.kind(), resource.name().to_string()))
-            })
-            .collect()
-    };
-    if mounting.is_empty() {
-        return Ok(None);
-    }
-    let lookup = app.clone();
-    let instances = state
-        .db
-        .call(move |db| history::instances_for_app(db, &lookup))
-        .map_err(|e| format!("reading the app's instances: {e}"))?;
-    for instance in instances {
-        let named = instance.name.as_deref();
-        if !mounting
-            .iter()
-            .any(|(kind, name)| *kind == instance.kind && Some(name.as_str()) == named)
-        {
-            continue;
-        }
-        let id = instance.id.to_hex();
-        let containers = block_on(state.container_runtime.list(ContainerFilter {
-            label: Some((INSTANCE_LABEL, &id)),
-            ..ContainerFilter::default()
-        }))
-        .map_err(|e| format!("listing the containers of {}: {e}", instance.display_name))?;
-        if containers
-            .iter()
-            .any(|c| !matches!(c.status, ContainerStatus::Created | ContainerStatus::Exited))
-        {
-            return Ok(Some(instance.display_name));
-        }
-    }
-    Ok(None)
+    let containers = block_on(state.container_runtime.list(ContainerFilter {
+        label: Some((APP_LABEL, app.as_str())),
+        ..ContainerFilter::default()
+    }))
+    .map_err(|e| format!("listing the containers of {app}: {e}"))?;
+    Ok(containers
+        .into_iter()
+        .filter(|c| !matches!(c.status, ContainerStatus::Created | ContainerStatus::Exited))
+        .find(|c| {
+            c.labels
+                .get(POSTGRES_DATABASES_LABEL)
+                .is_some_and(|names| names.split(',').any(|name| name == database))
+        })
+        .map(|c| c.name))
 }
 
 /// Refuse a change that would take a cluster below sustaining its databases'

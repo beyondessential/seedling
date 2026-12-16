@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv6Addr},
     path::Path,
 };
@@ -24,7 +24,7 @@ use crate::{
         translate::proxy::{node_metadata_addr, node_mount_addr},
         types::{
             APP_LABEL, ContainerSpec, HealthCheckSpec, INSTANCE_LABEL, Mount, MountSource,
-            RESTART_GEN_LABEL, ResolvedExternalMount, SPEC_HASH_LABEL,
+            POSTGRES_DATABASES_LABEL, RESTART_GEN_LABEL, ResolvedExternalMount, SPEC_HASH_LABEL,
         },
     },
 };
@@ -447,6 +447,17 @@ fn spec_from_pod(
         "seedling.display-name".to_string(),
         instance.display_name.clone(),
     );
+    if !pod.postgres_mounts.is_empty() {
+        let databases: BTreeSet<&str> = pod
+            .postgres_mounts
+            .iter()
+            .map(|m| m.database.as_str())
+            .collect();
+        labels.insert(
+            POSTGRES_DATABASES_LABEL.to_string(),
+            databases.into_iter().collect::<Vec<_>>().join(","),
+        );
+    }
     // Changing this value forces a spec-hash change and container restart,
     // ensuring all running containers pick up new systemd unit properties.
     labels.insert("seedling.unit-gen".to_string(), "1".to_string());

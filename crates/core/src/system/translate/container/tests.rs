@@ -1157,3 +1157,36 @@ fn spec_hash_is_unchanged_when_neither_is_set() {
     let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(spec_hash(&spec), expected);
 }
+
+// spec: PGDA#removing-a-mapping
+#[test]
+fn a_container_names_the_databases_its_pod_mounts_and_a_pod_with_none_carries_no_label() {
+    let app = crate::tests::run_test_script_app(
+        r#"
+        let orders = app.postgres("orders");
+        let reports = app.postgres("reports");
+        reports.port(6000);
+        app.deployment("web").image("docker.io/library/nginx:1.29").mount(reports).mount(orders);
+        app.deployment("plain").image("docker.io/library/nginx:1.29");
+    "#,
+    );
+    let def = app.def.load();
+    let label_of = |name: &str| {
+        let resource = def
+            .resources
+            .iter()
+            .find(|(id, _)| *id.name == name)
+            .expect("the deployment was declared")
+            .1;
+        let crate::defs::resource::Resource::Deployment(d) = resource else {
+            panic!("expected a deployment");
+        };
+        spec_for_deployment(&d.def.lock(), &[], None, &HashMap::new(), 0)
+            .labels
+            .get(crate::system::types::POSTGRES_DATABASES_LABEL)
+            .cloned()
+    };
+
+    assert_eq!(label_of("web").as_deref(), Some("orders,reports"));
+    assert_eq!(label_of("plain"), None);
+}

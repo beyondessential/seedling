@@ -316,6 +316,62 @@ fn a_database_the_cluster_does_not_hold_is_unmapped_with_nothing_to_hold() {
 }
 
 // spec: PGDA#removing-a-mapping
+#[test]
+fn a_database_is_not_unmapped_or_remapped_while_a_pod_that_mounts_it_runs() {
+    use std::sync::Arc;
+
+    use crate::system::{
+        stub::StubContainerRuntime,
+        types::{APP_LABEL, POSTGRES_DATABASES_LABEL},
+    };
+
+    let containers = Arc::new(StubContainerRuntime::new(
+        tempfile::tempdir().unwrap().keep().join("vols"),
+    ));
+    let oi = TestOi::with_container_runtime(containers.clone());
+    app_with(&oi, r#"app.postgres("orders");"#);
+    cluster(&oi, "main");
+    cluster(&oi, "other");
+    map(&oi, "main").unwrap();
+    // A pod nothing in the definition names, as an action starts, and one that
+    // mounts another database whose name merely begins the same.
+    containers.seed_container(
+        "shop-action-1",
+        &[(APP_LABEL, "shop"), (POSTGRES_DATABASES_LABEL, "orders")],
+    );
+    containers.seed_container(
+        "shop-other-1",
+        &[
+            (APP_LABEL, "shop"),
+            (POSTGRES_DATABASES_LABEL, "orders-old,reports"),
+        ],
+    );
+
+    let unmap = oi
+        .call(
+            "/postgres/databases/unmap",
+            json!({ "app": "shop", "database": "orders" }),
+        )
+        .unwrap_err();
+    let remap = oi
+        .call(
+            "/postgres/databases/remap",
+            json!({ "app": "shop", "database": "orders", "cluster": "other" }),
+        )
+        .unwrap_err();
+
+    for refused in [unmap, remap] {
+        assert_eq!(refused.0, "requirements_invalid");
+        assert!(
+            refused.1.contains("shop-action-1") && refused.1.contains("is running"),
+            "{}",
+            refused.1
+        );
+    }
+    assert_eq!(listed(&oi)[0]["cluster"], "main");
+}
+
+// spec: PGDA#removing-a-mapping
 // spec: PGDA#remapping
 #[cfg(unix)]
 #[test]
