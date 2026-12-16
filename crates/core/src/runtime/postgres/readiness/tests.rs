@@ -329,3 +329,72 @@ async fn a_role_the_definition_stopped_declaring_cannot_log_in_but_is_kept() {
         "it logs in again once the definition declares it again"
     );
 }
+
+// spec: PGDA#adoption-of-placed-databases
+#[tokio::test]
+async fn a_placed_database_is_taken_over_on_the_same_terms_as_one_the_runtime_made() {
+    let server = server!();
+    let (_dir, handle) = handle();
+    let admin = Session::connect(&server.sockets(), "postgres")
+        .await
+        .unwrap();
+    admin
+        .run_for_tests(
+            "placed",
+            "CREATE ROLE foreign_owner LOGIN SUPERUSER; \
+             CREATE ROLE app_orders LOGIN SUPERUSER CREATEDB PASSWORD 'old'; \
+             GRANT foreign_owner TO app_orders",
+        )
+        .await
+        .unwrap();
+    admin
+        .create_database("app_orders", "foreign_owner")
+        .await
+        .unwrap();
+    Session::connect(&server.sockets(), "app_orders")
+        .await
+        .unwrap()
+        .run_for_tests(
+            "populate",
+            "CREATE TABLE t (id int); ALTER TABLE t OWNER TO foreign_owner",
+        )
+        .await
+        .unwrap();
+    let live = live(&["plpgsql"]);
+    let all: Vec<_> = live.roles.iter().map(|r| r.declared.clone()).collect();
+    handle
+        .call(move |db| mappings::record_objects(db, &app(), "orders", &all))
+        .unwrap();
+
+    assert_eq!(
+        placement(&server.sockets(), "app_orders").await,
+        Ok(Placement::Placed)
+    );
+    adopt(&server.sockets(), &cluster(18), &handle, &live)
+        .await
+        .expect("adopts");
+
+    assert_eq!(
+        admin.role_attributes("app_orders").await,
+        Ok(Some(RoleAttributes::APP))
+    );
+    assert!(admin.memberships("app_orders").await.unwrap().is_empty());
+    assert_eq!(
+        admin.database_owner("app_orders").await,
+        Ok(Some("app_orders".to_owned()))
+    );
+    assert_eq!(
+        admin.password_is("app_orders", "owner-password").await,
+        Ok(Some(true))
+    );
+    let table_owner = Session::connect(&server.sockets(), "app_orders")
+        .await
+        .unwrap()
+        .query_text("SELECT tableowner FROM pg_tables WHERE tablename = $1", "t")
+        .await;
+    assert_eq!(table_owner.as_deref(), Some("app_orders"));
+    assert_eq!(
+        placement(&server.sockets(), "missing").await,
+        Ok(Placement::Absent)
+    );
+}

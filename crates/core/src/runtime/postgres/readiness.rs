@@ -328,6 +328,63 @@ async fn ready(
     Ok(Standing::Ready)
 }
 
+/// What adopting a placed database needs the cluster to hold, as found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placement {
+    /// The cluster holds a database under the recorded name.
+    Placed,
+    /// The cluster holds no database under the recorded name.
+    Absent,
+}
+
+/// Whether the cluster, whose socket is in `sockets`, holds a database under
+/// `dbname`.
+// spec: PGDA#adoption-of-placed-databases
+pub async fn placement(sockets: &Path, dbname: &str) -> Result<Placement, String> {
+    let admin = Session::connect(sockets, "postgres").await?;
+    Ok(if admin.database_exists(dbname).await? {
+        Placement::Placed
+    } else {
+        Placement::Absent
+    })
+}
+
+/// Take over the database `live` names on its cluster, which an operator
+/// placed there: the objects under the recorded names are `live`'s, the roles
+/// are brought into line, the owner role owns the database and everything in
+/// it, each role has its recorded password, and each declared extension is
+/// created.
+///
+/// The caller has recorded the objects as the database's.
+// spec: PGDA#adoption-of-placed-databases
+pub async fn adopt(
+    sockets: &Path,
+    cluster: &ClusterRecord,
+    db: &DbHandle,
+    live: &Live,
+) -> Result<(), String> {
+    let admin = Session::connect(sockets, "postgres").await?;
+    for role in &live.roles {
+        ensure_role(&admin, role).await?;
+        for group in admin.memberships(&role.name).await? {
+            admin.revoke_membership(&group, &role.name).await?;
+        }
+    }
+    let owner = live.owner();
+    if admin.database_owner(&live.dbname).await?.as_deref() != Some(owner.name.as_str()) {
+        admin.set_database_owner(&live.dbname, &owner.name).await?;
+    }
+    Session::connect(sockets, &live.dbname)
+        .await?
+        .take_ownership(&owner.name)
+        .await?;
+    let available: BTreeSet<String> = admin.available_extensions().await?.into_iter().collect();
+    match ready(sockets, &admin, cluster, db, live, &available).await? {
+        Standing::Ready => Ok(()),
+        Standing::NotReady(reason) => Err(reason),
+    }
+}
+
 /// Create `role`, or correct it, so that it is as its record and its
 /// definition say.
 // spec: PGDA#roles

@@ -171,6 +171,11 @@ impl Session {
         Ok(row.get(0))
     }
 
+    #[cfg(test)]
+    pub(crate) async fn run_for_tests(&self, what: &str, sql: &str) -> Result<()> {
+        self.run(what, sql).await
+    }
+
     async fn run(&self, what: &str, sql: &str) -> Result<()> {
         self.client
             .batch_execute(sql)
