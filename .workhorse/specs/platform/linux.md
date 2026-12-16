@@ -238,7 +238,7 @@ The runtime determines the [user namespace facilities](../runtime/actuation.md#u
 | facility | present when |
 | --- | --- |
 | images without copying | the container runtime stores images as overlay layers it can mount through an ID mapping |
-| the host's user database | the name service switch consults systemd's user database for users and groups, and a published range's first ID resolves to its record |
+| the host's user database | the name service switch consults systemd's user database for users and groups, and every published range's first ID resolves to its record |
 
 ## Packet filter
 

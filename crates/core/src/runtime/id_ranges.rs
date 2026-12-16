@@ -572,27 +572,29 @@ pub fn settle(db: &Db, users: &dyn UserDatabase) -> rusqlite::Result<Vec<(IdRang
 }
 
 /// Whether the host's user database can be read and resolves the ranges
-/// this runtime publishes: it consults the published records, and a published
-/// range's first ID resolves to its record's name. An `Err` is a database that
-/// could not be asked, never a "no".
+/// this runtime publishes: it consults the published records, and every
+/// published range's first ID resolves to its record's name. An `Err` is a
+/// database that could not be asked, never a "no".
 ///
 /// A published range that does not resolve has lost its publication, as when
-/// the directory holding the records is cleared while the runtime runs, so
-/// every held range is marked for [`settle`] to publish again.
+/// a record is removed while the runtime runs, so it is marked for [`settle`]
+/// to publish again.
 // spec: ACTU#user-namespace-facilities
 pub fn user_database_resolves(db: &Db, users: &dyn UserDatabase) -> Result<bool, String> {
     if !users.consults_published_records()? {
         return Ok(false);
     }
     let (ranges, _) = all(db).map_err(|e| format!("reading the ID range records: {e}"))?;
-    let Some(sample) = ranges.iter().find(|r| r.published && !r.released) else {
-        return Ok(true);
-    };
-    if users.uid_name(sample.base)?.as_deref() == Some(sample.record_name.as_str()) {
-        return Ok(true);
+    let mut resolves = true;
+    for range in ranges.iter().filter(|r| r.published && !r.released) {
+        if users.uid_name(range.base)?.as_deref() == Some(range.record_name.as_str()) {
+            continue;
+        }
+        resolves = false;
+        set_published(db, range.base, false)
+            .map_err(|e| format!("marking an ID range for publishing: {e}"))?;
     }
-    mark_all_unpublished(db).map_err(|e| format!("marking the ID ranges for publishing: {e}"))?;
-    Ok(false)
+    Ok(resolves)
 }
 
 #[cfg(test)]

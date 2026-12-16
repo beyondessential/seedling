@@ -415,6 +415,31 @@ fn ensure_gives_up_a_recorded_range_another_allocator_took_and_allocates_afresh(
     assert!(fresh.published);
 }
 
+// spec: ACTU#user-namespace-facilities
+#[test]
+fn a_lost_publication_is_found_whichever_held_range_lost_it() {
+    let db = db();
+    let users = FakeUsers::default();
+    let kept = ensure(&db, &users, &Holder::proxy()).unwrap();
+    let lost = ensure(&db, &users, &Holder::resolver()).unwrap();
+    users.published.lock().unwrap().remove(&lost.record_name);
+
+    assert_eq!(user_database_resolves(&db, &users), Ok(false));
+    assert!(recorded(&db, &Holder::proxy()).unwrap().unwrap().published);
+    assert!(
+        !recorded(&db, &Holder::resolver())
+            .unwrap()
+            .unwrap()
+            .published
+    );
+    assert!(settle(&db, &users).unwrap().is_empty());
+    assert_eq!(user_database_resolves(&db, &users), Ok(true));
+    assert_eq!(
+        users.published.lock().unwrap().get(&kept.record_name),
+        Some(&kept.base)
+    );
+}
+
 // spec: ACTU#user-namespaces
 #[test]
 fn a_recorded_unpublished_range_is_published_on_the_next_ensure() {
