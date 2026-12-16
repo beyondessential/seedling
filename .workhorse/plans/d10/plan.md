@@ -130,5 +130,5 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 ### Wrap-up
 
-- [ ] Docs: Postgres databases for operators (mapping, adoption, readiness reasons) and for definition authors (`pod.mount(db)`, connection bounds)
-- [ ] `cargo clippy`, `cargo fmt`, the spec checks
+- [x] Docs: Postgres databases for operators (mapping, adoption, readiness reasons) and for definition authors (`pod.mount(db)`, connection bounds)
+- [x] `cargo clippy`, `cargo fmt`, the spec checks
