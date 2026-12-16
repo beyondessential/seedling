@@ -500,6 +500,44 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+    // spec: EVT#postgres-events
+    PostgresDatabaseMapped {
+        timestamp: Timestamp,
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        /// Whether the mapping took over a database the cluster held.
+        adopted: bool,
+        /// The held database the mapping restored, where it did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        restored: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresDatabaseRemapped {
+        timestamp: Timestamp,
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        previous_cluster: PostgresClusterName,
+        /// The held database left on the previous cluster.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_database_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresDatabaseUnmapped {
+        timestamp: Timestamp,
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_database_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
     // spec: ACTU#held-volumes
     HeldVolumeRestored {
         timestamp: Timestamp,
@@ -1356,6 +1394,67 @@ impl EventSender {
         });
     }
 
+    // spec: EVT#postgres-events
+    pub fn postgres_database_mapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        adopted: bool,
+        restored: Option<String>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresDatabaseMapped {
+            timestamp: now(),
+            app: app.clone(),
+            database: database.to_owned(),
+            cluster: cluster.clone(),
+            adopted,
+            restored,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_remapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        previous_cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresDatabaseRemapped {
+            timestamp: now(),
+            app: app.clone(),
+            database: database.to_owned(),
+            cluster: cluster.clone(),
+            previous_cluster: previous_cluster.clone(),
+            held_database_id,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_unmapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresDatabaseUnmapped {
+            timestamp: now(),
+            app: app.clone(),
+            database: database.to_owned(),
+            cluster: cluster.clone(),
+            held_database_id,
+            actor,
+        });
+    }
+
     // spec: ACTU#held-volumes
     pub fn held_volume_restored(
         &self,
@@ -2126,6 +2225,61 @@ impl EventSenderWithActor {
     pub fn postgres_catalog_changed(&self, change: PostgresCatalogChange) {
         self.inner
             .postgres_catalog_changed(change, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_mapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        adopted: bool,
+        restored: Option<String>,
+    ) {
+        self.inner.postgres_database_mapped(
+            app,
+            database,
+            cluster,
+            adopted,
+            restored,
+            Some(Arc::clone(&self.actor)),
+        );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_remapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        previous_cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+    ) {
+        self.inner.postgres_database_remapped(
+            app,
+            database,
+            cluster,
+            previous_cluster,
+            held_database_id,
+            Some(Arc::clone(&self.actor)),
+        );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_unmapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+    ) {
+        self.inner.postgres_database_unmapped(
+            app,
+            database,
+            cluster,
+            held_database_id,
+            Some(Arc::clone(&self.actor)),
+        );
     }
 
     // spec: ACTU#held-volumes

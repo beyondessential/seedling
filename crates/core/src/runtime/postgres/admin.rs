@@ -186,7 +186,7 @@ impl Session {
             .query_opt(sql, &[&param])
             .await
             .expect("the query runs")
-            .map(|row| row.get(0))
+            .and_then(|row| row.get::<_, Option<String>>(0))
     }
 
     /// Whether the cluster holds a database named `dbname`.
@@ -432,6 +432,70 @@ impl Session {
             &format!("CREATE EXTENSION IF NOT EXISTS {}", ident(extension)),
         )
         .await
+    }
+
+    /// Make `owner` own every object in the database this session is
+    /// connected to that an extension does not own: its schemas, relations,
+    /// functions, types and large objects.
+    // spec: PGDA#adoption-of-placed-databases
+    pub async fn take_ownership(&self, owner: &str) -> Result<()> {
+        let script = format!(
+            r#"DO $adopt$
+DECLARE
+    new_owner text := {owner};
+    owner_oid oid := (SELECT oid FROM pg_roles WHERE rolname = {owner});
+    r record;
+BEGIN
+    FOR r IN
+        SELECT n.nspname FROM pg_namespace n
+        WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+          AND n.nspowner <> owner_oid
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass
+                          AND d.objid = n.oid AND d.deptype = 'e')
+    LOOP
+        EXECUTE format('ALTER SCHEMA %I OWNER TO %I', r.nspname, new_owner);
+    END LOOP;
+    FOR r IN
+        SELECT n.nspname, c.relname, CASE c.relkind
+            WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+            WHEN 'S' THEN 'SEQUENCE' WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END AS what
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+          AND c.relowner <> owner_oid AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+                          AND d.objid = c.oid AND d.deptype IN ('e', 'a', 'i'))
+    LOOP
+        EXECUTE format('ALTER %s %I.%I OWNER TO %I', r.what, r.nspname, r.relname, new_owner);
+    END LOOP;
+    FOR r IN
+        SELECT p.oid::regprocedure::text AS signature, CASE p.prokind
+            WHEN 'p' THEN 'PROCEDURE' WHEN 'a' THEN 'AGGREGATE' ELSE 'FUNCTION' END AS what
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+          AND p.proowner <> owner_oid
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+                          AND d.objid = p.oid AND d.deptype = 'e')
+    LOOP
+        EXECUTE format('ALTER %s %s OWNER TO %I', r.what, r.signature, new_owner);
+    END LOOP;
+    FOR r IN
+        SELECT n.nspname, t.typname, CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END AS what
+        FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+          AND t.typowner <> owner_oid AND t.typtype IN ('d', 'e', 'r', 'm')
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass
+                          AND d.objid = t.oid AND d.deptype = 'e')
+    LOOP
+        EXECUTE format('ALTER %s %I.%I OWNER TO %I', r.what, r.nspname, r.typname, new_owner);
+    END LOOP;
+    FOR r IN SELECT oid FROM pg_largeobject_metadata WHERE lomowner <> owner_oid LOOP
+        EXECUTE format('ALTER LARGE OBJECT %s OWNER TO %I', r.oid, new_owner);
+    END LOOP;
+END
+$adopt$"#,
+            owner = literal(owner)
+        );
+        self.run("taking over a database's objects", &script).await
     }
 
     /// Hand every object `from` owns in the database this session is

@@ -1,6 +1,18 @@
 use super::*;
 use crate::runtime::postgres::testing::Server;
 
+macro_rules! server {
+    () => {
+        match Server::start() {
+            Some(server) => server,
+            None => {
+                eprintln!("no PostgreSQL server is installed; skipping");
+                return;
+            }
+        }
+    };
+}
+
 #[test]
 fn identifiers_and_literals_are_quoted() {
     assert_eq!(ident("app_orders"), "\"app_orders\"");
@@ -152,4 +164,68 @@ async fn a_placed_roles_attributes_and_memberships_are_read() {
     );
     assert!(admin.memberships("placed").await.unwrap().is_empty());
     assert_eq!(admin.role_attributes("nobody").await, Ok(None));
+}
+
+// spec: PGDA#adoption-of-placed-databases
+#[tokio::test]
+async fn every_object_in_a_placed_database_is_taken_over_by_the_owner() {
+    let server = server!();
+    let admin = Session::connect(&server.sockets(), "postgres")
+        .await
+        .unwrap();
+    admin
+        .run(
+            "setup",
+            "CREATE ROLE old_owner LOGIN; CREATE ROLE new_owner LOGIN",
+        )
+        .await
+        .unwrap();
+    admin.create_database("placed", "old_owner").await.unwrap();
+    let inside = Session::connect(&server.sockets(), "placed").await.unwrap();
+    inside
+        .run(
+            "populate",
+            "CREATE SCHEMA app AUTHORIZATION old_owner; \
+             CREATE TABLE app.orders (id serial primary key, note text); \
+             ALTER TABLE app.orders OWNER TO old_owner; \
+             ALTER SEQUENCE app.orders_id_seq OWNER TO old_owner; \
+             CREATE VIEW app.recent AS SELECT * FROM app.orders; \
+             ALTER VIEW app.recent OWNER TO old_owner; \
+             CREATE FUNCTION app.total() RETURNS int LANGUAGE sql AS 'SELECT 1'; \
+             ALTER FUNCTION app.total() OWNER TO old_owner; \
+             CREATE TYPE app.mood AS ENUM ('ok'); \
+             ALTER TYPE app.mood OWNER TO old_owner",
+        )
+        .await
+        .unwrap();
+
+    admin
+        .set_database_owner("placed", "new_owner")
+        .await
+        .unwrap();
+    inside.take_ownership("new_owner").await.unwrap();
+
+    let foreign = inside
+        .query_text(
+            "SELECT string_agg(what, ',') FROM ( \
+               SELECT 'schema ' || nspname AS what FROM pg_namespace \
+                 WHERE nspname = 'app' AND pg_get_userbyid(nspowner) <> 'new_owner' \
+               UNION ALL SELECT 'relation ' || relname FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = 'app' AND pg_get_userbyid(relowner) <> 'new_owner' \
+               UNION ALL SELECT 'function ' || proname FROM pg_proc p \
+                 JOIN pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname = 'app' AND pg_get_userbyid(proowner) <> 'new_owner' \
+               UNION ALL SELECT 'type ' || typname FROM pg_type t \
+                 JOIN pg_namespace n ON n.oid = t.typnamespace \
+                 WHERE n.nspname = 'app' AND typtype = 'e' \
+                   AND pg_get_userbyid(typowner) <> 'new_owner' \
+             ) x WHERE $1::text = $1::text",
+            "",
+        )
+        .await;
+    assert_eq!(
+        foreign, None,
+        "nothing is left to the old owner: {foreign:?}"
+    );
 }
