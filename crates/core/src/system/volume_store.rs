@@ -335,9 +335,13 @@ impl VolumeStore {
         })
     }
 
-    /// How the host stores volumes.
-    pub fn storage(&self) -> &dyn VolumeStorage {
-        &*self.storage
+    /// Whether the filesystem `path` is on can be ID-mapped.
+    // spec: ACTU#volume-mounts
+    pub fn id_mappable<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> BoxFuture<'a, std::io::Result<Mappability>> {
+        self.storage.id_mappable(path)
     }
 
     /// Wait for the right to create and seed the storage at `path`, and

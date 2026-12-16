@@ -213,13 +213,7 @@ pub(crate) async fn open_volume_shell_session(
     // spec: SHL#volume-shells
     // spec: ACTU#volume-mounts
     for mount in &resolved {
-        match state
-            .driver
-            .volume_store
-            .storage()
-            .id_mappable(&mount.source)
-            .await
-        {
+        match state.driver.volume_store.id_mappable(&mount.source).await {
             Ok(crate::system::volume_store::Mappability::Mappable) => {}
             Ok(crate::system::volume_store::Mappability::NotMappable { fstype }) => err!(
                 "requirements_invalid",

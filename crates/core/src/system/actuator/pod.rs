@@ -651,7 +651,7 @@ pub(crate) async fn check_mounts_mappable(
         let MountSource::Bind(storage) = &mount.source else {
             continue;
         };
-        match driver.volume_store.storage().id_mappable(storage).await {
+        match driver.volume_store.id_mappable(storage).await {
             Ok(Mappability::Mappable) => {}
             Ok(Mappability::NotMappable { fstype }) => {
                 return VolumeNotMappableSnafu {

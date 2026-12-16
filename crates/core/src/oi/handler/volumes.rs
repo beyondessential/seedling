@@ -317,7 +317,6 @@ pub(crate) fn create_site_volume(
                 state
                     .driver
                     .volume_store
-                    .storage()
                     .id_mappable(std::path::Path::new(&host_path)),
             );
             match mappability {
