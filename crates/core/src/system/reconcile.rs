@@ -7630,6 +7630,16 @@ mod tests {
         for label in [Some(other.as_str()), None] {
             let before = running(&oi).expect("running").0;
             containers.relabel(&web, ID_RANGE_LABEL, label);
+            // The replacement is a repeated start of the same instance, so
+            // the start before it is aged past the back-off between starts.
+            oi.state.db.call(|db| {
+                db.conn
+                    .execute(
+                        "UPDATE autonomous_operations SET recorded_at = recorded_at - 3600000",
+                        [],
+                    )
+                    .unwrap();
+            });
             run_pods(&oi, &mut reconciler, 3);
             let after = running(&oi).expect("started again");
             assert_ne!(after.0, before, "replaced off range {label:?}");
