@@ -383,6 +383,27 @@ impl Actuator {
     ) -> Result<Option<String>, ActuateError> {
         self.ensure_image_available_for(&instance.app, image)
             .await?;
+        // spec: PGCL#extensions
+        // The extension images a cluster runs with are pulled and checked as
+        // its own image is.
+        let lookup = instance.app.clone();
+        let cluster = self
+            .db
+            .call(move |db| crate::runtime::postgres::clusters::by_key(db, &lookup))
+            .context(super::ClusterLookupSnafu)?;
+        if let Some(cluster) = &cluster
+            && let Err(conflict) =
+                crate::runtime::postgres::extensions::environment(&cluster.extension_images)
+        {
+            return super::ClusterExtensionsSnafu {
+                message: format!("cluster {} cannot start: {conflict}", cluster.name),
+            }
+            .fail();
+        }
+        for extension in cluster.iter().flat_map(|c| &c.extension_images) {
+            self.ensure_image_available_for(&instance.app, &extension.image)
+                .await?;
+        }
 
         // spec: ACTU#deployment-and-job-instances
         // Each anonymous volume is recorded against the instance before its

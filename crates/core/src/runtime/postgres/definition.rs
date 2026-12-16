@@ -6,6 +6,7 @@ use seedling_bundle::Bundle;
 
 use super::{
     clusters::ClusterRecord,
+    extensions,
     paths::{CONF_FILE, CONF_VOLUME, DATA_VOLUME, HBA_FILE, PORT, SOCKET_VOLUME},
 };
 
@@ -40,7 +41,7 @@ let postgres = app.service("postgres");
 let data = app.external_volume("@DATA_VOLUME@");
 let run = app.external_volume("@SOCKET_VOLUME@");
 let conf = app.external_volume("@CONF_VOLUME@");
-
+@EXT_VOLUMES@
 app.deployment("@DEPLOYMENT@")
     .image(@BASE_IMAGE@)
     .user(@USER@)
@@ -48,7 +49,7 @@ app.deployment("@DEPLOYMENT@")
     .tcp(@PORT@, postgres.port(@PORT@))
     .mount("@DATA_MOUNT@", data)
     .mount("@SOCKET_MOUNT@", run)
-    .mount("@CONF_MOUNT@", conf)
+    .mount("@CONF_MOUNT@", conf)@EXT_MOUNTS@
     .on_update(OnUpdate.Replace)
     .stop_signal("SIGINT")
     .stop_timeout("60s");
@@ -75,7 +76,7 @@ if [ ! -s "$pgdata/PG_VERSION" ]; then
     --locale-provider=builtin --builtin-locale=C.UTF-8 \
     --auth-local=trust --auth-host=reject
 fi
-exec postgres -D "$pgdata" \
+@EXT_EXPORTS@exec postgres -D "$pgdata" \
   -c config_file=@CONF_MOUNT@/@CONF_FILE@ \
   -c hba_file=@CONF_MOUNT@/@HBA_FILE@ \
   -c listen_addresses='*' \
@@ -88,8 +89,13 @@ exec postgres -D "$pgdata" \
   -c superuser_reserved_connections=@SUPERUSER_RESERVED@ \
   -c reserved_connections=0 \
   -c wal_level=replica \
-  -c max_wal_senders=10
+  -c max_wal_senders=10@EXT_ARGS@
 "#;
+
+/// `s` as one word of a shell script.
+fn shell_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
 
 fn quoted(s: &str) -> String {
     serde_json::to_string(s).expect("a string always serialises")
@@ -101,8 +107,52 @@ fn quoted(s: &str) -> String {
 /// an operator writes freely, last of all, so no text in a record's value is
 /// taken for a placeholder.
 pub fn script(record: &ClusterRecord) -> String {
+    let images = &record.extension_images;
+    let volumes: String = (0..images.len())
+        .map(|i| {
+            format!(
+                "let {name} = app.external_volume({});\n",
+                quoted(&extensions::volume_name(i)),
+                name = extensions::volume_name(i)
+            )
+        })
+        .collect();
+    let mounts: String = images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| {
+            format!(
+                "\n    .mount({}, {})",
+                quoted(&extensions::mount_point(image)),
+                extensions::volume_name(i)
+            )
+        })
+        .collect();
+    // Two images that set a variable differently are refused when the cluster
+    // starts, so what is written here for them is never run. The variables
+    // are exported by the entry script, since a script may not set the ones a
+    // dynamic loader reads.
+    let exports: String = extensions::environment(images)
+        .unwrap_or_default()
+        .iter()
+        .map(|(name, value)| format!("export {name}={}\n", shell_quoted(value)))
+        .collect();
+    let mut args = String::new();
+    for (setting, value) in [
+        ("extension_control_path", extensions::control_path(images)),
+        ("dynamic_library_path", extensions::library_path(images)),
+    ] {
+        if let Some(value) = value {
+            args.push_str(&format!(" \\\n  -c {setting}='{value}'"));
+        }
+    }
+    let entry = ENTRY
+        .replace("@EXT_ARGS@", &args)
+        .replace("@EXT_EXPORTS@", &exports);
     TEMPLATE
-        .replace("@ENTRY@", &quoted(ENTRY))
+        .replace("@ENTRY@", &quoted(&entry))
+        .replace("@EXT_VOLUMES@", &volumes)
+        .replace("@EXT_MOUNTS@", &mounts)
         .replace("@DEPLOYMENT@", DEPLOYMENT)
         .replace("@DATA_VOLUME@", DATA_VOLUME)
         .replace("@SOCKET_VOLUME@", SOCKET_VOLUME)
@@ -173,6 +223,71 @@ mod tests {
         let mut record = ClusterRecord::for_tests("main");
         record.base_image = r#"x"); app.deployment("evil"#.to_owned();
         assert!(script(&record).contains(r#".image("x\"); app.deployment(\"evil")"#));
+    }
+
+    fn with_images() -> ClusterRecord {
+        use crate::runtime::postgres::clusters::RunningImage;
+        let mut record = ClusterRecord::for_tests("main");
+        record.extension_images = vec![RunningImage {
+            name: "postgis".to_owned(),
+            image: "ghcr.io/example/postgis:1".to_owned(),
+            supplies: vec!["postgis".to_owned()],
+            library_dirs: vec!["lib".to_owned()],
+            env: BTreeMap::from([(
+                "PROJ_DATA".to_owned(),
+                "${image_root}/share/proj".to_owned(),
+            )]),
+        }];
+        record
+    }
+
+    // spec: PGCL#extensions
+    #[test]
+    fn a_cluster_with_extension_images_mounts_them_and_puts_them_on_the_search_paths() {
+        let record = with_images();
+        let text = script(&record);
+        assert!(
+            text.contains(r#"let ext1 = app.external_volume("ext1");"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#".mount("/extensions/postgis", ext1)"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r"export PROJ_DATA='/extensions/postgis/share/proj'"),
+            "{text}"
+        );
+        assert!(
+            text.contains("export LD_LIBRARY_PATH='/extensions/postgis/lib'"),
+            "{text}"
+        );
+        assert!(text.contains("extension_control_path='/extensions/postgis/share:$system'"));
+        assert!(text.contains("dynamic_library_path='/extensions/postgis/lib:$libdir'"));
+
+        let (app, error) = crate::runtime::apps::evaluate(
+            &record.key(),
+            &bundle(&record),
+            &BTreeMap::new(),
+            &crate::runtime::seeds::AppSeed::for_tests(),
+            crate::runtime::postgres::names::Names::placeholders(),
+            &crate::ScriptLimits::default(),
+        );
+        assert!(error.is_none(), "{error:?}");
+        let def = app.def.load();
+        assert!(
+            def.resources
+                .values()
+                .any(|r| matches!(r, Resource::ExternalVolume(v) if v.name.as_str() == "ext1"))
+        );
+    }
+
+    // spec: PGCL#extensions
+    #[test]
+    fn a_cluster_with_no_extension_images_is_written_as_it_always_was() {
+        let text = script(&ClusterRecord::for_tests("main"));
+        assert!(!text.contains("extension_control_path"));
+        assert!(!text.contains("/extensions"));
     }
 
     /// The bundle's hash is taken over this text, so any change to it changes

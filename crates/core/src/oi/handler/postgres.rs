@@ -44,6 +44,7 @@ use crate::{
 
 pub(crate) mod catalog;
 pub(crate) mod databases;
+pub(crate) mod extensions;
 pub(crate) mod tuning;
 
 /// The major version below which a cluster is refused.
@@ -333,7 +334,11 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             "connections": tuning::connections(tuned.as_ref().and_then(|t| t.get(&record.name))),
             "awaiting_restart": awaiting,
             "awaiting_restart_known": awaiting_known,
-            "extensions": [],
+            "extensions": record
+                .extension_images
+                .iter()
+                .map(|image| image.name.as_str())
+                .collect::<Vec<_>>(),
             "databases": mapped_counts.get(&record.name).copied().unwrap_or(0),
             "held_databases": 0,
             "backup": {
@@ -861,6 +866,8 @@ pub(crate) fn update_cluster(
             next.version = Some(new.facts.version.clone());
             next.uid = new.facts.uid;
             next.gid = new.facts.gid;
+            // spec: PGCL#extensions
+            next.extension_images = extensions::plan_images(state, &next)?;
             let bundle = definition::bundle(&next);
             let seed = registered_seed(state, &key)?;
             let (app, script_error) = crate::runtime::apps::evaluate(
@@ -906,6 +913,7 @@ pub(crate) fn update_cluster(
                     next.uid,
                     next.gid,
                 )?;
+                clusters::set_extension_images(db, &name_owned, &next.extension_images)?;
                 // spec: PGCL#clusters
                 generations::bump_script_update(db, &key_owned, &bundle, &Source::built_in(), None)
                     .map(Some)
@@ -1151,7 +1159,7 @@ fn still_recorded(
 // spec: PGM#restarting-a-cluster
 // spec: PGCL#settings
 pub(crate) fn restart_cluster(
-    state: &OiState,
+    state: &Arc<OiState>,
     params: NameParams,
     ctx: &RequestCtx,
 ) -> HandlerResult {
@@ -1169,6 +1177,12 @@ pub(crate) fn restart_cluster(
                 "cluster {name} is not running its workloads"
             )));
         }
+
+        // spec: PGCL#extensions
+        // The extension images are worked out only now, as a restart is
+        // recorded, so a cluster keeps the images it started with until then.
+        let images = extensions::plan_images(state, &record)?;
+        extensions::apply_images(state, &record, images)?;
 
         // spec: CTL#deployment-restart
         // The cluster's container is respecified, which replaces it.

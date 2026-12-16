@@ -141,10 +141,17 @@ pub(crate) fn awaiting_restart(
     match cluster_state {
         ClusterState::Running => {
             let socket = state.driver.volume_store.postgres_socket_dir(name);
-            match block_on(probe::pending_restart(&socket)) {
-                Ok(pending) if pending.is_empty() => (Value::Null, true),
-                Ok(pending) => (json!({ "settings": pending, "extensions": [] }), true),
-                Err(e) => {
+            let settings = block_on(probe::pending_restart(&socket));
+            let extensions = block_on(missing_extensions(state, name, &socket));
+            match (settings, extensions) {
+                (Ok(settings), Ok(extensions)) if settings.is_empty() && extensions.is_empty() => {
+                    (Value::Null, true)
+                }
+                (Ok(settings), Ok(extensions)) => (
+                    json!({ "settings": settings, "extensions": extensions }),
+                    true,
+                ),
+                (Err(e), _) | (_, Err(e)) => {
                     tracing::debug!(cluster = %name, "reading what waits for a restart: {e}");
                     (Value::Null, false)
                 }
@@ -156,6 +163,46 @@ pub(crate) fn awaiting_restart(
             (Value::Null, true)
         }
     }
+}
+
+/// The extensions the databases mapped to the running cluster `name` declare
+/// that the cluster does not run, which wait for it to restart.
+// spec: PGCL#extensions
+async fn missing_extensions(
+    state: &OiState,
+    name: &PostgresClusterName,
+    socket: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    use crate::runtime::postgres::{admin::Session, declarations, mappings};
+
+    let lookup = name.clone();
+    let declared = state
+        .db
+        .call(
+            move |db| -> rusqlite::Result<std::collections::BTreeSet<String>> {
+                let mut out = std::collections::BTreeSet::new();
+                for mapping in mappings::to_cluster(db, &lookup)? {
+                    if let Some(d) =
+                        declarations::recorded_one(db, &mapping.app, &mapping.database)?
+                        && d.declared
+                    {
+                        out.extend(d.extensions);
+                    }
+                }
+                Ok(out)
+            },
+        )
+        .map_err(|e| format!("reading the extensions mapped databases declare: {e}"))?;
+    if declared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let available: std::collections::BTreeSet<String> = Session::connect(socket, "postgres")
+        .await?
+        .available_extensions()
+        .await?
+        .into_iter()
+        .collect();
+    Ok(declared.difference(&available).cloned().collect())
 }
 
 /// Each cluster's tuning as it stands, for the listing, `None` where it

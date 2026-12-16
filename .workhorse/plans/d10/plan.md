@@ -87,7 +87,7 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 ### Storage and declarations
 
-- [ ] Migration v99: `postgres_database_declarations`, `postgres_database_mappings`, `postgres_database_objects` (done), the extension control-file index, and the running extension set on `postgres_clusters` (added to v99 with the extensions step, which is unshipped)
+- [x] Migration v99: `postgres_database_declarations`, `postgres_database_mappings`, `postgres_database_objects`, the extension control-file index, and the running extension set on `postgres_clusters`
 - [x] `runtime/postgres/declarations.rs`: record from an evaluation's resource graph, read per app and per cluster, `declared` flag
 - [x] Record declarations at generation commits, `reload`'s commit (handing back when declarations changed) and startup load; tests that a failed or breaker-withheld evaluation leaves them as recorded
 
@@ -100,7 +100,7 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 - [x] Adoption: precondition query, record objects, bring roles in line, reassign ownership (`REASSIGN OWNED` plus `ALTER DATABASE OWNER`), set passwords, create extensions
 - [x] Cluster deletion refuses while a mapping names it; deregistration refuses while the app has a mapping
 - [x] `/postgres/databases/list`, events, audit entries, a reconcile iteration after each change
-- [ ] CLI `postgres databases list|map|remap|unmap`
+- [x] CLI `postgres databases list|map|remap|unmap`
 
 ### Readiness
 
@@ -116,10 +116,10 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 ### Extensions
 
-- [ ] `MountSource::Image` and its podman rendering; stub runtime support
-- [ ] Control-file listing on `ContainerRuntime`, and the cached index
-- [ ] Running extension set computed on restart and base image change, rendered into the built-in definition; the environment conflict refused at pre-start
-- [ ] `extensions` and `awaiting_restart.extensions` in the cluster listing; extension images under `disallowed_registry`
+- [x] `MountSource::Image` and its podman rendering; stub runtime support
+- [x] Control-file listing, and the cached index (done by running the base image with the extension image mounted, so the trait is unchanged)
+- [x] Running extension set computed on restart and base image change, rendered into the built-in definition; the environment conflict refused at pre-start
+- [x] `extensions` and `awaiting_restart.extensions` in the cluster listing; extension images under `disallowed_registry`
 
 ### Connections
 

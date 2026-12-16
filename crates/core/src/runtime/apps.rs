@@ -43,7 +43,7 @@ pub mod status;
 pub use params::{
     delete_app_params, delete_one_param, load_params_for_app, sync_script_error_fault, upsert_param,
 };
-pub use registry_faults::{sync_registry_faults, sync_used_registries};
+pub use registry_faults::{sync_registries_of_app, sync_registry_faults, sync_used_registries};
 
 /// Why an evaluation of a definition failed.
 #[derive(Debug, Clone, PartialEq, Eq)]

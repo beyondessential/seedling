@@ -233,7 +233,7 @@ pub(crate) fn sync_fault_state(
             script_error.as_ref().map(|(e, _)| e),
             &phase,
         );
-        crate::runtime::apps::sync_used_registries(db, &app_name, &used_registries);
+        crate::runtime::apps::sync_registries_of_app(db, &app_name, used_registries);
     });
 }
 

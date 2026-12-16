@@ -139,6 +139,12 @@ pub enum ActuateError {
         message: String,
         backtrace: snafu::Backtrace,
     },
+    // spec: PGCL#extensions
+    #[snafu(display("{message}"))]
+    ClusterExtensions {
+        message: String,
+        backtrace: snafu::Backtrace,
+    },
     // spec: PGCL#reaching-a-cluster
     #[snafu(display("cannot read the Postgres cluster the app keys: {source}"))]
     ClusterLookup {
@@ -1191,6 +1197,16 @@ pub(crate) async fn ensure_cluster_socket_dir(
     let Some(cluster) = cluster else {
         return Ok(());
     };
+    // spec: PGCL#extensions
+    // Two images that set a variable differently are not run together.
+    if let Err(conflict) =
+        crate::runtime::postgres::extensions::environment(&cluster.extension_images)
+    {
+        return ClusterExtensionsSnafu {
+            message: format!("cluster {} cannot start: {conflict}", cluster.name),
+        }
+        .fail();
+    }
     let path = vol_store.postgres_socket_dir(&cluster.name);
     let prepared = vol_store
         .ensure_postgres_socket_dir(&cluster.name, cluster.uid, cluster.gid)
@@ -1271,6 +1287,18 @@ pub fn try_resolve_external_volumes(
                 ResolvedExternalMount {
                     source: MountSource::Bind(path),
                     read_only,
+                },
+            );
+        }
+        // spec: PGCL#extensions
+        for (index, image) in cluster.extension_images.iter().enumerate() {
+            resolved.insert(
+                ExternalVolumeName::new_unchecked(
+                    crate::runtime::postgres::extensions::volume_name(index),
+                ),
+                ResolvedExternalMount {
+                    source: MountSource::Image(image.image.clone()),
+                    read_only: true,
                 },
             );
         }
@@ -1470,6 +1498,42 @@ mod tests {
                 )
                 .await
         })
+    }
+
+    /// A cluster whose extension images set a variable to different values
+    /// does not start, and the refusal names the variable and both images.
+    // spec: PGCL#extensions
+    #[test]
+    fn a_cluster_whose_extension_images_conflict_is_not_started() {
+        use crate::runtime::postgres::clusters::{self, RunningImage};
+
+        let (oi, actuator, _socket) = clustered();
+        let image = |name: &str, value: &str| RunningImage {
+            name: name.to_owned(),
+            image: format!("ghcr.io/example/{name}:1"),
+            supplies: vec![name.to_owned()],
+            library_dirs: Vec::new(),
+            env: std::collections::BTreeMap::from([("GDAL_DATA".to_owned(), value.to_owned())]),
+        };
+        oi.state.db.call(move |db| {
+            clusters::set_extension_images(
+                db,
+                &"main".parse().unwrap(),
+                &[image("alpha", "/one"), image("beta", "/two")],
+            )
+            .unwrap()
+        });
+
+        let err = start_a_cluster_workload(&oi, &actuator).expect_err("the start is refused");
+
+        let message = err.to_string();
+        assert!(
+            matches!(err, ActuateError::ClusterExtensions { .. }),
+            "{message}"
+        );
+        for needle in ["GDAL_DATA", "alpha", "beta"] {
+            assert!(message.contains(needle), "{message}");
+        }
     }
 
     /// A pod mounting a Postgres database that no mapping places on a
