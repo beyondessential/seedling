@@ -17,6 +17,7 @@ allowed=(
     'crates/protocol/src/client.rs'   # the shared helper itself
     'crates/ctl/src/shell.rs'         # WIRE#shell-sessions — different framing
     'crates/web/src/daemon.rs'        # the shell uni-stream dispatcher
+    'crates/core/src/oi/test_support.rs' # tests reading a shell session's streams
 )
 
 pattern='accept_uni'

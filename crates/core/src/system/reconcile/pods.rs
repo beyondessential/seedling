@@ -58,6 +58,10 @@ pub(super) struct PodActuationUpdate {
     pub registry_failures: Vec<ResourceInstance>,
     /// Instances blocked from starting because a required external volume has no mapping.
     pub external_volume_failures: Vec<(ResourceInstance, String)>,
+    /// Instances refused because a volume they mount cannot be ID-mapped, with
+    /// why.
+    // spec: ACTU#volume-mounts
+    pub volume_not_mappable_failures: Vec<(ResourceInstance, String)>,
     /// Instances whose start failed for reasons other than image pull or registry.
     pub start_failures: Vec<(ResourceInstance, String)>,
     /// Instances whose stop failed.
@@ -131,6 +135,7 @@ struct PodInstanceResult {
     unscheduled: Option<ResourceInstance>,
     registry_failure: Option<ResourceInstance>,
     external_volume_failure: Option<(ResourceInstance, String)>,
+    volume_not_mappable_failure: Option<(ResourceInstance, String)>,
     start_failure: Option<(ResourceInstance, String)>,
     stop_failure: Option<(ResourceInstance, String)>,
     observe_failure: Option<(ResourceInstance, String)>,
@@ -264,6 +269,7 @@ async fn observe_one_pod<'a>(
     actuator: &Actuator,
     driver: &Arc<System>,
     gate_keys: &'a GateKeys,
+    recorded_ranges: &Result<HashMap<String, u32>, String>,
     dr: &'a DesiredResource,
 ) -> PodObservation<'a> {
     let mut result = PodInstanceResult {
@@ -281,6 +287,7 @@ async fn observe_one_pod<'a>(
         unscheduled: None,
         registry_failure: None,
         external_volume_failure: None,
+        volume_not_mappable_failure: None,
         start_failure: None,
         stop_failure: None,
         observe_failure: None,
@@ -351,14 +358,29 @@ async fn observe_one_pod<'a>(
         None
     };
 
-    result.observed = Some(dr.instance.clone());
-    for (fact, _ts) in &facts {
-        for (kind, payload) in fact.to_obs_kinds() {
-            result
-                .observations
-                .push((dr.instance.clone(), kind, payload));
+    // spec: ACTU#user-namespaces
+    let recorded_id_range = if is_running {
+        match recorded_ranges {
+            Ok(ranges) => ranges.get(&dr.instance.display_name).copied(),
+            Err(e) => {
+                error!(
+                    instance = %dr.instance.display_name,
+                    error = %e,
+                    "pods: cannot read the recorded ID range, skipping instance"
+                );
+                result.observe_failure = Some((
+                    dr.instance.clone(),
+                    format!("cannot read the ID range record: {e}"),
+                ));
+                return PodObservation::Failed {
+                    dr,
+                    result: Box::new(result),
+                };
+            }
         }
-    }
+    } else {
+        None
+    };
 
     // spec: UPD#stale-instances
     let observed_spec_hash = facts.iter().find_map(|(f, _)| {
@@ -368,15 +390,30 @@ async fn observe_one_pod<'a>(
             None
         }
     });
+    // spec: ACTU#user-namespaces
+    let observed_id_range = facts.iter().find_map(|(f, _)| {
+        if let ObservationFact::ContainerIdRange(base) = f {
+            Some(*base)
+        } else {
+            None
+        }
+    });
+    let spec_stale = spec_stale(
+        observed_spec_hash.as_deref(),
+        desired_spec_hash.as_deref(),
+        observed_id_range,
+        recorded_id_range,
+        matches!(dr.definition, Resource::Job(_)),
+    );
 
-    // The spec is stale when the desired hash is known and either differs
-    // from the observed hash or the observed hash is absent (container
-    // predates the spec-hash label).
-    let spec_stale = match (observed_spec_hash, desired_spec_hash) {
-        (Some(observed), Some(desired)) => observed != desired,
-        (None, Some(_)) => true,
-        _ => false,
-    };
+    result.observed = Some(dr.instance.clone());
+    for (fact, _ts) in &facts {
+        for (kind, payload) in fact.to_obs_kinds() {
+            result
+                .observations
+                .push((dr.instance.clone(), kind, payload));
+        }
+    }
 
     let unit_failed = facts
         .iter()
@@ -909,6 +946,43 @@ async fn actuate_one_pod(
                     }
                     format!("error: image_unavailable {reference}")
                 }
+                // spec: ACTU#volume-mounts
+                // spec: FLT#workload-faults
+                Err(ref e @ crate::system::actuator::ActuateError::VolumeNotMappable { .. }) => {
+                    error!(
+                        instance = %dr.instance.display_name,
+                        error = %e,
+                        "pods: a volume the instance mounts cannot be ID-mapped"
+                    );
+                    result.volume_not_mappable_failure = Some((dr.instance.clone(), e.to_string()));
+                    format!("error: volume_not_mappable {e}")
+                }
+                // spec: ACTU#volume-mounts
+                // Whether the volume can be mapped is not known, so the fault
+                // is neither filed nor cleared.
+                Err(
+                    ref e @ crate::system::actuator::ActuateError::VolumeMappabilityUndetermined {
+                        ..
+                    },
+                ) => {
+                    tracing::warn!(
+                        instance = %dr.instance.display_name,
+                        error = %e,
+                        "pods: start held, as a volume's filesystem cannot be probed"
+                    );
+                    format!("error: volume_mappability_undetermined {e}")
+                }
+                // spec: ACTU#failures-to-start
+                // A user database that cannot be read is a user namespace
+                // facility not established, reported against the host alone.
+                Err(ref e) if e.is_facility_failure() => {
+                    tracing::warn!(
+                        instance = %dr.instance.display_name,
+                        error = %e,
+                        "pods: start held, as the host's user database cannot be read"
+                    );
+                    format!("error: user_database_undetermined {e}")
+                }
                 Err(ref e @ crate::system::actuator::ActuateError::Registry { .. }) => {
                     error!(
                         instance = %dr.instance.display_name,
@@ -1024,6 +1098,35 @@ fn image_ref_for_instance(definition: &Resource) -> Option<String> {
         Resource::Job(job) => job.def.lock().pod.lock().container.lock().image.clone(),
         _ => None,
     }
+}
+
+/// Whether a running instance's container is stale: the desired hash is known,
+/// and either the observed one differs or is absent (the container predates the
+/// spec-hash label), or the container is not on its holder's recorded ID range.
+/// A Job's container that is unchanged but off its range is not stale, as it is
+/// left to finish.
+// spec: UPD#stale-instances
+fn spec_stale(
+    observed: Option<&str>,
+    desired: Option<&str>,
+    observed_range: Option<u32>,
+    recorded_range: Option<u32>,
+    job: bool,
+) -> bool {
+    let Some(desired) = desired else {
+        return false;
+    };
+    if observed != Some(desired) {
+        return true;
+    }
+    // spec: ACTU#user-namespaces
+    // A running Job whose container is unfit only for its user namespace is
+    // left to finish, not restarted at once as a stale Job is.
+    if job {
+        return false;
+    }
+    // spec: ACTU#user-namespaces
+    !crate::runtime::id_ranges::on_recorded_range(observed_range, recorded_range)
 }
 
 /// The instances of a Deployment whose start waits, because the replace
@@ -1188,9 +1291,11 @@ pub(super) async fn observe_and_actuate(
         .chain(&undeclared)
         .collect();
 
+    // spec: ACTU#user-namespaces
+    let recorded_ranges = actuator.recorded_pod_id_ranges().map_err(|e| e.to_string());
     let observe_futures: Vec<_> = pod_resources
         .iter()
-        .map(|dr| observe_one_pod(observer, actuator, driver, gate_keys, dr))
+        .map(|dr| observe_one_pod(observer, actuator, driver, gate_keys, &recorded_ranges, dr))
         .collect();
 
     // spec: OBS#failed-observation — instances whose observation
@@ -1310,6 +1415,7 @@ pub(super) async fn observe_and_actuate(
         unscheduled: Vec::new(),
         registry_failures: Vec::new(),
         external_volume_failures: Vec::new(),
+        volume_not_mappable_failures: Vec::new(),
         start_failures: Vec::new(),
         stop_failures: Vec::new(),
         observe_failures: Vec::new(),
@@ -1361,6 +1467,9 @@ pub(super) async fn observe_and_actuate(
         }
         if let Some(f) = result.external_volume_failure {
             update.external_volume_failures.push(f);
+        }
+        if let Some(f) = result.volume_not_mappable_failure {
+            update.volume_not_mappable_failures.push(f);
         }
         if let Some(f) = result.start_failure {
             update.start_failures.push(f);
@@ -1583,6 +1692,51 @@ mod update_tests {
         // Once the last stale instance is gone, nothing is held.
         let (oa, ob) = (observed(&a, false, false), observed(&b, false, false));
         assert!(starts_held_by_stale_instances(OnUpdate::Replace, &[&oa, &ob]).is_empty());
+    }
+
+    // spec: UPD#stale-instances
+    #[test]
+    fn a_container_whose_spec_hash_differs_or_is_absent_is_stale() {
+        const RANGE: Option<u32> = Some(524288);
+        for job in [false, true] {
+            assert!(spec_stale(Some("old"), Some("new"), RANGE, RANGE, job));
+            assert!(spec_stale(None, Some("new"), RANGE, RANGE, job));
+            assert!(spec_stale(Some("old"), Some("new"), None, RANGE, job));
+            assert!(!spec_stale(Some("new"), Some("new"), RANGE, RANGE, job));
+            assert!(
+                !spec_stale(Some("old"), None, None, None, job),
+                "nothing is known to compare against"
+            );
+        }
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: UPD#stale-instances
+    #[test]
+    fn a_container_off_its_recorded_range_is_stale() {
+        const RANGE: Option<u32> = Some(524288);
+        const OTHER: Option<u32> = Some(589824);
+        assert!(spec_stale(Some("h"), Some("h"), OTHER, RANGE, false));
+        assert!(
+            spec_stale(Some("h"), Some("h"), RANGE, None, false),
+            "a holder with no recorded range has no container on it"
+        );
+        assert!(
+            spec_stale(Some("h"), Some("h"), None, RANGE, false),
+            "a Deployment in no user namespace"
+        );
+        assert!(spec_stale(Some("h"), Some("h"), None, None, false));
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: ACTU#failures-to-start
+    #[test]
+    fn a_job_unchanged_but_off_its_range_is_left_to_finish() {
+        const RANGE: Option<u32> = Some(524288);
+        assert!(!spec_stale(Some("h"), Some("h"), None, RANGE, true));
+        assert!(!spec_stale(Some("h"), Some("h"), None, None, true));
+        assert!(!spec_stale(Some("h"), Some("h"), Some(589824), RANGE, true));
+        assert!(!spec_stale(Some("h"), Some("h"), RANGE, None, true));
     }
 
     // spec: UPD#jobs

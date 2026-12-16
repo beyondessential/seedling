@@ -26,36 +26,20 @@ fn base_spec() -> ContainerSpec {
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     }
 }
 
 #[test]
 fn podman_args_basic_shape() {
     let spec = ContainerSpec {
-        name: "myapp-web".to_string(),
-        image: "docker.io/library/nginx:latest".to_string(),
         command: vec![
             "nginx".to_string(),
             "-g".to_string(),
             "daemon off;".to_string(),
         ],
-        entrypoint: vec![],
         env: vec![EnvVar::new("PORT", "8080").unwrap()],
-        mounts: vec![],
-        network: "seedling-abc123".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -82,28 +66,14 @@ fn podman_args_volume_mount() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
         mounts: vec![Mount {
             source: MountSource::Volume("my-vol".to_string()),
             target: "/data".to_string(),
             read_only: true,
+            volume: None,
         }],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -118,24 +88,9 @@ fn podman_args_add_host_ipv6() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
         hosts: vec![("localmount".to_string(), IpAddr::V6(ip))],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -150,24 +105,8 @@ fn podman_args_hardening_defaults() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -194,24 +133,13 @@ fn podman_args_hardening_overrides() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
         memory: Some(512 << 20),
         cpus: Some(1.5),
         extra_caps: vec!["NET_RAW".to_string(), "NET_BIND_SERVICE".to_string()],
         writable_rootfs: true,
         pids_limit: 1024,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -237,27 +165,12 @@ fn podman_args_dns_servers_produce_dns_flags() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
         dns_servers: vec![
             Ipv6Addr::from_str("fd5e:ed12:3456:0500::1").unwrap(),
             Ipv6Addr::from_str("fd5e:ed12:3456:0500::2").unwrap(),
         ],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -277,24 +190,8 @@ fn podman_args_no_dns_flags_when_unset() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
     let args = podman_args(&spec);
     assert!(!args.iter().any(|a| a == "--dns"));
@@ -306,58 +203,18 @@ fn podman_args_workdir() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
         workdir: Some("/app".to_string()),
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
     let args = podman_args(&spec);
     assert!(args.contains(&"--workdir=/app".to_string()));
 }
 
-fn bare_spec() -> ContainerSpec {
-    ContainerSpec {
-        name: "myapp-web".to_string(),
-        image: "docker.io/library/nginx:latest".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
-        network: "seedling-net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
-    }
-}
-
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_is_stable_for_same_spec() {
-    let spec = bare_spec();
+    let spec = base_spec();
     let h1 = spec_hash(&spec);
     let h2 = spec_hash(&spec);
     assert_eq!(h1, h2);
@@ -367,8 +224,8 @@ fn spec_hash_is_stable_for_same_spec() {
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_changes_when_image_changes() {
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.image = "docker.io/library/nginx:1.25".to_string();
     b.image = "docker.io/library/nginx:1.26".to_string();
     assert_ne!(spec_hash(&a), spec_hash(&b));
@@ -378,8 +235,8 @@ fn spec_hash_changes_when_image_changes() {
 #[test]
 fn spec_hash_changes_when_env_changes() {
     use seedling_protocol::env::EnvVar;
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.env = vec![EnvVar::new("KEY", "old").unwrap()];
     b.env = vec![EnvVar::new("KEY", "new").unwrap()];
     assert_ne!(spec_hash(&a), spec_hash(&b));
@@ -388,14 +245,14 @@ fn spec_hash_changes_when_env_changes() {
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_changes_when_memory_or_cpus_change() {
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.memory = Some(256 << 20);
     b.memory = Some(512 << 20);
     assert_ne!(spec_hash(&a), spec_hash(&b));
 
-    let mut c = bare_spec();
-    let mut d = bare_spec();
+    let mut c = base_spec();
+    let mut d = base_spec();
     c.cpus = Some(1.0);
     d.cpus = Some(2.0);
     assert_ne!(spec_hash(&c), spec_hash(&d));
@@ -407,8 +264,8 @@ fn spec_hash_ignores_self_label() {
     // The stored hash label is excluded from the hash input so that
     // re-hashing a running container's observed spec (which includes its own
     // hash label) does not produce a different result.
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.labels
         .insert(SPEC_HASH_LABEL.to_string(), "old-hash".to_string());
     b.labels
@@ -419,8 +276,8 @@ fn spec_hash_ignores_self_label() {
 // spec: UPD#stale-instances
 #[test]
 fn spec_hash_considers_other_labels() {
-    let mut a = bare_spec();
-    let mut b = bare_spec();
+    let mut a = base_spec();
+    let mut b = base_spec();
     a.labels.insert(APP_LABEL.to_string(), "alpha".to_string());
     b.labels.insert(APP_LABEL.to_string(), "beta".to_string());
     assert_ne!(spec_hash(&a), spec_hash(&b));
@@ -566,12 +423,7 @@ fn podman_args_emit_health_check_flags_when_declared() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
         health: Some(HealthCheckSpec {
             command: vec!["/bin/check".to_string()],
             interval: Duration::from_secs(7),
@@ -579,17 +431,7 @@ fn podman_args_emit_health_check_flags_when_declared() {
             retries: 2,
             start_period: Duration::from_secs(15),
         }),
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -614,24 +456,8 @@ fn podman_args_omit_health_check_flags_when_absent() {
     let spec = ContainerSpec {
         name: "n".to_string(),
         image: "img".to_string(),
-        command: vec![],
-        entrypoint: vec![],
-        env: vec![],
-        mounts: vec![],
         network: "net".to_string(),
-        labels: BTreeMap::new(),
-        health: None,
-        hosts: vec![],
-        dns_servers: vec![],
-        memory: None,
-        cpus: None,
-        extra_caps: vec![],
-        writable_rootfs: false,
-        pids_limit: 256,
-        workdir: None,
-        user: None,
-        stop_signal: None,
-        stop_timeout_secs: None,
+        ..base_spec()
     };
 
     let args = podman_args(&spec);
@@ -644,22 +470,25 @@ fn podman_args_omit_health_check_flags_when_absent() {
 
 #[test]
 fn podman_args_tmpfs_and_bind_mounts() {
-    let mut spec = bare_spec();
+    let mut spec = base_spec();
     spec.mounts = vec![
         Mount {
             source: MountSource::Tmpfs,
             target: "/scratch".to_string(),
             read_only: false,
+            volume: None,
         },
         Mount {
             source: MountSource::Bind("/host/data".into()),
             target: "/data".to_string(),
             read_only: true,
+            volume: None,
         },
         Mount {
             source: MountSource::Bind("/host/rw".into()),
             target: "/rw".to_string(),
             read_only: false,
+            volume: None,
         },
     ];
 
@@ -678,7 +507,7 @@ fn podman_args_tmpfs_and_bind_mounts() {
 
 #[test]
 fn podman_args_entrypoint_override_clears_image_entrypoint() {
-    let mut spec = bare_spec();
+    let mut spec = base_spec();
     spec.entrypoint = vec!["/bin/custom".to_string()];
     spec.command = vec!["--flag".to_string()];
 
@@ -693,7 +522,7 @@ fn podman_args_entrypoint_override_clears_image_entrypoint() {
 
 #[test]
 fn podman_args_no_entrypoint_flag_without_override() {
-    let mut spec = bare_spec();
+    let mut spec = base_spec();
     spec.command = vec!["serve".to_string()];
     let args = podman_args(&spec);
     assert!(!args.iter().any(|a| a == "--entrypoint"));
@@ -1109,15 +938,15 @@ fn no_user_flag_when_unset() {
 // never reached it.
 #[test]
 fn spec_hash_covers_the_stop_signal_and_timeout() {
-    let base = bare_spec();
+    let base = base_spec();
 
-    let mut with_signal = bare_spec();
+    let mut with_signal = base_spec();
     with_signal.stop_signal = Some("SIGUSR1".to_string());
 
-    let mut with_other_signal = bare_spec();
+    let mut with_other_signal = base_spec();
     with_other_signal.stop_signal = Some("SIGQUIT".to_string());
 
-    let mut with_timeout = bare_spec();
+    let mut with_timeout = base_spec();
     with_timeout.stop_timeout_secs = Some(90);
 
     assert_ne!(spec_hash(&base), spec_hash(&with_signal));
@@ -1132,9 +961,110 @@ fn spec_hash_covers_the_stop_signal_and_timeout() {
 fn spec_hash_is_unchanged_when_neither_is_set() {
     use sha2::{Digest, Sha256};
 
-    let spec = bare_spec();
+    let spec = base_spec();
     assert!(spec.stop_signal.is_none() && spec.stop_timeout_secs.is_none());
     let digest = Sha256::digest(podman_args(&spec).join("\x00").as_bytes());
     let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(spec_hash(&spec), expected);
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn podman_args_map_the_container_onto_its_id_range() {
+    let spec = ContainerSpec {
+        id_range: Some(589_824),
+        ..base_spec()
+    };
+    let args = podman_args(&spec);
+    let uid = args.iter().position(|a| a == "--uidmap").unwrap();
+    assert_eq!(args[uid + 1], "0:589824:65536");
+    let gid = args.iter().position(|a| a == "--gidmap").unwrap();
+    assert_eq!(args[gid + 1], "0:589824:65536");
+    let image = args.iter().position(|a| a == &spec.image).unwrap();
+    assert!(uid < image && gid < image);
+    let label = args
+        .iter()
+        .position(|a| a == "seedling.id-range=589824")
+        .unwrap();
+    assert_eq!(args[label - 1], "--label");
+    assert!(label < image);
+}
+
+// spec: ACTU#user-namespaces
+#[test]
+fn podman_args_without_a_range_carry_no_id_maps() {
+    let args = podman_args(&base_spec());
+    assert!(!args.iter().any(|a| a == "--uidmap" || a == "--gidmap"));
+    assert!(!args.iter().any(|a| a.starts_with("seedling.id-range=")));
+}
+
+// spec: ACTU#user-namespaces
+// The range is compared on its own, so a container keeps its spec hash
+// whichever range it is started on, or none, ID-mapped mounts included.
+#[test]
+fn spec_hash_leaves_out_the_id_range() {
+    let spec = ContainerSpec {
+        mounts: vec![Mount {
+            source: MountSource::Volume("data".to_string()),
+            target: "/data".to_string(),
+            read_only: false,
+            volume: None,
+        }],
+        ..base_spec()
+    };
+    let on = |id_range| ContainerSpec {
+        id_range,
+        ..spec.clone()
+    };
+    assert_eq!(spec_hash(&on(None)), spec_hash(&on(Some(524_288))));
+    assert_eq!(spec_hash(&on(Some(524_288))), spec_hash(&on(Some(589_824))));
+    let mut labelled = on(None);
+    labelled
+        .labels
+        .insert(ID_RANGE_LABEL.to_string(), "524288".to_string());
+    assert_eq!(spec_hash(&labelled), spec_hash(&on(None)));
+}
+
+// spec: ACTU#volume-mounts
+#[test]
+fn podman_args_mount_volumes_id_mapped_without_suid_or_devices() {
+    let spec = ContainerSpec {
+        id_range: Some(524_288),
+        mounts: vec![
+            Mount {
+                source: MountSource::Bind("/var/lib/seedling/volumes/data".into()),
+                target: "/data".to_string(),
+                read_only: false,
+                volume: None,
+            },
+            Mount {
+                source: MountSource::Bind("/srv/site".into()),
+                target: "/site".to_string(),
+                read_only: true,
+                volume: None,
+            },
+            Mount {
+                source: MountSource::Volume("anon-1".to_string()),
+                target: "/cache".to_string(),
+                read_only: false,
+                volume: None,
+            },
+        ],
+        ..base_spec()
+    };
+    let args = podman_args(&spec);
+    for expected in [
+        "/var/lib/seedling/volumes/data:/data:idmap,nosuid,nodev",
+        "/srv/site:/site:idmap,nosuid,nodev,ro",
+        "anon-1:/cache:idmap,nosuid,nodev",
+    ] {
+        assert!(args.iter().any(|a| a == expected), "{expected}: {args:?}");
+    }
+}
+
+// spec: ACTU#volume-mounts
+#[test]
+fn volume_arg_without_mapping_keeps_the_plain_form() {
+    assert_eq!(volume_arg("/a", "/b", false, false), "/a:/b");
+    assert_eq!(volume_arg("/a", "/b", true, false), "/a:/b:ro");
 }

@@ -44,6 +44,22 @@ pub(crate) const PARAMS_SCRIPT: &str = r#"
         .image("docker.io/library/nginx:1.29");
 "#;
 
+/// What a shell session that has already ended wrote to its stderr, read
+/// from the session's stdout and stderr streams in the order the server
+/// opens them.
+pub async fn shell_stderr(client: &seedling_protocol::client::OiClient) -> String {
+    let _stdout = client.accept_uni().await.expect("stdout");
+    let mut stderr = client.accept_uni().await.expect("stderr");
+    let written = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stderr.read_to_end(1 << 16),
+    )
+    .await
+    .expect("stderr is closed")
+    .expect("stderr is read");
+    String::from_utf8_lossy(&written).into_owned()
+}
+
 /// Limits under which a script that loops forever runs for a second of
 /// processor time and is then stopped at the evaluation time limit.
 pub fn runaway_limits() -> ScriptLimits {
@@ -376,6 +392,31 @@ impl TestOi {
     pub fn install(&self, name: &str) {
         self.call("/apps/install", json!({ "app": name }))
             .expect("install app");
+    }
+
+    /// Record a bind site volume `name` whose storage, under `dir`, is on a
+    /// filesystem the stub storage cannot ID-map.
+    ///
+    /// It is recorded as one made before the filesystem under it changed:
+    /// creation itself refuses such a path.
+    pub fn seed_unmappable_site_volume(&self, dir: &std::path::Path, name: &str) {
+        use crate::runtime::site_volumes::{self, SiteVolumeDef, SiteVolumeKind};
+
+        let storage = dir
+            .join(crate::system::stub::UNMAPPABLE_COMPONENT)
+            .join(name);
+        std::fs::create_dir_all(&storage).unwrap();
+        let def = SiteVolumeDef {
+            name: seedling_protocol::names::SiteVolumeName::new(name).unwrap(),
+            kind: SiteVolumeKind::Bind {
+                host_path: storage.display().to_string(),
+            },
+            created_at: jiff::Timestamp::now().to_string(),
+        };
+        self.state
+            .db
+            .call(move |db| site_volumes::create(db, &def))
+            .unwrap();
     }
 
     /// Drive a future on the harness's own runtime.

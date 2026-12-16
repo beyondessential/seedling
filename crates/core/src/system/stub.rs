@@ -31,11 +31,12 @@ use super::{
     ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
-    types::{ActiveState, SPEC_HASH_LABEL, UnitExit},
+    types::{ActiveState, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
     volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner},
 };
 
-/// The image reference in a `podman run` argv.
+/// What a `podman run` argv says about the container it starts, read from
+/// the flags before the image and from the image itself.
 ///
 /// The image is the first positional argument: `podman_args` emits every
 /// flag first, then the image, then entrypoint and command arguments. This
@@ -47,30 +48,82 @@ use super::{
 ///
 /// So skip flags properly. A `-`-prefixed element is a flag; if it carries
 /// `=` its value is attached, otherwise the next element is its value.
-fn image_from_run_argv(argv: &[String]) -> Option<String> {
-    let mut it = argv.iter().peekable();
-    // `podman run`
-    while let Some(a) = it.peek() {
-        if a.as_str() == "run" {
-            it.next();
-            break;
-        }
-        it.next();
-    }
-    while let Some(a) = it.next() {
-        if let Some(flag) = a.strip_prefix('-') {
-            if !flag.contains('=') {
+#[derive(Debug, Default)]
+struct RunArgv {
+    /// The `--name` the container is given, which podman names it by.
+    name: Option<String>,
+    /// The `--label key=value` pairs the container carries.
+    labels: BTreeMap<String, String>,
+    /// The `--network` the container joins.
+    network: Option<String>,
+    image: Option<String>,
+}
+
+impl RunArgv {
+    fn parse(argv: &[String]) -> Self {
+        let mut parsed = Self::default();
+        let mut it = argv
+            .iter()
+            .skip_while(|a| a.as_str() != "run")
+            .skip(1)
+            .peekable();
+        while let Some(a) = it.next() {
+            if !a.starts_with('-') {
+                parsed.image = Some(a.clone());
+                break;
+            }
+            let (flag, value) = match a.split_once('=') {
+                Some((flag, value)) => (flag, Some(value.to_owned())),
                 // Separate value form: consume it, unless the next element is
                 // itself a flag (a boolean flag such as `--rm`).
-                if it.peek().is_some_and(|n| !n.starts_with('-')) {
-                    it.next();
+                None => (a.as_str(), it.next_if(|n| !n.starts_with('-')).cloned()),
+            };
+            let Some(value) = value else { continue };
+            match flag {
+                "--name" => parsed.name = Some(value),
+                "--network" => parsed.network = Some(value),
+                "--label" => {
+                    let (key, value) = value.split_once('=').unwrap_or((&value, ""));
+                    parsed.labels.insert(key.to_owned(), value.to_owned());
                 }
+                _ => {}
             }
-            continue;
         }
-        return Some(a.clone());
+        parsed
     }
-    None
+}
+
+/// The spec a stub container records: what the stub tracks of one, with the
+/// rest left empty.
+fn recorded_spec(
+    name: &str,
+    image: &str,
+    network: &str,
+    labels: BTreeMap<String, String>,
+) -> ContainerSpec {
+    ContainerSpec {
+        name: name.to_owned(),
+        image: image.to_owned(),
+        command: vec![],
+        entrypoint: vec![],
+        env: vec![],
+        mounts: vec![],
+        network: network.to_owned(),
+        labels,
+        health: None,
+        hosts: vec![],
+        dns_servers: vec![],
+        memory: None,
+        cpus: None,
+        extra_caps: vec![],
+        writable_rootfs: false,
+        pids_limit: 0,
+        workdir: None,
+        user: None,
+        stop_signal: None,
+        stop_timeout_secs: None,
+        id_range: None,
+    }
 }
 
 /// Stub `ContainerRuntime`. Pretends every started container is healthy and
@@ -86,10 +139,19 @@ pub struct StubContainerRuntime {
     refuse_volume_removal: std::sync::atomic::AtomicBool,
     /// Whether listing networks fails, as an unreadable listing does.
     refuse_network_listing: std::sync::atomic::AtomicBool,
+    /// Whether creating a network fails.
+    refuse_network_creation: std::sync::atomic::AtomicBool,
     /// Images whose pulls do not succeed, and how each goes instead.
     pull_faults: Mutex<HashMap<String, PullFault>>,
     /// The shell session containers asked for, in order.
     execs: Mutex<Vec<ContainerSpec>>,
+    /// What each image, by any reference to it, says about its user. An image
+    /// without an entry names no user and has no user or group database.
+    image_users: Mutex<HashMap<String, ImageUserFiles>>,
+    /// How many times an image's user files were read.
+    image_user_reads: AtomicUsize,
+    /// Whether reading an image's user files fails.
+    refuse_image_user_files: AtomicBool,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -141,9 +203,32 @@ impl StubContainerRuntime {
             volumes_root,
             refuse_volume_removal: std::sync::atomic::AtomicBool::new(false),
             refuse_network_listing: std::sync::atomic::AtomicBool::new(false),
+            refuse_network_creation: std::sync::atomic::AtomicBool::new(false),
             pull_faults: Mutex::default(),
             execs: Mutex::default(),
+            image_users: Mutex::default(),
+            image_user_reads: AtomicUsize::new(0),
+            refuse_image_user_files: AtomicBool::new(false),
         }
+    }
+
+    /// Make the image `reference` name the user and carry the user and group
+    /// databases in `files`.
+    #[cfg(test)]
+    pub(crate) fn set_image_user_files(&self, reference: &str, files: ImageUserFiles) {
+        self.image_users.lock().insert(reference.to_owned(), files);
+    }
+
+    /// How many times an image's user files were read.
+    #[cfg(test)]
+    pub(crate) fn image_user_reads(&self) -> usize {
+        self.image_user_reads.load(Ordering::SeqCst)
+    }
+
+    /// Make every later read of an image's user files fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn refuse_image_user_files(&self, refuse: bool) {
+        self.refuse_image_user_files.store(refuse, Ordering::SeqCst);
     }
 
     /// How many shell session containers were asked for, though none starts.
@@ -167,6 +252,13 @@ impl StubContainerRuntime {
     #[cfg(test)]
     pub(crate) fn refuse_network_listing(&self, refuse: bool) {
         self.refuse_network_listing
+            .store(refuse, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Make every later network creation fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn refuse_network_creation(&self, refuse: bool) {
+        self.refuse_network_creation
             .store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -208,6 +300,23 @@ impl StubContainerRuntime {
         self.seed_container_on(name, "", labels);
     }
 
+    /// Set the label `key` of the container `name` to `value`, or remove it
+    /// for `None`, as a container started with other labels would carry.
+    #[cfg(test)]
+    pub(crate) fn relabel(&self, name: &str, key: &str, value: Option<&str>) {
+        let mut s = self.state.lock();
+        let labels = &mut s
+            .containers
+            .get_mut(name)
+            .expect("the container exists")
+            .spec
+            .labels;
+        match value {
+            Some(value) => labels.insert(key.to_owned(), value.to_owned()),
+            None => labels.remove(key),
+        };
+    }
+
     /// [`Self::seed_container`], connected to `network`.
     #[cfg(test)]
     pub(crate) fn seed_container_on(&self, name: &str, network: &str, labels: &[(&str, &str)]) {
@@ -217,31 +326,15 @@ impl StubContainerRuntime {
         s.containers.insert(
             name.to_owned(),
             StubContainer {
-                spec: ContainerSpec {
-                    name: name.to_owned(),
-                    image: "seeded:latest".to_owned(),
-                    command: vec![],
-                    entrypoint: vec![],
-                    env: vec![],
-                    mounts: vec![],
-                    network: network.to_owned(),
-                    labels: labels
+                spec: recorded_spec(
+                    name,
+                    "seeded:latest",
+                    network,
+                    labels
                         .iter()
                         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                         .collect(),
-                    health: None,
-                    hosts: vec![],
-                    dns_servers: vec![],
-                    memory: None,
-                    cpus: None,
-                    extra_caps: vec![],
-                    writable_rootfs: false,
-                    pids_limit: 0,
-                    workdir: None,
-                    user: None,
-                    stop_signal: None,
-                    stop_timeout_secs: None,
-                },
+                ),
                 started_at: SystemTime::now(),
                 pid,
                 state: ContainerStatus::Running,
@@ -318,6 +411,11 @@ impl ContainerRuntime for StubContainerRuntime {
                 pod_addr_v4: None,
                 image_id: Some(c.image_id.clone()),
                 spec_hash: c.spec.labels.get(SPEC_HASH_LABEL).cloned(),
+                id_range: c
+                    .spec
+                    .labels
+                    .get(ID_RANGE_LABEL)
+                    .and_then(|v| v.parse().ok()),
             }))
         }
         .boxed()
@@ -415,6 +513,42 @@ impl ContainerRuntime for StubContainerRuntime {
         .boxed()
     }
 
+    fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+        async move { Ok(true) }.boxed()
+    }
+
+    fn image_user_files<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<ImageUserFiles, BoxError>> {
+        async move {
+            self.image_user_reads.fetch_add(1, Ordering::SeqCst);
+            if self.refuse_image_user_files.load(Ordering::SeqCst) {
+                return Err(format!("reading the user files of {reference} refused").into());
+            }
+            let s = self.state.lock();
+            let image = s
+                .images
+                .values()
+                .find(|i| {
+                    i.tags.iter().any(|t| t == reference)
+                        || i.digests.iter().any(|d| d == reference)
+                        || i.id == reference
+                })
+                .ok_or_else(|| format!("no image {reference}"))?;
+            let users = self.image_users.lock();
+            Ok(image
+                .tags
+                .iter()
+                .chain(&image.digests)
+                .chain(std::iter::once(&image.id))
+                .find_map(|r| users.get(r))
+                .cloned()
+                .unwrap_or_default())
+        }
+        .boxed()
+    }
+
     fn list_images<'a>(&'a self) -> BoxFuture<'a, Result<Vec<ImageSummary>, BoxError>> {
         async move {
             let s = self.state.lock();
@@ -471,6 +605,12 @@ impl ContainerRuntime for StubContainerRuntime {
         _ipv4: Option<Ipv4Net>,
     ) -> BoxFuture<'a, Result<String, BoxError>> {
         async move {
+            if self
+                .refuse_network_creation
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(format!("creating network {name} refused").into());
+            }
             self.insert_network(name, bridge_name, false);
             Ok(bridge_name.to_owned())
         }
@@ -628,6 +768,9 @@ struct UnitState_ {
 struct UnitRecord {
     state: ActiveState,
     sub: String,
+    /// The container the unit runs, as its `podman run` named it. Podman
+    /// removes it once it stops, since the unit runs it with `--rm`.
+    container: Option<String>,
     /// The standing the unit was started with, where the spec carried one.
     standing: Option<UnitStanding>,
     /// Mirrors systemd's `NRestarts`: monotonic while the unit lives, reset
@@ -660,15 +803,16 @@ impl StubProcessManager {
     /// Simulate the supervisor pausing before an automatic restart: the
     /// container has exited and the unit is activating again.
     pub fn simulate_auto_restart_pause(&self, unit: &str) {
-        let container_name = unit.strip_suffix(".service").unwrap_or(unit).to_owned();
-        self.container
-            .state
-            .lock()
-            .containers
-            .remove(&container_name);
         if let Some(u) = self.state.lock().units.get_mut(unit) {
+            self.remove_container_of(u);
             u.state = ActiveState::Activating;
             u.sub = "auto-restart".to_owned();
+        }
+    }
+
+    fn remove_container_of(&self, unit: &UnitRecord) {
+        if let Some(name) = &unit.container {
+            self.container.state.lock().containers.remove(name);
         }
     }
 
@@ -701,53 +845,34 @@ impl ProcessManager for StubProcessManager {
         spec: TransientUnitSpec,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
-            // The transient unit's exec_start is a `podman run [...]` argv;
-            // the container's name is the systemd unit name minus the
-            // .service suffix. Mirror the real flow loosely so the runtime
-            // observer sees a container behind the unit.
-            let container_name = spec
-                .name
-                .strip_suffix(".service")
-                .unwrap_or(&spec.name)
-                .to_owned();
-
-            let image = image_from_run_argv(&spec.exec_start)
+            // The transient unit's exec_start is a `podman run [...]` argv,
+            // which names the container and gives it its labels and network.
+            // A container run without a name gets one podman makes up; the
+            // unit's, without its suffix, stands in for it.
+            let run = RunArgv::parse(&spec.exec_start);
+            let container_name = run.name.unwrap_or_else(|| {
+                spec.name
+                    .strip_suffix(".service")
+                    .unwrap_or(&spec.name)
+                    .to_owned()
+            });
+            let image = run
+                .image
                 .unwrap_or_else(|| "stub.local/none:latest".to_owned());
 
             {
                 let mut cs = self.container.state.lock();
                 let image_id = StubContainerRuntime::ensure_image_for(&mut cs, &image);
                 let pid = StubContainerRuntime::next_pid(&mut cs);
-                let labels: std::collections::BTreeMap<String, String> = spec
-                    .log_extra_fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
                 cs.containers.insert(
-                    container_name,
+                    container_name.clone(),
                     StubContainer {
-                        spec: ContainerSpec {
-                            name: spec.name.clone(),
-                            image: image.clone(),
-                            command: vec![],
-                            entrypoint: vec![],
-                            env: vec![],
-                            mounts: vec![],
-                            network: String::new(),
-                            labels,
-                            health: None,
-                            hosts: vec![],
-                            dns_servers: vec![],
-                            memory: None,
-                            cpus: None,
-                            extra_caps: vec![],
-                            writable_rootfs: false,
-                            pids_limit: 0,
-                            workdir: None,
-                            user: None,
-                            stop_signal: None,
-                            stop_timeout_secs: None,
-                        },
+                        spec: recorded_spec(
+                            &container_name,
+                            &image,
+                            run.network.as_deref().unwrap_or_default(),
+                            run.labels,
+                        ),
                         started_at: SystemTime::now(),
                         pid,
                         state: ContainerStatus::Running,
@@ -763,6 +888,7 @@ impl ProcessManager for StubProcessManager {
                 UnitRecord {
                     state: ActiveState::Active,
                     sub: "running".to_owned(),
+                    container: Some(container_name),
                     standing: Some(spec.standing.clone()),
                     restarts: 0,
                     last_exit: None,
@@ -797,13 +923,8 @@ impl ProcessManager for StubProcessManager {
 
     fn stop_unit<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>> {
         async move {
-            let container_name = name.strip_suffix(".service").unwrap_or(name).to_owned();
-            self.container
-                .state
-                .lock()
-                .containers
-                .remove(&container_name);
             if let Some(u) = self.state.lock().units.get_mut(name) {
+                self.remove_container_of(u);
                 u.state = ActiveState::Inactive;
                 u.sub = "dead".to_owned();
             }
@@ -901,6 +1022,7 @@ impl ProcessManager for StubProcessManager {
             s.units.entry(name.to_owned()).or_insert(UnitRecord {
                 state: ActiveState::Active,
                 sub: "running".to_owned(),
+                container: None,
                 standing: None,
                 restarts: 0,
                 last_exit: None,
@@ -1245,10 +1367,148 @@ impl super::TranslatorHost for StubTranslatorHost {
     }
 }
 
+/// What a test runs as each range is published, given its record's name.
+type PublishHook = Box<dyn Fn(&str) + Send + Sync>;
+
+/// A user database that holds nothing and publishes ranges in memory. Tests
+/// can make it not consult its publications, fail every read, or refuse
+/// publications and their removal.
+#[derive(Default)]
+pub struct StubUserDatabase {
+    published: Mutex<BTreeMap<String, u32>>,
+    unconsulted: AtomicBool,
+    unreadable: AtomicBool,
+    unenumerable: AtomicBool,
+    refuse_publish: AtomicBool,
+    refuse_unpublish: AtomicBool,
+    on_publish: Mutex<Option<PublishHook>>,
+}
+
+impl StubUserDatabase {
+    /// Run `hook` with each record's name as it is published.
+    #[cfg(test)]
+    pub(crate) fn on_publish(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        *self.on_publish.lock() = Some(Box::new(hook));
+    }
+
+    /// Make lookups ignore what is published, or consult it again.
+    #[cfg(test)]
+    pub(crate) fn set_unconsulted(&self, unconsulted: bool) {
+        self.unconsulted.store(unconsulted, Ordering::SeqCst);
+    }
+
+    /// Make every publication fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn refuse_publish(&self, refuse: bool) {
+        self.refuse_publish.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Make every removal of a publication fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn refuse_unpublish(&self, refuse: bool) {
+        self.refuse_unpublish.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Make every read fail, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn set_unreadable(&self, unreadable: bool) {
+        self.unreadable.store(unreadable, Ordering::SeqCst);
+    }
+
+    /// Make reading every ID the database holds fail while single lookups
+    /// still answer, or succeed again.
+    #[cfg(test)]
+    pub(crate) fn set_unenumerable(&self, unenumerable: bool) {
+        self.unenumerable.store(unenumerable, Ordering::SeqCst);
+    }
+
+    fn readable(&self) -> Result<(), String> {
+        if self.unreadable.load(Ordering::SeqCst) {
+            Err("the user database cannot be read".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
+    fn lock(&self) -> std::io::Result<Box<dyn std::any::Any>> {
+        Ok(Box::new(()))
+    }
+
+    fn taken(&self) -> Result<crate::runtime::id_ranges::TakenIds, String> {
+        self.readable()?;
+        if self.unenumerable.load(Ordering::SeqCst) {
+            return Err("the user database cannot be enumerated".to_owned());
+        }
+        let mut taken = crate::runtime::id_ranges::TakenIds::new();
+        taken.add(0, 65536);
+        Ok(taken)
+    }
+
+    fn name_resolves(&self, name: &str) -> Result<bool, String> {
+        self.readable()?;
+        Ok(self.published.lock().contains_key(name))
+    }
+
+    fn uid_name(&self, uid: u32) -> Result<Option<String>, String> {
+        self.readable()?;
+        Ok(self
+            .published
+            .lock()
+            .iter()
+            .find(|&(_, &base)| base == uid)
+            .map(|(name, _)| name.clone()))
+    }
+
+    fn gid_name(&self, gid: u32) -> Result<Option<String>, String> {
+        self.uid_name(gid)
+    }
+
+    fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
+        if let Some(hook) = &*self.on_publish.lock() {
+            hook(name);
+        }
+        if self.refuse_publish.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other(
+                "the user database refused the publication",
+            ));
+        }
+        self.published.lock().insert(name.to_owned(), base);
+        Ok(())
+    }
+
+    fn unpublish(&self, name: &str, _base: u32) -> std::io::Result<()> {
+        if self.refuse_unpublish.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other(
+                "the user database refused the removal",
+            ));
+        }
+        self.published.lock().remove(name);
+        Ok(())
+    }
+
+    fn consults_published_records(&self) -> Result<bool, String> {
+        self.readable()?;
+        Ok(!self.unconsulted.load(Ordering::SeqCst))
+    }
+}
+
+/// A resolver that answers healthy wherever it is asked.
+pub struct StubResolverHealth;
+
+impl super::resolver::ResolverHealth for StubResolverHealth {
+    fn is_healthy<'a>(&'a self, _addr: &'a Ipv6Addr) -> BoxFuture<'a, bool> {
+        async { true }.boxed()
+    }
+}
+
 /// Stub volume storage: plain directories, none of them snapshottable.
 /// Confinement refuses a path whose `..` or symlinks would leave the root, as
 /// a host's storage does, though it judges the path before writing rather than
-/// as one step, and does not look for mount crossings.
+/// as one step, and does not look for mount crossings. Storage at a path with a
+/// component named [`UNMAPPABLE_COMPONENT`] is on a filesystem that cannot be
+/// ID-mapped, and at one named [`UNPROBEABLE_COMPONENT`] cannot be probed.
 ///
 /// Ownership is recorded rather than given, so a test not run as root can
 /// see who the runtime meant a path to belong to.
@@ -1272,9 +1532,35 @@ impl StubVolumeStorage {
     }
 }
 
+/// A path component marking stub storage as on an unmappable filesystem.
+pub const UNMAPPABLE_COMPONENT: &str = "stub-unmappable";
+
+/// A path component marking stub storage as one whose mappability cannot be
+/// probed.
+pub const UNPROBEABLE_COMPONENT: &str = "stub-unprobeable";
+
 impl super::volume_store::VolumeStorage for StubVolumeStorage {
     fn snapshotting(&self) -> bool {
         false
+    }
+
+    fn id_mappable<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> BoxFuture<'a, std::io::Result<super::volume_store::Mappability>> {
+        async move {
+            let marked = |marker: &str| path.components().any(|c| c.as_os_str() == marker);
+            if marked(UNPROBEABLE_COMPONENT) {
+                Err(std::io::Error::other("the filesystem cannot be probed"))
+            } else if marked(UNMAPPABLE_COMPONENT) {
+                Ok(super::volume_store::Mappability::NotMappable {
+                    fstype: "nfs4".to_owned(),
+                })
+            } else {
+                Ok(super::volume_store::Mappability::Mappable)
+            }
+        }
+        .boxed()
     }
 
     fn create<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, std::io::Result<()>> {
@@ -1737,7 +2023,11 @@ mod volume_storage_tests {
 
 #[cfg(test)]
 mod image_argv_tests {
-    use super::image_from_run_argv;
+    use super::RunArgv;
+
+    fn image_from_run_argv(argv: &[String]) -> Option<String> {
+        RunArgv::parse(argv).image
+    }
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| (*s).to_owned()).collect()
@@ -1788,5 +2078,42 @@ mod image_argv_tests {
     #[test]
     fn an_argv_with_no_image_yields_nothing() {
         assert_eq!(image_from_run_argv(&argv(&["podman", "run", "--rm"])), None);
+    }
+
+    // The runtime looks a container up by the name its argv gave it, and
+    // reads its configuration from its labels.
+    #[test]
+    fn the_name_labels_and_network_are_read_as_podman_args_writes_them() {
+        let mut labels = std::collections::BTreeMap::new();
+        labels.insert("seedling.spec-hash".to_owned(), "abc".to_owned());
+        labels.insert("seedling.app".to_owned(), "app".to_owned());
+        let mut spec = super::recorded_spec(
+            "app-web-1",
+            "docker.io/library/nginx:1.29",
+            "seedling-app-web-1",
+            labels.clone(),
+        );
+        spec.id_range = Some(524288);
+        spec.command = vec!["--name".to_owned(), "elsewhere".to_owned()];
+
+        let run = RunArgv::parse(&crate::system::translate::container::podman_args(&spec));
+        assert_eq!(run.name.as_deref(), Some("app-web-1"));
+        assert_eq!(run.network.as_deref(), Some("seedling-app-web-1"));
+        labels.insert(super::ID_RANGE_LABEL.to_owned(), "524288".to_owned());
+        assert_eq!(run.labels, labels);
+        assert_eq!(run.image.as_deref(), Some("docker.io/library/nginx:1.29"));
+    }
+
+    #[test]
+    fn a_flag_with_its_value_attached_is_read() {
+        let run = RunArgv::parse(&argv(&[
+            "podman",
+            "run",
+            "--name=web",
+            "--label=a=b=c",
+            "img:1",
+        ]));
+        assert_eq!(run.name.as_deref(), Some("web"));
+        assert_eq!(run.labels.get("a").map(String::as_str), Some("b=c"));
     }
 }

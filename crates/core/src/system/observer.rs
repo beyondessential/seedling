@@ -243,6 +243,12 @@ impl Observer {
                 {
                     facts.push((ObservationFact::ContainerSpecHash(hash.clone()), now));
                 }
+                // spec: ACTU#user-namespaces
+                if s.status == ContainerStatus::Running
+                    && let Some(base) = s.id_range
+                {
+                    facts.push((ObservationFact::ContainerIdRange(base), now));
+                }
 
                 match s.health {
                     ContainerHealth::Healthy => {

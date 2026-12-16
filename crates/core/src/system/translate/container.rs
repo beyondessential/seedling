@@ -23,8 +23,8 @@ use crate::{
     system::{
         translate::proxy::{node_metadata_addr, node_mount_addr},
         types::{
-            APP_LABEL, ContainerSpec, HealthCheckSpec, Mount, MountSource, ResolvedExternalMount,
-            SPEC_HASH_LABEL,
+            APP_LABEL, ContainerSpec, HealthCheckSpec, ID_RANGE_LABEL, Mount, MountSource,
+            ResolvedExternalMount, SPEC_HASH_LABEL,
         },
     },
 };
@@ -146,6 +146,41 @@ pub fn job_spec(
     ))
 }
 
+/// The flags that run a container in a user namespace mapping its user and
+/// group IDs 0 to 65535 onto the ID range starting at `base`, and label it with
+/// that range so it can be read back off the container.
+// spec: ACTU#user-namespaces
+pub fn id_map_args(base: u32) -> [String; 6] {
+    let map = format!("0:{base}:{}", crate::runtime::id_ranges::RANGE_SIZE);
+    [
+        "--uidmap".to_string(),
+        map.clone(),
+        "--gidmap".to_string(),
+        map,
+        "--label".to_string(),
+        format!("{ID_RANGE_LABEL}={base}"),
+    ]
+}
+
+/// A `--volume` value mounting `source` at `target`. In a user-namespaced
+/// container the mount is ID-mapped, so on-disk ID N is container ID N, and
+/// set-user-ID bits and device files on it take no effect.
+// spec: ACTU#volume-mounts
+pub fn volume_arg(source: &str, target: &str, read_only: bool, mapped: bool) -> String {
+    let mut options = Vec::new();
+    if mapped {
+        options.extend(["idmap", "nosuid", "nodev"]);
+    }
+    if read_only {
+        options.push("ro");
+    }
+    if options.is_empty() {
+        format!("{source}:{target}")
+    } else {
+        format!("{source}:{target}:{}", options.join(","))
+    }
+}
+
 /// Produces the `podman run [...]` argv from a `ContainerSpec`.
 ///
 /// This is the `ExecStart` value for the transient systemd unit. The returned
@@ -191,6 +226,10 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
         args.push(user.clone());
     }
 
+    if let Some(base) = spec.id_range {
+        args.extend(id_map_args(base));
+    }
+
     args.push("--name".to_string());
     args.push(spec.name.clone());
 
@@ -209,20 +248,22 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
                 args.push(format!("type=tmpfs,destination={}", mount.target));
             }
             MountSource::Volume(name) => {
-                let mut s = format!("{name}:{}", mount.target);
-                if mount.read_only {
-                    s.push_str(":ro");
-                }
                 args.push("--volume".to_string());
-                args.push(s);
+                args.push(volume_arg(
+                    name,
+                    &mount.target,
+                    mount.read_only,
+                    spec.id_range.is_some(),
+                ));
             }
             MountSource::Bind(path) => {
-                let mut s = format!("{}:{}", path.display(), mount.target);
-                if mount.read_only {
-                    s.push_str(":ro");
-                }
                 args.push("--volume".to_string());
-                args.push(s);
+                args.push(volume_arg(
+                    &path.display().to_string(),
+                    &mount.target,
+                    mount.read_only,
+                    spec.id_range.is_some(),
+                ));
             }
         }
     }
@@ -287,10 +328,15 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
 /// excluding the [`SPEC_HASH_LABEL`] label itself (which would be circular).
 /// The hash covers the complete desired container configuration: image, command,
 /// args, env, mounts, health, hosts, and all other labels.
+///
+/// The ID range the container is started on is left out: it is not part of
+/// the definition, and is compared on its own through [`ID_RANGE_LABEL`].
 pub fn spec_hash(spec: &ContainerSpec) -> String {
     use sha2::{Digest, Sha256};
     let mut hashable = spec.clone();
     hashable.labels.remove(SPEC_HASH_LABEL);
+    hashable.labels.remove(ID_RANGE_LABEL);
+    hashable.id_range = None;
     let mut args = podman_args(&hashable);
 
     // `stop_signal` and `stop_timeout_secs` are applied as systemd unit
@@ -368,6 +414,7 @@ fn spec_from_pod(
                         source: MountSource::Bind(binding.host_path.clone()),
                         target: path.to_string_lossy().into_owned(),
                         read_only: binding.read_only,
+                        volume: Some(ev.name.to_string()),
                     };
                 }
                 // Fall back to static external volume mappings.
@@ -376,6 +423,7 @@ fn spec_from_pod(
                         source: resolved.source.clone(),
                         target: path.to_string_lossy().into_owned(),
                         read_only: resolved.read_only,
+                        volume: Some(ev.name.to_string()),
                     };
                 }
             }
@@ -425,10 +473,17 @@ fn spec_from_pod(
                     MountSource::Volume(ev.name.to_string())
                 }
             };
+            // An anonymous volume has no name of its own, so it is known by
+            // where it is mounted.
+            let volume = match vm {
+                VolumeMount::Volume(v) => v.name.as_ref().map(|n| n.to_string()),
+                VolumeMount::ExternalVolume(ev) => Some(ev.name.to_string()),
+            };
             Mount {
                 source,
                 target: path.to_string_lossy().into_owned(),
                 read_only,
+                volume,
             }
         })
         .collect();
@@ -485,6 +540,7 @@ fn spec_from_pod(
         user: container.user.clone(),
         stop_signal: container.stop_signal.clone(),
         stop_timeout_secs: container.stop_timeout_secs,
+        id_range: None,
     }
 }
 

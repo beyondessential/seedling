@@ -1054,6 +1054,293 @@ mod connection_tests {
         });
     }
 
+    // spec: SHL#volume-shells
+    // spec: ACTU#volume-mounts
+    #[test]
+    fn a_volume_shell_refuses_a_volume_on_an_unmappable_filesystem() {
+        let oi = TestOi::new();
+        let dir = tempfile::tempdir().unwrap();
+        oi.seed_unmappable_site_volume(dir.path(), "share");
+        oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let (mut send, mut recv) = client.open_bi().await.expect("a stream");
+            let mut line = serde_json::to_vec(&json!({
+                "method": "/volumes/shell",
+                "params": {
+                    "volumes": [{ "kind": "site", "name": "share" }],
+                    "rows": 24,
+                    "cols": 80,
+                },
+            }))
+            .unwrap();
+            line.push(b'\n');
+            send.write_all(&line).await.expect("the request is sent");
+            let response = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(1 << 16))
+                .await
+                .expect("a response")
+                .expect("read the response");
+            let response: serde_json::Value =
+                serde_json::from_slice(&response).expect("a JSON response");
+            assert_eq!(
+                response["error"]["code"], "requirements_invalid",
+                "{response}"
+            );
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("nfs4")),
+                "{response}"
+            );
+        });
+    }
+
+    // spec: ACTU#volume-mounts
+    // spec: SHL#session-startup
+    #[test]
+    fn an_app_shell_refuses_a_volume_on_an_unmappable_filesystem() {
+        use seedling_protocol::events::OiEvent;
+
+        use crate::system::{
+            System,
+            backends::Backends,
+            stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let system = System::for_tests(
+            Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(StubNetworkProxy),
+            dir.path(),
+        );
+        let oi = TestOi::with_driver(Arc::new(system));
+        oi.seed_unmappable_site_volume(dir.path(), "share");
+        oi.call(
+            "/apps/create",
+            json!({ "app": "demo", "script": r#"
+                let share = app.external_volume("share");
+                let tools = app.job("tools")
+                    .image("docker.io/library/busybox:1.37")
+                    .command("sh")
+                    .mount("/share", share);
+                app.on_shell("tools", |rt, shell, p| { shell.attach(tools); });
+            "# }),
+        )
+        .unwrap();
+        oi.call(
+            "/volumes/external/map",
+            json!({
+                "app": "demo",
+                "external_name": "share",
+                "target": { "kind": "site", "name": "share" },
+            }),
+        )
+        .unwrap();
+        oi.install("demo");
+        let reason = oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            oi.state
+                .container_runtime
+                .pull_image("docker.io/library/busybox:1.37")
+                .await
+                .unwrap();
+            let mut events = oi.state.event_tx.subscribe();
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let (mut send, _recv) = client.open_bi().await.expect("a stream");
+            let mut line = serde_json::to_vec(&json!({
+                "method": "/shells/start",
+                "params": { "app": "demo", "name": "tools", "rows": 24, "cols": 80 },
+            }))
+            .unwrap();
+            line.push(b'\n');
+            send.write_all(&line).await.expect("the request is sent");
+            let exit_code = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(OiEvent::ShellExited { exit_code, .. }) = events.recv().await {
+                        break exit_code;
+                    }
+                }
+            })
+            .await
+            .expect("a ShellExited event");
+            assert_eq!(exit_code, -1);
+            crate::oi::test_support::shell_stderr(&client).await
+        });
+        assert!(reason.contains("nfs4"), "{reason}");
+        assert_eq!(container.exec_attempts(), 0);
+    }
+
+    // spec: ACTU#user-namespace-facilities
+    // spec: SHL#volume-shells
+    #[test]
+    fn a_volume_shell_refuses_to_start_while_a_user_namespace_facility_is_missing() {
+        use crate::system::{
+            System,
+            backends::Backends,
+            stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager, StubUserDatabase},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let users = Arc::new(StubUserDatabase::default());
+        users.set_unconsulted(true);
+        let mut system = System::for_tests(
+            Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(StubNetworkProxy),
+            dir.path(),
+        );
+        system.users = Arc::clone(&users) as _;
+        let oi = TestOi::with_driver(Arc::new(system));
+        oi.call(
+            "/volumes/site/create",
+            json!({ "name": "data", "kind": "managed" }),
+        )
+        .unwrap();
+        oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            oi.state
+                .container_runtime
+                .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
+                .await
+                .unwrap();
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let (mut send, mut recv) = client.open_bi().await.expect("a stream");
+            let mut line = serde_json::to_vec(&json!({
+                "method": "/volumes/shell",
+                "params": {
+                    "volumes": [{ "kind": "site", "name": "data" }],
+                    "rows": 24,
+                    "cols": 80,
+                },
+            }))
+            .unwrap();
+            line.push(b'\n');
+            send.write_all(&line).await.expect("the request is sent");
+            let response = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(1 << 16))
+                .await
+                .expect("a response")
+                .expect("read the response");
+            let response: serde_json::Value =
+                serde_json::from_slice(&response).expect("a JSON response");
+            assert_eq!(response["error"]["code"], "internal", "{response}");
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("user database")),
+                "{response}"
+            );
+        });
+        assert_eq!(container.exec_attempts(), 0);
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: SHL#volume-shells
+    #[test]
+    fn a_volume_shell_is_registered_before_its_range_is_published() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use seedling_protocol::events::OiEvent;
+
+        use crate::system::{
+            System,
+            backends::Backends,
+            stub::{StubContainerRuntime, StubNetworkProxy, StubProcessManager, StubUserDatabase},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = Arc::new(StubProcessManager::new(Arc::clone(&container)));
+        let users = Arc::new(StubUserDatabase::default());
+        let mut system = System::for_tests(
+            Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(StubNetworkProxy),
+            dir.path(),
+        );
+        system.users = Arc::clone(&users) as _;
+        let oi = TestOi::with_driver(Arc::new(system));
+        let published = Arc::new(AtomicBool::new(false));
+        let unregistered = Arc::new(AtomicBool::new(false));
+        users.on_publish({
+            let shells = Arc::clone(&oi.state.shells);
+            let published = Arc::clone(&published);
+            let unregistered = Arc::clone(&unregistered);
+            move |_| {
+                published.store(true, Ordering::SeqCst);
+                if shells.list(Some("_volumes")).is_empty() {
+                    unregistered.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+        oi.call(
+            "/volumes/site/create",
+            json!({ "name": "data", "kind": "managed" }),
+        )
+        .unwrap();
+        oi.block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            oi.state
+                .container_runtime
+                .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
+                .await
+                .unwrap();
+            let mut events = oi.state.event_tx.subscribe();
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let (mut send, _recv) = client.open_bi().await.expect("a stream");
+            let mut line = serde_json::to_vec(&json!({
+                "method": "/volumes/shell",
+                "params": {
+                    "volumes": [{ "kind": "site", "name": "data" }],
+                    "rows": 24,
+                    "cols": 80,
+                },
+            }))
+            .unwrap();
+            line.push(b'\n');
+            send.write_all(&line).await.expect("the request is sent");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(OiEvent::ShellStarted { .. }) = events.recv().await {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("a ShellStarted event");
+        });
+        assert!(published.load(Ordering::SeqCst), "the range is published");
+        assert!(
+            !unregistered.load(Ordering::SeqCst),
+            "the session is registered before its range is published"
+        );
+    }
+
     /// Wait for `conn` to close, or give up: the handler notices the key
     /// went on its own schedule, not the test's.
     async fn await_closed(client: &OiClient) -> bool {

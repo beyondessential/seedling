@@ -21,7 +21,8 @@ use crate::{
         priority::AppStandings,
         types::{
             ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, ExecHandle,
-            ExecOutput, ImageSummary, NetworkSummary, TransientUnitSpec, UnitState, UnitSummary,
+            ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary, TransientUnitSpec, UnitState,
+            UnitSummary,
         },
     },
 };
@@ -92,6 +93,19 @@ impl ContainerRuntime for Switchable<dyn ContainerRuntime> {
     fn list_images<'a>(&'a self) -> BoxFuture<'a, Result<Vec<ImageSummary>, BoxError>> {
         let inner = self.get();
         async move { inner.list_images().await }.boxed()
+    }
+
+    fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+        let inner = self.get();
+        async move { inner.maps_images_without_copying().await }.boxed()
+    }
+
+    fn image_user_files<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<ImageUserFiles, BoxError>> {
+        let inner = self.get();
+        async move { inner.image_user_files(reference).await }.boxed()
     }
 
     fn remove_image<'a>(

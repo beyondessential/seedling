@@ -298,11 +298,12 @@ pub(crate) async fn open_shell_session(
         (initial_rows, initial_cols),
         stop.clone(),
     );
+    state.shells.insert(session);
     if !begin_session(
         &state,
         &events,
         &mut send,
-        session,
+        (session_id, &app_name),
         &shell_name,
         stdout_stream_id,
         stderr_stream_id,
@@ -486,23 +487,19 @@ impl StartupFailure {
 }
 
 // spec: SHL#session-startup
-/// Registers the session under its id, then tells the client the id. The id is
-/// never given out for a session that cannot be listed, resized or stopped.
-/// Returns `false`, with the session gone again, if the client could not be
-/// told.
+/// Tells the client the id of a session the caller has registered, so the id
+/// is never given out for a session that cannot be listed, resized or
+/// stopped. Returns `false`, with the session gone again, if the client could
+/// not be told.
 pub(super) async fn begin_session(
     state: &OiState,
     events: &EventSenderWithActor,
     send: &mut quinn::SendStream,
-    session: ShellSession,
+    (session_id, app): (SessionId, &AppName),
     event_name: &ShellName,
     stdout_stream_id: u64,
     stderr_stream_id: u64,
 ) -> bool {
-    let session_id = session.session_id;
-    let app = session.app.clone();
-    state.shells.insert(session);
-
     // spec: SHL#opening-an-app-shell
     let handshake = write_frame(
         send,
@@ -523,7 +520,7 @@ pub(super) async fn begin_session(
     }
 
     // spec: SHL#session-events
-    events.shell_started(session_id, &app, event_name);
+    events.shell_started(session_id, app, event_name);
     true
 }
 
@@ -1174,6 +1171,30 @@ impl AppShellHost {
             crate::system::types::SESSION_LABEL.to_string(),
             "shell".to_string(),
         );
+        container_spec.labels.insert(
+            crate::system::types::SESSION_ID_LABEL.to_string(),
+            self.session_id.to_string(),
+        );
+
+        // spec: ACTU#volume-mounts
+        // spec: SHL#session-startup
+        if let Err(e) =
+            crate::system::actuator::check_mounts_mappable(&state.driver, &container_spec).await
+        {
+            tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+            super::remove_session_network(state, &net_name).await;
+            return Err(e.to_string());
+        }
+
+        // spec: ACTU#user-namespaces
+        // spec: ACTU#failures-to-start
+        if let Err(e) =
+            crate::system::actuator::check_image_ids_mapped(&state.driver, &container_spec).await
+        {
+            tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+            super::remove_session_network(state, &net_name).await;
+            return Err(e.to_string());
+        }
 
         // spec: SHL#session-startup
         if stop.is_requested() {
@@ -1195,6 +1216,17 @@ impl AppShellHost {
             super::remove_session_network(state, &net_name).await;
             return Ok(None);
         }
+        // spec: ACTU#user-namespaces
+        // spec: SHL#session-startup
+        container_spec.id_range = match super::ensure_session_range(state, &self.session_id).await {
+            Ok(base) => Some(base),
+            Err(e) => {
+                tracing::warn!(app = %app_name, shell = %shell_name, "{e}");
+                state.shells.detach(&self.session_id);
+                super::remove_session_network(state, &net_name).await;
+                return Err(e);
+            }
+        };
         match state.container_runtime.exec(container_spec).await {
             Ok(exec) => Ok(Some(
                 run_attachment(
@@ -1214,6 +1246,7 @@ impl AppShellHost {
                 tracing::warn!(app = %app_name, shell = %shell_name, "exec failed: {e}");
                 state.shells.detach(&self.session_id);
                 super::remove_session_network(state, &net_name).await;
+                super::release_session_range(state, &self.session_id, &container_name).await;
                 Err(format!("exec failed: {e}"))
             }
         }
@@ -1335,6 +1368,7 @@ pub(super) async fn run_attachment(
     let _ = io.streams.stdout.finish();
     state.shells.detach(&session_id);
     super::remove_session_network(state, &live.net_name).await;
+    super::release_session_range(state, &session_id, &live.container_name).await;
     AttachmentEnd { exited, exit_code }
 }
 
