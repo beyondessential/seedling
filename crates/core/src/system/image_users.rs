@@ -4,7 +4,7 @@
 //! starts.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     fmt,
 };
 
@@ -160,43 +160,63 @@ pub struct ImageUsers {
     resolved: Mutex<Resolutions>,
 }
 
-/// The resolutions kept, and the order they were last used in, oldest first.
+/// The resolutions kept, each with when it was last used, counted in uses, and
+/// the resolutions by when they were last used, oldest first.
 #[derive(Default)]
 struct Resolutions {
-    by_user: HashMap<ImageUser, Option<UnmappedId>>,
-    order: VecDeque<ImageUser>,
+    by_user: HashMap<ImageUser, (Option<UnmappedId>, u64)>,
+    by_use: BTreeMap<u64, ImageUser>,
+    uses: u64,
+}
+
+impl Resolutions {
+    /// Note the resolution last used at `used` as used now, returning now.
+    fn touch(&mut self, used: u64) -> u64 {
+        let now = self.uses;
+        self.uses += 1;
+        if let Some(key) = self.by_use.remove(&used) {
+            self.by_use.insert(now, key);
+        }
+        now
+    }
 }
 
 impl ImageUsers {
-    /// What `image_id` resolves `user` to, if kept. A resolution used is
-    /// moved to the back of the order, so the one given up when the cache is
-    /// full is the one least recently used.
+    /// What `image_id` resolves `user` to, if kept. Each use is noted, so the
+    /// resolution given up when the cache is full is the one least recently
+    /// used.
     pub(crate) fn get(&self, image_id: &str, user: Option<&str>) -> Option<Option<UnmappedId>> {
         let key = (image_id.to_owned(), user.map(str::to_owned));
         let mut resolved = self.resolved.lock();
-        let unmapped = *resolved.by_user.get(&key)?;
-        if let Some(at) = resolved.order.iter().position(|kept| *kept == key)
-            && let Some(used) = resolved.order.remove(at)
-        {
-            resolved.order.push_back(used);
+        let (unmapped, used) = *resolved.by_user.get(&key)?;
+        let now = resolved.touch(used);
+        if let Some(entry) = resolved.by_user.get_mut(&key) {
+            entry.1 = now;
         }
         Some(unmapped)
     }
 
     /// Keep what `image_id` resolves `user` to. A full cache gives up its
-    /// least recently used resolution, read again from the image if it is needed again,
-    /// so a full cache costs one image read per new resolution at most.
+    /// least recently used resolution, read again from the image if it is
+    /// needed again, so a full cache costs one image read per new resolution
+    /// at most.
     pub(crate) fn insert(&self, image_id: &str, user: Option<&str>, unmapped: Option<UnmappedId>) {
         let key = (image_id.to_owned(), user.map(str::to_owned));
         let mut resolved = self.resolved.lock();
-        if resolved.by_user.insert(key.clone(), unmapped).is_some() {
+        if let Some(&(_, used)) = resolved.by_user.get(&key) {
+            let now = resolved.touch(used);
+            resolved.by_user.insert(key, (unmapped, now));
             return;
         }
-        resolved.order.push_back(key);
-        while resolved.order.len() > CACHED_RESOLUTIONS {
-            if let Some(oldest) = resolved.order.pop_front() {
-                resolved.by_user.remove(&oldest);
-            }
+        let now = resolved.uses;
+        resolved.uses += 1;
+        resolved.by_use.insert(now, key.clone());
+        resolved.by_user.insert(key, (unmapped, now));
+        while resolved.by_user.len() > CACHED_RESOLUTIONS {
+            let Some((_, oldest)) = resolved.by_use.pop_first() else {
+                break;
+            };
+            resolved.by_user.remove(&oldest);
         }
     }
 }
