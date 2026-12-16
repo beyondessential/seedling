@@ -97,6 +97,16 @@ pub fn recorded(db: &Db, app: &AppName) -> rusqlite::Result<Declarations> {
     stmt.query_map([app], read_row)?.collect()
 }
 
+/// Every database some app has a declaration recorded for, by app and name.
+// spec: PGDA#declarations
+pub fn keys(db: &Db) -> rusqlite::Result<BTreeSet<(AppName, String)>> {
+    let mut stmt = db
+        .conn
+        .prepare("SELECT DISTINCT app, database FROM postgres_database_declarations")?;
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
 /// What is recorded for the database `app` calls `database`.
 // spec: PGDA#declarations
 pub fn recorded_one(db: &Db, app: &AppName, database: &str) -> rusqlite::Result<Option<Declared>> {

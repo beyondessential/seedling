@@ -1,8 +1,6 @@
 //! The Postgres methods for apps' databases: mapping, remapping and
 //! unmapping them, and listing them.
 
-use std::collections::BTreeSet;
-
 use seedling_protocol::{
     error::{HandlerResult, OiError},
     names::{AppName, PostgresClusterName},
@@ -605,15 +603,7 @@ pub(crate) fn list_databases(state: &OiState) -> HandlerResult {
     let rows = state
         .db
         .call(move |db| -> rusqlite::Result<Vec<_>> {
-            let mut apps = BTreeSet::new();
-            let mut stmt = db
-                .conn
-                .prepare("SELECT DISTINCT app, database FROM postgres_database_declarations")?;
-            for row in stmt.query_map([], |row| {
-                Ok((row.get::<_, AppName>(0)?, row.get::<_, String>(1)?))
-            })? {
-                apps.insert(row?);
-            }
+            let mut apps = declarations::keys(db)?;
             for mapping in mappings::list(db)? {
                 apps.insert((mapping.app, mapping.database));
             }
