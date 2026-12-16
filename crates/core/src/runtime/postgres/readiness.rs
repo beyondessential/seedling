@@ -17,6 +17,7 @@ use super::{
     declarations::{self, Declared},
     mappings,
     names::{Allocation, Key},
+    running::Databases,
 };
 use crate::runtime::{
     db::{Db, DbHandle},
@@ -188,6 +189,7 @@ pub async fn standings_of(
     cluster: &ClusterRecord,
     db: &DbHandle,
     live: &[Live],
+    holds: &Databases,
 ) -> Standings {
     use super::probe::{self, Reach};
 
@@ -205,7 +207,7 @@ pub async fn standings_of(
             .collect()
     };
     match probe::reach(sockets).await {
-        Reach::Accepting { .. } => match pass(sockets, cluster, db, live).await {
+        Reach::Accepting { .. } => match pass(sockets, cluster, db, live, holds).await {
             Ok(standings) => standings,
             Err(e) => all(format!("it could not be checked: {e}")),
         },
@@ -225,6 +227,7 @@ pub async fn pass(
     cluster: &ClusterRecord,
     db: &DbHandle,
     live: &[Live],
+    holds: &Databases,
 ) -> Result<Standings, String> {
     let mut standings = Standings::new();
     if live.is_empty() {
@@ -234,6 +237,25 @@ pub async fn pass(
     restrict_default_databases(&admin).await?;
     let available: BTreeSet<String> = admin.available_extensions().await?.into_iter().collect();
     for database in live {
+        // The mapping is held against change while the database is worked on,
+        // and read again under that guard: `live` was read before it, and a
+        // database unmapped since must not have its objects made on the
+        // cluster.
+        let _hold = holds
+            .hold_for_start(&database.app, &database.database)
+            .await;
+        let (app, name) = (database.app.clone(), database.database.clone());
+        match db.call(move |db| mappings::get(db, &app, &name)) {
+            Ok(Some(mapping)) if mapping.cluster == cluster.name => {}
+            Ok(_) => continue,
+            Err(e) => {
+                standings.insert(
+                    (database.app.clone(), database.database.clone()),
+                    Standing::NotReady(format!("its mapping could not be read: {e}")),
+                );
+                continue;
+            }
+        }
         let standing = match ready(sockets, &admin, cluster, db, database, &available).await {
             Ok(standing) => standing,
             Err(e) => Standing::NotReady(format!("it could not be made ready: {e}")),

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::runtime::postgres::{admin::Session, testing::Server};
+use crate::runtime::postgres::{admin::Session, clusters, testing::Server};
 
 fn app() -> AppName {
     AppName::new("shop").expect("a valid app name")
@@ -45,6 +45,29 @@ fn live(extensions: &[&str]) -> Live {
         ],
         declared: declared(extensions, 20),
     }
+}
+
+/// A pass over databases mapped to `cluster`, with no one else holding any.
+async fn pass(
+    sockets: &Path,
+    cluster: &ClusterRecord,
+    db: &DbHandle,
+    live: &[Live],
+) -> Result<Standings, String> {
+    for database in live {
+        let (app, name, on) = (
+            database.app.clone(),
+            database.database.clone(),
+            cluster.name.clone(),
+        );
+        db.call(move |db| {
+            if clusters::get(db, &on).unwrap().is_none() {
+                clusters::insert(db, &ClusterRecord::for_tests("main")).unwrap();
+            }
+            mappings::insert(db, &app, &name, &on, false).unwrap();
+        });
+    }
+    super::pass(sockets, cluster, db, live, &Databases::default()).await
 }
 
 fn handle() -> (tempfile::TempDir, DbHandle) {
@@ -153,6 +176,30 @@ async fn a_connection_maximum_past_what_postgres_holds_is_set_as_the_most_it_hol
         admin.connection_limit("app_orders").await,
         Ok(Some(i32::MAX))
     );
+}
+
+// spec: PGDA#readiness
+#[tokio::test]
+async fn a_database_no_longer_mapped_to_the_cluster_is_left_alone() {
+    let server = server!();
+    let (_dir, handle) = handle();
+    let live = live(&[]);
+
+    let standings = super::pass(
+        &server.sockets(),
+        &cluster(18),
+        &handle,
+        std::slice::from_ref(&live),
+        &Databases::default(),
+    )
+    .await
+    .expect("the pass runs");
+
+    assert!(standings.is_empty(), "{standings:?}");
+    let admin = Session::connect(&server.sockets(), "postgres")
+        .await
+        .unwrap();
+    assert!(!admin.database_exists("app_orders").await.unwrap());
 }
 
 // spec: PGDA#readiness

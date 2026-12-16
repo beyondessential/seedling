@@ -47,7 +47,16 @@ impl Reconciler {
                 }
             };
             let sockets = self.driver.volume_store.postgres_socket_dir(&cluster.name);
-            covered.extend(readiness::standings_of(&sockets, &cluster, &self.db, &live).await);
+            covered.extend(
+                readiness::standings_of(
+                    &sockets,
+                    &cluster,
+                    &self.db,
+                    &live,
+                    &self.driver.postgres_databases,
+                )
+                .await,
+            );
         }
         self.driver
             .postgres_databases
