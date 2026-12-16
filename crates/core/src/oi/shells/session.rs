@@ -1119,35 +1119,26 @@ impl AppShellHost {
         }
 
         let resolved_mounts: Vec<(u16, Ipv6Addr, u16)> = {
-            if service_mounts.is_empty() {
-                // The tuple is only there to say a mount exists, which a
-                // Postgres database does as a service does.
-                postgres_mounts
-                    .iter()
-                    .map(|m| (m.port().get(), Ipv6Addr::UNSPECIFIED, m.port().get()))
-                    .collect()
-            } else {
-                let mount_registry = DbInstanceRegistry::new(state.db.clone());
-                let result: Result<Vec<_>, RegistryError> = service_mounts
-                    .iter()
-                    .map(|sp| {
-                        let svc_instance = mount_registry.get_or_create_singleton(
-                            &exec_target.app_name,
-                            ResourceKind::Service,
-                            Some(sp.service.name().as_str()),
-                        )?;
-                        let svc_ip =
-                            mount_registry.service_address(&state.node_prefix, &svc_instance)?;
-                        Ok((sp.port.get(), svc_ip, sp.port.get()))
-                    })
-                    .collect();
-                match result {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!(app = %app_name, shell = %shell_name, "service mount registry lookup failed: {e}");
-                        super::remove_session_network(state, &net_name).await;
-                        return Err(format!("service mount lookup failed: {e}"));
-                    }
+            let mount_registry = DbInstanceRegistry::new(state.db.clone());
+            let result: Result<Vec<_>, RegistryError> = service_mounts
+                .iter()
+                .map(|sp| {
+                    let svc_instance = mount_registry.get_or_create_singleton(
+                        &exec_target.app_name,
+                        ResourceKind::Service,
+                        Some(sp.service.name().as_str()),
+                    )?;
+                    let svc_ip =
+                        mount_registry.service_address(&state.node_prefix, &svc_instance)?;
+                    Ok((sp.port.get(), svc_ip, sp.port.get()))
+                })
+                .collect();
+            match result {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!(app = %app_name, shell = %shell_name, "service mount registry lookup failed: {e}");
+                    super::remove_session_network(state, &net_name).await;
+                    return Err(format!("service mount lookup failed: {e}"));
                 }
             }
         };
