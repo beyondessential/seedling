@@ -143,7 +143,7 @@ pub fn script(record: &ClusterRecord) -> String {
         ("dynamic_library_path", extensions::library_path(images)),
     ] {
         if let Some(value) = value {
-            args.push_str(&format!(" \\\n  -c {setting}='{value}'"));
+            args.push_str(&format!(" \\\n  -c {setting}={}", shell_quoted(&value)));
         }
     }
     let entry = ENTRY
@@ -288,6 +288,18 @@ mod tests {
         let text = script(&ClusterRecord::for_tests("main"));
         assert!(!text.contains("extension_control_path"));
         assert!(!text.contains("/extensions"));
+    }
+
+    // spec: PGCL#extensions
+    #[test]
+    fn a_path_setting_cannot_leave_its_quotes() {
+        let mut record = with_images();
+        record.extension_images[0].library_dirs = vec!["lib';id;'".to_owned()];
+        let text = script(&record);
+        assert!(
+            text.contains(r"dynamic_library_path='/extensions/postgis/lib'\\'';id;'\\'':$libdir'"),
+            "{text}"
+        );
     }
 
     /// The bundle's hash is taken over this text, so any change to it changes
