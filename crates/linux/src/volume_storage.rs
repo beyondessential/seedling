@@ -16,8 +16,9 @@ use snafu::IntoError;
 /// Volumes as BTRFS subvolumes or plain directories.
 pub struct HostVolumeStorage {
     btrfs: bool,
-    /// Whether each mounted filesystem, by its device and mount ID, can be
-    /// ID-mapped, once probed. Device numbers are given out again once a
+    /// Whether each mounted filesystem, by its device and unique mount ID, can
+    /// be ID-mapped, once probed; a filesystem whose unique mount ID the kernel
+    /// does not give is probed each time. Device numbers are given out again once a
     /// filesystem is unmounted, so a filesystem mounted later on a reused one
     /// is still another mount, and is probed afresh.
     mappable: Mutex<HashMap<MountIdentity, Mappability>>,
@@ -30,17 +31,17 @@ type MountIdentity = (u32, u32, u64);
 /// where the kernel has one, rather than the one reused after an unmount.
 const STATX_MNT_ID_UNIQUE: u32 = 0x4000;
 
-/// Which mounted filesystem `path` is on.
-fn mount_identity(path: &Path) -> std::io::Result<MountIdentity> {
+/// Which mounted filesystem `path` is on, where the kernel gives the mount ID
+/// that is never given out again. Without it the mount ID is one an unmount
+/// frees, which cannot tell a later mount from an earlier one.
+fn mount_identity(path: &Path) -> std::io::Result<Option<MountIdentity>> {
     use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
 
-    let stat = statx(
-        CWD,
-        path,
-        AtFlags::empty(),
-        StatxFlags::MNT_ID | StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE),
-    )?;
-    Ok((stat.stx_dev_major, stat.stx_dev_minor, stat.stx_mnt_id))
+    let unique = StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE);
+    let stat = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID | unique)?;
+    Ok(StatxFlags::from_bits_retain(stat.stx_mask)
+        .contains(unique)
+        .then_some((stat.stx_dev_major, stat.stx_dev_minor, stat.stx_mnt_id)))
 }
 
 impl HostVolumeStorage {
@@ -67,17 +68,25 @@ impl VolumeStorage for HostVolumeStorage {
             let mount = tokio::task::spawn_blocking(move || mount_identity(&owned))
                 .await
                 .map_err(std::io::Error::other)??;
-            if let Some(known) = self.mappable.lock().expect("not poisoned").get(&mount) {
-                return Ok(known.clone());
+            if let Some(known) = mount.as_ref().and_then(|mount| {
+                self.mappable
+                    .lock()
+                    .expect("not poisoned")
+                    .get(mount)
+                    .cloned()
+            }) {
+                return Ok(known);
             }
             let owned = path.to_owned();
             let probed = tokio::task::spawn_blocking(move || crate::idmap_probe::probe(&owned))
                 .await
                 .map_err(std::io::Error::other)??;
-            self.mappable
-                .lock()
-                .expect("not poisoned")
-                .insert(mount, probed.clone());
+            if let Some(mount) = mount {
+                self.mappable
+                    .lock()
+                    .expect("not poisoned")
+                    .insert(mount, probed.clone());
+            }
             Ok(probed)
         }
         .boxed()
