@@ -499,6 +499,7 @@ fn a_snapshot_reads_every_column_of_the_tables_it_reads() {
                 "base_image",
                 "budget_weight",
                 "created_at",
+                "extension_images",
                 "gid",
                 "major",
                 "uid",
