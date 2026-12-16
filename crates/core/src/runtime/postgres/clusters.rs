@@ -18,6 +18,23 @@ pub struct ClusterRecord {
     pub gid: u32,
     pub budget_weight: f64,
     pub created_at: String,
+    /// The extension images the cluster runs with.
+    // spec: PGCL#extensions
+    pub extension_images: Vec<RunningImage>,
+}
+
+/// An extension image a cluster runs with, as the host catalog gave it when
+/// the cluster's set was worked out.
+// spec: PGCL#extensions
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RunningImage {
+    /// The image's name in the host catalog.
+    pub name: String,
+    pub image: String,
+    /// The extensions the image supplies.
+    pub supplies: Vec<String>,
+    pub library_dirs: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 impl ClusterRecord {
@@ -36,11 +53,13 @@ impl ClusterRecord {
             gid: 26,
             budget_weight: 1.0,
             created_at: "2026-12-12T00:00:00Z".to_owned(),
+            extension_images: Vec::new(),
         }
     }
 }
 
-const COLUMNS: &str = "name, major, base_image, uid, gid, budget_weight, created_at, version";
+const COLUMNS: &str = "name, major, base_image, uid, gid, budget_weight, created_at, version, \
+                       extension_images";
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClusterRecord> {
     Ok(ClusterRecord {
@@ -52,6 +71,16 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClusterRecord> {
         budget_weight: row.get(5)?,
         created_at: row.get(6)?,
         version: row.get(7)?,
+        extension_images: {
+            let text: String = row.get(8)?;
+            serde_json::from_str(&text).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    8,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?
+        },
     })
 }
 
@@ -62,7 +91,7 @@ pub fn insert(db: &Db, record: &ClusterRecord) -> rusqlite::Result<bool> {
     let written = db.conn.execute(
         &format!(
             "INSERT INTO postgres_clusters ({COLUMNS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
              ON CONFLICT(name) DO NOTHING"
         ),
         params![
@@ -74,6 +103,7 @@ pub fn insert(db: &Db, record: &ClusterRecord) -> rusqlite::Result<bool> {
             record.budget_weight,
             record.created_at,
             record.version,
+            serde_json::to_string(&record.extension_images).expect("images serialise"),
         ],
     )?;
     Ok(written == 1)
@@ -141,6 +171,24 @@ pub fn set_base_image(
         "UPDATE postgres_clusters SET base_image = ?2, version = ?3, uid = ?4, gid = ?5 \
          WHERE name = ?1",
         params![name, image, version, uid, gid],
+    )?)
+}
+
+/// Record the extension images the cluster runs with from its next start.
+/// Refuses where no cluster of that name is recorded, as `set_budget_weight`
+/// does and for the same reason.
+// spec: PGCL#extensions
+pub fn set_extension_images(
+    db: &Db,
+    name: &PostgresClusterName,
+    images: &[RunningImage],
+) -> rusqlite::Result<()> {
+    written(db.conn.execute(
+        "UPDATE postgres_clusters SET extension_images = ?2 WHERE name = ?1",
+        params![
+            name,
+            serde_json::to_string(images).expect("images serialise")
+        ],
     )?)
 }
 

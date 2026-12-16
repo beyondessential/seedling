@@ -77,9 +77,9 @@ impl crate::runtime::barrier::VolumeWriter for OperationVolumeWriter {
                         read_only: mount.read_only,
                     }))
                 }
-                MountSource::Volume(_) | MountSource::Tmpfs | MountSource::Image(_) => Err(format!(
-                    "the mapping of external volume {name} is not a directory on the host"
-                )),
+                MountSource::Volume(_) | MountSource::Tmpfs | MountSource::Image(_) => Err(
+                    format!("the mapping of external volume {name} is not a directory on the host"),
+                ),
             },
         }
     }

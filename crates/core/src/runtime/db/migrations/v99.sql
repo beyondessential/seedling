@@ -44,3 +44,16 @@ CREATE TABLE IF NOT EXISTS postgres_database_objects (
     role     TEXT NOT NULL,
     PRIMARY KEY (app, database, role)
 );
+
+-- The extension images a cluster runs with, as a JSON array: each one's name
+-- in the host catalog, its image, library directories and environment as they
+-- stood when the set was worked out. The set is worked out only when a
+-- restart is recorded, so a cluster keeps running the images it started with.
+ALTER TABLE postgres_clusters ADD COLUMN extension_images TEXT NOT NULL DEFAULT '[]';
+
+-- The extensions an image holds, as a JSON array of the names of its control
+-- files, read once per image reference and never from a read that failed.
+CREATE TABLE IF NOT EXISTS postgres_extension_index (
+    image      TEXT NOT NULL PRIMARY KEY,
+    extensions TEXT NOT NULL
+);

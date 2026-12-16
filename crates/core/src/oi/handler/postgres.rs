@@ -609,6 +609,7 @@ pub(crate) fn create_cluster(
         gid: facts.gid,
         budget_weight: weight,
         created_at: jiff::Timestamp::now().to_string(),
+        extension_images: Vec::new(),
     };
     let key = record.key();
 
