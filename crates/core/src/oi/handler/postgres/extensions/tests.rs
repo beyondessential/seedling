@@ -105,6 +105,21 @@ fn a_cluster_runs_the_images_it_started_with_until_a_restart_works_them_out_agai
 }
 
 // spec: PGCL#extensions
+// spec: CTR#registry-allowlist
+#[test]
+fn a_catalog_entry_on_a_registry_outside_the_allowlist_is_not_considered() {
+    let oi = setup("postgis");
+    let _entered = oi.entered();
+    assert_eq!(plan_images(&oi.state, &record(&oi)).unwrap().len(), 1);
+
+    oi.state
+        .db
+        .call(|db| crate::runtime::registries::remove_allowed_registry(db, "ghcr.io").unwrap());
+
+    assert!(plan_images(&oi.state, &record(&oi)).unwrap().is_empty());
+}
+
+// spec: PGCL#extensions
 #[test]
 fn what_the_catalog_cannot_supply_is_left_out_not_guessed() {
     let oi = setup("vector");

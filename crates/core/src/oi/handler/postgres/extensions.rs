@@ -7,12 +7,16 @@ use seedling_protocol::error::OiError;
 
 use super::{PROBE_WAIT, PULL_WAIT, catalog, pull};
 use crate::{
+    defs::container::image_registry,
     oi::{handler::definition::block_on, state::OiState},
-    runtime::postgres::{
-        admin::Session,
-        catalog::Kind,
-        clusters::{ClusterRecord, RunningImage},
-        declarations, extensions,
+    runtime::{
+        postgres::{
+            admin::Session,
+            catalog::Kind,
+            clusters::{ClusterRecord, RunningImage},
+            declarations, extensions,
+        },
+        registries,
     },
 };
 
@@ -120,11 +124,20 @@ pub(crate) fn plan_images(
     )?;
     let mut remaining: BTreeSet<String> = needed.difference(&base).cloned().collect();
     let host_catalog = catalog::read(state)?;
+    let allowed = state
+        .db
+        .call(registries::list_allowed_registries)
+        .map_err(|e| OiError::internal(format!("reading the registry allowlist: {e}")))?;
+    // An entry's image is pulled and run to list its control files, so one on
+    // a registry outside the allowlist is not considered at all.
     let mut entries: Vec<_> = host_catalog
         .entries
         .iter()
         .map(|e| &e.entry)
         .filter(|e| e.key.kind == Kind::Extension && e.key.major == record.major)
+        .filter(|e| {
+            image_registry(&e.image).is_some_and(|registry| allowed.iter().any(|r| r == registry))
+        })
         .collect();
     entries.sort_by(|a, b| a.key.name.cmp(&b.key.name));
     let mut candidates = Vec::new();
