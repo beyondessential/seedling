@@ -14,12 +14,14 @@ Specs: PGDA (runtime/postgres/databases.md) Declarations, Mappings, Readiness, R
 
 ### Interim until the hold card
 
-Filed on R9 as a question, going on with this meanwhile:
+Agreed on R9. The interim never reaches main, since R9 lands as one pull request once every work card is in.
 
 - Unmap determines whether the cluster holds the database, rejecting while it cannot. Where none exists it removes the mapping and answers `held_database_id: null`; where one exists it rejects with `requirements_invalid`, saying holding is not available yet.
 - Remap rejects the same way where the previous cluster holds the database.
 - Deregistration rejects while the app has any mapping.
 - Uninstall leaves the database on its cluster under its recorded names, still recorded as the Postgres database's, so a reinstall carries on with it.
+- Every rejection message names holding specifically, so the hold card can find and replace each one.
+- The uninstall path is a single branch, so the hold card can swap the hold in there.
 
 ## Design notes
 
