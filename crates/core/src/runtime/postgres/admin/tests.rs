@@ -43,6 +43,14 @@ fn a_malformed_verifier_matches_nothing() {
     assert!(!scram_matches("SCRAM-SHA-256$0:c2FsdA==$AAAA:BBBB", "pw"));
 }
 
+#[test]
+fn a_verifier_past_the_iteration_cap_is_not_recomputed() {
+    assert!(!scram_matches(
+        "SCRAM-SHA-256$4294967295:c2FsdA==$AAAA:BBBB",
+        "pw"
+    ));
+}
+
 // spec: PGDA#readiness
 #[tokio::test]
 async fn a_password_is_compared_with_the_servers_own_verifier() {

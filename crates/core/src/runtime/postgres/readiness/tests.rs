@@ -124,6 +124,37 @@ async fn a_live_database_is_created_with_its_roles_and_made_ready() {
     );
 }
 
+// spec: PGDB#builder-methods
+#[tokio::test]
+async fn a_connection_maximum_past_what_postgres_holds_is_set_as_the_most_it_holds() {
+    let server = server!();
+    let (_dir, handle) = handle();
+    let mut live = live(&[]);
+    live.declared = declared(&[], u32::MAX);
+
+    let standings = pass(
+        &server.sockets(),
+        &cluster(18),
+        &handle,
+        std::slice::from_ref(&live),
+    )
+    .await
+    .expect("the pass runs");
+
+    assert_eq!(
+        standings[&(app(), "orders".to_owned())],
+        Standing::Ready,
+        "{standings:?}"
+    );
+    let admin = Session::connect(&server.sockets(), "postgres")
+        .await
+        .unwrap();
+    assert_eq!(
+        admin.connection_limit("app_orders").await,
+        Ok(Some(i32::MAX))
+    );
+}
+
 // spec: PGDA#readiness
 #[tokio::test]
 async fn a_database_that_is_ready_is_left_as_it_is() {

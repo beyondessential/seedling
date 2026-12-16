@@ -327,9 +327,8 @@ async fn ready(
         }
     }
     // spec: PGDB#builder-methods
-    let limit = live.declared.connections.max;
-    if admin.connection_limit(&live.dbname).await? != Some(i32::try_from(limit).unwrap_or(i32::MAX))
-    {
+    let limit = i32::try_from(live.declared.connections.max).unwrap_or(i32::MAX);
+    if admin.connection_limit(&live.dbname).await? != Some(limit) {
         admin.set_connection_limit(&live.dbname, limit).await?;
     }
 

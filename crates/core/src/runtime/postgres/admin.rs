@@ -27,6 +27,13 @@ pub fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// The most iterations of a verifier that is recomputed.
+///
+/// PostgreSQL's default is 4096. A verifier is text a superuser can set to
+/// anything, and each pass would redo its work, so a verifier past this is
+/// taken not to match rather than recomputed.
+const MAX_SCRAM_ITERATIONS: u32 = 1_000_000;
+
 /// Whether `verifier`, a role's SCRAM-SHA-256 verifier as `pg_authid` holds
 /// it, is the one `password` makes.
 ///
@@ -54,11 +61,10 @@ pub fn scram_matches(verifier: &str, password: &str) -> bool {
     ) else {
         return false;
     };
-    if iterations == 0 {
+    if iterations == 0 || iterations > MAX_SCRAM_ITERATIONS {
         return false;
     }
-    let mut salted = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, iterations, &mut salted);
+    let salted = pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(password.as_bytes(), &salt, iterations);
     let mut client_key = Hmac::<Sha256>::new_from_slice(&salted).expect("any key length");
     client_key.update(b"Client Key");
     let client_key = client_key.finalize().into_bytes();
@@ -398,7 +404,7 @@ impl Session {
     }
 
     /// Limit the connections to `dbname` to `limit`.
-    pub async fn set_connection_limit(&self, dbname: &str, limit: u32) -> Result<()> {
+    pub async fn set_connection_limit(&self, dbname: &str, limit: i32) -> Result<()> {
         self.run(
             "limiting a database's connections",
             &format!("ALTER DATABASE {} CONNECTION LIMIT {limit}", ident(dbname)),
