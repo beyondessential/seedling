@@ -145,16 +145,34 @@ pub(crate) fn plan_images(
         .collect();
     entries.sort_by(|a, b| a.key.name.cmp(&b.key.name));
     let mut candidates = Vec::new();
+    // An entry whose image cannot be pulled or listed is held back rather
+    // than failing the plan, since it may well supply nothing the cluster
+    // needs. What it does supply stays unknown, so a plan that then comes up
+    // short is an error naming these rather than an extension reported
+    // missing.
+    let mut unreadable = Vec::new();
     for entry in entries {
         if remaining.is_empty() {
             break;
         }
-        let supplies = supplied_by(
+        let supplies = match supplied_by(
             state,
             &record.base_image,
             Some(&entry.image),
             extensions::IMAGE_CONTROL_DIR,
-        )?;
+        ) {
+            Ok(supplies) => supplies,
+            Err(e) => {
+                tracing::warn!(
+                    cluster = %record.name,
+                    image = %entry.image,
+                    "an extension image of the host catalog could not be listed: {}",
+                    e.message
+                );
+                unreadable.push(entry.image.clone());
+                continue;
+            }
+        };
         if supplies.is_disjoint(&remaining) {
             continue;
         }
@@ -166,6 +184,14 @@ pub(crate) fn plan_images(
     }
     let plan = extensions::plan(&needed, &base, &candidates);
     if !plan.missing.is_empty() {
+        if !unreadable.is_empty() {
+            return Err(OiError::internal(format!(
+                "the extensions {} are supplied by no image of the host catalog that could be \
+                 listed, and these could not be listed: {}",
+                plan.missing.iter().cloned().collect::<Vec<_>>().join(", "),
+                unreadable.join(", ")
+            )));
+        }
         tracing::warn!(
             cluster = %record.name,
             missing = ?plan.missing,

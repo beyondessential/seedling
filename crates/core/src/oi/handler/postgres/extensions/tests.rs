@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     oi::test_support::TestOi,
     runtime::postgres::clusters::{self},
+    system::stub::StubContainerRuntime,
 };
 
 const BASE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
@@ -16,7 +17,16 @@ fn names(of: &[&str]) -> BTreeSet<String> {
 }
 
 fn setup(extension: &str) -> TestOi {
-    let oi = TestOi::new();
+    setup_with_containers(extension).0
+}
+
+/// [`setup`], keeping the container runtime under it so a test can govern
+/// what a listing run answers.
+fn setup_with_containers(extension: &str) -> (TestOi, std::sync::Arc<StubContainerRuntime>) {
+    let containers = std::sync::Arc::new(StubContainerRuntime::new(
+        tempfile::tempdir().unwrap().keep().join("vols"),
+    ));
+    let oi = TestOi::with_container_runtime(containers.clone());
     oi.call(
         "/postgres/clusters/create",
         json!({ "name": "main", "base_image": BASE }),
@@ -48,7 +58,7 @@ fn setup(extension: &str) -> TestOi {
         extensions::index(db, BASE, None, &names(&["citext", "plpgsql"])).unwrap();
         extensions::index(db, POSTGIS, None, &names(&["postgis"])).unwrap();
     });
-    oi
+    (oi, containers)
 }
 
 fn record(oi: &TestOi) -> ClusterRecord {
@@ -102,6 +112,63 @@ fn a_cluster_runs_the_images_it_started_with_until_a_restart_works_them_out_agai
         r,
         crate::defs::resource::Resource::ExternalVolume(v) if v.name.as_str() == "ext1"
     )));
+}
+
+/// Add a catalog entry for an image no listing can read, sorting before
+/// `postgis`, and make every listing that actually runs fail.
+fn unreadable_entry(oi: &TestOi, containers: &StubContainerRuntime) {
+    oi.call(
+        "/postgres/catalog/add",
+        json!({
+            "kind": "extension", "major": 18, "name": "bloom",
+            "image": "ghcr.io/example/bloom-extension:1",
+        }),
+    )
+    .expect("the catalog entry is added");
+    // The base image's own listing is served from the index, as it is for a
+    // cluster that has run: only an entry's listing is left to fail.
+    use crate::system::ContainerRuntime as _;
+    let id = oi.block_on(containers.local_image_id(BASE)).unwrap();
+    let base = names(&["citext", "plpgsql"]);
+    oi.state
+        .db
+        .call(move |db| extensions::index(db, BASE, id.as_deref(), &base).unwrap());
+    containers.set_one_shot_output(crate::system::types::ExecOutput {
+        exit_code: 1,
+        stdout: Vec::new(),
+        stderr: b"no such file or directory".to_vec(),
+    });
+}
+
+// spec: PGCL#extensions
+#[test]
+fn an_entry_that_cannot_be_listed_does_not_block_a_plan_the_rest_covers() {
+    let (oi, containers) = setup_with_containers("postgis");
+    let _entered = oi.entered();
+    unreadable_entry(&oi, &containers);
+
+    let images = plan_images(&oi.state, &record(&oi)).expect("planned");
+
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].name, "postgis");
+}
+
+// spec: PGCL#extensions
+#[test]
+fn an_extension_left_over_where_an_entry_could_not_be_listed_is_an_error_naming_it() {
+    let (oi, containers) = setup_with_containers("vector");
+    let _entered = oi.entered();
+    unreadable_entry(&oi, &containers);
+
+    let refused = plan_images(&oi.state, &record(&oi)).expect_err("the plan comes up short");
+
+    // What the unlisted image supplies is unknown, so the extension is not
+    // reported as one no image supplies.
+    assert!(
+        refused.message.contains("vector") && refused.message.contains("bloom-extension"),
+        "{}",
+        refused.message
+    );
 }
 
 // spec: PGCL#extensions
