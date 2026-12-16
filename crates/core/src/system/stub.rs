@@ -1386,33 +1386,39 @@ pub struct StubUserDatabase {
 
 impl StubUserDatabase {
     /// Run `hook` with each record's name as it is published.
-    pub fn on_publish(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+    #[cfg(test)]
+    pub(crate) fn on_publish(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         *self.on_publish.lock() = Some(Box::new(hook));
     }
 
     /// Make lookups ignore what is published, or consult it again.
-    pub fn set_unconsulted(&self, unconsulted: bool) {
+    #[cfg(test)]
+    pub(crate) fn set_unconsulted(&self, unconsulted: bool) {
         self.unconsulted.store(unconsulted, Ordering::SeqCst);
     }
 
     /// Make every publication fail, or succeed again.
-    pub fn refuse_publish(&self, refuse: bool) {
+    #[cfg(test)]
+    pub(crate) fn refuse_publish(&self, refuse: bool) {
         self.refuse_publish.store(refuse, Ordering::SeqCst);
     }
 
     /// Make every removal of a publication fail, or succeed again.
-    pub fn refuse_unpublish(&self, refuse: bool) {
+    #[cfg(test)]
+    pub(crate) fn refuse_unpublish(&self, refuse: bool) {
         self.refuse_unpublish.store(refuse, Ordering::SeqCst);
     }
 
     /// Make every read fail, or succeed again.
-    pub fn set_unreadable(&self, unreadable: bool) {
+    #[cfg(test)]
+    pub(crate) fn set_unreadable(&self, unreadable: bool) {
         self.unreadable.store(unreadable, Ordering::SeqCst);
     }
 
     /// Make reading every ID the database holds fail while single lookups
     /// still answer, or succeed again.
-    pub fn set_unenumerable(&self, unenumerable: bool) {
+    #[cfg(test)]
+    pub(crate) fn set_unenumerable(&self, unenumerable: bool) {
         self.unenumerable.store(unenumerable, Ordering::SeqCst);
     }
 
