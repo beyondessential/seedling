@@ -86,6 +86,7 @@ socket2 = { version = "0.6.5", features = ["all"] }
 governor = "0.10.4"
 tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
+pbkdf2 = { version = "0.13.0", features = ["hmac"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
