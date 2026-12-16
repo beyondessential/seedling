@@ -7,6 +7,7 @@ use std::{
     io::{self, Write as _},
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use nix::{
@@ -153,6 +154,11 @@ fn read_subordinate_ids(path: &Path, taken: &mut TakenIds) -> Result<(), String>
     }
 }
 
+/// Held across each enumeration of the host's users and groups: the
+/// enumeration functions keep one cursor for the whole process, and the
+/// password file lock does not keep this process's own threads apart.
+static ENUMERATION: Mutex<()> = Mutex::new(());
+
 /// Every user ID, then every group ID, the name service switch enumerates.
 ///
 /// The enumeration functions report the end and an error alike with a null
@@ -160,9 +166,12 @@ fn read_subordinate_ids(path: &Path, taken: &mut TakenIds) -> Result<(), String>
 /// database that could not be read in full is never taken for one holding
 /// fewer IDs.
 fn enumerate_ids(taken: &mut TakenIds) -> Result<(), String> {
+    let _enumeration = ENUMERATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // SAFETY: the enumeration functions keep process-wide state, which this
-    // daemon touches only here, under the password file lock and on one thread
-    // at a time; each returned pointer is read before the next call.
+    // daemon touches only here, under `ENUMERATION`, so on one thread at a
+    // time; each returned pointer is read before the next call.
     unsafe {
         libc::setpwent();
         let users = loop {
