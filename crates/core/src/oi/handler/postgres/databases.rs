@@ -63,6 +63,9 @@ fn read_error(what: &str, e: impl std::fmt::Display) -> OiError {
     OiError::internal(format!("reading {what}: {e}"))
 }
 
+/// Whether `app` is registered. An app with a mapping cannot be deregistered,
+/// so a mapping always belongs to a registered app, an uninstalled one
+/// included.
 // spec: PGM#requests
 fn registered(state: &OiState, app: &AppName) -> Result<(), OiError> {
     if state.registry.read().is_registered(app.as_str()) {
@@ -407,7 +410,7 @@ pub(crate) fn unmap_database(
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let database = database_name(&params.database)?;
-    registered_or_recorded(state, &params.app)?;
+    registered(state, &params.app)?;
     let mapping = mapping_of(state, &params.app, &database)?.ok_or_else(|| {
         OiError::not_found(format!(
             "Postgres database {database} of app {} has no mapping",
@@ -454,7 +457,7 @@ pub(crate) fn remap_database(
 ) -> HandlerResult {
     let database = database_name(&params.database)?;
     let target_name = cluster_name(&params.cluster)?;
-    registered_or_recorded(state, &params.app)?;
+    registered(state, &params.app)?;
     recorded(state, &params.app, &database)?;
     let mapping = mapping_of(state, &params.app, &database)?.ok_or_else(|| {
         OiError::not_found(format!(
@@ -569,12 +572,6 @@ pub(crate) fn remap_database(
     );
     state.tick_notify.notify_one();
     Ok(json!({ "remapped": true, "held_database_id": Value::Null }))
-}
-
-/// An app that is registered, or has records of Postgres databases a
-/// deregistration cannot have left behind.
-fn registered_or_recorded(state: &OiState, app: &AppName) -> Result<(), OiError> {
-    registered(state, app)
 }
 
 fn recorded_dbname(state: &OiState, app: &AppName, database: &str) -> Result<String, OiError> {
