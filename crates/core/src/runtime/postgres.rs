@@ -18,6 +18,7 @@ pub mod names;
 pub mod paths;
 pub mod probe;
 pub mod readiness;
+pub mod running;
 pub mod settings;
 pub mod state;
 pub mod tuner;

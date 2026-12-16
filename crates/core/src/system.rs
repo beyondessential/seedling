@@ -493,6 +493,10 @@ pub struct System {
     /// Applies each Postgres cluster's tuning.
     // spec: PGCL#settings
     pub postgres_tuner: crate::runtime::postgres::tuner::Tuner,
+    /// How each live Postgres database stood at the last readiness pass, and
+    /// the guards that hold a mapping still while an instance starts.
+    // spec: PGDA#readiness
+    pub postgres_databases: crate::runtime::postgres::running::Databases,
 }
 
 impl System {
@@ -741,6 +745,7 @@ impl System {
             session_mounts,
             networks_checked: AtomicBool::new(networks_checked),
             postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -802,6 +807,7 @@ impl System {
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -842,6 +848,7 @@ impl System {
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -878,6 +885,7 @@ impl System {
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
         }
     }
 }

@@ -138,6 +138,41 @@ fn role_of(key: &Key, allocation: &Allocation, declared: &Declared) -> Role {
 /// What a pass found of each live database, by app and database.
 pub type Standings = BTreeMap<(AppName, String), Standing>;
 
+/// How every database of `live` stands on `cluster`, whatever state the
+/// cluster is in: brought ready where the cluster runs, and not ready, with
+/// why, where it does not or could not be reached.
+// spec: PGDA#readiness
+pub async fn standings_of(
+    sockets: &Path,
+    cluster: &ClusterRecord,
+    db: &DbHandle,
+    live: &[Live],
+) -> Standings {
+    use super::probe::{self, Reach};
+
+    if live.is_empty() {
+        return Standings::new();
+    }
+    let all = |reason: String| -> Standings {
+        live.iter()
+            .map(|d| {
+                (
+                    (d.app.clone(), d.database.clone()),
+                    Standing::NotReady(reason.clone()),
+                )
+            })
+            .collect()
+    };
+    match probe::reach(sockets).await {
+        Reach::Accepting { .. } => match pass(sockets, cluster, db, live).await {
+            Ok(standings) => standings,
+            Err(e) => all(format!("it could not be checked: {e}")),
+        },
+        Reach::NotAccepting => all(format!("cluster {} is not running", cluster.name)),
+        Reach::Failed(e) => all(format!("it could not be checked: {e}")),
+    }
+}
+
 /// Bring every database of `live` ready on `cluster`, whose socket is in
 /// `sockets`, and say how each stands.
 ///

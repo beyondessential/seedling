@@ -94,7 +94,7 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 ### Mapping methods
 
 - [x] `runtime/postgres/mappings.rs`: map, unmap, remap and adoption records, cluster lookups, `databases` count
-- [ ] Per-database start guard shared by the actuator and the mapping handlers
+- [x] Per-database start guard shared by the actuator and the mapping handlers
 - [ ] `/postgres/databases/map` with `adopt`, the min-major check, connection admission, `held_database_id` rejected until the hold card
 - [ ] `/postgres/databases/unmap` and `/postgres/databases/remap` with the running-instance check and the interim hold rejections
 - [ ] Adoption: precondition query, record objects, bring roles in line, reassign ownership (`REASSIGN OWNED` plus `ALTER DATABASE OWNER`), set passwords, create extensions
@@ -104,9 +104,9 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 ### Readiness
 
-- [ ] Readiness pass in the reconcile iteration before actuation, with creation, role rules, connection limit and password check
-- [ ] `postgres_database_not_ready` converged from the pass, withheld when the pass is incomplete
-- [ ] Actuator withholding from the pass's result, with `postgres_database_unavailable` naming unmapped or not ready
+- [x] Readiness pass in the reconcile iteration before actuation, with creation, role rules, connection limit and password check
+- [x] `postgres_database_not_ready` converged from the pass, withheld when the pass is incomplete
+- [x] Actuator withholding from the pass's result, with `postgres_database_unavailable` naming unmapped or not ready
 - [ ] Runtime-rendered hba file, reloaded in `Tuner::apply` and written in `prepare`; entry script and `hba_file` updated
 
 ### Mount translation

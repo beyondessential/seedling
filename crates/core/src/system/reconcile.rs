@@ -51,6 +51,7 @@ use crate::{
 
 pub use restarts::gc as gc_restart_records;
 
+mod databases;
 mod faults;
 mod images;
 mod phases;
@@ -1736,6 +1737,10 @@ impl Reconciler {
         let app_coverage = Coverage::of(dropped_apps);
 
         self.reconcile_groups(&apps, dropped_apps).await;
+        // spec: PGDA#readiness
+        // Before any pod is actuated, so a database that becomes ready starts
+        // the pods that wait on it in this iteration.
+        self.reconcile_postgres_databases().await;
 
         // spec: NAT64#translator-lifecycle
         // The translator is set up before any pod starts, and checked on every
