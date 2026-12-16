@@ -103,24 +103,40 @@ pub fn live(
         if !declared.declared {
             continue;
         }
-        let names = databases::recorded(db, cipher, &mapping.app)?;
-        let roles = names
-            .iter()
-            .filter(|(key, _)| key.database == mapping.database)
-            .map(|(key, allocation)| role_of(key, allocation, &declared))
-            .collect::<Vec<_>>();
-        let Some(owner) = names.get(&Key::database(&mapping.database)) else {
-            continue;
-        };
-        live.push(Live {
-            app: mapping.app,
-            database: mapping.database,
-            dbname: owner.dbname.clone(),
-            roles,
-            declared,
-        });
+        if let Some(one) = build(db, cipher, &mapping.app, &mapping.database, declared)? {
+            live.push(one);
+        }
     }
     Ok(live)
+}
+
+/// The roles and names of `app`'s Postgres database `database` as recorded,
+/// with what its definition declares of it. `None` where no owner role is
+/// recorded.
+// spec: PGDA#allocation
+pub fn build(
+    db: &Db,
+    cipher: &Cipher,
+    app: &AppName,
+    database: &str,
+    declared: Declared,
+) -> rusqlite::Result<Option<Live>> {
+    let names = databases::recorded(db, cipher, app)?;
+    let Some(owner) = names.get(&Key::database(database)) else {
+        return Ok(None);
+    };
+    let roles = names
+        .iter()
+        .filter(|(key, _)| key.database == database)
+        .map(|(key, allocation)| role_of(key, allocation, &declared))
+        .collect();
+    Ok(Some(Live {
+        app: app.clone(),
+        database: database.to_owned(),
+        dbname: owner.dbname.clone(),
+        roles,
+        declared,
+    }))
 }
 
 fn role_of(key: &Key, allocation: &Allocation, declared: &Declared) -> Role {

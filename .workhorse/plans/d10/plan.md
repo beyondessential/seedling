@@ -95,11 +95,11 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 - [x] `runtime/postgres/mappings.rs`: map, unmap, remap and adoption records, cluster lookups, `databases` count
 - [x] Per-database start guard shared by the actuator and the mapping handlers
-- [ ] `/postgres/databases/map` with `adopt`, the min-major check, connection admission, `held_database_id` rejected until the hold card
-- [ ] `/postgres/databases/unmap` and `/postgres/databases/remap` with the running-instance check and the interim hold rejections
-- [ ] Adoption: precondition query, record objects, bring roles in line, reassign ownership (`REASSIGN OWNED` plus `ALTER DATABASE OWNER`), set passwords, create extensions
-- [ ] Cluster deletion refuses while a mapping names it; deregistration refuses while the app has a mapping
-- [ ] `/postgres/databases/list`, events, audit entries, a reconcile iteration after each change
+- [x] `/postgres/databases/map` with `adopt`, the min-major check, connection admission, `held_database_id` rejected until the hold card
+- [x] `/postgres/databases/unmap` and `/postgres/databases/remap` with the running-instance check and the interim hold rejections
+- [x] Adoption: precondition query, record objects, bring roles in line, reassign ownership (`REASSIGN OWNED` plus `ALTER DATABASE OWNER`), set passwords, create extensions
+- [x] Cluster deletion refuses while a mapping names it; deregistration refuses while the app has a mapping
+- [x] `/postgres/databases/list`, events, audit entries, a reconcile iteration after each change
 - [ ] CLI `postgres databases list|map|remap|unmap`
 
 ### Readiness
@@ -124,7 +124,7 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 ### Connections
 
 - [x] `tuner::mapped_connections` summing the mapped databases' recorded bounds; `connections.minimum` in the listing follows
-- [ ] Admission through `tuner::shortfalls` for map, remap and request declaration changes
+- [x] Admission through `tuner::shortfalls` for map, remap and request declaration changes
 - [ ] Test: a `max_connections` override below the mapped minimums is refused
 - [ ] Test: a host shrinking below a cluster's minimums files `postgres_connections_unsustainable`, cleared once it can sustain them or is deleted
 

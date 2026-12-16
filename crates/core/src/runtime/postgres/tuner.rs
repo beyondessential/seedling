@@ -83,6 +83,21 @@ impl Inputs {
     }
 }
 
+impl Inputs {
+    /// These inputs with each of `changes` applied to its cluster's connection
+    /// bounds: the first taken off, the second added on.
+    // spec: PGDA#mappings
+    pub fn shifted(&self, changes: &[(&PostgresClusterName, Connections, Connections)]) -> Self {
+        let mut shifted = self.clone();
+        for (cluster, remove, add) in changes {
+            let held = shifted.connections.entry((*cluster).clone()).or_default();
+            held.minimum = held.minimum.saturating_sub(remove.minimum) + add.minimum;
+            held.maximum = held.maximum.saturating_sub(remove.maximum) + add.maximum;
+        }
+        shifted
+    }
+}
+
 /// One cluster's tuning.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tuned {

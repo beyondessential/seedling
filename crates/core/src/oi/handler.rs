@@ -334,6 +334,18 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/postgres/budget/set" => postgres::tuning::set_budget(state, params.parse()?, ctx),
         // spec: PGM#deleting-a-cluster
         "/postgres/clusters/delete" => postgres::delete_cluster(state, params.parse()?, ctx),
+        // spec: PGM#listing-databases
+        "/postgres/databases/list" => postgres::databases::list_databases(state),
+        // spec: PGM#mapping-a-database
+        "/postgres/databases/map" => postgres::databases::map_database(state, params.parse()?, ctx),
+        // spec: PGM#remapping-a-database
+        "/postgres/databases/remap" => {
+            postgres::databases::remap_database(state, params.parse()?, ctx)
+        }
+        // spec: PGM#unmapping-a-database
+        "/postgres/databases/unmap" => {
+            postgres::databases::unmap_database(state, params.parse()?, ctx)
+        }
         // spec: PGM#host-catalog
         "/postgres/catalog/list" => postgres::catalog::list_catalog(state),
         // spec: PGM#host-catalog

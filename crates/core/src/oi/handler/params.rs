@@ -567,6 +567,11 @@ pub(crate) fn set_params(
     let app_owned = app.clone();
     let cipher = Arc::clone(&state.cipher);
 
+    // spec: PGDA#mappings
+    let changes = state.driver.postgres_tuner.hold_changes();
+    if let Some(declared) = &recording.declarations {
+        super::postgres::databases::admit_declarations(state, app, declared)?;
+    }
     let (generation, stored) = state
         .db
         .call(
@@ -593,6 +598,7 @@ pub(crate) fn set_params(
             },
         )
         .map_err(|e| super::apps::commit_error("db error", e))?;
+    drop(changes);
 
     reload_and_persist_apperror(state, app, generation)?;
 

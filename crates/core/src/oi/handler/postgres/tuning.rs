@@ -59,13 +59,13 @@ pub(crate) fn is_managed(name: &str) -> bool {
 }
 
 /// The host's memory and processors, or an answer saying they cannot be read.
-fn host() -> Result<HostResources, OiError> {
+pub(crate) fn host() -> Result<HostResources, OiError> {
     tuner::host_resources()
         .ok_or_else(|| OiError::internal("the host's memory and processors cannot be read"))
 }
 
 /// The tuning inputs as recorded now.
-fn inputs(state: &OiState) -> Result<Inputs, OiError> {
+pub(crate) fn inputs(state: &OiState) -> Result<Inputs, OiError> {
     state
         .db
         .call(Inputs::read)
@@ -80,14 +80,24 @@ pub(crate) fn refuse_shortfalls(
     before: &Inputs,
     after: &Inputs,
 ) -> Result<(), OiError> {
-    let short = tuner::shortfalls(&tuner::tune(host, before), &tuner::tune(host, after));
+    let tuned = tuner::tune(host, after);
+    let short = tuner::shortfalls(&tuner::tune(host, before), &tuned);
     if short.is_empty() {
         return Ok(());
     }
-    let names: Vec<String> = short.iter().map(ToString::to_string).collect();
+    let named: Vec<String> = short
+        .iter()
+        .map(|name| match tuned.get(name) {
+            Some(t) => format!(
+                "{name} (it could sustain {} connections, and its databases need {})",
+                t.sustainable, t.connections.minimum
+            ),
+            None => name.to_string(),
+        })
+        .collect();
     Err(invalid(format!(
         "the change would leave too few connections for the databases of cluster {}",
-        names.join(", ")
+        named.join(", ")
     )))
 }
 

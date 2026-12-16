@@ -1835,6 +1835,25 @@ pub(crate) fn deregister_app(
     }
 
     // spec: TRD#deregistration
+    // spec: PGDA#removing-a-mapping
+    // A mapping places a database on a cluster, and deregistering the app
+    // would have to hold it, which holding being unavailable leaves refused.
+    let lookup = params.app.clone();
+    let mapped = state
+        .db
+        .call(move |db| crate::runtime::postgres::mappings::of_app(db, &lookup))
+        .map_err(|e| OiError::internal(format!("reading the app's Postgres mappings: {e}")))?;
+    if !mapped.is_empty() {
+        return Err(OiError::new(
+            ErrorCode::RequirementsInvalid,
+            format!(
+                "app {name} has Postgres databases mapped to clusters ({}), which deregistering                  it would have to hold, and holding a database is not available yet; unmap them                  first",
+                crate::runtime::postgres::mappings::describe(&mapped)
+            ),
+        ));
+    }
+
+    // spec: TRD#deregistration
     // Every piece of the app's state goes, or none does: a removal that left
     // some behind would hand it to the next app registered under this name.
     let name_owned = params.app.clone();
@@ -2330,6 +2349,14 @@ pub(crate) fn update_app(
         .map(|id| (id.kind, id.name.as_str().to_owned()))
         .collect();
     let recording = postgres_recording(&app, applied);
+    // spec: PGDA#mappings
+    // Checked and committed under one hold of the tuning, so that the
+    // connections the new declarations need are not taken by another change in
+    // between.
+    let changes = state.driver.postgres_tuner.hold_changes();
+    if let Some(declared) = &recording.declarations {
+        super::postgres::databases::admit_declarations(state, &params.app, declared)?;
+    }
     let (generation, stored) = state
         .db
         .call(
@@ -2378,6 +2405,7 @@ pub(crate) fn update_app(
             },
         )
         .map_err(|e| commit_error("db generation", e))?;
+    drop(changes);
 
     // spec: LIM#breakers
     // The new definition is now the app's own, with the values it was

@@ -30,7 +30,7 @@ use crate::{
         postgres::{
             catalog as runtime_catalog,
             clusters::{self, ClusterRecord},
-            definition, image, paths,
+            definition, image, mappings, paths,
             probe::{self, Reach},
             state::{self as cluster_state, Observed},
             tuner::Inputs,
@@ -43,6 +43,7 @@ use crate::{
 };
 
 pub(crate) mod catalog;
+pub(crate) mod databases;
 pub(crate) mod tuning;
 
 /// The major version below which a cluster is refused.
@@ -256,16 +257,21 @@ fn reach_all(
 
 // spec: PGM#listing-clusters
 pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
-    let (records, priorities, tuning_inputs) = state
+    let (records, priorities, tuning_inputs, mapped) = state
         .db
         .call(|db| {
             Ok::<_, rusqlite::Error>((
                 clusters::list(db)?,
                 priority::load_all_app_priorities(db)?,
                 Inputs::read(db)?,
+                mappings::list(db)?,
             ))
         })
         .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
+    let mut mapped_counts: BTreeMap<PostgresClusterName, usize> = BTreeMap::new();
+    for mapping in &mapped {
+        *mapped_counts.entry(mapping.cluster.clone()).or_default() += 1;
+    }
     let tuned = tuning::tuned(&tuning_inputs);
 
     // spec: PGM#listing-clusters
@@ -328,7 +334,7 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             "awaiting_restart": awaiting,
             "awaiting_restart_known": awaiting_known,
             "extensions": [],
-            "databases": 0,
+            "databases": mapped_counts.get(&record.name).copied().unwrap_or(0),
             "held_databases": 0,
             "backup": {
                 "running": Value::Null,
@@ -1316,6 +1322,18 @@ pub(crate) fn delete_cluster(
     let cluster = state.postgres_cluster_lock(&name);
     let _cluster = cluster.lock();
     let record = existing(state, &name)?;
+    // spec: PGCL#cluster-deletion
+    let lookup = name.clone();
+    let mapped = state
+        .db
+        .call(move |db| mappings::to_cluster(db, &lookup))
+        .map_err(|e| OiError::internal(format!("reading the cluster's mappings: {e}")))?;
+    if !mapped.is_empty() {
+        return Err(invalid(format!(
+            "cluster {name} has Postgres databases mapped to it: {}",
+            mappings::describe(&mapped)
+        )));
+    }
     let key = record.key();
     let phase = phase_of(state, &key).ok_or_else(|| {
         OiError::internal(format!(
