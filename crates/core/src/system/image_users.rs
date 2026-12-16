@@ -3,7 +3,10 @@
 //! container that could not run in its user namespace is refused before it
 //! starts.
 
-use std::{collections::HashMap, fmt};
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt,
+};
 
 use parking_lot::Mutex;
 
@@ -154,25 +157,40 @@ const CACHED_RESOLUTIONS: usize = 1024;
 /// image's databases are read once rather than at every start.
 #[derive(Default)]
 pub struct ImageUsers {
-    resolved: Mutex<HashMap<ImageUser, Option<UnmappedId>>>,
+    resolved: Mutex<Resolutions>,
+}
+
+/// The resolutions kept, and the order they were kept in, oldest first.
+#[derive(Default)]
+struct Resolutions {
+    by_user: HashMap<ImageUser, Option<UnmappedId>>,
+    order: VecDeque<ImageUser>,
 }
 
 impl ImageUsers {
     pub(crate) fn get(&self, image_id: &str, user: Option<&str>) -> Option<Option<UnmappedId>> {
         self.resolved
             .lock()
+            .by_user
             .get(&(image_id.to_owned(), user.map(str::to_owned)))
             .copied()
     }
 
-    /// Keep what `image_id` resolves `user` to. A full cache is emptied
-    /// first: what it held is read again from the image as it is next needed.
+    /// Keep what `image_id` resolves `user` to. A full cache gives up its
+    /// oldest resolution, read again from the image if it is needed again,
+    /// so a full cache costs one image read per new resolution at most.
     pub(crate) fn insert(&self, image_id: &str, user: Option<&str>, unmapped: Option<UnmappedId>) {
+        let key = (image_id.to_owned(), user.map(str::to_owned));
         let mut resolved = self.resolved.lock();
-        if resolved.len() >= CACHED_RESOLUTIONS {
-            resolved.clear();
+        if resolved.by_user.insert(key.clone(), unmapped).is_some() {
+            return;
         }
-        resolved.insert((image_id.to_owned(), user.map(str::to_owned)), unmapped);
+        resolved.order.push_back(key);
+        while resolved.order.len() > CACHED_RESOLUTIONS {
+            if let Some(oldest) = resolved.order.pop_front() {
+                resolved.by_user.remove(&oldest);
+            }
+        }
     }
 }
 
@@ -291,11 +309,17 @@ big:x:70002:
         for n in 0..=CACHED_RESOLUTIONS {
             cache.insert(&format!("sha256:{n}"), None, None);
         }
-        assert!(cache.resolved.lock().len() <= CACHED_RESOLUTIONS);
+        assert_eq!(cache.resolved.lock().by_user.len(), CACHED_RESOLUTIONS);
         assert_eq!(
             cache.get(&format!("sha256:{CACHED_RESOLUTIONS}"), None),
             Some(None),
             "the latest resolution is kept"
+        );
+        assert_eq!(cache.get("sha256:0", None), None, "the oldest is given up");
+        assert_eq!(
+            cache.get("sha256:1", None),
+            Some(None),
+            "only the oldest is given up"
         );
     }
 
