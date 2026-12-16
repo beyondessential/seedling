@@ -1081,7 +1081,7 @@ impl Actuator {
     ///
     /// This mirrors the hash stamped on the container at start time and lets the
     /// observer detect config drift for any field — not just the image. The ID
-    /// range is not part of it: see [`Actuator::recorded_id_range`].
+    /// range is not part of it: see [`Actuator::recorded_pod_id_ranges`].
     ///
     /// `gate_keys` holds the digests of the keys of the app's gates, of which
     /// the hash carries those the workload is ordered directly after.
@@ -1172,14 +1172,20 @@ impl Actuator {
         Ok(Some(spec_hash(&spec)))
     }
 
-    /// The first ID of the range recorded for the instance's pod, which its
-    /// running container is fit only while it is on.
+    /// The first ID of the range recorded for each pod instance, by display
+    /// name: a pod's running container is fit only while it is on its own.
     // spec: ACTU#user-namespaces
-    pub fn recorded_id_range(&self, instance: &ResourceInstance) -> rusqlite::Result<Option<u32>> {
-        let holder = crate::runtime::id_ranges::Holder::pod(instance.display_name.clone());
-        self.db
-            .call(move |db| crate::runtime::id_ranges::recorded(db, &holder))
-            .map(|range| range.map(|range| range.base))
+    pub fn recorded_pod_id_ranges(&self) -> rusqlite::Result<HashMap<String, u32>> {
+        let (ranges, _) = self.db.call(crate::runtime::id_ranges::all)?;
+        Ok(ranges
+            .into_iter()
+            .filter_map(|range| match range.holder {
+                crate::runtime::id_ranges::Holder::Pod(display_name) => {
+                    Some((display_name, range.base))
+                }
+                _ => None,
+            })
+            .collect())
     }
 }
 

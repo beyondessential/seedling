@@ -269,6 +269,7 @@ async fn observe_one_pod<'a>(
     actuator: &Actuator,
     driver: &Arc<System>,
     gate_keys: &'a GateKeys,
+    recorded_ranges: &Result<HashMap<String, u32>, String>,
     dr: &'a DesiredResource,
 ) -> PodObservation<'a> {
     let mut result = PodInstanceResult {
@@ -359,8 +360,8 @@ async fn observe_one_pod<'a>(
 
     // spec: ACTU#user-namespaces
     let recorded_id_range = if is_running {
-        match actuator.recorded_id_range(&dr.instance) {
-            Ok(base) => base,
+        match recorded_ranges {
+            Ok(ranges) => ranges.get(&dr.instance.display_name).copied(),
             Err(e) => {
                 error!(
                     instance = %dr.instance.display_name,
@@ -1290,9 +1291,11 @@ pub(super) async fn observe_and_actuate(
         .chain(&undeclared)
         .collect();
 
+    // spec: ACTU#user-namespaces
+    let recorded_ranges = actuator.recorded_pod_id_ranges().map_err(|e| e.to_string());
     let observe_futures: Vec<_> = pod_resources
         .iter()
-        .map(|dr| observe_one_pod(observer, actuator, driver, gate_keys, dr))
+        .map(|dr| observe_one_pod(observer, actuator, driver, gate_keys, &recorded_ranges, dr))
         .collect();
 
     // spec: OBS#failed-observation — instances whose observation
