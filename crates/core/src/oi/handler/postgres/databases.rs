@@ -587,16 +587,24 @@ pub(crate) fn list_databases(state: &OiState) -> HandlerResult {
     let rows = state
         .db
         .call(move |db| -> rusqlite::Result<Vec<_>> {
-            let mut apps = declarations::keys(db)?;
-            for mapping in mappings::list(db)? {
-                apps.insert((mapping.app, mapping.database));
-            }
+            // Read in grouped queries and joined here, so the listing costs
+            // the same few reads whatever it lists. Only the names are read
+            // per app, since each app's are decrypted together.
+            let declarations = declarations::all(db)?;
+            let installed = readiness::installed_apps(db)?;
+            let mappings: std::collections::BTreeMap<_, _> = mappings::list(db)?
+                .into_iter()
+                .map(|m| ((m.app.clone(), m.database.clone()), m))
+                .collect();
+            let mut keys: std::collections::BTreeSet<(AppName, String)> =
+                declarations.keys().cloned().collect();
+            keys.extend(mappings.keys().cloned());
+
             let mut out = Vec::new();
             let mut names = std::collections::BTreeMap::new();
-            for (app, database) in apps {
-                let declared = declarations::recorded_one(db, &app, &database)?;
-                let mapping = mappings::get(db, &app, &database)?;
-                let live = match &declared {
+            for (app, database) in keys {
+                let declared = declarations.get(&(app.clone(), database.clone()));
+                let live = match declared {
                     Some(declared) => {
                         if !names.contains_key(&app) {
                             names.insert(app.clone(), recorded_names(db, &cipher, &app)?);
@@ -605,8 +613,14 @@ pub(crate) fn list_databases(state: &OiState) -> HandlerResult {
                     }
                     None => None,
                 };
-                let installed = readiness::installed(db, &app)?;
-                out.push((app, database, declared, mapping, live, installed));
+                out.push((
+                    app.clone(),
+                    database.clone(),
+                    declared.cloned(),
+                    mappings.get(&(app.clone(), database)).cloned(),
+                    live,
+                    installed.contains(&app),
+                ));
             }
             Ok(out)
         })

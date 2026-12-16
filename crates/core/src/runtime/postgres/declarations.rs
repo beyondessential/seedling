@@ -97,14 +97,19 @@ pub fn recorded(db: &Db, app: &AppName) -> rusqlite::Result<Declarations> {
     stmt.query_map([app], read_row)?.collect()
 }
 
-/// Every database some app has a declaration recorded for, by app and name.
+/// What is recorded for every app's databases, by app and the database's
+/// name in that app's definition.
 // spec: PGDA#declarations
-pub fn keys(db: &Db) -> rusqlite::Result<BTreeSet<(AppName, String)>> {
-    let mut stmt = db
-        .conn
-        .prepare("SELECT DISTINCT app, database FROM postgres_database_declarations")?;
-    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect()
+pub fn all(db: &Db) -> rusqlite::Result<BTreeMap<(AppName, String), Declared>> {
+    let mut stmt = db.conn.prepare(&format!(
+        "SELECT app, {COLUMNS} FROM postgres_database_declarations"
+    ))?;
+    let rows = stmt.query_map([], |row| {
+        let app: AppName = row.get("app")?;
+        let (database, declared) = read_row(row)?;
+        Ok(((app, database), declared))
+    })?;
+    rows.collect()
 }
 
 /// The extensions that the databases mapped to `cluster`, and still declared

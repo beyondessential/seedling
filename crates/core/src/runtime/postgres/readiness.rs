@@ -88,8 +88,9 @@ pub fn live(
 ) -> rusqlite::Result<Vec<Live>> {
     let mut live = Vec::new();
     let mut names: BTreeMap<AppName, BTreeMap<Key, Allocation>> = BTreeMap::new();
+    let installed = installed_apps(db)?;
     for mapping in mappings::to_cluster(db, cluster)? {
-        if !installed(db, &mapping.app)? {
+        if !installed.contains(&mapping.app) {
             continue;
         }
         let Some(declared) = declarations::recorded_one(db, &mapping.app, &mapping.database)?
@@ -117,14 +118,13 @@ pub fn live(
     Ok(live)
 }
 
-/// Whether `app` is installed and not being uninstalled.
-pub fn installed(db: &Db, app: &AppName) -> rusqlite::Result<bool> {
-    db.conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM registered_apps \
-             WHERE name = ?1 AND installed = 1 AND uninstalling = 0)",
-        [app],
-        |row| row.get(0),
-    )
+/// The apps that are installed and not being uninstalled, read in one go for
+/// a caller that asks about several.
+pub fn installed_apps(db: &Db) -> rusqlite::Result<BTreeSet<AppName>> {
+    let mut stmt = db
+        .conn
+        .prepare("SELECT name FROM registered_apps WHERE installed = 1 AND uninstalling = 0")?;
+    stmt.query_map([], |row| row.get(0))?.collect()
 }
 
 /// The roles and names of `app`'s Postgres database `database` as recorded,
