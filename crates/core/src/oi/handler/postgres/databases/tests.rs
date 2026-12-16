@@ -1,12 +1,11 @@
 use seedling_protocol::{events::OiEvent, names::PostgresClusterName};
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+use crate::runtime::postgres::testing::Server;
 use crate::{
     oi::test_support::TestOi,
-    runtime::postgres::{
-        clusters::{self, ClusterRecord},
-        testing::Server,
-    },
+    runtime::postgres::clusters::{self, ClusterRecord},
 };
 
 fn registered(oi: &TestOi, script: &str) {
@@ -433,6 +432,7 @@ fn an_adoption_needs_the_database_the_cluster_holds_under_the_recorded_name() {
 
 const IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
 
+#[cfg(unix)]
 fn settings(oi: &TestOi, params: Value) -> Result<Value, (String, String)> {
     oi.call("/postgres/clusters/settings", params)
 }
