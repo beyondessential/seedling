@@ -1053,6 +1053,9 @@ fn container_user_rejects_ids_above_the_mapped_range() {
         "0:70000",
         "70000:0",
         "99999999999999999999",
+        "+70000",
+        "0:+70000",
+        "-1",
     ] {
         let _ = run_test_script_err(&format!(
             r#"app.deployment("web").image("docker.io/library/nginx:latest").user("{spec}");"#
@@ -1063,7 +1066,14 @@ fn container_user_rejects_ids_above_the_mapped_range() {
 // spec: CTR#privileges
 #[test]
 fn container_user_accepts_ids_in_range_and_names() {
-    for spec in ["65535", "0:0", "1000:1000", "postgres", "app:70000x"] {
+    for spec in [
+        "65535",
+        "0:0",
+        "1000:1000",
+        "postgres",
+        "app:70000x",
+        "+1000",
+    ] {
         let app = run_test_script_app(&format!(
             r#"app.deployment("web").image("docker.io/library/nginx:latest").user("{spec}");"#
         ));

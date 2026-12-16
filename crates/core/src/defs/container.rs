@@ -235,14 +235,19 @@ fn validate_capability(cap: &str) -> Result<String, Box<EvalAltResult>> {
 const MAX_CONTAINER_ID: u64 = RANGE_SIZE as u64 - 1;
 
 /// Rejects a `user` spec naming a numeric user or group id the container's user
-/// namespace does not map. Names are resolved in the image, so are left alone.
+/// namespace does not map. A part is numeric when it is digits after an
+/// optional sign, as the container runtime reads it. Names are resolved in the
+/// image, so are left alone.
 // spec: CTR#privileges
 fn check_numeric_ids_in_range(spec: &str) -> Result<(), Box<EvalAltResult>> {
     for part in spec.split(':') {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        let digits = part.strip_prefix(['+', '-']).unwrap_or(part);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let in_range = part.parse::<u64>().is_ok_and(|id| id <= MAX_CONTAINER_ID);
+        let in_range = part
+            .parse::<i128>()
+            .is_ok_and(|id| (0..=i128::from(MAX_CONTAINER_ID)).contains(&id));
         if !in_range {
             return Err(format!(
                 "user and group ids must be at most {MAX_CONTAINER_ID}, got '{part}' in '{spec}'"
