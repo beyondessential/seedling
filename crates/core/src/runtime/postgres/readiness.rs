@@ -86,14 +86,9 @@ pub fn live(
     cluster: &PostgresClusterName,
 ) -> rusqlite::Result<Vec<Live>> {
     let mut live = Vec::new();
+    let mut names: BTreeMap<AppName, BTreeMap<Key, Allocation>> = BTreeMap::new();
     for mapping in mappings::to_cluster(db, cluster)? {
-        let installed: bool = db.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM registered_apps \
-                 WHERE name = ?1 AND installed = 1 AND uninstalling = 0)",
-            [&mapping.app],
-            |row| row.get(0),
-        )?;
-        if !installed {
+        if !installed(db, &mapping.app)? {
             continue;
         }
         let Some(declared) = declarations::recorded_one(db, &mapping.app, &mapping.database)?
@@ -103,11 +98,32 @@ pub fn live(
         if !declared.declared {
             continue;
         }
-        if let Some(one) = build(db, cipher, &mapping.app, &mapping.database, declared)? {
+        if !names.contains_key(&mapping.app) {
+            names.insert(
+                mapping.app.clone(),
+                databases::recorded(db, cipher, &mapping.app)?,
+            );
+        }
+        if let Some(one) = build_from(
+            &names[&mapping.app],
+            &mapping.app,
+            &mapping.database,
+            declared,
+        ) {
             live.push(one);
         }
     }
     Ok(live)
+}
+
+/// Whether `app` is installed and not being uninstalled.
+pub fn installed(db: &Db, app: &AppName) -> rusqlite::Result<bool> {
+    db.conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM registered_apps \
+             WHERE name = ?1 AND installed = 1 AND uninstalling = 0)",
+        [app],
+        |row| row.get(0),
+    )
 }
 
 /// The roles and names of `app`'s Postgres database `database` as recorded,
@@ -122,21 +138,30 @@ pub fn build(
     declared: Declared,
 ) -> rusqlite::Result<Option<Live>> {
     let names = databases::recorded(db, cipher, app)?;
-    let Some(owner) = names.get(&Key::database(database)) else {
-        return Ok(None);
-    };
+    Ok(build_from(&names, app, database, declared))
+}
+
+/// [`build`] from the names already read for `app`, for a caller that builds
+/// several of its databases.
+pub fn build_from(
+    names: &BTreeMap<Key, Allocation>,
+    app: &AppName,
+    database: &str,
+    declared: Declared,
+) -> Option<Live> {
+    let owner = names.get(&Key::database(database))?;
     let roles = names
         .iter()
         .filter(|(key, _)| key.database == database)
         .map(|(key, allocation)| role_of(key, allocation, &declared))
         .collect();
-    Ok(Some(Live {
+    Some(Live {
         app: app.clone(),
         database: database.to_owned(),
         dbname: owner.dbname.clone(),
         roles,
         declared,
-    }))
+    })
 }
 
 fn role_of(key: &Key, allocation: &Allocation, declared: &Declared) -> Role {

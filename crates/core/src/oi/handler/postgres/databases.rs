@@ -18,6 +18,7 @@ use crate::{
         history,
         postgres::{
             clusters::ClusterRecord,
+            databases::recorded as recorded_names,
             declarations::{self, Declared},
             mappings::{self, Mapping},
             readiness::{self, Placement},
@@ -617,21 +618,20 @@ pub(crate) fn list_databases(state: &OiState) -> HandlerResult {
                 apps.insert((mapping.app, mapping.database));
             }
             let mut out = Vec::new();
+            let mut names = std::collections::BTreeMap::new();
             for (app, database) in apps {
                 let declared = declarations::recorded_one(db, &app, &database)?;
                 let mapping = mappings::get(db, &app, &database)?;
                 let live = match &declared {
                     Some(declared) => {
-                        readiness::build(db, &cipher, &app, &database, declared.clone())?
+                        if !names.contains_key(&app) {
+                            names.insert(app.clone(), recorded_names(db, &cipher, &app)?);
+                        }
+                        readiness::build_from(&names[&app], &app, &database, declared.clone())
                     }
                     None => None,
                 };
-                let installed: bool = db.conn.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM registered_apps \
-                     WHERE name = ?1 AND installed = 1 AND uninstalling = 0)",
-                    [&app],
-                    |row| row.get(0),
-                )?;
+                let installed = readiness::installed(db, &app)?;
                 out.push((app, database, declared, mapping, live, installed));
             }
             Ok(out)
