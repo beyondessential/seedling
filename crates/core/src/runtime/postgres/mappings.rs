@@ -102,19 +102,25 @@ pub fn insert(
     Ok(written == 1)
 }
 
-/// Move a mapping to `cluster`, in the caller's transaction. `false` where
-/// the Postgres database has none.
+/// Move a mapping to `cluster`, in the caller's transaction, recording
+/// whether the move took over a database the cluster already held. `false`
+/// where the Postgres database has none.
+///
+/// `adopted` is the caller's to say, so that moving a mapping back where a
+/// remapping failed restores the flag it had rather than claiming a takeover
+/// that never happened.
 // spec: PGDA#remapping
 pub fn move_to(
     db: &Db,
     app: &AppName,
     database: &str,
     cluster: &PostgresClusterName,
+    adopted: bool,
 ) -> rusqlite::Result<bool> {
     let changed = db.conn.execute(
-        "UPDATE postgres_database_mappings SET cluster = ?3, adopted = 1 \
+        "UPDATE postgres_database_mappings SET cluster = ?3, adopted = ?4 \
          WHERE app = ?1 AND database = ?2",
-        params![app, database, cluster],
+        params![app, database, cluster, adopted],
     )?;
     Ok(changed == 1)
 }
@@ -233,11 +239,18 @@ mod tests {
     fn a_mapping_moves_to_another_cluster() {
         let db = db();
         insert(&db, &app(), "orders", &cluster("main"), false).unwrap();
-        assert!(move_to(&db, &app(), "orders", &cluster("other")).unwrap());
+        assert!(move_to(&db, &app(), "orders", &cluster("other"), true).unwrap());
         let mapping = get(&db, &app(), "orders").unwrap().expect("mapped");
         assert_eq!(mapping.cluster, cluster("other"));
         assert!(mapping.adopted);
-        assert!(!move_to(&db, &app(), "missing", &cluster("other")).unwrap());
+        assert!(!move_to(&db, &app(), "missing", &cluster("other"), true).unwrap());
+
+        // Moving it back says what it was, so an undone remapping does not
+        // leave the record claiming a takeover.
+        assert!(move_to(&db, &app(), "orders", &cluster("main"), false).unwrap());
+        let back = get(&db, &app(), "orders").unwrap().expect("mapped");
+        assert_eq!(back.cluster, cluster("main"));
+        assert!(!back.adopted);
     }
 
     // spec: PGDA#removing-a-mapping

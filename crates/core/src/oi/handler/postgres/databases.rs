@@ -524,7 +524,8 @@ pub(crate) fn remap_database(
         .db
         .call(move |db| {
             db.atomically(|db| {
-                if !mappings::move_to(db, &app, &db_name, &to)? {
+                // A remapping adopts the database on the target cluster.
+                if !mappings::move_to(db, &app, &db_name, &to, true)? {
                     return Ok(false);
                 }
                 mappings::forget_objects(db, &app, &db_name)?;
@@ -542,14 +543,15 @@ pub(crate) fn remap_database(
 
     let sockets = state.driver.volume_store.postgres_socket_dir(&target.name);
     if let Err(e) = block_on(readiness::adopt(&sockets, &target, &state.db, &live)) {
-        let (app, db_name, back) = (
+        let (app, db_name, back, was_adopted) = (
             params.app.clone(),
             database.clone(),
             mapping.cluster.clone(),
+            mapping.adopted,
         );
         let undone = state.db.call(move |db| {
             db.atomically(|db| {
-                mappings::move_to(db, &app, &db_name, &back)?;
+                mappings::move_to(db, &app, &db_name, &back, was_adopted)?;
                 Ok(())
             })
         });
