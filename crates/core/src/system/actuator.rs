@@ -36,16 +36,15 @@ use crate::{
     },
 };
 
-mod pod;
-
-pub(crate) use pod::{
-    check_image_ids_mapped, check_mounts_mappable, pod_network_name, pod_network_name_of, unit_name,
-};
-mod pull;
-
 pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes};
 use pod::{anonymous_volumes, collect_container_volumes, map_on_exit};
+pub(crate) use pod::{pod_network_name, pod_network_name_of, unit_name};
+pub(crate) use preconditions::{check_image_ids_mapped, check_mounts_mappable};
 use pull::PullState;
+
+mod pod;
+mod preconditions;
+mod pull;
 
 // ---------------------------------------------------------------------------
 // Error types
