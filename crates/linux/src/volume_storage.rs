@@ -27,6 +27,13 @@ pub struct HostVolumeStorage {
 /// A mounted filesystem: its device number and mount ID.
 type MountIdentity = (u32, u32, u64);
 
+/// How many filesystems' mappability [`HostVolumeStorage`] keeps. A unique
+/// mount ID is never given out again, so every remount adds an entry; the
+/// bound is well above the filesystems a host's volumes sit on at once, and a
+/// full cache is emptied, each filesystem then probed again as it is next
+/// needed.
+const CACHED_MOUNTS: usize = 256;
+
 /// `STATX_MNT_ID_UNIQUE`: ask for the mount ID that is never given out again,
 /// where the kernel has one, rather than the one reused after an unmount.
 const STATX_MNT_ID_UNIQUE: u32 = 0x4000;
@@ -82,10 +89,11 @@ impl VolumeStorage for HostVolumeStorage {
                 .await
                 .map_err(std::io::Error::other)??;
             if let Some(mount) = mount {
-                self.mappable
-                    .lock()
-                    .expect("not poisoned")
-                    .insert(mount, probed.clone());
+                let mut mappable = self.mappable.lock().expect("not poisoned");
+                if mappable.len() >= CACHED_MOUNTS {
+                    mappable.clear();
+                }
+                mappable.insert(mount, probed.clone());
             }
             Ok(probed)
         }
