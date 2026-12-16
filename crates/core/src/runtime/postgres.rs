@@ -13,6 +13,7 @@ pub mod databases;
 pub mod declarations;
 pub mod definition;
 pub mod hba;
+pub mod holding;
 pub mod image;
 pub mod mappings;
 pub mod names;

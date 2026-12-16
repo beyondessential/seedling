@@ -3350,6 +3350,16 @@ impl Reconciler {
                             );
                             return false;
                         }
+                        // spec: TRD#teardown
+                        if let Err(e) =
+                            crate::runtime::postgres::holding::on_uninstall(db, &app_name_owned)
+                        {
+                            error!(
+                                app = %app_name_owned,
+                                "uninstall: could not deal with the app's Postgres databases; trying again next tick: {e}"
+                            );
+                            return false;
+                        }
                         if let Err(e) = transition_phase(
                             &phase_handle,
                             AppPhase::NotInstalled,
