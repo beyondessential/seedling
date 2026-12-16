@@ -81,9 +81,9 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 ### Specs
 
-- [ ] PGDA Mappings: refuse a mapping, remap or request's declaration change that would take the cluster below sustaining its databases' connection minimums; the database's connection limit from its maximum
-- [ ] PGCL Resource parts and FLT: `postgres_connections_unsustainable` also held when a re-evaluation of the runtime's own accord raises a mapped database's minimum
-- [ ] Run `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`
+- [x] PGDA Mappings: refuse a mapping, remap or request's declaration change that would take the cluster below sustaining its databases' connection minimums; the database's connection limit from its maximum
+- [x] PGCL Resource parts and FLT: `postgres_connections_unsustainable` also held when a re-evaluation of the runtime's own accord raises a mapped database's minimum
+- [x] Run `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh`
 
 ### Storage and declarations
 

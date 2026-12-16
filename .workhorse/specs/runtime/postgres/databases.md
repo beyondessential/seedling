@@ -63,6 +63,10 @@ An operator maps an app's Postgres database to a cluster.
 A Postgres database has at most one mapping, whether or not it is live.
 Checking that a Postgres database has no mapping and mapping it MUST be one indivisible step, as MUST checking that no mounting instance runs and removing or changing a mapping.
 The runtime MUST reject a mapping to a cluster whose major version is older than the Postgres database's [minimum](../../language/postgres.md#builder-methods).
+The runtime MUST reject a mapping, or a change of mapping to another cluster, that would take the target cluster below sustaining the sum of the connection minimums of the Postgres databases mapped to it, naming the cluster, how many connections it can sustain and that sum.
+The runtime MUST reject a request that changes an app's declarations, by registering or updating its definition or changing its parameters, where the new declarations would take any cluster below sustaining that sum, naming each such cluster.
+Checking that a cluster can sustain the connection minimums and making the change that adds to them MUST be one indivisible step.
+The runtime MUST limit the connections to each live Postgres database, across all of its roles, to the connection maximum its definition declares.
 A definition that raises the minimum above its mapped cluster's major version leaves the database not ready, as [readiness](#readiness) specifies, until it is remapped or the cluster upgraded.
 The runtime MUST keep a mapping whose Postgres database the app's definition no longer declares, as it keeps an [external mapping](../site-resources.md#external-mappings) whose target stops existing, and MUST treat the database as unmapped meanwhile.
 

@@ -168,7 +168,7 @@ When the host itself runs out of memory, a cluster's processes are shed in the [
 A cluster's processor part MUST NOT limit its use of processors, which is divided under contention by [app priority](../priority.md#contended-capacity) as any app's is.
 
 The runtime MUST reject a change to a cluster's budget weight, a new cluster, or a change to the Postgres budget, where it would take any cluster below sustaining the sum of the connection minimums of the Postgres databases mapped to it, or lower how many connections a cluster already below that sum can sustain, naming each such cluster.
-Where a change to the host's own memory or processors leaves a cluster unable to sustain that sum, the runtime MUST hold a [`postgres_connections_unsustainable`](../faults.md#app-faults) fault against the cluster's key.
+Where a change to the host's own memory or processors, or a re-evaluation of an app's definition that the runtime made of its own accord, leaves a cluster unable to sustain that sum, the runtime MUST hold a [`postgres_connections_unsustainable`](../faults.md#app-faults) fault against the cluster's key.
 
 > [!NOTE]
 > Reserving the part keeps an app's burst from evicting a cluster's cache.
