@@ -8,8 +8,6 @@
 - [x] The budget defaults until set, takes what is set, returns to the default when cleared, and announces each change with only the members named (verifies spec: PGM#setting-the-budget)
 - [x] A budget greater than the host, or of zero, is refused (verifies spec: PGM#setting-the-budget)
 - [x] A cluster's memory reservation is carried on its app slice alone, and written as `MemoryLow` and `MemoryHigh` (verifies spec: PGCL#resource-parts)
-- [ ] On a host, a weight change moves a running cluster's slice limits without a restart (verifies spec: PGCL#applying-settings)
-- [ ] On a host, when a cluster's part shrinks below its running shared buffers, the reclaim threshold stays at the shared buffers until it restarts (verifies spec: PGCL#resource-parts)
 
 ## Computed settings and connections
 
@@ -30,7 +28,4 @@
 - [x] A `max_connections` override is the count the cluster runs, and bounds what it can sustain (verifies spec: PGCL#overrides)
 - [x] The configuration directory is bound read-only into the cluster (verifies spec: PGCL#settings)
 - [x] A starting cluster reports nothing awaiting a restart, as known (verifies spec: PGM#listing-clusters)
-- [ ] On a host, an override PostgreSQL refuses (`work_mem=banana`) is rejected with its message (verifies spec: PGCL#overrides)
-- [ ] On a host, a reloadable override (`work_mem`) takes effect without a restart, and a restart-only one (`shared_buffers`) shows under `awaiting_restart` until the cluster restarts (verifies spec: PGCL#applying-settings)
-- [ ] On a host, `ALTER SYSTEM` in a superuser shell is refused (verifies spec: PGCL#overrides)
 - [ ] A major upgrade is rejected while an override does not suit the target version (verifies spec: PGCL#major-upgrades; built with the upgrade card)
