@@ -12,6 +12,7 @@ pub mod databases;
 pub mod declarations;
 pub mod definition;
 pub mod image;
+pub mod mappings;
 pub mod names;
 pub mod paths;
 pub mod probe;

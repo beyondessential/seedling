@@ -35,16 +35,26 @@ pub fn host_resources() -> Option<HostResources> {
 }
 
 /// The connection bounds of the Postgres databases mapped to `cluster`,
-/// summed.
+/// summed, over those their app's definition declares.
 ///
-/// No database is mapped to a cluster until mappings exist, so the sum is of
-/// none.
+/// A failed read is an error, never none, so a cluster is not tuned for no
+/// connections because its databases could not be read.
 // spec: PGCL#computed-settings
-pub fn mapped_connections(
-    _db: &Db,
-    _cluster: &PostgresClusterName,
-) -> rusqlite::Result<Connections> {
-    Ok(Connections::default())
+pub fn mapped_connections(db: &Db, cluster: &PostgresClusterName) -> rusqlite::Result<Connections> {
+    let (minimum, maximum): (i64, i64) = db.conn.query_row(
+        "SELECT COALESCE(SUM(d.connections_min), 0), COALESCE(SUM(d.connections_max), 0) \
+         FROM postgres_database_mappings m \
+         JOIN postgres_database_declarations d \
+           ON d.app = m.app AND d.database = m.database \
+         WHERE m.cluster = ?1 AND d.declared = 1",
+        [cluster],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let clamp = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
+    Ok(Connections {
+        minimum: clamp(minimum),
+        maximum: clamp(maximum),
+    })
 }
 
 /// What the tuning of every cluster on the host rests on.
@@ -385,5 +395,88 @@ mod tests {
         assert_eq!(tuned.count, 40);
         assert!(tuned.conf.contains("max_connections = '40'"));
         assert_eq!(tuned.sustainable, 40 - tuning::KEPT_CONNECTIONS);
+    }
+
+    /// Record `app`'s declarations of the databases named, each with its
+    /// connection minimum and maximum.
+    fn declare(db: &Db, app: &AppName, databases: &[(&str, u32, u32)]) {
+        use crate::runtime::postgres::declarations::{self, Declared};
+        let declared = databases
+            .iter()
+            .map(|&(database, min, max)| {
+                (
+                    database.to_owned(),
+                    Declared {
+                        declared: true,
+                        min_major: 18,
+                        port: 5432,
+                        connections: crate::defs::postgres::Connections { min, max },
+                        extensions: Default::default(),
+                        roles: Default::default(),
+                    },
+                )
+            })
+            .collect();
+        declarations::record(db, app, &declared).unwrap();
+    }
+
+    // spec: PGCL#computed-settings
+    #[test]
+    fn the_mapped_connections_are_the_sum_of_the_recorded_bounds() {
+        use crate::runtime::postgres::mappings;
+        let db = Db::open_in_memory().unwrap();
+        clusters::insert(&db, &ClusterRecord::for_tests("alpha")).unwrap();
+        clusters::insert(&db, &ClusterRecord::for_tests("beta")).unwrap();
+        let app = AppName::new("shop").unwrap();
+        declare(
+            &db,
+            &app,
+            &[("orders", 2, 20), ("audit", 1, 5), ("cache", 4, 8)],
+        );
+        for (database, cluster) in [("orders", "alpha"), ("audit", "alpha"), ("cache", "beta")] {
+            mappings::insert(&db, &app, database, &name(cluster), false).unwrap();
+        }
+
+        assert_eq!(
+            mapped_connections(&db, &name("alpha")).unwrap(),
+            Connections {
+                minimum: 3,
+                maximum: 25
+            }
+        );
+        assert_eq!(
+            mapped_connections(&db, &name("beta")).unwrap(),
+            Connections {
+                minimum: 4,
+                maximum: 8
+            }
+        );
+    }
+
+    // spec: PGCL#computed-settings
+    #[test]
+    fn a_database_the_definition_stopped_declaring_adds_no_connections() {
+        use crate::runtime::postgres::mappings;
+        let db = Db::open_in_memory().unwrap();
+        clusters::insert(&db, &ClusterRecord::for_tests("alpha")).unwrap();
+        let app = AppName::new("shop").unwrap();
+        declare(&db, &app, &[("orders", 2, 20)]);
+        crate::runtime::postgres::declarations::record(&db, &app, &Default::default()).unwrap();
+        mappings::insert(&db, &app, "orders", &name("alpha"), false).unwrap();
+
+        assert_eq!(
+            mapped_connections(&db, &name("alpha")).unwrap(),
+            Connections::default()
+        );
+    }
+
+    // spec: PGCL#computed-settings
+    #[test]
+    fn an_unreadable_sum_is_an_error_not_none() {
+        let db = Db::open_in_memory().unwrap();
+        db.conn
+            .execute_batch("DROP TABLE postgres_database_declarations")
+            .unwrap();
+        assert!(mapped_connections(&db, &name("alpha")).is_err());
     }
 }
