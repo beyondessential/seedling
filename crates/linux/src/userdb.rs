@@ -159,7 +159,8 @@ fn read_subordinate_ids(path: &Path, taken: &mut TakenIds) -> Result<(), String>
 /// password file lock does not keep this process's own threads apart.
 static ENUMERATION: Mutex<()> = Mutex::new(());
 
-/// Every user ID, then every group ID, the name service switch enumerates.
+/// Every user ID and primary group ID, then every group ID, the name service
+/// switch enumerates.
 ///
 /// The enumeration functions report the end and an error alike with a null
 /// entry, told apart only by `errno`; an error is returned as one, so a
@@ -184,6 +185,9 @@ fn enumerate_ids(taken: &mut TakenIds) -> Result<(), String> {
                 };
             }
             taken.add_id((*entry).pw_uid);
+            // A user's primary group is held even where the group database
+            // lists no entry for it.
+            taken.add_id((*entry).pw_gid);
         };
         libc::endpwent();
         users?;
