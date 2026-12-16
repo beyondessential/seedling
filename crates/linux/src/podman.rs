@@ -1076,6 +1076,9 @@ fn supports_shifting(store: Option<&StoreInfo>) -> Result<bool, PodmanError> {
 /// The regular file at `rel` under `root`, with every symlink on the way
 /// resolved inside `root`, as a chroot would. `None` where the path names
 /// nothing there.
+///
+/// What stands at the path is looked at before it is opened for reading, so a
+/// device node or FIFO an image carries there is never opened.
 // spec: ACTU#user-namespaces
 fn read_in_root(root: &Path, rel: &str) -> io::Result<Option<Vec<u8>>> {
     let root_fd = fs::open(
@@ -1083,11 +1086,10 @@ fn read_in_root(root: &Path, rel: &str) -> io::Result<Option<Vec<u8>>> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    // Non-blocking, so a FIFO standing at the path is not waited on.
-    let fd = match fs::openat2(
+    let at = match fs::openat2(
         root_fd.as_fd(),
         rel,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+        OFlags::PATH | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
     ) {
@@ -1095,9 +1097,16 @@ fn read_in_root(root: &Path, rel: &str) -> io::Result<Option<Vec<u8>>> {
         Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    if FileType::from_raw_mode(fs::fstat(&fd)?.st_mode) != FileType::RegularFile {
+    if FileType::from_raw_mode(fs::fstat(&at)?.st_mode) != FileType::RegularFile {
         return Err(io::Error::other(format!("/{rel} is not a regular file")));
     }
+    // The file found, opened again for reading through its descriptor, so
+    // nothing put at the path since is opened instead.
+    let fd = fs::open(
+        format!("/proc/self/fd/{}", at.as_raw_fd()),
+        OFlags::RDONLY | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
     let mut content = Vec::new();
     std::fs::File::from(fd)
         .take(MAX_USER_DATABASE + 1)
