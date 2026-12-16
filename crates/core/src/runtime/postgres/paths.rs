@@ -17,6 +17,17 @@ pub const DATA_VOLUME: &str = "data";
 /// mounts a cluster's socket directory.
 pub const SOCKET_VOLUME: &str = "run";
 
+/// Where the runtime keeps each cluster's configuration directory on the
+/// host, one directory per cluster name.
+pub const CONF_ROOT: &str = "/run/seedling/postgres-conf";
+
+/// The name of the external volume through which the built-in definition
+/// mounts a cluster's configuration directory.
+pub const CONF_VOLUME: &str = "conf";
+
+/// The configuration file in a cluster's configuration directory.
+pub const CONF_FILE: &str = "postgresql.conf";
+
 /// The cluster's data volume, in the volume store.
 // spec: PGCL#clusters
 pub fn data_volume(name: &PostgresClusterName) -> VolumeName {

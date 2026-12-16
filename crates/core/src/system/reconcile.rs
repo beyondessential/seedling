@@ -30,6 +30,7 @@ use crate::{
         health::InstanceHealth,
         identity::InstanceId,
         lifecycle::LifecycleState,
+        postgres::tuner::MemoryReservation,
         priority::AppPriority,
         scaling,
         scheduler::Scheduler,
@@ -518,6 +519,10 @@ pub struct Reconciler {
     /// One gate, not one per slice: the set is synced as a whole.
     // spec: PRIO#resource-control-groups
     slice_retry: crate::runtime::retry::RetryGate,
+    /// The memory each Postgres cluster's group last reserved, which stands
+    /// while the tuning cannot be worked out.
+    // spec: PGCL#resource-parts
+    postgres_reservations: Option<BTreeMap<AppName, MemoryReservation>>,
     /// Whether seedling is providing its own NAT64 translator.
     nat64_active: bool,
     /// What the reconciler knows of the NAT64 translator on this host. The
@@ -899,6 +904,7 @@ impl Reconciler {
             event_tx,
             prev_states: BTreeMap::new(),
             prev_health: BTreeMap::new(),
+            postgres_reservations: None,
             slice_retry: crate::runtime::retry::RetryGate::new(
                 SLICE_BACKOFF_BASE,
                 SLICE_BACKOFF_CAP,
@@ -1353,7 +1359,10 @@ fn caddy_fault_action(
 /// Pure so the derivation can be checked without a supervisor: applying it is
 /// [`Reconciler::reconcile_groups`].
 // spec: PRIO#resource-control-groups
-fn desired_standings(apps: &[AppSnapshot]) -> Vec<AppStandings> {
+fn desired_standings(
+    apps: &[AppSnapshot],
+    reservations: &BTreeMap<AppName, MemoryReservation>,
+) -> Vec<AppStandings> {
     apps.iter()
         .map(|app| {
             // The levels this app's definition actually declares, plus Normal,
@@ -1372,6 +1381,8 @@ fn desired_standings(apps: &[AppSnapshot]) -> Vec<AppStandings> {
                 app: app.name.clone(),
                 priority: app.app_priority,
                 levels,
+                // spec: PGCL#resource-parts
+                memory: reservations.get(&app.name).copied(),
             }
         })
         .collect()
@@ -1415,12 +1426,33 @@ impl Reconciler {
     /// take effect without a redeploy.
     // spec: PRIO#resource-control-groups
     async fn reconcile_groups(&mut self, apps: &[AppSnapshot], dropped_apps: usize) {
+        // spec: PGCL#applying-settings
+        // Every cluster's settings and reservation are worked out together,
+        // since each cluster's part rests on all the others.
+        match self
+            .driver
+            .postgres_tuner
+            .apply(&self.db, &self.driver.volume_store)
+            .await
+        {
+            Ok(applied) => self.postgres_reservations = Some(applied.reservations),
+            Err(e) => error!("applying the Postgres clusters' tuning: {e}"),
+        }
         let now = Instant::now();
         if !self.slice_retry.should_attempt(now) {
             return;
         }
+        // spec: RCN#applying-absolute-state
+        // The groups are applied whole, so with no reservation ever worked out
+        // a cluster's group would be written as though it reserved nothing.
+        let Some(reservations) = &self.postgres_reservations else {
+            warn!(
+                "withholding the resource-control groups until the clusters' memory reservations are known"
+            );
+            return;
+        };
 
-        let desired = desired_standings(apps);
+        let desired = desired_standings(apps, reservations);
         // spec: RCN#applying-absolute-state
         // Forgetting a group is only safe when every app was accounted for. An
         // app dropped by a transient error is absent from `apps` while its
@@ -8388,7 +8420,7 @@ mod tests {
                 .priority(Priority.Low);
             "#,
         )];
-        let standings = desired_standings(&apps);
+        let standings = desired_standings(&apps, &BTreeMap::new());
 
         assert_eq!(standings.len(), 1);
         // Normal is always there: Jobs and other non-Deployment workloads
@@ -8406,9 +8438,14 @@ mod tests {
     #[test]
     fn changing_the_app_priority_changes_the_apps_standing() {
         let script = r#"app.deployment("api").image("docker.io/library/nginx:1");"#;
-        let high =
-            desired_standings(&[snapshot_with_priorities("demo", AppPriority::High, script)]);
-        let low = desired_standings(&[snapshot_with_priorities("demo", AppPriority::Low, script)]);
+        let high = desired_standings(
+            &[snapshot_with_priorities("demo", AppPriority::High, script)],
+            &BTreeMap::new(),
+        );
+        let low = desired_standings(
+            &[snapshot_with_priorities("demo", AppPriority::Low, script)],
+            &BTreeMap::new(),
+        );
         assert_eq!(high[0].priority, AppPriority::High);
         assert_eq!(low[0].priority, AppPriority::Low);
         assert_eq!(high[0].levels, low[0].levels);

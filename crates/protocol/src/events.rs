@@ -461,6 +461,15 @@ pub enum OiEvent {
         actor: Option<Arc<Actor>>,
     },
     // spec: EVT#postgres-events
+    PostgresBudgetUpdated {
+        timestamp: Timestamp,
+        /// Each member the request named, with its new value, `null` for one
+        /// returned to its default.
+        changes: serde_json::Map<String, serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
     PostgresClusterDeleted {
         timestamp: Timestamp,
         cluster: PostgresClusterName,
@@ -1285,6 +1294,19 @@ impl EventSender {
     }
 
     // spec: EVT#postgres-events
+    pub fn postgres_budget_updated(
+        &self,
+        changes: serde_json::Map<String, serde_json::Value>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresBudgetUpdated {
+            timestamp: now(),
+            changes,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
     pub fn postgres_cluster_deleted(
         &self,
         cluster: &PostgresClusterName,
@@ -2076,6 +2098,12 @@ impl EventSenderWithActor {
     ) {
         self.inner
             .postgres_cluster_updated(cluster, changes, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_budget_updated(&self, changes: serde_json::Map<String, serde_json::Value>) {
+        self.inner
+            .postgres_budget_updated(changes, Some(Arc::clone(&self.actor)));
     }
 
     // spec: EVT#postgres-events

@@ -5492,6 +5492,7 @@ dependencies = [
  "socket2",
  "strum 0.28.0",
  "subtle",
+ "sysinfo",
  "tar",
  "tempfile",
  "time",

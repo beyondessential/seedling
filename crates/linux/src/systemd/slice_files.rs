@@ -132,6 +132,7 @@ mod tests {
             name: name.to_owned(),
             description: name.to_owned(),
             weight: 100,
+            memory: None,
         }
     }
 

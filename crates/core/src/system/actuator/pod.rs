@@ -406,7 +406,12 @@ impl Actuator {
             ensure_volumes(&self.driver, volumes),
             ensure_network(&self.driver, &net_name, net_prefix),
             // spec: PGCL#reaching-a-cluster
-            super::ensure_cluster_socket_dir(&self.db, &self.driver.volume_store, &instance.app),
+            super::ensure_cluster_socket_dir(
+                &self.db,
+                &self.driver.volume_store,
+                &self.driver.postgres_tuner,
+                &instance.app
+            ),
         )?;
 
         // Handle any pre-existing unit or orphaned container with this name.

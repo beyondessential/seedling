@@ -33,6 +33,7 @@ use crate::{
             definition, image, paths,
             probe::{self, Reach},
             state::{self as cluster_state, Observed},
+            tuner::Inputs,
         },
         priority::{self, AppPriority},
         registries, restart_gens,
@@ -42,6 +43,7 @@ use crate::{
 };
 
 pub(crate) mod catalog;
+pub(crate) mod tuning;
 
 /// The major version below which a cluster is refused.
 const MIN_MAJOR: u32 = 18;
@@ -254,12 +256,17 @@ fn reach_all(
 
 // spec: PGM#listing-clusters
 pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
-    let (records, priorities) = state
+    let (records, priorities, tuning_inputs) = state
         .db
         .call(|db| {
-            Ok::<_, rusqlite::Error>((clusters::list(db)?, priority::load_all_app_priorities(db)?))
+            Ok::<_, rusqlite::Error>((
+                clusters::list(db)?,
+                priority::load_all_app_priorities(db)?,
+                Inputs::read(db)?,
+            ))
         })
         .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
+    let tuned = tuning::tuned(&tuning_inputs);
 
     // spec: PGM#listing-clusters
     // An unreadable catalog leaves no cluster's standing against it known,
@@ -302,6 +309,9 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
                 Reach::Failed("the cluster was not among those connected to".to_owned())
             })
         });
+        // spec: PGM#listing-clusters
+        let (awaiting, awaiting_known) =
+            tuning::awaiting_restart(state, &record.name, observed.state);
         out.push(json!({
             "name": record.name,
             "key": key,
@@ -313,8 +323,10 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             "state": observed.state.as_str(),
             "budget_weight": record.budget_weight,
             "priority": priority.as_str(),
-            "overrides": {},
-            "awaiting_restart": false,
+            "overrides": tuning_inputs.overrides.get(&record.name).cloned().unwrap_or_default(),
+            "connections": tuning::connections(tuned.as_ref().and_then(|t| t.get(&record.name))),
+            "awaiting_restart": awaiting,
+            "awaiting_restart_known": awaiting_known,
             "extensions": [],
             "databases": 0,
             "held_databases": 0,
@@ -439,15 +451,20 @@ fn discard_storage(state: &OiState, record: &ClusterRecord) {
     if let Err(e) = block_on(state.driver.volume_store.remove(&data)) {
         tracing::error!(cluster = %record.name, "removing the data volume of a failed create: {e}");
     }
-    remove_socket_dir(state, &record.name);
+    remove_run_dirs(state, &record.name);
 }
 
-fn remove_socket_dir(state: &OiState, name: &PostgresClusterName) {
-    let socket = state.driver.volume_store.postgres_socket_dir(name);
-    if let Err(e) = std::fs::remove_dir_all(&socket)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(cluster = %name, "removing the cluster's socket directory: {e}");
+fn remove_run_dirs(state: &OiState, name: &PostgresClusterName) {
+    let store = &state.driver.volume_store;
+    for (what, dir) in [
+        ("socket", store.postgres_socket_dir(name)),
+        ("configuration", store.postgres_conf_dir(name)),
+    ] {
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(cluster = %name, "removing the cluster's {what} directory: {e}");
+        }
     }
 }
 
@@ -616,6 +633,11 @@ pub(crate) fn create_cluster(
     if taken_name(state, &name)? {
         return Err(invalid(format!("a cluster named {name} already exists")));
     }
+    // spec: PGM#creating-a-cluster
+    // Held to the commit, so no other change to the clusters' parts is
+    // checked against a reading without this cluster.
+    let _changes = state.driver.postgres_tuner.hold_changes();
+    tuning::check_new(state, &record)?;
 
     prepare_storage(state, &record, ctx)?;
 
@@ -787,8 +809,13 @@ pub(crate) fn update_cluster(
 
     let cluster = state.postgres_cluster_lock(&name);
     let _cluster = cluster.lock();
+    let _changes = state.driver.postgres_tuner.hold_changes();
     let record = existing(state, &name)?;
     let key = record.key();
+    // spec: PGM#changing-a-cluster
+    if let Some(w) = weight {
+        tuning::check_weight(state, &name, w)?;
+    }
 
     let mut changes = Map::new();
     // spec: PGM#changing-a-cluster
@@ -1365,7 +1392,7 @@ pub(crate) fn delete_cluster(
             ))
         })?;
     state.registry.write().deregister(key.as_str());
-    remove_socket_dir(state, &name);
+    remove_run_dirs(state, &name);
 
     tracing::info!(cluster = %name, ?held_id, "deleted Postgres cluster");
     // spec: PGCL#clusters

@@ -148,6 +148,12 @@ pub enum ActuateError {
         source: rusqlite::Error,
         backtrace: snafu::Backtrace,
     },
+    // spec: PGCL#settings
+    #[snafu(display("writing the cluster's settings: {message}"))]
+    ClusterSettings {
+        message: String,
+        backtrace: snafu::Backtrace,
+    },
     // spec: PGCL#images
     #[snafu(display("giving the cluster's data to its base image's user: {source}"))]
     ClusterDataOwner {
@@ -1135,8 +1141,8 @@ impl Actuator {
 
 /// Bring the socket directory of the Postgres cluster `app` is the key of
 /// into being, owned by the cluster's recorded user, before a container that
-/// mounts it starts, and give the cluster's data to that user where it is
-/// another's.
+/// mounts it starts, give the cluster's data to that user where it is
+/// another's, and write the cluster's configuration file.
 ///
 /// On the host the directory does not outlive a restart, and mounting it
 /// does not make it: the first start after one would bind-mount a path
@@ -1155,6 +1161,7 @@ impl Actuator {
 pub(crate) async fn ensure_cluster_socket_dir(
     db: &DbHandle,
     vol_store: &VolumeStore,
+    tuner: &crate::runtime::postgres::tuner::Tuner,
     app: &AppName,
 ) -> Result<(), ActuateError> {
     let lookup = app.clone();
@@ -1178,6 +1185,12 @@ pub(crate) async fn ensure_cluster_socket_dir(
         .ensure_postgres_data_given_to(&cluster.name, cluster.uid, cluster.gid)
         .await
         .context(ClusterDataOwnerSnafu)?;
+    // spec: PGCL#settings
+    // The configuration file is the cluster's to read when it starts, and on
+    // the host it does not outlive a restart any more than the socket does.
+    if let Err(message) = tuner.prepare(db, vol_store, &cluster.name).await {
+        return ClusterSettingsSnafu { message }.fail();
+    }
     Ok(())
 }
 
@@ -1225,12 +1238,19 @@ pub fn try_resolve_external_volumes(
         use crate::runtime::postgres::paths;
         let data = vol_store.path(&paths::data_volume(&cluster.name));
         let socket = vol_store.postgres_socket_dir(&cluster.name);
-        for (volume, path) in [(paths::DATA_VOLUME, data), (paths::SOCKET_VOLUME, socket)] {
+        // spec: PGCL#settings
+        // The configuration directory is the runtime's alone to write.
+        let conf = vol_store.postgres_conf_dir(&cluster.name);
+        for (volume, path, read_only) in [
+            (paths::DATA_VOLUME, data, false),
+            (paths::SOCKET_VOLUME, socket, false),
+            (paths::CONF_VOLUME, conf, true),
+        ] {
             resolved.insert(
                 ExternalVolumeName::new_unchecked(volume),
                 ResolvedExternalMount {
                     source: MountSource::Bind(path),
-                    read_only: false,
+                    read_only,
                 },
             );
         }

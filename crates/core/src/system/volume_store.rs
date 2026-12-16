@@ -356,6 +356,8 @@ pub struct VolumeStore {
     creating: parking_lot::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Where Postgres clusters' socket directories are kept.
     postgres_sockets: PathBuf,
+    /// Where Postgres clusters' configuration directories are kept.
+    postgres_conf: PathBuf,
 }
 
 /// The right to create and seed the storage at one path, released on drop.
@@ -401,6 +403,7 @@ impl VolumeStore {
             site_name_claim: parking_lot::Mutex::new(()),
             creating: parking_lot::Mutex::new(HashMap::new()),
             postgres_sockets: data_dir.join("postgres-run"),
+            postgres_conf: data_dir.join("postgres-conf"),
         })
     }
 
@@ -409,6 +412,77 @@ impl VolumeStore {
     pub fn with_postgres_sockets(mut self, root: PathBuf) -> Self {
         self.postgres_sockets = root;
         self
+    }
+
+    /// Keep Postgres clusters' configuration directories under `root` rather
+    /// than beneath the data directory, as the host's store does.
+    pub fn with_postgres_conf(mut self, root: PathBuf) -> Self {
+        self.postgres_conf = root;
+        self
+    }
+
+    /// The host directory holding the Postgres cluster `name`'s
+    /// configuration file, which the cluster mounts read-only.
+    // spec: PGCL#settings
+    pub fn postgres_conf_dir(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+    ) -> PathBuf {
+        self.postgres_conf.join(name.as_str())
+    }
+
+    /// Write the Postgres cluster `name`'s configuration file, saying whether
+    /// it changed.
+    ///
+    /// The directory belongs to the daemon, beneath a root only the daemon may
+    /// enter, and is readable by the cluster's user through its mount. The
+    /// file is replaced whole, so the cluster never reads half of one.
+    // spec: PGCL#settings
+    #[cfg(unix)]
+    pub async fn write_postgres_conf(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        text: &str,
+    ) -> std::io::Result<bool> {
+        let root = self.postgres_conf.clone();
+        let dir = self.postgres_conf_dir(name);
+        let text = text.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            confine_to_daemon(&root)?;
+            if !owned_dir(&dir)? {
+                std::fs::DirBuilder::new().mode(0o755).create(&dir)?;
+            }
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+            let path = dir.join(crate::runtime::postgres::paths::CONF_FILE);
+            match std::fs::read_to_string(&path) {
+                Ok(current) if current == text => return Ok(false),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            let temp = dir.join(format!(
+                ".{}.tmp",
+                crate::runtime::postgres::paths::CONF_FILE
+            ));
+            std::fs::write(&temp, text.as_bytes())?;
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o644))?;
+            std::fs::rename(&temp, &path)?;
+            Ok(true)
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    #[cfg(not(unix))]
+    pub async fn write_postgres_conf(
+        &self,
+        _name: &seedling_protocol::names::PostgresClusterName,
+        _text: &str,
+    ) -> std::io::Result<bool> {
+        todo!(
+            "a cluster's configuration is confined by Unix ownership and mode, which this platform has none of"
+        )
     }
 
     /// The host directory holding the Postgres cluster `name`'s socket.

@@ -1,0 +1,389 @@
+//! Bringing each cluster into line with its tuning: the configuration file it
+//! reads, a reload of the ones running, the memory its resource-control group
+//! reserves, and the fault for a cluster short of its connections.
+
+use std::collections::{BTreeMap, HashMap};
+
+use seedling_protocol::names::{AppName, PostgresClusterName};
+
+use super::{
+    clusters::{self, ClusterRecord},
+    probe, settings,
+    tuning::{self, Connections, HostResources, OperatorBudget, Part},
+};
+use crate::runtime::{
+    db::{Db, DbHandle},
+    faults::{self, FaultKey, FaultMeta, FaultScope},
+};
+use crate::system::volume_store::VolumeStore;
+
+/// The fault held against a cluster the host's own resources leave short of
+/// its databases' connection minimums.
+pub const SHORT_FAULT: &str = "postgres_connections_unsustainable";
+
+/// The host's memory and processors, `None` where they cannot be read.
+pub fn host_resources() -> Option<HostResources> {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+    let system = System::new_with_specifics(
+        RefreshKind::nothing()
+            .with_memory(MemoryRefreshKind::nothing().with_ram())
+            .with_cpu(CpuRefreshKind::nothing()),
+    );
+    let memory = system.total_memory();
+    let processors = u32::try_from(system.cpus().len()).ok()?;
+    (memory > 0 && processors > 0).then_some(HostResources { memory, processors })
+}
+
+/// The connection bounds of the Postgres databases mapped to `cluster`,
+/// summed.
+///
+/// No database is mapped to a cluster until mappings exist, so the sum is of
+/// none.
+// spec: PGCL#computed-settings
+pub fn mapped_connections(
+    _db: &Db,
+    _cluster: &PostgresClusterName,
+) -> rusqlite::Result<Connections> {
+    Ok(Connections::default())
+}
+
+/// What the tuning of every cluster on the host rests on.
+#[derive(Clone)]
+pub struct Inputs {
+    pub operator: OperatorBudget,
+    pub clusters: Vec<ClusterRecord>,
+    pub overrides: BTreeMap<PostgresClusterName, BTreeMap<String, String>>,
+    pub connections: BTreeMap<PostgresClusterName, Connections>,
+}
+
+impl Inputs {
+    /// Read the inputs from the database, in one go.
+    pub fn read(db: &Db) -> rusqlite::Result<Self> {
+        let clusters = clusters::list(db)?;
+        let mut connections = BTreeMap::new();
+        for cluster in &clusters {
+            connections.insert(cluster.name.clone(), mapped_connections(db, &cluster.name)?);
+        }
+        Ok(Self {
+            operator: settings::budget(db)?,
+            overrides: settings::all_overrides(db)?,
+            clusters,
+            connections,
+        })
+    }
+}
+
+/// One cluster's tuning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tuned {
+    pub part: Part,
+    pub connections: Connections,
+    /// The `max_connections` the cluster runs with.
+    pub count: u32,
+    /// How many connections its databases can have.
+    pub sustainable: u32,
+    /// Its configuration file.
+    pub conf: String,
+}
+
+impl Tuned {
+    /// Whether the cluster cannot sustain its databases' connection minimums.
+    pub fn short(&self) -> bool {
+        self.sustainable < self.connections.minimum
+    }
+}
+
+/// The override of `max_connections` among `overrides`, where one parses.
+fn max_connections_override(overrides: &BTreeMap<String, String>) -> Option<u32> {
+    overrides.get("max_connections")?.trim().parse().ok()
+}
+
+/// Every cluster's tuning on `host` from `inputs`.
+// spec: PGCL#settings
+pub fn tune(host: HostResources, inputs: &Inputs) -> BTreeMap<PostgresClusterName, Tuned> {
+    let budget = tuning::budget(host, inputs.operator);
+    let weights: Vec<f64> = inputs.clusters.iter().map(|c| c.budget_weight).collect();
+    let parts = tuning::parts(budget, &weights);
+    let none = BTreeMap::new();
+    inputs
+        .clusters
+        .iter()
+        .zip(parts)
+        .map(|(cluster, part)| {
+            let overrides = inputs.overrides.get(&cluster.name).unwrap_or(&none);
+            let connections = inputs
+                .connections
+                .get(&cluster.name)
+                .copied()
+                .unwrap_or_default();
+            let overridden = max_connections_override(overrides);
+            // spec: PGCL#overrides
+            let count = overridden.unwrap_or_else(|| tuning::connection_count(part, connections));
+            let computed = tuning::compute(part, cluster.major, count);
+            let tuned = Tuned {
+                part,
+                connections,
+                count,
+                sustainable: tuning::sustainable(part, overridden),
+                conf: tuning::render(&computed, overrides),
+            };
+            (cluster.name.clone(), tuned)
+        })
+        .collect()
+}
+
+/// The clusters a change from `before` to `after` would leave short of their
+/// connections: taken below their minimums, or lowered further where they
+/// were already below them.
+// spec: PGCL#resource-parts
+pub fn shortfalls(
+    before: &BTreeMap<PostgresClusterName, Tuned>,
+    after: &BTreeMap<PostgresClusterName, Tuned>,
+) -> Vec<PostgresClusterName> {
+    after
+        .iter()
+        .filter(|(name, now)| {
+            now.short()
+                && before
+                    .get(*name)
+                    .is_none_or(|was| !was.short() || now.sustainable < was.sustainable)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// What a cluster's resource-control group reserves of memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryReservation {
+    /// Memory protected from reclaim, in bytes.
+    pub low: u64,
+    /// Memory above which the cluster's memory is reclaimed, in bytes.
+    pub high: u64,
+}
+
+/// What one pass of [`Tuner::apply`] arrived at.
+#[derive(Default)]
+pub struct Applied {
+    /// Each cluster's memory reservation, by its key.
+    pub reservations: BTreeMap<AppName, MemoryReservation>,
+}
+
+/// Applies the tuning, one pass at a time.
+#[derive(Default)]
+pub struct Tuner {
+    /// Held across a pass, so a request and the reconciler never write a
+    /// cluster's configuration file from two readings at once.
+    pass: tokio::sync::Mutex<()>,
+    /// The reclaim threshold last applied to each cluster, which stands where
+    /// the memory its running settings hold cannot be read.
+    high: parking_lot::Mutex<HashMap<PostgresClusterName, u64>>,
+    /// Held across checking and recording a change any cluster's part or
+    /// connections rest on, so two changes each found to leave every cluster
+    /// its connections cannot together leave one short.
+    changes: parking_lot::Mutex<()>,
+}
+
+impl Tuner {
+    /// Bring every cluster's configuration file into line with its tuning,
+    /// reload each running cluster whose file changed, work out each
+    /// cluster's memory reservation, and hold the shortfall fault against
+    /// those the host's resources leave short.
+    ///
+    /// Nothing is applied where the host's resources or the inputs cannot be
+    /// read: what the clusters run with stays as it was.
+    // spec: PGCL#applying-settings
+    pub async fn apply(&self, db: &DbHandle, vol_store: &VolumeStore) -> Result<Applied, String> {
+        let _pass = self.pass.lock().await;
+        let host = host_resources().ok_or("the host's memory and processors cannot be read")?;
+        let inputs = db
+            .call(Inputs::read)
+            .map_err(|e| format!("reading the clusters' tuning: {e}"))?;
+        let tuned = tune(host, &inputs);
+
+        let mut applied = Applied::default();
+        let mut short = BTreeMap::new();
+        for cluster in &inputs.clusters {
+            let Some(t) = tuned.get(&cluster.name) else {
+                continue;
+            };
+            let socket = vol_store.postgres_socket_dir(&cluster.name);
+            match vol_store.write_postgres_conf(&cluster.name, &t.conf).await {
+                Ok(true) => {
+                    // A cluster that is not running reads the file when it
+                    // starts, so a failed reload leaves nothing behind.
+                    if let Err(e) = probe::reload(&socket).await {
+                        tracing::debug!(cluster = %cluster.name, "not reloading the cluster's settings: {e}");
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::error!(cluster = %cluster.name, "writing the cluster's settings: {e}");
+                }
+            }
+            applied.reservations.insert(
+                cluster.key(),
+                self.reservation(&cluster.name, t.part, &socket).await,
+            );
+            // spec: PGCL#resource-parts
+            if t.short() {
+                short.insert(
+                    FaultKey::new(&cluster.key(), SHORT_FAULT, ""),
+                    (
+                        FaultMeta::default(),
+                        format!(
+                            "cluster {} can sustain {} connections, below the {} its databases' \
+                             connection minimums sum to",
+                            cluster.name, t.sustainable, t.connections.minimum
+                        ),
+                    ),
+                );
+            }
+        }
+        self.high.lock().retain(|name, _| tuned.contains_key(name));
+        let synced = db.call(move |db| {
+            faults::sync_faults(db, &FaultScope::Kind(SHORT_FAULT.to_owned()), &short)
+        });
+        if let Err(e) = synced {
+            tracing::error!("holding the clusters' connection shortfall faults: {e}");
+        }
+        Ok(applied)
+    }
+
+    /// The cluster's memory reservation for `part`: its part protected, and
+    /// reclaim above its part, but never below what its running settings
+    /// hold.
+    // spec: PGCL#resource-parts
+    async fn reservation(
+        &self,
+        name: &PostgresClusterName,
+        part: Part,
+        socket: &std::path::Path,
+    ) -> MemoryReservation {
+        let previous = self.high.lock().get(name).copied();
+        let high = match previous {
+            Some(previous) if previous > part.memory => match probe::shared_buffers(socket).await {
+                Ok(held) => part.memory.max(held),
+                // Unknown is not small: the last threshold stands.
+                Err(_) => previous,
+            },
+            _ => part.memory,
+        };
+        self.high.lock().insert(name.clone(), high);
+        MemoryReservation {
+            low: part.memory,
+            high,
+        }
+    }
+
+    /// Hold the right to check and record a change to the clusters' parts or
+    /// connections until the guard drops.
+    // spec: PGCL#resource-parts
+    pub fn hold_changes(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.changes.lock()
+    }
+
+    /// Write the configuration file of the cluster `name` before it starts.
+    // spec: PGCL#settings
+    pub async fn prepare(
+        &self,
+        db: &DbHandle,
+        vol_store: &VolumeStore,
+        name: &PostgresClusterName,
+    ) -> Result<(), String> {
+        let _pass = self.pass.lock().await;
+        let host = host_resources().ok_or("the host's memory and processors cannot be read")?;
+        let inputs = db
+            .call(Inputs::read)
+            .map_err(|e| format!("reading the clusters' tuning: {e}"))?;
+        let tuned = tune(host, &inputs);
+        let t = tuned
+            .get(name)
+            .ok_or_else(|| format!("cluster {name} is not recorded"))?;
+        vol_store
+            .write_postgres_conf(name, &t.conf)
+            .await
+            .map(drop)
+            .map_err(|e| format!("writing cluster {name}'s settings: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    fn inputs(weights: &[(&str, f64)]) -> Inputs {
+        Inputs {
+            operator: OperatorBudget::default(),
+            clusters: weights
+                .iter()
+                .map(|(name, w)| {
+                    let mut c = ClusterRecord::for_tests(name);
+                    c.budget_weight = *w;
+                    c
+                })
+                .collect(),
+            overrides: BTreeMap::new(),
+            connections: BTreeMap::new(),
+        }
+    }
+
+    fn name(n: &str) -> PostgresClusterName {
+        PostgresClusterName::new(n).unwrap()
+    }
+
+    const HOST: HostResources = HostResources {
+        memory: 16 * GIB,
+        processors: 8,
+    };
+
+    // spec: PGCL#resource-parts
+    #[test]
+    fn a_new_cluster_takes_from_the_others_parts() {
+        let one = tune(HOST, &inputs(&[("alpha", 1.0)]));
+        let two = tune(HOST, &inputs(&[("alpha", 1.0), ("beta", 1.0)]));
+        assert_eq!(
+            two[&name("alpha")].part.memory * 2,
+            one[&name("alpha")].part.memory
+        );
+    }
+
+    // spec: PGCL#resource-parts
+    #[test]
+    fn a_change_is_refused_only_where_it_leaves_a_cluster_short() {
+        let mut before = inputs(&[("alpha", 1.0), ("beta", 1.0)]);
+        let capacity = tune(HOST, &before)[&name("alpha")].sustainable;
+        before.connections.insert(
+            name("alpha"),
+            Connections {
+                minimum: capacity,
+                maximum: capacity,
+            },
+        );
+        let mut after = before.clone();
+        after.clusters[1].budget_weight = 3.0;
+        assert_eq!(
+            shortfalls(&tune(HOST, &before), &tune(HOST, &after)),
+            vec![name("alpha")]
+        );
+        // A cluster already short is not held to a change that helps it.
+        let mut helps = after.clone();
+        helps.clusters[1].budget_weight = 2.0;
+        assert!(shortfalls(&tune(HOST, &after), &tune(HOST, &helps)).is_empty());
+    }
+
+    // spec: PGCL#overrides
+    #[test]
+    fn an_override_of_max_connections_is_the_count_the_cluster_runs() {
+        let mut with = inputs(&[("alpha", 1.0)]);
+        with.overrides.insert(
+            name("alpha"),
+            BTreeMap::from([("max_connections".to_owned(), "40".to_owned())]),
+        );
+        let tuned = &tune(HOST, &with)[&name("alpha")];
+        assert_eq!(tuned.count, 40);
+        assert!(tuned.conf.contains("max_connections = '40'"));
+        assert_eq!(tuned.sustainable, 40 - tuning::KEPT_CONNECTIONS);
+    }
+}

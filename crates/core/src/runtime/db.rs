@@ -200,6 +200,7 @@ const SQL_V95: &str = include_str!("db/migrations/v95.sql");
 // spec: PGCL#fetching-the-catalog
 const SQL_V96: &str = include_str!("db/migrations/v96.sql");
 const SQL_V97: &str = include_str!("db/migrations/v97.sql");
+const SQL_V98: &str = include_str!("db/migrations/v98.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -682,6 +683,13 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 97,
         sql: SQL_V97,
+        custom_run: None,
+    },
+    // spec: PGCL#resource-parts
+    // spec: PGCL#overrides
+    Migration {
+        version: 98,
+        sql: SQL_V98,
         custom_run: None,
     },
 ];

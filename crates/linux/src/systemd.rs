@@ -433,10 +433,18 @@ impl SystemdManager {
     /// Unit-file text for a slice. The weight lives here so it survives a
     /// supervisor restart; it is also pushed live when it changes.
     fn slice_unit_content(spec: &SliceSpec) -> String {
-        format!(
+        let mut content = format!(
             "[Unit]\nDescription={}\n\n[Slice]\nCPUWeight={}\nIOWeight={}\n",
             spec.description, spec.weight, spec.weight
-        )
+        );
+        // spec: PGCL#resource-parts
+        if let Some(memory) = spec.memory {
+            content.push_str(&format!(
+                "MemoryLow={}\nMemoryHigh={}\n",
+                memory.low, memory.high
+            ));
+        }
+        content
     }
 
     /// Whether `name` has the shape of a slice this runtime names.
@@ -521,6 +529,18 @@ impl SystemdManager {
                         UnitProperty {
                             name: "IOWeight",
                             value: Value::from(spec.weight),
+                        },
+                        // spec: PGCL#applying-settings
+                        // A cluster's reservation follows its part without a
+                        // restart; a slice reserving nothing is put back to
+                        // the defaults.
+                        UnitProperty {
+                            name: "MemoryLow",
+                            value: Value::from(spec.memory.map_or(0, |m| m.low)),
+                        },
+                        UnitProperty {
+                            name: "MemoryHigh",
+                            value: Value::from(spec.memory.map_or(u64::MAX, |m| m.high)),
                         },
                     ],
                 )
@@ -871,6 +891,27 @@ impl ProcessManager for SystemdManager {
 #[cfg(test)]
 mod tests {
     use super::{UnitExit, UnitExitKind, parse_exec_main, validate_unit_name};
+
+    // spec: PGCL#resource-parts
+    #[test]
+    fn a_reserving_slice_carries_its_memory_limits() {
+        use super::{SystemdManager, priority::SliceSpec};
+        use seedling_core::runtime::postgres::tuner::MemoryReservation;
+        let mut spec = SliceSpec {
+            name: "seedling-_postgres.main.slice".to_owned(),
+            description: "seedling app _postgres/main".to_owned(),
+            weight: 400,
+            memory: None,
+        };
+        assert!(!SystemdManager::slice_unit_content(&spec).contains("Memory"));
+        spec.memory = Some(MemoryReservation {
+            low: 1024,
+            high: 2048,
+        });
+        let content = SystemdManager::slice_unit_content(&spec);
+        assert!(content.contains("MemoryLow=1024\n"));
+        assert!(content.contains("MemoryHigh=2048\n"));
+    }
 
     // spec: AUTO#restart-record
     // spec: LINUX#exit-status

@@ -58,6 +58,56 @@ pub fn probe_spec(image: &str) -> ContainerSpec {
     }
 }
 
+/// Runs the image's PostgreSQL on the arguments given, finding it as the
+/// probe does.
+const CHECK: &str = r#"for d in /usr/lib/postgresql/*/bin; do
+  if [ -x "$d/postgres" ]; then PATH="$d:$PATH"; fi
+done
+exec postgres "$@"
+"#;
+
+/// The container that has `image`'s PostgreSQL check `settings`, as the user
+/// `user` the cluster runs it as: PostgreSQL reads each one as it would from
+/// its command line, refusing a name it does not know or a value it does not
+/// accept, and starts no server.
+// spec: PGCL#overrides
+pub fn check_spec(image: &str, user: &str, settings: &BTreeMap<String, String>) -> ContainerSpec {
+    let mut command = vec![
+        "postgres".to_owned(),
+        "-c".to_owned(),
+        "config_file=/dev/null".to_owned(),
+        "-D".to_owned(),
+        "/tmp".to_owned(),
+        "-C".to_owned(),
+        settings
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "server_version".to_owned()),
+    ];
+    for (name, value) in settings {
+        command.push("-c".to_owned());
+        command.push(format!("{name}={value}"));
+    }
+    ContainerSpec {
+        name: format!("seedling-postgres-check-{}", uuid::Uuid::new_v4().simple()),
+        entrypoint: vec!["/bin/sh".to_owned(), "-c".to_owned(), CHECK.to_owned()],
+        command,
+        user: Some(user.to_owned()),
+        ..probe_spec(image)
+    }
+}
+
+/// Read a check's output, or say what PostgreSQL refused.
+// spec: PGCL#overrides
+pub fn parse_check(output: &ExecOutput) -> Result<(), String> {
+    if output.exit_code == 0 {
+        Ok(())
+    } else {
+        Err(readable(&output.stderr))
+    }
+}
+
 /// Longest version an image may report; PostgreSQL's own run to a dozen or
 /// so characters, a distribution's suffix aside.
 const MOST_VERSION: usize = 64;
