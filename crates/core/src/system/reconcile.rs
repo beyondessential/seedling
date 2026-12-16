@@ -4839,6 +4839,7 @@ mod tests {
                 app: AppName::new_unchecked("demo"),
                 prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
                 mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db.port(5432))"),
+                postgres: Vec::new(),
             },
         ))
         .unwrap();
@@ -4913,6 +4914,7 @@ mod tests {
                         mounts: crate::system::session_mounts::tests::tools_mounts(
                             ".mount(db.port(5432))",
                         ),
+                        postgres: Vec::new(),
                     },
                 )
                 .await

@@ -1093,6 +1093,7 @@ impl AppShellHost {
         }
 
         let service_mounts = exec_target.job_def.pod.lock().service_mounts.clone();
+        let postgres_mounts = exec_target.job_def.pod.lock().postgres_mounts.clone();
         // spec: INFRA#mount-endpoint-addressing
         // In place before the container starts, from the backends of the last
         // applied rules: a session never waits for an apply that includes it.
@@ -1107,6 +1108,7 @@ impl AppShellHost {
                     app: exec_target.app_name.clone(),
                     prefix: net_prefix,
                     mounts: service_mounts.clone(),
+                    postgres: postgres_mounts.clone(),
                 },
             )
             .await;
@@ -1118,7 +1120,12 @@ impl AppShellHost {
 
         let resolved_mounts: Vec<(u16, Ipv6Addr, u16)> = {
             if service_mounts.is_empty() {
-                vec![]
+                // The tuple is only there to say a mount exists, which a
+                // Postgres database does as a service does.
+                postgres_mounts
+                    .iter()
+                    .map(|m| (m.port().get(), Ipv6Addr::UNSPECIFIED, m.port().get()))
+                    .collect()
             } else {
                 let mount_registry = DbInstanceRegistry::new(state.db.clone());
                 let result: Result<Vec<_>, RegistryError> = service_mounts

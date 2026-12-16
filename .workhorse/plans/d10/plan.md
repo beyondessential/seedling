@@ -111,8 +111,8 @@ Agreed on R9. The interim never reaches main, since R9 lands as one pull request
 
 ### Mount translation
 
-- [ ] Postgres mappings in `BackendView`, Postgres mounts in `pod_service_mounts` for rules and routes, withheld apply on an unreadable mapping
-- [ ] Shell sessions' mount translations take Postgres mounts too (`session_mounts.rs`, `oi/shells/session.rs`)
+- [x] Postgres mappings in `BackendView`, Postgres mounts in `pod_service_mounts` for rules and routes, withheld apply on an unreadable mapping
+- [x] Shell sessions' mount translations take Postgres mounts too (`session_mounts.rs`, `oi/shells/session.rs`)
 
 ### Extensions
 

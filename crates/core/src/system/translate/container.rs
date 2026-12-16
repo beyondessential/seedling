@@ -446,7 +446,8 @@ fn spec_from_pod(
     // spec: INFRA#metadata-endpoint-addressing
     let mut hosts = vec![metadata_host(&network.1)];
     // spec: INFRA#mount-endpoint-addressing
-    if !mounts.is_empty() {
+    // spec: PGDB#mounting
+    if !mounts.is_empty() || !pod.postgres_mounts.is_empty() {
         let mount_endpoint = node_mount_addr(&network.1);
         hosts.push(("localmount".to_string(), IpAddr::V6(mount_endpoint)));
     }
