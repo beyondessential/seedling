@@ -15,6 +15,8 @@ struct FakeUsers {
     taken: Mutex<TakenIds>,
     names: Mutex<Vec<String>>,
     published: Mutex<BTreeMap<String, u32>>,
+    /// Groups of the host's own, by ID.
+    groups: Mutex<BTreeMap<u32, String>>,
     locked: std::sync::Arc<AtomicBool>,
     published_unlocked: AtomicBool,
     fail_publish: AtomicBool,
@@ -56,6 +58,13 @@ impl UserDatabase for FakeUsers {
             .iter()
             .find(|&(_, &b)| b == uid)
             .map(|(n, _)| n.clone()))
+    }
+
+    fn gid_name(&self, gid: u32) -> Result<Option<String>, String> {
+        if let Some(group) = self.groups.lock().unwrap().get(&gid) {
+            return Ok(Some(group.clone()));
+        }
+        self.uid_name(gid)
     }
 
     fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
@@ -394,6 +403,36 @@ fn a_range_taken_by_another_allocator_while_unpublished_is_given_up() {
     let fresh = ensure(&db, &users, &web).unwrap();
     assert_ne!(fresh.base, lost.base);
     assert_ne!(fresh.base, other.base);
+}
+
+// spec: LINUX#container-id-ranges
+// spec: ACTU#user-namespace-facilities
+#[test]
+fn a_range_whose_first_id_a_host_group_took_is_given_up() {
+    let db = db();
+    let users = FakeUsers::default();
+    let holder = Holder::pod("web");
+    let lost = ensure(&db, &users, &holder).unwrap();
+    users
+        .groups
+        .lock()
+        .unwrap()
+        .insert(lost.base, "backup".to_owned());
+
+    assert_eq!(user_database_resolves(&db, &users), Ok(false));
+    users.taken.lock().unwrap().add_id(lost.base);
+    assert!(settle(&db, &users).unwrap().is_empty());
+    assert!(recorded(&db, &holder).unwrap().is_none(), "given up");
+    assert!(
+        !users
+            .published
+            .lock()
+            .unwrap()
+            .contains_key(&lost.record_name),
+        "its own publication is removed"
+    );
+    let fresh = ensure(&db, &users, &holder).unwrap();
+    assert_ne!(fresh.base, lost.base);
 }
 
 // spec: LINUX#container-id-ranges

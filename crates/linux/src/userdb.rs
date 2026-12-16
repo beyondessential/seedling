@@ -245,6 +245,12 @@ impl UserDatabase for HostUserDatabase {
             .map_err(|e| format!("looking up user {uid}: {e}"))
     }
 
+    fn gid_name(&self, gid: u32) -> Result<Option<String>, String> {
+        Group::from_gid(gid.into())
+            .map(|group| group.map(|g| g.name))
+            .map_err(|e| format!("looking up group {gid}: {e}"))
+    }
+
     // spec: LINUX#user-namespace-facilities
     fn consults_published_records(&self) -> Result<bool, String> {
         let contents = fs::read_to_string(&self.nsswitch)

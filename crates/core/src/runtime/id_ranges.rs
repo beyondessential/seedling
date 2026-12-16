@@ -264,6 +264,9 @@ pub trait UserDatabase: Send + Sync + 'static {
     /// The name the user with ID `uid` resolves to, if any.
     fn uid_name(&self, uid: u32) -> Result<Option<String>, String>;
 
+    /// The name the group with ID `gid` resolves to, if any.
+    fn gid_name(&self, gid: u32) -> Result<Option<String>, String>;
+
     /// Whether lookups of users and groups consult the records [`publish`]
     /// writes.
     ///
@@ -475,23 +478,36 @@ pub fn ensure(db: &Db, users: &dyn UserDatabase, holder: &Holder) -> Result<IdRa
 
 /// Publish a range already held again, under the host's password file lock.
 /// Returns whether it was published: a range whose first ID resolves to
-/// another record was taken by another allocator while it was not published,
-/// so it is given up instead, its record removed, and its holder is given a
-/// fresh range the next time one is ensured for it.
+/// another user or group record was taken by another allocator while it was
+/// not published, or overlaps a group of the host's, so it is given up
+/// instead. What remains of its own publication is removed, then its record,
+/// and its holder is given a fresh range the next time one is ensured for it.
 // spec: LINUX#container-id-ranges
 fn publish_again(db: &Db, users: &dyn UserDatabase, range: &IdRange) -> Result<bool, RangeError> {
     let _lock = users.lock().map_err(RangeError::Lock)?;
-    if let Some(other) = users
-        .uid_name(range.base)
-        .map_err(RangeError::Undetermined)?
-        .filter(|name| *name != range.record_name)
+    let undetermined = RangeError::Undetermined;
+    let user = users.uid_name(range.base).map_err(undetermined)?;
+    let group = users.gid_name(range.base).map_err(undetermined)?;
+    let own = |name: &Option<String>| name.as_deref() == Some(range.record_name.as_str());
+    if let Some(other) = [&user, &group]
+        .into_iter()
+        .flatten()
+        .find(|name| **name != range.record_name)
     {
         tracing::warn!(
             holder = %range.holder,
             base = range.base,
             %other,
-            "an ID range was taken by another allocator while it was not published, so it is given up"
+            "an ID range's first ID resolves to another record, so the range is given up"
         );
+        if own(&user) || own(&group) {
+            users
+                .unpublish(&range.record_name, range.base)
+                .map_err(|source| RangeError::Publish {
+                    name: range.record_name.clone(),
+                    source,
+                })?;
+        }
         delete(db, range.base)?;
         return Ok(false);
     }
@@ -573,7 +589,8 @@ pub fn settle(db: &Db, users: &dyn UserDatabase) -> rusqlite::Result<Vec<(IdRang
 
 /// Whether the host's user database can be read and resolves the ranges
 /// this runtime publishes: it consults the published records, and every
-/// published range's first ID resolves to its record's name. An `Err` is a
+/// published range's first ID resolves to its record's name as a user and as
+/// a group. An `Err` is a
 /// database that could not be asked, never a "no".
 ///
 /// A published range that does not resolve has lost its publication, as when
@@ -587,7 +604,10 @@ pub fn user_database_resolves(db: &Db, users: &dyn UserDatabase) -> Result<bool,
     let (ranges, _) = all(db).map_err(|e| format!("reading the ID range records: {e}"))?;
     let mut resolves = true;
     for range in ranges.iter().filter(|r| r.published && !r.released) {
-        if users.uid_name(range.base)?.as_deref() == Some(range.record_name.as_str()) {
+        let own = Some(range.record_name.as_str());
+        if users.uid_name(range.base)?.as_deref() == own
+            && users.gid_name(range.base)?.as_deref() == own
+        {
             continue;
         }
         resolves = false;

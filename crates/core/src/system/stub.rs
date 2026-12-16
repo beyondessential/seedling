@@ -1461,6 +1461,10 @@ impl crate::runtime::id_ranges::UserDatabase for StubUserDatabase {
             .map(|(name, _)| name.clone()))
     }
 
+    fn gid_name(&self, gid: u32) -> Result<Option<String>, String> {
+        self.uid_name(gid)
+    }
+
     fn publish(&self, name: &str, base: u32) -> std::io::Result<()> {
         if let Some(hook) = &*self.on_publish.lock() {
             hook(name);
