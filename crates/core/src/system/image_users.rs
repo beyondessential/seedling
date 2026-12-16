@@ -160,7 +160,7 @@ pub struct ImageUsers {
     resolved: Mutex<Resolutions>,
 }
 
-/// The resolutions kept, and the order they were kept in, oldest first.
+/// The resolutions kept, and the order they were last used in, oldest first.
 #[derive(Default)]
 struct Resolutions {
     by_user: HashMap<ImageUser, Option<UnmappedId>>,
@@ -168,16 +168,23 @@ struct Resolutions {
 }
 
 impl ImageUsers {
+    /// What `image_id` resolves `user` to, if kept. A resolution used is
+    /// moved to the back of the order, so the one given up when the cache is
+    /// full is the one least recently used.
     pub(crate) fn get(&self, image_id: &str, user: Option<&str>) -> Option<Option<UnmappedId>> {
-        self.resolved
-            .lock()
-            .by_user
-            .get(&(image_id.to_owned(), user.map(str::to_owned)))
-            .copied()
+        let key = (image_id.to_owned(), user.map(str::to_owned));
+        let mut resolved = self.resolved.lock();
+        let unmapped = *resolved.by_user.get(&key)?;
+        if let Some(at) = resolved.order.iter().position(|kept| *kept == key)
+            && let Some(used) = resolved.order.remove(at)
+        {
+            resolved.order.push_back(used);
+        }
+        Some(unmapped)
     }
 
     /// Keep what `image_id` resolves `user` to. A full cache gives up its
-    /// oldest resolution, read again from the image if it is needed again,
+    /// least recently used resolution, read again from the image if it is needed again,
     /// so a full cache costs one image read per new resolution at most.
     pub(crate) fn insert(&self, image_id: &str, user: Option<&str>, unmapped: Option<UnmappedId>) {
         let key = (image_id.to_owned(), user.map(str::to_owned));
@@ -306,20 +313,26 @@ big:x:70002:
     #[test]
     fn the_cache_of_resolutions_is_bounded() {
         let cache = ImageUsers::default();
-        for n in 0..=CACHED_RESOLUTIONS {
+        for n in 0..CACHED_RESOLUTIONS {
             cache.insert(&format!("sha256:{n}"), None, None);
         }
+        assert_eq!(cache.get("sha256:0", None), Some(None));
+        cache.insert(&format!("sha256:{CACHED_RESOLUTIONS}"), None, None);
         assert_eq!(cache.resolved.lock().by_user.len(), CACHED_RESOLUTIONS);
         assert_eq!(
             cache.get(&format!("sha256:{CACHED_RESOLUTIONS}"), None),
             Some(None),
             "the latest resolution is kept"
         );
-        assert_eq!(cache.get("sha256:0", None), None, "the oldest is given up");
         assert_eq!(
             cache.get("sha256:1", None),
+            None,
+            "the least recently used is given up"
+        );
+        assert_eq!(
+            cache.get("sha256:0", None),
             Some(None),
-            "only the oldest is given up"
+            "a resolution used since it was kept stays"
         );
     }
 
