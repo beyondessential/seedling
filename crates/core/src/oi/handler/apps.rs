@@ -1847,7 +1847,7 @@ pub(crate) fn deregister_app(
         return Err(OiError::new(
             ErrorCode::RequirementsInvalid,
             format!(
-                "app {name} has Postgres databases mapped to clusters ({}), which deregistering                  it would have to hold, and holding a database is not available yet; unmap them                  first",
+                "app {name} has Postgres databases mapped to clusters ({}), which deregistering would have to hold, and holding a database is not available yet; unmap them first",
                 crate::runtime::postgres::mappings::describe(&mapped)
             ),
         ));
