@@ -41,6 +41,10 @@ fn listed(oi: &TestOi) -> Vec<Value> {
 }
 
 /// Make the throwaway `server` the one `name`'s socket directory leads to.
+///
+/// A cluster is reached over a Unix socket, so the tests that talk to a live
+/// server run only where there is one.
+#[cfg(unix)]
 fn serve(oi: &TestOi, name: &str, server: &Server) {
     let at = oi
         .state
@@ -273,6 +277,7 @@ fn a_mapping_cannot_be_removed_while_whether_the_cluster_holds_the_database_is_u
 
 // spec: PGM#unmapping-a-database
 // spec: PGDA#removing-a-mapping
+#[cfg(unix)]
 #[test]
 fn a_database_the_cluster_does_not_hold_is_unmapped_with_nothing_to_hold() {
     let Some(server) = Server::start() else {
@@ -313,6 +318,7 @@ fn a_database_the_cluster_does_not_hold_is_unmapped_with_nothing_to_hold() {
 
 // spec: PGDA#removing-a-mapping
 // spec: PGDA#remapping
+#[cfg(unix)]
 #[test]
 fn a_database_the_cluster_holds_cannot_be_unmapped_or_remapped_until_holding_exists() {
     let Some(server) = Server::start() else {
@@ -367,6 +373,7 @@ fn a_database_the_cluster_holds_cannot_be_unmapped_or_remapped_until_holding_exi
 }
 
 // spec: PGDA#adoption-of-placed-databases
+#[cfg(unix)]
 #[test]
 fn an_adoption_needs_the_database_the_cluster_holds_under_the_recorded_name() {
     let Some(server) = Server::start() else {
@@ -431,6 +438,7 @@ fn settings(oi: &TestOi, params: Value) -> Result<Value, (String, String)> {
 }
 
 // spec: PGCL#overrides
+#[cfg(unix)]
 #[test]
 fn an_override_of_max_connections_below_the_mapped_minimums_is_refused() {
     let Some(server) = Server::start() else {
