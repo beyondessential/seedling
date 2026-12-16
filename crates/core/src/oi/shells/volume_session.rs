@@ -397,6 +397,7 @@ pub(crate) async fn open_volume_shell_session(
             // default; the inherent read-only flag still wins for snapshot
             // site volumes when `force_ro` is false.
             read_only: r.read_only || force_ro,
+            volume: Some(r.display_name),
         })
         .collect();
 

@@ -52,6 +52,16 @@ mod pull;
 
 /// Actuation-time error. The backend variant is intentionally erased:
 /// callers see `ActuateError::Container` but cannot match on internal types.
+/// A volume a container mounts, as a failure to mount it names it: by its
+/// name where it has one, and by where it is mounted.
+// spec: FLT#workload-faults
+fn mounted_volume(volume: Option<&str>, target: &str) -> String {
+    match volume {
+        Some(volume) => format!("the volume {volume} mounted at {target}"),
+        None => format!("the anonymous volume mounted at {target}"),
+    }
+}
+
 #[derive(Debug, Snafu)]
 pub enum ActuateError {
     #[snafu(display("container backend: {source}"))]
@@ -90,23 +100,27 @@ pub enum ActuateError {
     // spec: ACTU#failures-to-start
     // spec: ACTU#volume-mounts
     #[snafu(display(
-        "the volume mounted at {target} cannot be ID-mapped: its storage, {}, is on a {fstype} filesystem",
+        "{} cannot be ID-mapped: its storage, {}, is on a {fstype} filesystem",
+        mounted_volume(volume.as_deref(), target),
         storage.display()
     ))]
     // Boxed, so the error stays small on hosts whose paths are wider.
     VolumeNotMappable {
-        target: String,
+        volume: Option<Box<str>>,
+        target: Box<str>,
         storage: Box<std::path::Path>,
         fstype: Box<str>,
         backtrace: snafu::Backtrace,
     },
     // spec: ACTU#volume-mounts
     #[snafu(display(
-        "cannot tell whether the volume mounted at {target}, stored at {}, can be ID-mapped: {source}",
+        "cannot tell whether {}, stored at {}, can be ID-mapped: {source}",
+        mounted_volume(volume.as_deref(), target),
         storage.display()
     ))]
     VolumeMappabilityUndetermined {
-        target: String,
+        volume: Option<Box<str>>,
+        target: Box<str>,
         storage: Box<std::path::Path>,
         source: std::io::Error,
         backtrace: snafu::Backtrace,

@@ -414,6 +414,7 @@ fn spec_from_pod(
                         source: MountSource::Bind(binding.host_path.clone()),
                         target: path.to_string_lossy().into_owned(),
                         read_only: binding.read_only,
+                        volume: Some(ev.name.to_string()),
                     };
                 }
                 // Fall back to static external volume mappings.
@@ -422,6 +423,7 @@ fn spec_from_pod(
                         source: resolved.source.clone(),
                         target: path.to_string_lossy().into_owned(),
                         read_only: resolved.read_only,
+                        volume: Some(ev.name.to_string()),
                     };
                 }
             }
@@ -471,10 +473,17 @@ fn spec_from_pod(
                     MountSource::Volume(ev.name.to_string())
                 }
             };
+            // An anonymous volume has no name of its own, so it is known by
+            // where it is mounted.
+            let volume = match vm {
+                VolumeMount::Volume(v) => v.name.as_ref().map(|n| n.to_string()),
+                VolumeMount::ExternalVolume(ev) => Some(ev.name.to_string()),
+            };
             Mount {
                 source,
                 target: path.to_string_lossy().into_owned(),
                 read_only,
+                volume,
             }
         })
         .collect();

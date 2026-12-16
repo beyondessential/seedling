@@ -27,7 +27,8 @@ pub(crate) async fn check_mounts_mappable(
             Ok(Mappability::Mappable) => {}
             Ok(Mappability::NotMappable { fstype }) => {
                 return VolumeNotMappableSnafu {
-                    target: mount.target.clone(),
+                    volume: mount.volume.as_deref().map(Box::from),
+                    target: mount.target.as_str(),
                     storage: storage.clone(),
                     fstype,
                 }
@@ -35,7 +36,8 @@ pub(crate) async fn check_mounts_mappable(
             }
             Err(source) => {
                 return Err(source).context(VolumeMappabilityUndeterminedSnafu {
-                    target: mount.target.clone(),
+                    volume: mount.volume.as_deref().map(Box::from),
+                    target: mount.target.as_str(),
                     storage: storage.clone(),
                 });
             }

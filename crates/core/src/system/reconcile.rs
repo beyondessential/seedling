@@ -7499,12 +7499,20 @@ mod tests {
             })
             .map(|resource| resource.instance.display_name.clone())
             .expect("the deployment's instance is desired");
+        let descriptions: Vec<String> = oi.state.db.call(|db| {
+            crate::runtime::faults::list_active_faults(db, Some(&AppName::new_unchecked("app")))
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.kind == "volume_not_mappable")
+                .map(|f| f.description)
+                .collect()
+        });
+        // spec: FLT#workload-faults
         assert!(
-            active_kinds(&oi, "app")
+            descriptions
                 .iter()
-                .any(|(kind, _)| kind == "volume_not_mappable"),
-            "{:?}",
-            active_kinds(&oi, "app")
+                .any(|d| d.contains("the volume share mounted at") && d.contains("nfs4")),
+            "names the volume and its filesystem: {descriptions:?}"
         );
         assert!(!container_exists(&oi, &web), "{web} was started");
     }

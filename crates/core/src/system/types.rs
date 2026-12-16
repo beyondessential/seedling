@@ -281,6 +281,9 @@ pub struct Mount {
     pub source: MountSource,
     pub target: String,
     pub read_only: bool,
+    /// The name of the volume mounted, as its definition names it, where the
+    /// mount is of a volume: what a failure to mount it names it by.
+    pub volume: Option<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -70,6 +70,7 @@ fn podman_args_volume_mount() {
             source: MountSource::Volume("my-vol".to_string()),
             target: "/data".to_string(),
             read_only: true,
+            volume: None,
         }],
         network: "net".to_string(),
         ..base_spec()
@@ -475,16 +476,19 @@ fn podman_args_tmpfs_and_bind_mounts() {
             source: MountSource::Tmpfs,
             target: "/scratch".to_string(),
             read_only: false,
+            volume: None,
         },
         Mount {
             source: MountSource::Bind("/host/data".into()),
             target: "/data".to_string(),
             read_only: true,
+            volume: None,
         },
         Mount {
             source: MountSource::Bind("/host/rw".into()),
             target: "/rw".to_string(),
             read_only: false,
+            volume: None,
         },
     ];
 
@@ -1004,6 +1008,7 @@ fn spec_hash_leaves_out_the_id_range() {
             source: MountSource::Volume("data".to_string()),
             target: "/data".to_string(),
             read_only: false,
+            volume: None,
         }],
         ..base_spec()
     };
@@ -1030,16 +1035,19 @@ fn podman_args_mount_volumes_id_mapped_without_suid_or_devices() {
                 source: MountSource::Bind("/var/lib/seedling/volumes/data".into()),
                 target: "/data".to_string(),
                 read_only: false,
+                volume: None,
             },
             Mount {
                 source: MountSource::Bind("/srv/site".into()),
                 target: "/site".to_string(),
                 read_only: true,
+                volume: None,
             },
             Mount {
                 source: MountSource::Volume("anon-1".to_string()),
                 target: "/cache".to_string(),
                 read_only: false,
+                volume: None,
             },
         ],
         ..base_spec()
