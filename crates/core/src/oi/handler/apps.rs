@@ -1836,13 +1836,26 @@ pub(crate) fn deregister_app(
 
     // spec: TRD#deregistration
     // spec: PGDA#removing-a-mapping
+    // Every piece of the app's state goes, or none does: a removal that left
+    // some behind would hand it to the next app registered under this name.
     // A mapping places a database on a cluster, and deregistering the app
     // would have to hold it, which holding being unavailable leaves refused.
-    let lookup = params.app.clone();
+    // The mappings are read in the removal's own transaction, since mapping
+    // does not take the app's hold.
+    let name_owned = params.app.clone();
     let mapped = state
         .db
-        .call(move |db| crate::runtime::postgres::mappings::of_app(db, &lookup))
-        .map_err(|e| OiError::internal(format!("reading the app's Postgres mappings: {e}")))?;
+        .call(move |db| {
+            db.atomically(|db| {
+                let mapped = crate::runtime::postgres::mappings::of_app(db, &name_owned)?;
+                if !mapped.is_empty() {
+                    return Ok(mapped);
+                }
+                discard_app_state(db, &name_owned)?;
+                Ok(Vec::new())
+            })
+        })
+        .map_err(|e| OiError::internal(format!("removing the app's state: {e}")))?;
     if !mapped.is_empty() {
         return Err(OiError::new(
             ErrorCode::RequirementsInvalid,
@@ -1852,15 +1865,6 @@ pub(crate) fn deregister_app(
             ),
         ));
     }
-
-    // spec: TRD#deregistration
-    // Every piece of the app's state goes, or none does: a removal that left
-    // some behind would hand it to the next app registered under this name.
-    let name_owned = params.app.clone();
-    state
-        .db
-        .call(move |db| db.atomically(|db| discard_app_state(db, &name_owned)))
-        .map_err(|e| OiError::internal(format!("removing the app's state: {e}")))?;
 
     // Remove from in-memory registry.
     state.registry.write().deregister(name);

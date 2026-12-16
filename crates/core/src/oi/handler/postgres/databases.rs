@@ -272,6 +272,13 @@ fn live_of(
         .ok_or_else(|| OiError::internal("the database has no recorded names"))
 }
 
+/// What recording a mapping came to.
+enum Created {
+    Mapped,
+    AlreadyMapped,
+    AppGone,
+}
+
 // spec: PGM#mapping-a-database
 // spec: PGDA#mappings
 pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx) -> HandlerResult {
@@ -339,21 +346,36 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
         .db
         .call(move |db| {
             db.atomically(|db| {
+                // Deregistering the app takes its hold and mapping does not,
+                // so the declaration is checked in the transaction that
+                // writes the mapping.
+                if declarations::recorded_one(db, &app, &db_name)?.is_none() {
+                    return Ok(Created::AppGone);
+                }
                 if !mappings::insert(db, &app, &db_name, &cluster, adopt)? {
-                    return Ok(false);
+                    return Ok(Created::AlreadyMapped);
                 }
                 if adopt {
                     mappings::record_objects(db, &app, &db_name, &wanted)?;
                 }
-                Ok(true)
+                Ok(Created::Mapped)
             })
         })
         .map_err(|e| OiError::internal(format!("recording the mapping: {e}")))?;
-    if !created {
-        return Err(invalid(format!(
-            "Postgres database {database} of app {} already has a mapping",
-            params.app
-        )));
+    match created {
+        Created::Mapped => {}
+        Created::AlreadyMapped => {
+            return Err(invalid(format!(
+                "Postgres database {database} of app {} already has a mapping",
+                params.app
+            )));
+        }
+        Created::AppGone => {
+            return Err(OiError::not_found(format!(
+                "app {} has no Postgres database named {database}",
+                params.app
+            )));
+        }
     }
 
     if params.adopt {
