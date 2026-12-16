@@ -283,7 +283,7 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
         ));
     }
     registered(state, &params.app)?;
-    let declared = recorded(state, &params.app, &database)?;
+    recorded(state, &params.app, &database)?;
     let _ = existing(state, &cluster_name)?;
     if params.held_database_id.is_some() {
         return Err(invalid(format!(
@@ -301,6 +301,9 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
             .hold_for_change(&params.app, &database),
     );
     let record = existing(state, &cluster_name)?;
+    // Read under the locks, so that a change to the declarations that was
+    // admitted before this mapping existed is the one it is admitted against.
+    let declared = recorded(state, &params.app, &database)?;
 
     if mapping_of(state, &params.app, &database)?.is_some() {
         return Err(invalid(format!(
@@ -471,7 +474,7 @@ pub(crate) fn remap_database(
     let database = database_name(&params.database)?;
     let target_name = cluster_name(&params.cluster)?;
     registered_or_recorded(state, &params.app)?;
-    let declared = recorded(state, &params.app, &database)?;
+    recorded(state, &params.app, &database)?;
     let mapping = mapping_of(state, &params.app, &database)?.ok_or_else(|| {
         OiError::not_found(format!(
             "Postgres database {database} of app {} has no mapping",
@@ -504,6 +507,7 @@ pub(crate) fn remap_database(
             .hold_for_change(&params.app, &database),
     );
     let target = existing(state, &target_name)?;
+    let declared = recorded(state, &params.app, &database)?;
     let mapping = mapping_of(state, &params.app, &database)?.ok_or_else(|| {
         OiError::not_found(format!(
             "Postgres database {database} of app {} has no mapping",
