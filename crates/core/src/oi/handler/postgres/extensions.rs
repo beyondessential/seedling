@@ -215,25 +215,12 @@ pub(crate) fn apply_images(
     let mut next = record.clone();
     next.extension_images = images;
     let key = next.key();
-    let bundle = crate::runtime::postgres::definition::bundle(&next);
-    let seed = super::registered_seed(state, &key)?;
-    let (app, script_error) = crate::runtime::apps::evaluate(
-        &key,
-        &bundle,
-        &std::collections::BTreeMap::new(),
-        &seed,
-        crate::oi::handler::apps::postgres_names(state, &key)?,
-        &state.script_limits,
-    );
-    if let Some(e) = script_error {
-        return Err(OiError::internal(format!(
-            "the built-in cluster definition does not evaluate: {e}"
-        )));
-    }
+    let rebuilt = super::rebuild(state, &next)?;
+
     let (name, images, written) = (
         next.name.clone(),
         next.extension_images.clone(),
-        Arc::clone(&bundle),
+        Arc::clone(&rebuilt.bundle),
     );
     let key_owned = key.clone();
     let generation = state
@@ -251,20 +238,7 @@ pub(crate) fn apply_images(
             })
         })
         .map_err(|e| OiError::internal(format!("recording the cluster's extension images: {e}")))?;
-    crate::oi::handler::apps::record_initial_run(
-        state, &key, &bundle, &seed, generation, &app, None,
-    );
-    state.registry.write().replace_definition(
-        &key,
-        bundle,
-        crate::runtime::definition::Source::built_in(),
-        app,
-        None,
-        generation,
-    );
-    if let Some(entry) = state.registry.read().get(key.as_str()) {
-        crate::oi::handler::apps::sync_fault_state(&state.db, entry);
-    }
+    super::adopt_rebuilt(state, &key, rebuilt, generation);
     Ok(())
 }
 

@@ -774,6 +774,65 @@ fn rests_on(record: &ClusterRecord) -> (u32, String, u32, u32, Vec<RunningImage>
     )
 }
 
+/// A cluster's definition rendered from a record it is to move to, ready to
+/// be adopted once the record is written.
+struct Rebuilt {
+    bundle: Arc<seedling_bundle::Bundle>,
+    app: crate::defs::app::App,
+    seed: AppSeed,
+}
+
+/// Render `next`'s definition and evaluate it, before anything is written.
+///
+/// The cluster's definition is rendered from its record, so a record a change
+/// moves the cluster to is a new definition, which is evaluated first so that
+/// one that does not evaluate changes nothing.
+// spec: PGCL#images
+// spec: PGCL#extensions
+fn rebuild(state: &OiState, next: &ClusterRecord) -> Result<Rebuilt, OiError> {
+    let key = next.key();
+    let bundle = definition::bundle(next);
+    let seed = registered_seed(state, &key)?;
+    let (app, script_error) = crate::runtime::apps::evaluate(
+        &key,
+        &bundle,
+        &BTreeMap::new(),
+        &seed,
+        super::apps::postgres_names(state, &key)?,
+        &state.script_limits,
+    );
+    if let Some(e) = script_error {
+        return Err(OiError::internal(format!(
+            "the built-in cluster definition does not evaluate: {e}"
+        )));
+    }
+    Ok(Rebuilt { bundle, app, seed })
+}
+
+/// Put a [`Rebuilt`] definition in the registry under `generation`, the
+/// generation its record was written with.
+///
+/// Called only after that write has committed: the definition is durable by
+/// the time it is observable, so a crash between the two leaves the registry
+/// behind the record rather than ahead of it.
+// spec: PGCL#clusters
+fn adopt_rebuilt(state: &OiState, key: &AppName, rebuilt: Rebuilt, generation: u64) {
+    let Rebuilt { bundle, app, seed } = rebuilt;
+    super::apps::record_initial_run(state, key, &bundle, &seed, generation, &app, None);
+    // Durable; now observable.
+    state.registry.write().replace_definition(
+        key,
+        bundle,
+        Source::built_in(),
+        app,
+        None,
+        generation,
+    );
+    if let Some(entry) = state.registry.read().get(key.as_str()) {
+        super::apps::sync_fault_state(&state.db, entry);
+    }
+}
+
 /// A base image to move a cluster to, with what its probe read of it.
 struct NewBaseImage {
     image: String,
@@ -873,22 +932,8 @@ pub(crate) fn update_cluster(
             next.gid = new.facts.gid;
             // spec: PGCL#extensions
             next.extension_images = extensions::plan_images(state, &next)?;
-            let bundle = definition::bundle(&next);
-            let seed = registered_seed(state, &key)?;
-            let (app, script_error) = crate::runtime::apps::evaluate(
-                &key,
-                &bundle,
-                &BTreeMap::new(),
-                &seed,
-                super::apps::postgres_names(state, &key)?,
-                &state.script_limits,
-            );
-            if let Some(e) = script_error {
-                return Err(OiError::internal(format!(
-                    "the built-in cluster definition does not evaluate: {e}"
-                )));
-            }
-            Some((next, bundle, app, seed))
+            let rebuilt = rebuild(state, &next)?;
+            Some((next, rebuilt))
         }
     };
 
@@ -921,7 +966,7 @@ pub(crate) fn update_cluster(
     let (name_owned, key_owned) = (name.clone(), key.clone());
     let written = rebuilt
         .as_ref()
-        .map(|(next, bundle, ..)| (next.clone(), Arc::clone(bundle)));
+        .map(|(next, rebuilt)| (next.clone(), Arc::clone(&rebuilt.bundle)));
     let generation = state
         .db
         .call(move |db| {
@@ -952,20 +997,8 @@ pub(crate) fn update_cluster(
         })
         .map_err(|e| OiError::internal(format!("recording the change: {e}")))?;
 
-    if let (Some((_, bundle, app, seed)), Some(generation)) = (rebuilt, generation) {
-        super::apps::record_initial_run(state, &key, &bundle, &seed, generation, &app, None);
-        // Durable; now observable.
-        state.registry.write().replace_definition(
-            &key,
-            bundle,
-            Source::built_in(),
-            app,
-            None,
-            generation,
-        );
-        if let Some(entry) = state.registry.read().get(key.as_str()) {
-            super::apps::sync_fault_state(&state.db, entry);
-        }
+    if let (Some((_, rebuilt)), Some(generation)) = (rebuilt, generation) {
+        adopt_rebuilt(state, &key, rebuilt, generation);
     }
 
     // spec: PGCL#clusters
