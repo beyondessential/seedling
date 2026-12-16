@@ -42,7 +42,8 @@ X9 and Y9 build in parallel. Y9 merges into R9 first; X9 then updates from R9 an
 - [x] Overrides method with validation against the running cluster
 - [x] `awaiting_restart` and `awaiting_restart_known` in the listing and the settings answer
 - [x] Connection count and capacity, listing's `connections`, shortfall checks and fault
-- [ ] Upgrade override check (with the upgrade card)
+- [ ] Upgrade override check (with the upgrade card; filed on R9)
 - [ ] Console: budget, connections, what awaits a restart (with the console card; no Postgres view exists yet)
-- [ ] `/dev/shm` sized for parallel query
-- [ ] After Y9 merges: update from R9, read declared bounds (default min 1, max 20) through the seam
+- [ ] `/dev/shm` sized for parallel query (needs a container-spec option; filed on R9 for a card of its own)
+- [x] After Y9 merges: update from R9
+- [ ] Read mapped databases' declared bounds through the seam (with the mapping card; filed on R9)
