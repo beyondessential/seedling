@@ -1473,6 +1473,17 @@ impl Reconciler {
     }
 }
 
+/// Which ended holders a pass of [`Reconciler::release_ended_ranges`] looks
+/// at.
+#[derive(Clone, Copy)]
+enum RangeSweep<'a> {
+    /// Shell sessions.
+    Shells,
+    /// Pod instances, given the display names of those the desired state has
+    /// running.
+    Pods(&'a HashSet<String>),
+}
+
 impl Reconciler {
     /// Build the effective-scale map for every Deployment in an app.
     ///
@@ -1672,7 +1683,7 @@ impl Reconciler {
         // given out again only after the isolation install has cleared every
         // earlier session's translations.
         self.reconcile_stray_shells().await;
-        self.release_ended_ranges(None).await;
+        self.release_ended_ranges(RangeSweep::Shells).await;
 
         if isolation.is_err() || metadata.is_err() {
             return true;
@@ -1711,7 +1722,8 @@ impl Reconciler {
                 })
                 .map(|dr| dr.instance.display_name.clone())
                 .collect();
-            self.release_ended_ranges(Some(&running_pods)).await;
+            self.release_ended_ranges(RangeSweep::Pods(&running_pods))
+                .await;
         }
 
         if apps.is_empty() {
@@ -2536,20 +2548,16 @@ impl Reconciler {
         }
     }
 
-    /// Release the ID range of every shell session that is no longer
-    /// registered and whose container is established gone. A session ends by
-    /// many paths, some before its container exists; those that end without
-    /// releasing their range, and those a daemon restart ended, are released
-    /// here.
-    ///
-    /// With `running_pods`, the display names of the pod instances the
-    /// desired state has running, also release the range of every other pod
-    /// instance once no unit and no container of it is established to remain:
-    /// a stop that could not establish that leaves the range to this sweep.
-    /// Without it, which pods are to run is not known, and no pod's range is
-    /// released.
+    /// Release the ID ranges of ended holders of one kind. A shell session's
+    /// is released once the session is no longer registered and its container
+    /// is established gone: a session ends by many paths, some before its
+    /// container exists, and those that end without releasing their range, or
+    /// that a daemon restart ended, are released here. A pod instance's is
+    /// released once it is not among the instances the desired state has
+    /// running and no unit and no container of it is established to remain: a
+    /// stop that could not establish that leaves the range to this sweep.
     // spec: ACTU#user-namespaces
-    async fn release_ended_ranges(&self, running_pods: Option<&HashSet<String>>) {
+    async fn release_ended_ranges(&self, sweep: RangeSweep<'_>) {
         use crate::{
             runtime::id_ranges::{self, Holder},
             system::types::{ContainerFilter, SESSION_ID_LABEL},
@@ -2563,8 +2571,8 @@ impl Reconciler {
             }
         };
         for range in ranges {
-            match &range.holder {
-                Holder::Shell(session_id) => {
+            match (&range.holder, sweep) {
+                (Holder::Shell(session_id), RangeSweep::Shells) => {
                     let session: Option<seedling_protocol::names::SessionId> =
                         session_id.parse().ok();
                     if session.is_some_and(|id| self.shells.contains(&id)) {
@@ -2587,17 +2595,14 @@ impl Reconciler {
                         }
                     }
                 }
-                Holder::Pod(display_name) => {
-                    let Some(running_pods) = running_pods else {
-                        continue;
-                    };
+                (Holder::Pod(display_name), RangeSweep::Pods(running_pods)) => {
                     if running_pods.contains(display_name)
                         || !self.actuator.pod_holder_gone(display_name).await
                     {
                         continue;
                     }
                 }
-                Holder::Proxy | Holder::Resolver => continue,
+                _ => continue,
             }
             if let Err(e) = self.actuator.release_id_range(range.holder.clone()) {
                 warn!(holder = %range.holder, "cannot release an ended holder's ID range: {e}");
@@ -5188,7 +5193,7 @@ mod tests {
             )],
         );
 
-        oi.block_on(reconciler.release_ended_ranges(None));
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Shells));
 
         let held = |id: seedling_protocol::names::SessionId| {
             let holder = Holder::shell(id.to_string());
@@ -5231,14 +5236,14 @@ mod tests {
                 .is_some()
         };
 
-        oi.block_on(reconciler.release_ended_ranges(None));
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Shells));
         assert!(
             held("app-web-gone"),
-            "which pods are to run is not known, so no pod's range is released"
+            "a sweep of shell sessions releases no pod's range"
         );
 
         let running = HashSet::from(["app-web-running".to_owned()]);
-        oi.block_on(reconciler.release_ended_ranges(Some(&running)));
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Pods(&running)));
         assert!(!held("app-web-gone"), "nothing of it remains");
         assert!(held("app-web-lingering"), "its container remains");
         assert!(held("app-web-running"), "it is to run");
