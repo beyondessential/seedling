@@ -178,6 +178,17 @@ impl Session {
             .map_err(|e| failed(what, e))
     }
 
+    /// The first column of the first row `sql` answers, as text, for a test to
+    /// compare.
+    #[cfg(test)]
+    pub async fn query_text(&self, sql: &str, param: &str) -> Option<String> {
+        self.client
+            .query_opt(sql, &[&param])
+            .await
+            .expect("the query runs")
+            .map(|row| row.get(0))
+    }
+
     /// Whether the cluster holds a database named `dbname`.
     pub async fn database_exists(&self, dbname: &str) -> Result<bool> {
         self.flag(
@@ -388,6 +399,20 @@ impl Session {
             &format!("ALTER DATABASE {} CONNECTION LIMIT {limit}", ident(dbname)),
         )
         .await
+    }
+
+    /// The extensions the cluster can create, those whose control files it
+    /// can see.
+    pub async fn available_extensions(&self) -> Result<Vec<String>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT name FROM pg_available_extensions ORDER BY name",
+                &[],
+            )
+            .await
+            .map_err(|e| failed("listing the cluster's extensions", e))?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
     }
 
     /// The extensions created in the database this session is connected to.

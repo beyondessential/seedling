@@ -1,0 +1,322 @@
+//! Keeping each live Postgres database ready on its cluster.
+//!
+//! One pass looks at every live database mapped to a cluster, creates what is
+//! missing and corrects what has drifted, and reports each database ready or
+//! not, with the reason. A pass changes nothing on a database that is already
+//! ready.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use seedling_protocol::names::{AppName, PostgresClusterName};
+
+use super::{
+    admin::{RoleAttributes, Session},
+    clusters::ClusterRecord,
+    databases,
+    declarations::{self, Declared},
+    mappings,
+    names::{Allocation, Key},
+};
+use crate::runtime::{
+    db::{Db, DbHandle},
+    secrets::Cipher,
+};
+
+/// One role of a live Postgres database, under its recorded name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Role {
+    /// The role's name in the definition, `None` for the owner role.
+    pub declared: Option<String>,
+    pub name: String,
+    pub password: String,
+    /// Whether the definition no longer declares the role.
+    pub retired: bool,
+}
+
+/// A Postgres database that is live on its cluster.
+// spec: PGDA#mappings
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    pub app: AppName,
+    pub database: String,
+    pub dbname: String,
+    pub roles: Vec<Role>,
+    pub declared: Declared,
+}
+
+impl Live {
+    /// The owner role.
+    pub fn owner(&self) -> &Role {
+        self.roles
+            .iter()
+            .find(|role| role.declared.is_none())
+            .expect("a live database has an owner role")
+    }
+
+    /// Who the database is, for a message.
+    pub fn who(&self) -> String {
+        format!("{}/{}", self.app, self.database)
+    }
+}
+
+/// Whether a live Postgres database is ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    Ready,
+    /// Not ready, for the reason given.
+    NotReady(String),
+}
+
+impl Standing {
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Ready => None,
+            Self::NotReady(reason) => Some(reason),
+        }
+    }
+}
+
+/// The Postgres databases live on `cluster`: mapped to it, declared by their
+/// app's recorded definition, and of an installed app.
+// spec: PGDA#mappings
+pub fn live(
+    db: &Db,
+    cipher: &Cipher,
+    cluster: &PostgresClusterName,
+) -> rusqlite::Result<Vec<Live>> {
+    let mut live = Vec::new();
+    for mapping in mappings::to_cluster(db, cluster)? {
+        let installed: bool = db.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM registered_apps \
+                 WHERE name = ?1 AND installed = 1 AND uninstalling = 0)",
+            [&mapping.app],
+            |row| row.get(0),
+        )?;
+        if !installed {
+            continue;
+        }
+        let Some(declared) = declarations::recorded_one(db, &mapping.app, &mapping.database)?
+        else {
+            continue;
+        };
+        if !declared.declared {
+            continue;
+        }
+        let names = databases::recorded(db, cipher, &mapping.app)?;
+        let roles = names
+            .iter()
+            .filter(|(key, _)| key.database == mapping.database)
+            .map(|(key, allocation)| role_of(key, allocation, &declared))
+            .collect::<Vec<_>>();
+        let Some(owner) = names.get(&Key::database(&mapping.database)) else {
+            continue;
+        };
+        live.push(Live {
+            app: mapping.app,
+            database: mapping.database,
+            dbname: owner.dbname.clone(),
+            roles,
+            declared,
+        });
+    }
+    Ok(live)
+}
+
+fn role_of(key: &Key, allocation: &Allocation, declared: &Declared) -> Role {
+    Role {
+        retired: key
+            .role
+            .as_ref()
+            .is_some_and(|role| !declared.roles.contains(role)),
+        declared: key.role.clone(),
+        name: allocation.role_name.clone(),
+        password: allocation.password.clone(),
+    }
+}
+
+/// What a pass found of each live database, by app and database.
+pub type Standings = BTreeMap<(AppName, String), Standing>;
+
+/// Bring every database of `live` ready on `cluster`, whose socket is in
+/// `sockets`, and say how each stands.
+///
+/// An error is that the cluster could not be worked on at all, which leaves
+/// none of its databases' standing known.
+// spec: PGDA#readiness
+pub async fn pass(
+    sockets: &Path,
+    cluster: &ClusterRecord,
+    db: &DbHandle,
+    live: &[Live],
+) -> Result<Standings, String> {
+    let mut standings = Standings::new();
+    if live.is_empty() {
+        return Ok(standings);
+    }
+    let admin = Session::connect(sockets, "postgres").await?;
+    restrict_default_databases(&admin).await?;
+    let available: BTreeSet<String> = admin.available_extensions().await?.into_iter().collect();
+    for database in live {
+        let standing = match ready(sockets, &admin, cluster, db, database, &available).await {
+            Ok(standing) => standing,
+            Err(e) => Standing::NotReady(format!("it could not be made ready: {e}")),
+        };
+        standings.insert((database.app.clone(), database.database.clone()), standing);
+    }
+    Ok(standings)
+}
+
+/// Stop every role but the superuser from connecting to the databases a
+/// cluster starts with, so that an app's roles reach nothing but their own.
+// spec: PGDA#roles
+async fn restrict_default_databases(admin: &Session) -> Result<(), String> {
+    for dbname in ["postgres", "template1"] {
+        if admin.public_may_connect(dbname).await? {
+            admin.revoke_public_connect(dbname).await?;
+        }
+    }
+    Ok(())
+}
+
+fn not_ready(reason: impl Into<String>) -> Result<Standing, String> {
+    Ok(Standing::NotReady(reason.into()))
+}
+
+async fn ready(
+    sockets: &Path,
+    admin: &Session,
+    cluster: &ClusterRecord,
+    db: &DbHandle,
+    live: &Live,
+    available: &BTreeSet<String>,
+) -> Result<Standing, String> {
+    // spec: PGDA#readiness
+    if cluster.major < live.declared.min_major {
+        return not_ready(format!(
+            "cluster {} runs major version {}, and the database needs at least {}",
+            cluster.name, cluster.major, live.declared.min_major
+        ));
+    }
+    // spec: PGDA#readiness
+    if let Some(missing) = live
+        .declared
+        .extensions
+        .iter()
+        .find(|extension| !available.contains(*extension))
+    {
+        return not_ready(format!(
+            "cluster {} does not run the extension {missing}",
+            cluster.name
+        ));
+    }
+
+    let recorded = {
+        let (app, database) = (live.app.clone(), live.database.clone());
+        db.call(move |db| mappings::objects(db, &app, &database))
+            .map_err(|e| format!("reading what is recorded on the cluster: {e}"))?
+    };
+
+    // spec: PGDA#mappings
+    // An object under a recorded name that the runtime has not recorded is
+    // an operator's, and is left as it is.
+    let owner = live.owner();
+    if !recorded.contains(&None) {
+        if admin.database_exists(&live.dbname).await? {
+            return not_ready(format!(
+                "cluster {} already holds a database named {}, which is not recorded as this \
+                 database's; adopt it or remove it",
+                cluster.name, live.dbname
+            ));
+        }
+        if admin.role_exists(&owner.name).await? {
+            return not_ready(format!(
+                "cluster {} already holds a role named {}, which is not recorded as this \
+                 database's; adopt it or remove it",
+                cluster.name, owner.name
+            ));
+        }
+    }
+    for role in live.roles.iter().filter(|role| role.declared.is_some()) {
+        if !recorded.contains(&role.declared) && admin.role_exists(&role.name).await? {
+            return not_ready(format!(
+                "cluster {} already holds a role named {}, which is not recorded as this \
+                 database's; adopt it or remove it",
+                cluster.name, role.name
+            ));
+        }
+    }
+
+    // A row is written before the statement it covers, so a crash between the
+    // two leaves objects the runtime recognises as its own.
+    let wanted: Vec<Option<String>> = live.roles.iter().map(|r| r.declared.clone()).collect();
+    if wanted.iter().any(|role| !recorded.contains(role)) {
+        let (app, database, wanted) = (live.app.clone(), live.database.clone(), wanted);
+        db.call(move |db| mappings::record_objects(db, &app, &database, &wanted))
+            .map_err(|e| format!("recording what the cluster is to hold: {e}"))?;
+    }
+
+    for role in &live.roles {
+        ensure_role(admin, role).await?;
+    }
+    // spec: PGDA#roles
+    if admin.database_exists(&live.dbname).await? {
+        if admin.database_owner(&live.dbname).await?.as_deref() != Some(owner.name.as_str()) {
+            admin.set_database_owner(&live.dbname, &owner.name).await?;
+        }
+    } else {
+        admin.create_database(&live.dbname, &owner.name).await?;
+    }
+    if admin.public_may_connect(&live.dbname).await? {
+        admin.revoke_public_connect(&live.dbname).await?;
+    }
+    for role in &live.roles {
+        if !admin.may_connect(&role.name, &live.dbname).await? {
+            admin.grant_connect(&live.dbname, &role.name).await?;
+        }
+    }
+    // spec: PGDB#builder-methods
+    let limit = live.declared.connections.max;
+    if admin.connection_limit(&live.dbname).await? != Some(i32::try_from(limit).unwrap_or(i32::MAX))
+    {
+        admin.set_connection_limit(&live.dbname, limit).await?;
+    }
+
+    // spec: PGDA#readiness
+    if !live.declared.extensions.is_empty() {
+        let session = Session::connect(sockets, &live.dbname).await?;
+        let present: BTreeSet<String> = session.extensions().await?.into_iter().collect();
+        for extension in live.declared.extensions.difference(&present) {
+            session.create_extension(extension).await?;
+        }
+    }
+    Ok(Standing::Ready)
+}
+
+/// Create `role`, or correct it, so that it is as its record and its
+/// definition say.
+// spec: PGDA#roles
+async fn ensure_role(admin: &Session, role: &Role) -> Result<(), String> {
+    let wanted = if role.retired {
+        RoleAttributes::RETIRED
+    } else {
+        RoleAttributes::APP
+    };
+    match admin.role_attributes(&role.name).await? {
+        None => {
+            admin
+                .create_role(&role.name, wanted, &role.password)
+                .await?;
+            return Ok(());
+        }
+        Some(have) if have != wanted => admin.set_role_attributes(&role.name, wanted).await?,
+        Some(_) => {}
+    }
+    if admin.password_is(&role.name, &role.password).await? != Some(true) {
+        admin.set_password(&role.name, &role.password).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
