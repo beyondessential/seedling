@@ -74,14 +74,19 @@ pub(crate) fn inputs(state: &OiState) -> Result<Inputs, OiError> {
 
 /// Refuse a change from `before` to `after` that leaves a cluster short of its
 /// connections, naming each.
+///
+/// `asking` names the clusters the change asks more connections of, as
+/// [`tuner::shortfalls`] takes them.
 // spec: PGCL#resource-parts
+// spec: PGDA#mappings
 pub(crate) fn refuse_shortfalls(
     host: HostResources,
     before: &Inputs,
     after: &Inputs,
+    asking: &[&PostgresClusterName],
 ) -> Result<(), OiError> {
     let tuned = tuner::tune(host, after);
-    let short = tuner::shortfalls(&tuner::tune(host, before), &tuned);
+    let short = tuner::shortfalls(&tuner::tune(host, before), &tuned, asking);
     if short.is_empty() {
         return Ok(());
     }
@@ -116,7 +121,7 @@ pub(crate) fn check_weight(
             cluster.budget_weight = weight;
         }
     }
-    refuse_shortfalls(host()?, &before, &after)
+    refuse_shortfalls(host()?, &before, &after, &[])
 }
 
 /// Refuse creating `record`, where it would leave another cluster short of its
@@ -127,7 +132,7 @@ pub(crate) fn check_new(state: &OiState, record: &ClusterRecord) -> Result<(), O
     let mut after = before.clone();
     after.clusters.push(record.clone());
     after.clusters.sort_by(|a, b| a.name.cmp(&b.name));
-    refuse_shortfalls(host()?, &before, &after)
+    refuse_shortfalls(host()?, &before, &after, &[])
 }
 
 /// What waits for the cluster to restart, as the listing gives it, and
@@ -448,7 +453,7 @@ pub(crate) fn set_budget(state: &OiState, params: BudgetParams, ctx: &RequestCtx
     if let Some(processors) = params.processors {
         after.operator.processors = processors;
     }
-    refuse_shortfalls(host, &before, &after)?;
+    refuse_shortfalls(host, &before, &after, &[])?;
 
     let operator = after.operator;
     state

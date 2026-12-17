@@ -136,7 +136,16 @@ fn admit(
 ) -> Result<(), OiError> {
     let before = tuning::inputs(state)?;
     let after = before.shifted(changes);
-    tuning::refuse_shortfalls(tuning::host()?, &before, &after)
+    // The clusters the change asks more of, which are refused whenever they
+    // cannot sustain their databases' minimums afterwards: a cluster already
+    // below them does not have to be taken further below for a mapping onto
+    // it to be one it cannot sustain.
+    let asking: Vec<&PostgresClusterName> = changes
+        .iter()
+        .filter(|(_, remove, add)| add.minimum > remove.minimum)
+        .map(|(cluster, ..)| *cluster)
+        .collect();
+    tuning::refuse_shortfalls(tuning::host()?, &before, &after, &asking)
 }
 
 fn bounds(declared: &Declared) -> Connections {

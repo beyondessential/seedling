@@ -168,20 +168,30 @@ pub fn tune(host: HostResources, inputs: &Inputs) -> BTreeMap<PostgresClusterNam
 }
 
 /// The clusters a change from `before` to `after` would leave short of their
-/// connections: taken below their minimums, or lowered further where they
-/// were already below them.
+/// connections.
+///
+/// `asking` names the clusters the change asks more connections of: one of
+/// those is short whenever it cannot sustain its databases' minimums after
+/// the change, whether or not it could before, since a cluster already below
+/// them is not one to put another database on. Every other cluster is short
+/// only where the change makes matters worse, taking it below its minimums or
+/// lowering what it can sustain further, so that a change leaving an already
+/// short cluster no shorter is not held to it.
 // spec: PGCL#resource-parts
+// spec: PGDA#mappings
 pub fn shortfalls(
     before: &BTreeMap<PostgresClusterName, Tuned>,
     after: &BTreeMap<PostgresClusterName, Tuned>,
+    asking: &[&PostgresClusterName],
 ) -> Vec<PostgresClusterName> {
     after
         .iter()
         .filter(|(name, now)| {
             now.short()
-                && before
-                    .get(*name)
-                    .is_none_or(|was| !was.short() || now.sustainable < was.sustainable)
+                && (asking.contains(name)
+                    || before
+                        .get(*name)
+                        .is_none_or(|was| !was.short() || now.sustainable < was.sustainable))
         })
         .map(|(name, _)| name.clone())
         .collect()
@@ -445,13 +455,55 @@ mod tests {
         let mut after = before.clone();
         after.clusters[1].budget_weight = 3.0;
         assert_eq!(
-            shortfalls(&tune(HOST, &before), &tune(HOST, &after)),
+            shortfalls(&tune(HOST, &before), &tune(HOST, &after), &[]),
             vec![name("alpha")]
         );
         // A cluster already short is not held to a change that helps it.
         let mut helps = after.clone();
         helps.clusters[1].budget_weight = 2.0;
-        assert!(shortfalls(&tune(HOST, &after), &tune(HOST, &helps)).is_empty());
+        assert!(shortfalls(&tune(HOST, &after), &tune(HOST, &helps), &[]).is_empty());
+    }
+
+    // spec: PGDA#mappings
+    #[test]
+    fn a_cluster_already_short_is_short_for_a_change_asking_more_of_it() {
+        let mut before = inputs(&[("alpha", 1.0), ("beta", 1.0)]);
+        let capacity = tune(HOST, &before)[&name("alpha")].sustainable;
+        // A host that shrank, or a part that moved, leaves it below its
+        // databases' minimums without any request having been refused.
+        before.connections.insert(
+            name("alpha"),
+            Connections {
+                minimum: capacity + 1,
+                maximum: capacity + 1,
+            },
+        );
+        assert!(tune(HOST, &before)[&name("alpha")].short());
+
+        // Mapping another database raises the sum without changing what the
+        // cluster can sustain, so nothing worsens by the earlier measure.
+        let after = before.shifted(&[(
+            &name("alpha"),
+            Connections::default(),
+            Connections {
+                minimum: 1,
+                maximum: 1,
+            },
+        )]);
+        let (was, now) = (tune(HOST, &before), tune(HOST, &after));
+        assert_eq!(
+            now[&name("alpha")].sustainable,
+            was[&name("alpha")].sustainable
+        );
+
+        assert_eq!(
+            shortfalls(&was, &now, &[&name("alpha")]),
+            vec![name("alpha")],
+            "a cluster below its minimums cannot take another database"
+        );
+        // A change that asks nothing more of it is still not held to the
+        // shortfall it was already in.
+        assert!(shortfalls(&was, &now, &[]).is_empty());
     }
 
     // spec: PGDA#mappings
@@ -475,7 +527,7 @@ mod tests {
         assert_eq!(after.connections[&name("alpha")].minimum, u32::MAX);
         assert_eq!(after.connections[&name("alpha")].maximum, u32::MAX);
         assert_eq!(
-            shortfalls(&tune(HOST, &before), &tune(HOST, &after)),
+            shortfalls(&tune(HOST, &before), &tune(HOST, &after), &[]),
             vec![name("alpha")],
             "a minimum no host sustains is a shortfall"
         );
