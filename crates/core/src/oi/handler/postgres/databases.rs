@@ -169,10 +169,12 @@ pub(crate) fn admit_declarations(
         .db
         .call(move |db| -> rusqlite::Result<Vec<_>> {
             let mut moves = Vec::new();
+            let recorded = declarations::recorded(db, &lookup)?;
             for mapping in mappings::of_app(db, &lookup)? {
-                let old = declarations::recorded_one(db, &lookup, &mapping.database)?
+                let old = recorded
+                    .get(&mapping.database)
                     .filter(|d| d.declared)
-                    .map(|d| bounds(&d))
+                    .map(bounds)
                     .unwrap_or_default();
                 let new = declared
                     .get(&mapping.database)

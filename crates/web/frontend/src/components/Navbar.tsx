@@ -9,6 +9,7 @@ import HttpsIcon from "@mui/icons-material/Https";
 import InventoryIcon from "@mui/icons-material/Inventory2";
 import KeyIcon from "@mui/icons-material/Key";
 import ParkIcon from "@mui/icons-material/Park";
+import TableChartIcon from "@mui/icons-material/TableChart";
 import PeopleAltIcon from "@mui/icons-material/PeopleAlt";
 import RestartAltIcon from "@mui/icons-material/RestartAlt";
 import StorageIcon from "@mui/icons-material/Storage";
@@ -203,6 +204,16 @@ export function Navbar() {
             sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
           >
             <BackupIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="Postgres clusters">
+          <IconButton
+            size="small"
+            component={Link}
+            to="/postgres"
+            sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
+          >
+            <TableChartIcon fontSize="small" />
           </IconButton>
         </Tooltip>
         <Tooltip title="Canopy enrolment and reporting">
