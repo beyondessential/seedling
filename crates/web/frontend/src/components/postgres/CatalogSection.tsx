@@ -14,6 +14,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
+import { parseEnv, textLines } from "../../lib/postgres";
 import { formatRelative } from "../../lib/relative";
 import type { PostgresCatalog, PostgresCatalogEntry, PostgresCatalogKind } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
@@ -21,25 +22,6 @@ import { ActionDialog } from "../ActionDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 
 const monoSx = { fontFamily: "monospace" };
-
-/** `NAME=value` lines as the map the method takes, or the line that is not
- *  one. A blank line is skipped. */
-export function parseEnv(text: string): Record<string, string> | string {
-  const env: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
-    const at = line.indexOf("=");
-    if (at <= 0) return `"${line.trim()}" is not NAME=value`;
-    env[line.slice(0, at).trim()] = line.slice(at + 1);
-  }
-  return env;
-}
-
-const lines = (text: string) =>
-  text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "");
 
 // spec: UI#postgres
 function AddEntryDialog({ onDone, onClose }: { onDone: () => void; onClose: () => void }) {
@@ -70,7 +52,7 @@ function AddEntryDialog({ onDone, onClose }: { onDone: () => void; onClose: () =
       params.name = name.trim();
       // Leaving both out lets an entry that replaces a fetched one keep the
       // fetched entry's, so they are sent only when given.
-      if (lines(libraryDirs).length > 0) params.library_dirs = lines(libraryDirs);
+      if (textLines(libraryDirs).length > 0) params.library_dirs = textLines(libraryDirs);
       if (Object.keys(parsedEnv).length > 0) params.env = parsedEnv;
     }
     if ((await execute("/postgres/catalog/add", params)) === null) return;

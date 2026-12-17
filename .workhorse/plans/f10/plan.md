@@ -75,6 +75,8 @@ Held databases, upgrade, backup, shells and graphs are left to their own cards. 
 ## As built
 
 - `ClusterRow` and `ClusterDetail` became `ClusterTable` (one row per cluster, with `ClusterActions` holding Edit, Restart and Delete) and `ClusterSection` (one block per cluster below the table, as the mockup lays it out), which holds the cluster's databases, its overrides and the `ClusterHeldDatabases` slot. The upgrade, back-up and shell controls go into `ClusterActions`, and the backup detail into `ClusterSection`.
+- Every pure helper of the view lives in `src/lib/postgres.ts` and is unit-tested there: the event matcher, the grouping, the unsettled signature, the behind and awaiting-restart readings, `connectionsText`, `parseEnv`, `textLines`, `parseWeight` and `budgetForm`. Components hold only their own rendering.
+- The freshness wait doubles from 5 seconds to a minute while what it waits on stands unchanged, starting again as soon as any of it moves, and reads nothing while the tab is hidden: a reason a database is not ready can stand for as long as the view is open.
 - `ActionDialog` (a form dialog with the server's refusal and a tier-gated submit) is shared by every dialog, and `ConfirmDialog` is a thin wrapper over it.
 - Setting and clearing the budget both take `write` and clearing asks for no confirmation, as the console spec's Postgres section says; the plan's first draft had clearing as `dangerous`.
 - Every listing reads again on any `Postgres*` event, one matcher for all four, since each event moves at least one figure in each listing.

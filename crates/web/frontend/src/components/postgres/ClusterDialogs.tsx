@@ -1,18 +1,11 @@
 import { Checkbox, FormControlLabel, MenuItem, TextField } from "@mui/material";
 import { useState } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
+import { parseWeight } from "../../lib/postgres";
 import type { PostgresCluster, PostgresPriority } from "../../lib/types";
 import { ActionDialog } from "../ActionDialog";
 
 const PRIORITIES: PostgresPriority[] = ["high", "normal", "low"];
-
-/** The weight typed, or null where it is not a number above 0. A blank field
- *  is `undefined`: nothing was asked for. */
-function parseWeight(text: string): number | null | undefined {
-  if (text.trim() === "") return undefined;
-  const n = Number(text.trim());
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
 
 function PriorityField({
   value,

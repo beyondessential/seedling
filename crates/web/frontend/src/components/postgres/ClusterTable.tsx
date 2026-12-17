@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
-import { awaitingRestart, behind, versionText } from "../../lib/postgres";
+import { awaitingRestart, behind, connectionsText, versionText } from "../../lib/postgres";
 import { formatRelative } from "../../lib/relative";
 import type { PostgresCluster, PostgresClusterState } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
@@ -80,12 +80,6 @@ function ClusterStateCell({ cluster }: { cluster: PostgresCluster }) {
       )}
     </Box>
   );
-}
-
-function connectionsText(cluster: PostgresCluster): string {
-  const c = cluster.connections;
-  if (c === null) return "—";
-  return `${c.count} of ${c.capacity} (minimum ${c.minimum})`;
 }
 
 type ClusterDialog = "edit" | "restart" | "delete";

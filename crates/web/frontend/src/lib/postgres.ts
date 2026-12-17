@@ -1,3 +1,4 @@
+import { parseQuantity } from "./quantity";
 import type {
   PostgresAwaitingRestart,
   PostgresCluster,
@@ -78,4 +79,82 @@ export function behind(cluster: PostgresCluster): Behind {
 /** A cluster's version as shown: the running version, else its major. */
 export function versionText(cluster: PostgresCluster): string {
   return cluster.version ?? `${cluster.major}`;
+}
+
+/** A cluster's connections as shown: how many it holds of what it can
+ *  sustain, and the minimum its databases promise. Connections the runtime
+ *  has no tuning for read as unknown, never as none. */
+export function connectionsText(cluster: PostgresCluster): string {
+  const c = cluster.connections;
+  if (c === null) return "—";
+  return `${c.count} of ${c.capacity} (minimum ${c.minimum})`;
+}
+
+/** The lines of a field, trimmed, with the blank ones dropped. */
+export function textLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+}
+
+/** `NAME=value` lines as the map a catalog entry takes, or the line that is
+ *  not one. A blank line is skipped. */
+export function parseEnv(text: string): Record<string, string> | string {
+  const env: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    const at = line.indexOf("=");
+    if (at <= 0) return `"${line.trim()}" is not NAME=value`;
+    env[line.slice(0, at).trim()] = line.slice(at + 1);
+  }
+  return env;
+}
+
+/** The budget weight a field asks for: a number above 0, `null` where what
+ *  was typed is not one, or `undefined` where the field is blank and the
+ *  weight is to be left as it is. */
+export function parseWeight(text: string): number | null | undefined {
+  if (text.trim() === "") return undefined;
+  const n = Number(text.trim());
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** The fields of the budget form, as typed. */
+export interface BudgetFields {
+  memory: string;
+  processors: string;
+}
+
+/** What a budget form makes of its fields: the request they ask for, as far
+ *  as they are valid, why a field cannot be sent, under the field it belongs
+ *  to, and whether any field was given at all. A blank field is left out of
+ *  the request, which leaves that part of the budget as it was, so a form
+ *  with both blank asks for nothing and is not sent. */
+export interface BudgetForm {
+  request: { memory?: number; processors?: number };
+  problems: { memory?: string; processors?: string };
+  given: boolean;
+}
+
+export function budgetForm(fields: BudgetFields): BudgetForm {
+  const request: BudgetForm["request"] = {};
+  const problems: BudgetForm["problems"] = {};
+  const memory = fields.memory.trim();
+  const processors = fields.processors.trim();
+  if (memory !== "") {
+    const parsed = parseQuantity(memory);
+    if (!("amount" in parsed)) problems.memory = parsed.problem;
+    else if (parsed.amount <= 0n) problems.memory = "Must be greater than 0";
+    else request.memory = Number(parsed.amount);
+  }
+  if (processors !== "") {
+    const n = Number(processors);
+    if (!Number.isInteger(n) || n <= 0) {
+      problems.processors = "Must be a whole number greater than 0";
+    } else {
+      request.processors = n;
+    }
+  }
+  return { request, problems, given: memory !== "" || processors !== "" };
 }
