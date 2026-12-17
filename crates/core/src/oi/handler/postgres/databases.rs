@@ -216,7 +216,8 @@ fn check_placed(state: &OiState, cluster: &ClusterRecord, dbname: &str) -> Resul
             "cluster {} holds no database named {dbname}, so there is nothing to adopt",
             cluster.name
         ))),
-        Err(e) => Err(invalid(format!(
+        // The check could not be made, which is not the request's fault.
+        Err(e) => Err(OiError::internal(format!(
             "cluster {} could not be checked for a database named {dbname}: {e}",
             cluster.name
         ))),
@@ -392,26 +393,28 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
     Ok(json!({ "mapped": true }))
 }
 
-/// Whether the cluster holds `dbname`, answering with why where that is not
-/// something an unmapping or a remapping can go on from until holding is
-/// available.
+/// Whether the cluster holds anything of `live` under its recorded names,
+/// answering with why where that is not something an unmapping or a remapping
+/// can go on from until holding is available.
 // spec: PGDA#removing-a-mapping
 fn refuse_while_held(
     state: &OiState,
     cluster: &PostgresClusterName,
-    dbname: &str,
+    live: &readiness::Live,
     what: &str,
 ) -> Result<(), OiError> {
     let sockets = state.driver.volume_store.postgres_socket_dir(cluster);
-    match block_on(readiness::placement(&sockets, dbname)) {
-        Ok(Placement::Absent) => Ok(()),
-        Ok(Placement::Placed) => Err(invalid(format!(
-            "cluster {cluster} holds the database {dbname}, which {what} would have to hold, \
+    match block_on(readiness::held_of(&sockets, live)) {
+        Ok(None) => Ok(()),
+        Ok(Some(held)) => Err(invalid(format!(
+            "cluster {cluster} holds {held}, which {what} would have to hold, \
              and {HOLDING_UNAVAILABLE}"
         ))),
-        Err(e) => Err(invalid(format!(
-            "whether cluster {cluster} holds the database {dbname} could not be determined, \
-             which {what} needs to know before holding it: {e}"
+        // The check could not be made, which is not the request's fault.
+        Err(e) => Err(OiError::internal(format!(
+            "what cluster {cluster} holds of Postgres database {} could not be determined, \
+             which {what} needs to know before holding it: {e}",
+            live.database
         ))),
     }
 }
@@ -422,7 +425,8 @@ fn require_idle(state: &OiState, app: &AppName, database: &str) -> Result<(), Oi
         Ok(Some(instance)) => Err(invalid(format!(
             "instance {instance} of a pod that mounts Postgres database {database} is running"
         ))),
-        Err(e) => Err(invalid(format!(
+        // The check could not be made, which is not the request's fault.
+        Err(e) => Err(OiError::internal(format!(
             "whether an instance that mounts Postgres database {database} is running could not be \
              determined: {e}"
         ))),
@@ -459,8 +463,13 @@ pub(crate) fn unmap_database(
         ))
     })?;
     require_idle(state, &params.app, &database)?;
-    let dbname = recorded_dbname(state, &params.app, &database)?;
-    refuse_while_held(state, &mapping.cluster, &dbname, "unmapping")?;
+    let live = live_of(
+        state,
+        &params.app,
+        &database,
+        recorded(state, &params.app, &database)?,
+    )?;
+    refuse_while_held(state, &mapping.cluster, &live, "unmapping")?;
 
     let (app, db_name) = (params.app.clone(), database.clone());
     state
@@ -543,7 +552,7 @@ pub(crate) fn remap_database(
 
     let live = live_of(state, &params.app, &database, declared)?;
     check_placed(state, &target, &live.dbname)?;
-    refuse_while_held(state, &mapping.cluster, &live.dbname, "remapping")?;
+    refuse_while_held(state, &mapping.cluster, &live, "remapping")?;
 
     let wanted: Vec<Option<String>> = live.roles.iter().map(|r| r.declared.clone()).collect();
     let (app, db_name, to) = (params.app.clone(), database.clone(), target_name.clone());
@@ -618,11 +627,6 @@ pub(crate) fn remap_database(
     );
     state.tick_notify.notify_one();
     Ok(json!({ "remapped": true, "held_database_id": Value::Null }))
-}
-
-fn recorded_dbname(state: &OiState, app: &AppName, database: &str) -> Result<String, OiError> {
-    let declared = recorded(state, app, database)?;
-    live_of(state, app, database, declared).map(|live| live.dbname)
 }
 
 // spec: PGM#listing-databases

@@ -264,7 +264,8 @@ fn a_mapping_cannot_be_removed_while_whether_the_cluster_holds_the_database_is_u
         )
         .unwrap_err();
 
-    assert_eq!(refused.0, "requirements_invalid");
+    // A check that could not be made is not the request being at fault.
+    assert_eq!(refused.0, "internal");
     assert!(
         refused.1.contains("could not be determined"),
         "{}",
@@ -424,6 +425,54 @@ fn a_database_the_cluster_holds_cannot_be_unmapped_or_remapped_until_holding_exi
         assert_eq!(refused.0, "requirements_invalid");
         assert!(refused.1.contains("holding"), "{}", refused.1);
     }
+    assert_eq!(listed(&oi)[0]["cluster"], "main");
+}
+
+// spec: PGDA#removing-a-mapping
+// spec: PGDA#held-databases
+#[cfg(unix)]
+#[test]
+fn a_role_the_cluster_holds_without_the_database_is_not_unmapped_from_under_it() {
+    let Some(server) = Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let oi = TestOi::new();
+    app_with(&oi, r#"app.postgres("orders");"#);
+    cluster(&oi, "main");
+    serve(&oi, "main", &server);
+    map(&oi, "main").unwrap();
+    // A pass records and creates the roles before the database, so this is
+    // where one that stopped between the two leaves the cluster.
+    let owner = listed(&oi)[0]["dbname"].as_str().unwrap().to_owned();
+    oi.block_on(async {
+        crate::runtime::postgres::admin::Session::connect(&server.sockets(), "postgres")
+            .await
+            .unwrap()
+            .create_role(
+                &owner,
+                crate::runtime::postgres::admin::RoleAttributes::APP,
+                "x",
+            )
+            .await
+            .unwrap();
+    });
+
+    let refused = oi
+        .call(
+            "/postgres/databases/unmap",
+            json!({ "app": "shop", "database": "orders" }),
+        )
+        .unwrap_err();
+
+    assert_eq!(refused.0, "requirements_invalid");
+    assert!(
+        refused.1.contains(&owner) && refused.1.contains("holding"),
+        "{}",
+        refused.1
+    );
+    // The mapping stands, so the pass can finish what it started rather than
+    // the roles being left with nothing claiming them.
     assert_eq!(listed(&oi)[0]["cluster"], "main");
 }
 

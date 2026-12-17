@@ -422,6 +422,27 @@ pub async fn placement(sockets: &Path, dbname: &str) -> Result<Placement, String
     })
 }
 
+/// What the cluster, whose socket is in `sockets`, holds of `live` under its
+/// recorded names, as a phrase naming it, and `None` where it holds nothing.
+///
+/// A pass records and creates the roles before the database, so a pass that
+/// stopped between the two leaves the roles on the cluster without it. They
+/// are the database's as much as the database is, so whoever must hold what
+/// the cluster holds asks about both.
+// spec: PGDA#held-databases
+pub async fn held_of(sockets: &Path, live: &Live) -> Result<Option<String>, String> {
+    let admin = Session::connect(sockets, "postgres").await?;
+    if admin.database_exists(&live.dbname).await? {
+        return Ok(Some(format!("the database {}", live.dbname)));
+    }
+    for role in &live.roles {
+        if admin.role_attributes(&role.name).await?.is_some() {
+            return Ok(Some(format!("the role {}", role.name)));
+        }
+    }
+    Ok(None)
+}
+
 /// Take over the database `live` names on its cluster, which an operator
 /// placed there: the objects under the recorded names are `live`'s, the roles
 /// are brought into line, the owner role owns the database and everything in
