@@ -5,13 +5,14 @@ use std::{
     time::Duration,
 };
 
+use futures_util::FutureExt;
 use ipnet::Ipv6Net;
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use snafu::{ResultExt, Snafu};
 
 use crate::system::{
-    ContainerRuntime, ProcessManager, RESOLVER_BRIDGE,
+    BoxFuture, ContainerRuntime, ProcessManager, RESOLVER_BRIDGE,
     types::{
         ContainerState, ContainerStatus, SPEC_HASH_LABEL, TransientRestart, TransientUnitSpec,
     },
@@ -19,6 +20,7 @@ use crate::system::{
 use crate::system::{journal::INFRA_FIELD, priority::UnitStanding};
 
 use super::{resolver_addr, resolver_ipv4_subnet, resolver_network_prefix};
+use crate::system::translate::container::{id_map_args, volume_arg};
 
 pub(crate) const RESOLVER_BLUE: &str = "seedling-resolver-blue";
 pub(crate) const RESOLVER_GREEN: &str = "seedling-resolver-green";
@@ -149,13 +151,26 @@ enum Running {
     UpToDate,
     StaleImage,
     StaleConfig,
+    /// On another ID range than the resolver's recorded one, or in no user
+    /// namespace.
+    // spec: ACTU#user-namespaces
+    OffRange,
 }
 
-fn assess_running(state: &ContainerState, desired_image_id: &str, desired_config: &str) -> Running {
+fn assess_running(
+    state: &ContainerState,
+    desired_image_id: &str,
+    desired_config: &str,
+    id_range: u32,
+) -> Running {
     if state.image_id.as_deref() != Some(desired_image_id) {
         Running::StaleImage
     } else if state.spec_hash.as_deref() != Some(desired_config) {
         Running::StaleConfig
+    } else if !crate::runtime::id_ranges::on_recorded_range(state.id_range, Some(id_range)) {
+        // spec: ACTU#user-namespaces
+        // A resolver on another range, or none, is stale and started again.
+        Running::OffRange
     } else {
         Running::UpToDate
     }
@@ -172,6 +187,7 @@ async fn start_slot(
     data_dir: &Path,
     resolver_ip: &Ipv6Addr,
     config_hash: &str,
+    id_range: u32,
 ) -> Result<(), ResolverStartupError> {
     let unit_name = slot_unit(container_name);
 
@@ -209,7 +225,7 @@ async fn start_slot(
         .start_transient(TransientUnitSpec {
             name: unit_name,
             description: "seedling CoreDNS resolver".to_owned(),
-            exec_start: vec![
+            exec_start: [
                 "podman".to_owned(),
                 "run".to_owned(),
                 "--rm".to_owned(),
@@ -220,6 +236,11 @@ async fn start_slot(
                 "--read-only".to_owned(),
                 "--pids-limit".to_owned(),
                 "32".to_owned(),
+            ]
+            .into_iter()
+            // spec: ACTU#user-namespaces
+            .chain(id_map_args(id_range))
+            .chain([
                 "--name".to_owned(),
                 container_name.to_owned(),
                 "--network".to_owned(),
@@ -228,12 +249,14 @@ async fn start_slot(
                 resolver_ip.to_string(),
                 "--label".to_owned(),
                 format!("{SPEC_HASH_LABEL}={config_hash}"),
+                // spec: ACTU#volume-mounts
                 "--volume".to_owned(),
-                format!("{corefile_str}:/Corefile:ro"),
+                volume_arg(&corefile_str, "/Corefile", true, true),
                 RESOLVER_IMAGE.to_owned(),
                 "-conf".to_owned(),
                 "/Corefile".to_owned(),
-            ],
+            ])
+            .collect(),
             restart: TransientRestart::Always,
             log_extra_fields: vec![(INFRA_FIELD.to_owned(), "resolver".to_owned())],
             kill_signal: None,
@@ -263,30 +286,59 @@ async fn stop_slot(
 // Health checking
 // ---------------------------------------------------------------------------
 
+/// Asks the resolver listening at an address whether it is healthy.
+pub trait ResolverHealth: Send + Sync {
+    /// Whether the resolver at `addr` answers that it is healthy. One that
+    /// cannot be reached, or does not answer in time, is not.
+    fn is_healthy<'a>(&'a self, addr: &'a Ipv6Addr) -> BoxFuture<'a, bool>;
+}
+
+/// Asks the resolver over its HTTP health endpoint, through one client kept
+/// for every check, so its connection is reused from one check to the next.
+pub struct HttpResolverHealth {
+    client: reqwest::Client,
+}
+
+impl Default for HttpResolverHealth {
+    fn default() -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl ResolverHealth for HttpResolverHealth {
+    fn is_healthy<'a>(&'a self, addr: &'a Ipv6Addr) -> BoxFuture<'a, bool> {
+        async move {
+            let health_url = format!("http://[{addr}]:8080/health");
+            self.client
+                .get(&health_url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        }
+        .boxed()
+    }
+}
+
 #[tracing::instrument(skip_all, fields(%container_name))]
 async fn poll_until_healthy(
     container_name: &str,
     container: &dyn ContainerRuntime,
+    health: &dyn ResolverHealth,
     deadline: tokio::time::Instant,
     resolver_ip: &Ipv6Addr,
 ) -> Result<ResolverAddrs, ResolverStartupError> {
-    let health_url = format!("http://[{}]:8080/health", resolver_ip);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap_or_default();
-
     loop {
         if tokio::time::Instant::now() >= deadline {
             return TimeoutSnafu.fail();
         }
         if let Ok(Some(state)) = container.inspect(container_name).await
             && matches!(state.status, ContainerStatus::Running)
-            && client
-                .get(&health_url)
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
+            && health.is_healthy(resolver_ip).await
         {
             return Ok(ResolverAddrs { v6: *resolver_ip });
         }
@@ -330,12 +382,14 @@ pub async fn teardown_resolver(container: &dyn ContainerRuntime, process: &dyn P
 pub async fn ensure_resolver_running(
     container: &dyn ContainerRuntime,
     process: &dyn ProcessManager,
+    health: &dyn ResolverHealth,
     node_prefix: &Ipv6Net,
     data_dir: &Path,
     upstreams: &[SocketAddr],
     nat64_active: bool,
     force_dns64_translation: bool,
     inline_health_fail_count: &AtomicU32,
+    id_range: u32,
 ) -> Result<ResolverAddrs, ResolverStartupError> {
     let resolver_prefix = resolver_network_prefix(node_prefix);
     let resolver_ip = resolver_addr(node_prefix);
@@ -409,19 +463,9 @@ pub async fn ensure_resolver_running(
 
     match active_state {
         Some(state) if matches!(state.status, ContainerStatus::Running) => {
-            let assessment = assess_running(&state, &desired_id, &desired_config);
+            let assessment = assess_running(&state, &desired_id, &desired_config, id_range);
             if assessment == Running::UpToDate {
-                let health_url = format!("http://[{}]:8080/health", resolver_ip);
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(2))
-                    .build()
-                    .unwrap_or_default();
-                let healthy = client
-                    .get(&health_url)
-                    .send()
-                    .await
-                    .is_ok_and(|r| r.status().is_success());
-                if healthy {
+                if health.is_healthy(&resolver_ip).await {
                     inline_health_fail_count.store(0, Ordering::Relaxed);
                     return Ok(ResolverAddrs { v6: resolver_ip });
                 }
@@ -485,9 +529,17 @@ pub async fn ensure_resolver_running(
     }
 
     // 8. Fresh start.
-    start_slot(&active, process, data_dir, &resolver_ip, &desired_config).await?;
+    start_slot(
+        &active,
+        process,
+        data_dir,
+        &resolver_ip,
+        &desired_config,
+        id_range,
+    )
+    .await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    let addrs = poll_until_healthy(&active, container, deadline, &resolver_ip).await?;
+    let addrs = poll_until_healthy(&active, container, health, deadline, &resolver_ip).await?;
     let conn = resolver_db_open(data_dir).context(DbSnafu)?;
     write_active_container(&conn, &active).context(DbSnafu)?;
     Ok(addrs)
@@ -497,6 +549,8 @@ pub async fn ensure_resolver_running(
 mod tests {
     use super::*;
     use crate::system::types::ContainerHealth;
+
+    const RANGE: u32 = 524288;
 
     fn running(image_id: Option<&str>, spec_hash: Option<&str>) -> ContainerState {
         ContainerState {
@@ -510,6 +564,7 @@ mod tests {
             pod_addr_v4: None,
             image_id: image_id.map(str::to_owned),
             spec_hash: spec_hash.map(str::to_owned),
+            id_range: Some(RANGE),
         }
     }
 
@@ -524,33 +579,65 @@ mod tests {
         assert_ne!(base, config_hash("forward . 1.1.1.1\n", &b));
     }
 
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn running_resolver_on_another_range_or_none_is_stale() {
+        let on = |id_range| ContainerState {
+            id_range,
+            ..running(Some("img"), Some("cfg"))
+        };
+        assert_eq!(
+            assess_running(&on(Some(RANGE + 65536)), "img", "cfg", RANGE),
+            Running::OffRange
+        );
+        assert_eq!(
+            assess_running(&on(None), "img", "cfg", RANGE),
+            Running::OffRange
+        );
+    }
+
     // spec: DNS#resolver-replacement
     #[test]
     fn running_resolver_with_changed_config_is_stale() {
         let state = running(Some("img"), Some("old"));
-        assert_eq!(assess_running(&state, "img", "new"), Running::StaleConfig);
+        assert_eq!(
+            assess_running(&state, "img", "new", RANGE),
+            Running::StaleConfig
+        );
     }
 
     // spec: DNS#resolver-replacement
     #[test]
     fn running_resolver_without_a_config_label_is_stale() {
         let state = running(Some("img"), None);
-        assert_eq!(assess_running(&state, "img", "new"), Running::StaleConfig);
+        assert_eq!(
+            assess_running(&state, "img", "new", RANGE),
+            Running::StaleConfig
+        );
     }
 
     // spec: DNS#resolver-replacement
     #[test]
     fn running_resolver_on_another_image_is_stale() {
         let state = running(Some("old-img"), Some("cfg"));
-        assert_eq!(assess_running(&state, "img", "cfg"), Running::StaleImage);
+        assert_eq!(
+            assess_running(&state, "img", "cfg", RANGE),
+            Running::StaleImage
+        );
         let state = running(None, Some("cfg"));
-        assert_eq!(assess_running(&state, "img", "cfg"), Running::StaleImage);
+        assert_eq!(
+            assess_running(&state, "img", "cfg", RANGE),
+            Running::StaleImage
+        );
     }
 
     #[test]
     fn running_resolver_matching_image_and_config_is_up_to_date() {
         let state = running(Some("img"), Some("cfg"));
-        assert_eq!(assess_running(&state, "img", "cfg"), Running::UpToDate);
+        assert_eq!(
+            assess_running(&state, "img", "cfg", RANGE),
+            Running::UpToDate
+        );
     }
 
     #[test]

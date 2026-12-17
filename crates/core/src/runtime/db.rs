@@ -195,13 +195,15 @@ const SQL_V91: &str = include_str!("db/migrations/v91.sql");
 const SQL_V92: &str = include_str!("db/migrations/v92.sql");
 const SQL_V93: &str = include_str!("db/migrations/v93.sql");
 const SQL_V94: &str = include_str!("db/migrations/v94.sql");
-// spec: PGCL#clusters
+// spec: ACTU#user-namespaces
 const SQL_V95: &str = include_str!("db/migrations/v95.sql");
-// spec: PGCL#fetching-the-catalog
+// spec: PGCL#clusters
 const SQL_V96: &str = include_str!("db/migrations/v96.sql");
+// spec: PGCL#fetching-the-catalog
 const SQL_V97: &str = include_str!("db/migrations/v97.sql");
 const SQL_V98: &str = include_str!("db/migrations/v98.sql");
 const SQL_V99: &str = include_str!("db/migrations/v99.sql");
+const SQL_V100: &str = include_str!("db/migrations/v100.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -680,24 +682,29 @@ const MIGRATIONS: &[Migration] = &[
         sql: SQL_V96,
         custom_run: None,
     },
-    // spec: PGDA#allocation
     Migration {
         version: 97,
         sql: SQL_V97,
         custom_run: None,
     },
-    // spec: PGCL#resource-parts
-    // spec: PGCL#overrides
+    // spec: PGDA#allocation
     Migration {
         version: 98,
         sql: SQL_V98,
         custom_run: None,
     },
-    // spec: PGDA#declarations
-    // spec: PGDA#mappings
+    // spec: PGCL#resource-parts
+    // spec: PGCL#overrides
     Migration {
         version: 99,
         sql: SQL_V99,
+        custom_run: None,
+    },
+    // spec: PGDA#declarations
+    // spec: PGDA#mappings
+    Migration {
+        version: 100,
+        sql: SQL_V100,
         custom_run: None,
     },
 ];

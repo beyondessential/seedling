@@ -55,6 +55,7 @@ pub fn probe_spec(image: &str) -> ContainerSpec {
         user: Some(PROBE_USER.to_owned()),
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: None,
     }
 }
 

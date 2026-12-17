@@ -113,6 +113,17 @@ pub enum RmdirOutcome {
     NotADirectory,
 }
 
+/// Whether a filesystem can be mounted into a container through an ID mapping.
+// spec: ACTU#volume-mounts
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mappability {
+    Mappable,
+    /// The filesystem, of the type named, refuses ID-mapped mounts.
+    NotMappable {
+        fstype: String,
+    },
+}
+
 /// How the host stores volumes: as snapshottable volumes when the data
 /// directory is on the host's snapshotting volume store, and as plain
 /// directories otherwise.
@@ -140,6 +151,12 @@ pub trait VolumeStorage: Send + Sync + 'static {
         dest: &'a Path,
         writable: bool,
     ) -> BoxFuture<'a, std::io::Result<()>>;
+
+    /// Whether the storage at `path` is on a filesystem that can be mounted
+    /// into a container through an ID mapping. An `Err` is a probe that could
+    /// not be made, never a "no".
+    // spec: ACTU#volume-mounts
+    fn id_mappable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<Mappability>>;
 
     /// Write `contents` to `rel_path` beneath `root`, creating parent
     /// directories as needed, and refusing a path that would leave `root`
@@ -582,6 +599,15 @@ impl VolumeStore {
             tokio::fs::create_dir_all(path).await?;
         }
         self.storage.give_to(path, uid, gid).await
+    }
+
+    /// Whether the filesystem `path` is on can be ID-mapped.
+    // spec: ACTU#volume-mounts
+    pub fn id_mappable<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> BoxFuture<'a, std::io::Result<Mappability>> {
+        self.storage.id_mappable(path)
     }
 
     /// Wait for the right to create and seed the storage at `path`, and

@@ -29,21 +29,22 @@ use crate::{
     system::{
         System,
         priority::WorkloadStanding,
-        translate::container::{ConfigStamp, deployment_spec, job_spec, podman_args, spec_hash},
+        translate::container::{ConfigStamp, deployment_spec, job_spec, spec_hash},
         volume_store::{
             ConfinedWriteError, DeclaredWrites, VolumeOwner, VolumeStore, owned_dir_async,
         },
     },
 };
 
-mod pod;
-
-pub(crate) use pod::{pod_network_name, pod_network_name_of, unit_name};
-mod pull;
-
 pub use pod::{TMPFS_VOLUMES_DIR, remove_anonymous_volumes};
 use pod::{anonymous_volumes, collect_container_volumes, map_on_exit};
+pub(crate) use pod::{pod_network_name, pod_network_name_of, unit_name};
+pub(crate) use preconditions::{check_image_ids_mapped, check_mounts_mappable};
 use pull::PullState;
+
+mod pod;
+mod preconditions;
+mod pull;
 
 // ---------------------------------------------------------------------------
 // Error types
@@ -51,6 +52,16 @@ use pull::PullState;
 
 /// Actuation-time error. The backend variant is intentionally erased:
 /// callers see `ActuateError::Container` but cannot match on internal types.
+/// A volume a container mounts, as a failure to mount it names it: by its
+/// name where it has one, and by where it is mounted.
+// spec: FLT#workload-faults
+fn mounted_volume(volume: Option<&str>, target: &str) -> String {
+    match volume {
+        Some(volume) => format!("the volume {volume} mounted at {target}"),
+        None => format!("the anonymous volume mounted at {target}"),
+    }
+}
+
 #[derive(Debug, Snafu)]
 pub enum ActuateError {
     #[snafu(display("container backend: {source}"))]
@@ -84,6 +95,50 @@ pub enum ActuateError {
     #[snafu(display("{source}"))]
     PodNetwork {
         source: crate::runtime::pod_networks::AllocationError,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: ACTU#failures-to-start
+    // spec: ACTU#volume-mounts
+    #[snafu(display(
+        "{} cannot be ID-mapped: its storage, {}, is on a {fstype} filesystem",
+        mounted_volume(volume.as_deref(), target),
+        storage.display()
+    ))]
+    // Boxed, so the error stays small on hosts whose paths are wider.
+    VolumeNotMappable {
+        volume: Option<Box<str>>,
+        target: Box<str>,
+        storage: Box<std::path::Path>,
+        fstype: Box<str>,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: ACTU#volume-mounts
+    #[snafu(display(
+        "cannot tell whether {}, stored at {}, can be ID-mapped: {source}",
+        mounted_volume(volume.as_deref(), target),
+        storage.display()
+    ))]
+    VolumeMappabilityUndetermined {
+        volume: Option<Box<str>>,
+        target: Box<str>,
+        storage: Box<std::path::Path>,
+        source: std::io::Error,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: ACTU#failures-to-start
+    // spec: ACTU#user-namespaces
+    #[snafu(display(
+        "image {image} runs the container as {} ID {}, outside the IDs 0 to {} its user namespace maps",
+        unmapped.kind, unmapped.id, super::image_users::HIGHEST_MAPPED_ID
+    ))]
+    ImageIdUnmapped {
+        image: String,
+        unmapped: super::image_users::UnmappedId,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("{source}"))]
+    IdRange {
+        source: crate::runtime::id_ranges::RangeError,
         backtrace: snafu::Backtrace,
     },
     #[snafu(display("image {reference} not found and pull failed"))]
@@ -196,6 +251,22 @@ pub enum ActuateError {
         why: String,
         backtrace: snafu::Backtrace,
     },
+}
+
+impl ActuateError {
+    /// Whether allocating an ID range failed because the host's user database
+    /// could not be read: a user namespace facility not established, which is
+    /// reported against the host alone rather than against the holder.
+    // spec: ACTU#failures-to-start
+    pub(crate) fn is_facility_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::IdRange {
+                source: crate::runtime::id_ranges::RangeError::Undetermined(_),
+                ..
+            }
+        )
+    }
 }
 
 /// Why the spec hash an instance would start with could not be worked out.
@@ -589,7 +660,7 @@ impl Actuator {
                     standing,
                     |net_name, net_prefix, mounts| {
                         let guard = dep.def.lock();
-                        let spec = deployment_spec(
+                        deployment_spec(
                             &guard,
                             instance,
                             &BTreeMap::new(),
@@ -599,8 +670,7 @@ impl Actuator {
                             self.driver.volume_roots(),
                             &external_vols,
                             &stamp,
-                        );
-                        podman_args(&spec)
+                        )
                     },
                 )
                 .await
@@ -676,7 +746,7 @@ impl Actuator {
                     standing,
                     |net_name, net_prefix, mounts| {
                         let guard = job.def.lock();
-                        let spec = job_spec(
+                        job_spec(
                             &guard,
                             instance,
                             &BTreeMap::new(),
@@ -686,8 +756,7 @@ impl Actuator {
                             self.driver.volume_roots(),
                             &external_vols,
                             &stamp,
-                        );
-                        podman_args(&spec)
+                        )
                     },
                 )
                 .await
@@ -1056,6 +1125,33 @@ impl Actuator {
         }
     }
 
+    /// The first ID of the range `holder`'s containers map onto, allocated,
+    /// recorded and published now if it has none.
+    // spec: ACTU#user-namespaces
+    pub(crate) fn ensure_id_range(
+        &self,
+        holder: crate::runtime::id_ranges::Holder,
+    ) -> Result<u32, ActuateError> {
+        let users = Arc::clone(&self.driver.users);
+        self.db
+            .call(move |db| crate::runtime::id_ranges::ensure(db, &*users, &holder))
+            .map(|range| range.base)
+            .context(IdRangeSnafu)
+    }
+
+    /// Release `holder`'s ID range, once the caller has established that no
+    /// unit and no container of the holder exists.
+    // spec: ACTU#user-namespaces
+    pub(crate) fn release_id_range(
+        &self,
+        holder: crate::runtime::id_ranges::Holder,
+    ) -> Result<(), ActuateError> {
+        let users = Arc::clone(&self.driver.users);
+        self.db
+            .call(move |db| crate::runtime::id_ranges::release(db, &*users, &holder))
+            .context(IdRangeSnafu)
+    }
+
     /// Free the instance's pod network prefix, once its network is gone.
     // spec: INFRA#pod-networks
     pub(crate) fn release_pod_prefix(&self, instance: &ResourceInstance) {
@@ -1073,7 +1169,8 @@ impl Actuator {
     /// spec, and for an instance whose pod network has no recorded prefix.
     ///
     /// This mirrors the hash stamped on the container at start time and lets the
-    /// observer detect config drift for any field — not just the image.
+    /// observer detect config drift for any field — not just the image. The ID
+    /// range is not part of it: see [`Actuator::recorded_pod_id_ranges`].
     ///
     /// `gate_keys` holds the digests of the keys of the app's gates, of which
     /// the hash carries those the workload is ordered directly after.
@@ -1162,6 +1259,22 @@ impl Actuator {
         };
 
         Ok(Some(spec_hash(&spec)))
+    }
+
+    /// The first ID of the range recorded for each pod instance, by display
+    /// name: a pod's running container is fit only while it is on its own.
+    // spec: ACTU#user-namespaces
+    pub fn recorded_pod_id_ranges(&self) -> rusqlite::Result<HashMap<String, u32>> {
+        let (ranges, _) = self.db.call(crate::runtime::id_ranges::all)?;
+        Ok(ranges
+            .into_iter()
+            .filter_map(|range| match range.holder {
+                crate::runtime::id_ranges::Holder::Pod(display_name) => {
+                    Some((display_name, range.base))
+                }
+                _ => None,
+            })
+            .collect())
     }
 }
 
@@ -1675,6 +1788,23 @@ mod tests {
         )
         .unwrap();
         (data, store)
+    }
+
+    // spec: ACTU#failures-to-start
+    #[test]
+    fn only_an_unreadable_user_database_is_a_facility_failure() {
+        use crate::runtime::id_ranges::RangeError;
+
+        let failure = |source| IdRangeSnafu.into_error(source);
+        assert!(failure(RangeError::Undetermined("unreadable".to_owned())).is_facility_failure());
+        assert!(!failure(RangeError::Exhausted).is_facility_failure());
+        assert!(
+            !failure(RangeError::Publish {
+                name: "seedling-pod".to_owned(),
+                source: std::io::Error::other("refused"),
+            })
+            .is_facility_failure()
+        );
     }
 
     // spec: ACTU#volume-creation-and-seeding

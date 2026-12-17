@@ -1,29 +1,36 @@
--- The names and passwords allocated for an app's Postgres databases and their
--- roles, recorded by the commit that adopted the evaluation proposing them.
---
--- One row per role, the owner role's `role` being '' so the key is never NULL.
--- Every role of one database carries that database's name, which they share.
--- The rows outlive a definition that stops declaring the database or role, and
--- are discarded when the app is deregistered.
---
--- `dbname` and `role_name` are unique across the host, held databases' names
--- included, so that the check that a proposed name is free and the taking of
--- it are one step: a second writer racing this one loses on the index rather
--- than on a read that passed a moment earlier. The database-name index is
--- partial so that only the owner role's row holds the database's name against
--- other databases, leaving the additional roles' rows to repeat it freely.
-CREATE TABLE IF NOT EXISTS postgres_database_names (
-    app       TEXT NOT NULL,
-    database  TEXT NOT NULL,
-    role      TEXT NOT NULL,
-    dbname    TEXT NOT NULL,
-    role_name TEXT NOT NULL,
-    password_ciphertext BLOB NOT NULL,
-    PRIMARY KEY (app, database, role)
+-- The published Postgres image catalog as last fetched. A successful fetch
+-- replaces every row at once; a failed one writes nothing. `name` is '' for a
+-- base image, so the key is never NULL. `library_dirs` is a JSON array of
+-- paths within the image, `env` a JSON object of variable names to values.
+CREATE TABLE IF NOT EXISTS postgres_catalog_fetched (
+    kind         TEXT NOT NULL,
+    major        INTEGER NOT NULL,
+    name         TEXT NOT NULL,
+    image        TEXT NOT NULL,
+    library_dirs TEXT NOT NULL,
+    env          TEXT NOT NULL,
+    PRIMARY KEY (kind, major, name)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS postgres_database_names_dbname
-    ON postgres_database_names (dbname) WHERE role = '';
+-- The entries an operator added to the host catalog, each laid over the
+-- fetched entry of the same key, if any.
+CREATE TABLE IF NOT EXISTS postgres_catalog_operator (
+    kind         TEXT NOT NULL,
+    major        INTEGER NOT NULL,
+    name         TEXT NOT NULL,
+    image        TEXT NOT NULL,
+    library_dirs TEXT NOT NULL,
+    env          TEXT NOT NULL,
+    PRIMARY KEY (kind, major, name)
+);
 
-CREATE UNIQUE INDEX IF NOT EXISTS postgres_database_names_role_name
-    ON postgres_database_names (role_name);
+-- When the published catalog was last fetched; no row before the first
+-- successful fetch.
+CREATE TABLE IF NOT EXISTS postgres_catalog_state (
+    id         INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    fetched_at TEXT NOT NULL
+);
+
+-- The PostgreSQL version a cluster's base image runs, as its probe read it.
+-- NULL for a cluster recorded before the version was.
+ALTER TABLE postgres_clusters ADD COLUMN version TEXT;

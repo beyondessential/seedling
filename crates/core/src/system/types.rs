@@ -19,6 +19,13 @@ use serde::{Deserialize, Serialize};
 /// running container, so both sides name it from here.
 pub const SPEC_HASH_LABEL: &str = "seedling.spec-hash";
 
+/// Label carrying the first host ID of the ID range a container was started
+/// on, in decimal. Written wherever a container is given its user namespace and
+/// read back off the running container, so a later observation can tell
+/// whether it is still on its range holder's recorded range.
+// spec: ACTU#user-namespaces
+pub const ID_RANGE_LABEL: &str = "seedling.id-range";
+
 /// Label naming the app a workload container belongs to. Written by the
 /// translation that builds a container's spec and read by the startup sweep,
 /// which keeps a pod network only while a container of a registered app uses
@@ -52,6 +59,12 @@ pub const RESTART_GEN_LABEL: &str = "seedling.restart-gen";
 /// network while a live session uses it.
 pub const SESSION_LABEL: &str = "seedling.session";
 
+/// The label carrying a shell session's id on its container, by which a sweep
+/// tells whether an ended session's container is gone before releasing its
+/// ID range.
+// spec: ACTU#user-namespaces
+pub const SESSION_ID_LABEL: &str = "seedling.session-id";
+
 #[derive(Debug, Clone)]
 pub struct ContainerState {
     pub status: ContainerStatus,
@@ -69,6 +82,10 @@ pub struct ContainerState {
     /// The [`SPEC_HASH_LABEL`] value from the running container, if present.
     /// Used to detect config drift without re-running the spec computation.
     pub spec_hash: Option<String>,
+    /// The [`ID_RANGE_LABEL`] value from the container, if present and a
+    /// number: the first host ID of the range it was started on.
+    // spec: ACTU#user-namespaces
+    pub id_range: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +265,28 @@ pub struct ContainerSpec {
     pub user: Option<String>,
     pub stop_signal: Option<String>,
     pub stop_timeout_secs: Option<u32>,
+    /// The first host ID of the range holder's [ID range], onto which the
+    /// container's user namespace maps its IDs 0 to 65535, once allocated.
+    /// A container is only started with one; translation leaves it unset for
+    /// the actuator to fill in.
+    ///
+    /// [ID range]: crate::runtime::id_ranges
+    pub id_range: Option<u32>,
+}
+
+/// What an image says about the user its containers run as: the user its
+/// configuration names, and its own user and group databases, through which
+/// the container runtime resolves a named user or group.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImageUserFiles {
+    /// The user the image's configuration names, if it names one.
+    pub configured_user: Option<String>,
+    /// The content of the image's `/etc/passwd`, or `None` where the image
+    /// has no such file.
+    pub passwd: Option<Vec<u8>>,
+    /// The content of the image's `/etc/group`, or `None` where the image has
+    /// no such file.
+    pub group: Option<Vec<u8>>,
 }
 
 /// What a command run inside a container wrote and how it ended.
@@ -274,6 +313,9 @@ pub struct Mount {
     pub source: MountSource,
     pub target: String,
     pub read_only: bool,
+    /// The name of the volume mounted, as its definition names it, where the
+    /// mount is of a volume: what a failure to mount it names it by.
+    pub volume: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -944,6 +986,10 @@ pub enum ObservationFact {
     ContainerPresentIndeterminate,
     /// The spec hash label read from the running container.
     ContainerSpecHash(String),
+    /// The first host ID of the ID range the running container was started
+    /// on, read from its label.
+    // spec: ACTU#user-namespaces
+    ContainerIdRange(u32),
 
     // Network
     NetworkPresent,
@@ -1059,6 +1105,7 @@ impl ObservationFact {
             // The remaining unit facts are consumed only within a single tick
             // for actuation decisions and have no oracle mapping.
             ObservationFact::ContainerSpecHash(_)
+            | ObservationFact::ContainerIdRange(_)
             | ObservationFact::ContainerPresentIndeterminate
             | ObservationFact::NetworkPresent
             | ObservationFact::NetworkMissing

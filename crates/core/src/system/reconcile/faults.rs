@@ -275,12 +275,21 @@ impl Reconciler {
         app: &AppName,
         update: &pods::PodActuationUpdate,
     ) {
-        self.file_withheld_start_faults(
+        let failures = update
+            .external_volume_failures
+            .iter()
+            .map(|(inst, vol_name)| {
+                (
+                    inst.clone(),
+                    format!("external volume '{vol_name}' is not mapped for app '{app}'"),
+                )
+            })
+            .collect();
+        self.file_withholding_instance_faults(
             app,
             "external_volume_not_mapped",
-            &update.external_volume_failures,
-            &update.unit_healthy,
-            |app, volume| format!("external volume '{volume}' is not mapped for app '{app}'"),
+            failures,
+            update.unit_healthy.to_vec(),
         );
     }
 
@@ -291,30 +300,50 @@ impl Reconciler {
         app: &AppName,
         update: &pods::PodActuationUpdate,
     ) {
-        self.file_withheld_start_faults(
+        let failures = update
+            .postgres_database_failures
+            .iter()
+            .map(|(inst, standing)| {
+                (
+                    inst.clone(),
+                    format!("Postgres database {standing} for app '{app}'"),
+                )
+            })
+            .collect();
+        self.file_withholding_instance_faults(
             app,
             "postgres_database_unavailable",
-            &update.postgres_database_failures,
-            &update.unit_healthy,
-            |app, standing| format!("Postgres database {standing} for app '{app}'"),
+            failures,
+            update.unit_healthy.to_vec(),
         );
     }
 
-    /// File a fault of `kind` against each instance in `failures`, whose
-    /// start was withheld for the named thing `describe` describes, and clear
-    /// it from each instance in `started`.
     // spec: FLT#workload-faults
-    fn file_withheld_start_faults(
+    // spec: ACTU#volume-mounts
+    pub(super) fn file_volume_mappability_faults(
+        &self,
+        app: &AppName,
+        update: &pods::PodActuationUpdate,
+    ) {
+        self.file_withholding_instance_faults(
+            app,
+            "volume_not_mappable",
+            update.volume_not_mappable_failures.clone(),
+            update.unit_healthy.to_vec(),
+        );
+    }
+
+    /// File `kind` for each of `failures` not already holding it, with its
+    /// description, and clear it for each of `healthy`, which has started.
+    // spec: FLT#workload-faults
+    fn file_withholding_instance_faults(
         &self,
         app: &AppName,
         kind: &'static str,
-        failures: &[(ResourceInstance, String)],
-        started: &[ResourceInstance],
-        describe: fn(&AppName, &str) -> String,
+        failures: Vec<(ResourceInstance, String)>,
+        healthy: Vec<ResourceInstance>,
     ) {
         let app = app.clone();
-        let failures = failures.to_vec();
-        let started = started.to_vec();
         self.db.call(move |db| {
             // One reading serves the whole pass. A list that cannot be read
             // says nothing about which faults are held, so nothing is filed
@@ -329,7 +358,7 @@ impl Reconciler {
             let held = |f: &faults::FaultRecord, inst_hex: &str| {
                 f.kind == kind && f.instance_id.as_deref() == Some(inst_hex)
             };
-            for (instance, name) in &failures {
+            for (instance, description) in &failures {
                 let inst_hex = instance.id.to_hex();
                 let kind_str = instance.kind.type_name().to_owned();
                 if !active.iter().any(|f| held(f, &inst_hex))
@@ -340,13 +369,13 @@ impl Reconciler {
                         instance.name.as_deref(),
                         Some(&inst_hex),
                         kind,
-                        &describe(&app, name),
+                        description,
                     )
                 {
                     tracing::warn!(app = %app, instance = %inst_hex, "failed to file {kind} fault: {e}");
                 }
             }
-            for instance in &started {
+            for instance in &healthy {
                 let inst_hex = instance.id.to_hex();
                 for f in active.iter().filter(|f| held(f, &inst_hex)) {
                     if let Err(e) = faults::clear_fault(db, &f.id, &app) {

@@ -213,6 +213,7 @@ pub fn list_spec(runner: &str, image: Option<&str>, dir: &str) -> ContainerSpec 
                 source: MountSource::Image(image.to_owned()),
                 target: "/ext".to_owned(),
                 read_only: true,
+                volume: None,
             }],
             format!("/ext/{dir}"),
         ),

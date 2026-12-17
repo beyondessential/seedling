@@ -462,6 +462,11 @@ pub struct Reconciler {
     /// upgrade, which clears only when an upgrade succeeds.
     // spec: FLT#host-faults
     caddy_upgrade_rejected: bool,
+    /// Pacing of attempts to settle ID range publications that failed, and
+    /// when the next is due. `None` until the first attempt of this run, which
+    /// marks every held range for publishing again.
+    // spec: ACTU#user-namespaces
+    range_settling: Option<(crate::runtime::retry::Backoff, std::time::Instant)>,
     data_dir: PathBuf,
     db: DbHandle,
     /// The host's secret key, under which gate keys are digested.
@@ -891,6 +896,7 @@ impl Reconciler {
             actuator,
             caddy_admin_client,
             caddy_upgrade_rejected: false,
+            range_settling: None,
             data_dir,
             db,
             cipher,
@@ -1500,6 +1506,17 @@ impl Reconciler {
     }
 }
 
+/// Which ended holders a pass of [`Reconciler::release_ended_ranges`] looks
+/// at.
+#[derive(Clone, Copy)]
+enum RangeSweep<'a> {
+    /// Shell sessions.
+    Shells,
+    /// Pod instances, given the display names of those the desired state has
+    /// running.
+    Pods(&'a HashSet<String>),
+}
+
 impl Reconciler {
     /// Build the effective-scale map for every Deployment in an app.
     ///
@@ -1699,8 +1716,18 @@ impl Reconciler {
         // given out again only after the isolation install has cleared every
         // earlier session's translations.
         self.reconcile_stray_shells().await;
+        self.release_ended_ranges(RangeSweep::Shells).await;
 
         if isolation.is_err() || metadata.is_err() {
+            return true;
+        }
+
+        // spec: ACTU#user-namespaces
+        self.settle_id_ranges();
+        // spec: ACTU#user-namespace-facilities
+        // No range holder's container starts while either facility is missing
+        // or cannot be established.
+        if !self.user_namespace_facilities_present().await {
             return true;
         }
 
@@ -1713,6 +1740,24 @@ impl Reconciler {
         let (apps, dropped_apps) = self.snapshot_all_apps();
         self.note_teardown_identities_read(&apps);
         self.publish_tmpfs_targets(&apps);
+
+        // spec: ACTU#user-namespaces
+        // An app whose desired state could not be computed may have any of
+        // its pods running, so no pod's range is released while one is
+        // dropped.
+        if dropped_apps == 0 {
+            let running_pods: HashSet<String> = apps
+                .iter()
+                .flat_map(|app| &app.desired.resources)
+                .filter(|dr| {
+                    matches!(dr.definition, Resource::Deployment(_) | Resource::Job(_))
+                        && dr.desired != LifecycleState::Unscheduled
+                })
+                .map(|dr| dr.instance.display_name.clone())
+                .collect();
+            self.release_ended_ranges(RangeSweep::Pods(&running_pods))
+                .await;
+        }
 
         if apps.is_empty() {
             // spec: RCN#applying-absolute-state — an empty snapshot list
@@ -1776,17 +1821,37 @@ impl Reconciler {
         // The resolver is running and healthy before any workload container
         // starts, so it is brought up ahead of the phase that starts them, not
         // alongside it. While it is not, the iteration goes no further.
+        // spec: ACTU#user-namespaces
+        // spec: ACTU#failures-to-start
+        let resolver_range = match self
+            .actuator
+            .ensure_id_range(crate::runtime::id_ranges::Holder::resolver())
+        {
+            Ok(base) => base,
+            Err(e) => {
+                error!(error = %e, "cannot allocate the resolver's ID range; no workload is started");
+                if !e.is_facility_failure() {
+                    self.file_system_fault(
+                        "resolver_failed",
+                        &format!("cannot allocate the resolver's ID range: {e}"),
+                    );
+                }
+                return true;
+            }
+        };
         let resolver_result = tokio::time::timeout(
             INFRA_ENSURE_TIMEOUT,
             resolver::ensure_resolver_running(
                 &*self.driver.container,
                 &*self.driver.process,
+                &*self.driver.resolver_health,
                 &self.node_prefix,
                 &self.data_dir,
                 &self.dns_upstreams,
                 self.nat64_active,
                 self.force_dns64_translation,
                 &self.resolver_health_fail_count,
+                resolver_range,
             ),
         )
         .await;
@@ -1809,6 +1874,11 @@ impl Reconciler {
 
         // spec: RCN#reconciliation-loop
         // --- Concurrent phase: pods ∥ volumes ∥ caddy ---
+        // spec: ACTU#user-namespaces
+        // spec: ACTU#failures-to-start
+        let proxy_range = self
+            .actuator
+            .ensure_id_range(crate::runtime::id_ranges::Holder::proxy());
         let (pod_updates, vol_observations, caddy_result) = tokio::join!(
             // spec: AUTO#job-completion
             // Pass written_obs so the pod phase can detect completed Jobs: if
@@ -1826,15 +1896,20 @@ impl Reconciler {
                 &self.crash_looped,
             ),
             phases::run_volumes_phase(&self.observer, &self.actuator, &self.db, &apps),
-            tokio::time::timeout(
-                INFRA_ENSURE_TIMEOUT,
-                caddy::ensure_caddy_running(
-                    &*self.driver.container,
-                    &*self.driver.process,
-                    &self.node_prefix,
-                    &self.data_dir,
-                ),
-            ),
+            async {
+                let base = proxy_range?;
+                Ok(tokio::time::timeout(
+                    INFRA_ENSURE_TIMEOUT,
+                    caddy::ensure_caddy_running(
+                        &*self.driver.container,
+                        &*self.driver.process,
+                        &self.node_prefix,
+                        &self.data_dir,
+                        base,
+                    ),
+                )
+                .await)
+            },
         );
 
         // --- Process pod results ---
@@ -1860,8 +1935,22 @@ impl Reconciler {
 
         // --- Process caddy result ---
         // spec: AUTO#ingress-and-network-repair
+        let caddy_result = match caddy_result {
+            Ok(result) => Some(result),
+            Err::<_, crate::system::actuator::ActuateError>(e) => {
+                error!(error = %e, "cannot allocate the proxy's ID range; skipping nftables and proxy this tick");
+                if !e.is_facility_failure() {
+                    self.file_system_fault(
+                        "caddy_failed",
+                        &format!("cannot allocate the proxy's ID range: {e}"),
+                    );
+                }
+                None
+            }
+        };
         let caddy_addrs = match caddy_result {
-            Ok(Ok(ensured)) => match caddy::build_client(&ensured.addrs.admin_socket) {
+            None => None,
+            Some(Ok(Ok(ensured))) => match caddy::build_client(&ensured.addrs.admin_socket) {
                 Ok(client) => {
                     let (action, rejected) =
                         caddy_fault_action(&ensured.image, self.caddy_upgrade_rejected);
@@ -1885,7 +1974,7 @@ impl Reconciler {
                     None
                 }
             },
-            Ok(Err(e)) => {
+            Some(Ok(Err(e))) => {
                 // `e` already names the specific failure (image pull, container
                 // start, health check, …); don't presume it was the health
                 // check.
@@ -1893,7 +1982,7 @@ impl Reconciler {
                 self.file_system_fault("caddy_failed", &format!("caddy bring-up failed: {e}"));
                 None
             }
-            Err(_) => {
+            Some(Err(_)) => {
                 // The whole ensure_caddy_running (image acquisition, container
                 // start, and health check) exceeded the tick budget — not
                 // specifically the health check.
@@ -2403,6 +2492,161 @@ impl Reconciler {
         }
     }
 
+    /// Publish every held ID range not yet published, and finish every
+    /// release left part-way, filing `id_ranges_unpublished` for what could
+    /// not be settled and trying again with an increasing delay. The first
+    /// attempt of a run marks every held range for publishing again, as the
+    /// host's user database may have lost them with a restart of the host.
+    // spec: ACTU#user-namespaces
+    // spec: FLT#host-faults
+    fn settle_id_ranges(&mut self) {
+        use crate::runtime::{id_ranges, retry::Backoff};
+
+        let now = std::time::Instant::now();
+        let first = self.range_settling.is_none();
+        if let Some((_, due)) = &self.range_settling
+            && now < *due
+        {
+            return;
+        }
+        let users = Arc::clone(&self.driver.users);
+        let settled = self.db.call(move |db| {
+            if first {
+                id_ranges::mark_all_unpublished(db)?;
+            }
+            id_ranges::settle(db, &*users)
+        });
+        let (backoff, _) = self.range_settling.get_or_insert((
+            Backoff::new(Duration::from_secs(5), Duration::from_secs(300)),
+            now,
+        ));
+        match settled {
+            Ok(failed) if failed.is_empty() => {
+                backoff.reset();
+                self.range_settling = Some((*backoff, now));
+                self.clear_system_fault("id_ranges_unpublished");
+            }
+            Ok(failed) => {
+                let due = now + backoff.failed();
+                self.range_settling = Some((*backoff, due));
+                let each = failed
+                    .iter()
+                    .map(|(range, e)| format!("{} of {}: {e}", range.record_name, range.holder))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                error!("cannot settle every ID range's publication: {each}");
+                self.file_system_fault(
+                    "id_ranges_unpublished",
+                    &format!("cannot publish, or remove the publication of, ID ranges: {each}"),
+                );
+            }
+            Err(e) => {
+                // Not knowing what is recorded is not knowing what is
+                // unpublished: the fault is neither filed nor cleared.
+                let due = now + backoff.failed();
+                self.range_settling = Some((*backoff, due));
+                warn!("cannot read the ID range records to settle their publications: {e}");
+            }
+        }
+    }
+
+    /// Whether both user namespace facilities are present, filing
+    /// `user_namespaces_unavailable` for any found missing and
+    /// `user_namespaces_undetermined` while neither is missing and either
+    /// cannot be established.
+    // spec: ACTU#user-namespace-facilities
+    // spec: FLT#host-faults
+    async fn user_namespace_facilities_present(&self) -> bool {
+        let found = self.driver.user_namespace_facilities(&self.db).await;
+        const HELD: &str = "no workloads, shell sessions, proxy or resolver will start until both are established present";
+        if !found.missing.is_empty() {
+            let what = found.missing.join("; ");
+            error!("user namespace facilities missing: {what}");
+            self.file_system_fault(
+                "user_namespaces_unavailable",
+                &format!("missing: {what}; {HELD}"),
+            );
+            self.clear_system_fault("user_namespaces_undetermined");
+            false
+        } else if !found.undetermined.is_empty() {
+            let what = found.undetermined.join("; ");
+            warn!("user namespace facilities could not be established: {what}");
+            self.file_system_fault(
+                "user_namespaces_undetermined",
+                &format!("could not be established: {what}; {HELD}"),
+            );
+            // Neither facility was found missing.
+            self.clear_system_fault("user_namespaces_unavailable");
+            false
+        } else {
+            self.clear_system_fault("user_namespaces_unavailable");
+            self.clear_system_fault("user_namespaces_undetermined");
+            true
+        }
+    }
+
+    /// Release the ID ranges of ended holders of one kind. A shell session's
+    /// is released once the session is no longer registered and its container
+    /// is established gone: a session ends by many paths, some before its
+    /// container exists, and those that end without releasing their range, or
+    /// that a daemon restart ended, are released here. A pod instance's is
+    /// released once it is not among the instances the desired state has
+    /// running and no unit and no container of it is established to remain: a
+    /// stop that could not establish that leaves the range to this sweep.
+    // spec: ACTU#user-namespaces
+    async fn release_ended_ranges(&self, sweep: RangeSweep<'_>) {
+        use crate::{
+            runtime::id_ranges::{self, Holder},
+            system::types::{ContainerFilter, SESSION_ID_LABEL},
+        };
+
+        let ranges = match self.db.call(id_ranges::all) {
+            Ok((ranges, _)) => ranges,
+            Err(e) => {
+                warn!("cannot read the ID range records to release ended holders' ranges: {e}");
+                return;
+            }
+        };
+        for range in ranges {
+            match (&range.holder, sweep) {
+                (Holder::Shell(session_id), RangeSweep::Shells) => {
+                    let session: Option<seedling_protocol::names::SessionId> =
+                        session_id.parse().ok();
+                    if session.is_some_and(|id| self.shells.contains(&id)) {
+                        continue;
+                    }
+                    let containers = self
+                        .driver
+                        .container
+                        .list(ContainerFilter {
+                            label: Some((SESSION_ID_LABEL, session_id.as_str())),
+                            ..Default::default()
+                        })
+                        .await;
+                    match containers {
+                        Ok(containers) if containers.is_empty() => {}
+                        Ok(_) => continue,
+                        Err(e) => {
+                            warn!(holder = %range.holder, "cannot tell whether an ended session's container remains, so its ID range stays held: {e}");
+                            continue;
+                        }
+                    }
+                }
+                (Holder::Pod(display_name), RangeSweep::Pods(running_pods)) => {
+                    if running_pods.contains(display_name)
+                        || !self.actuator.pod_holder_gone(display_name).await
+                    {
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            if let Err(e) = self.actuator.release_id_range(range.holder.clone()) {
+                warn!(holder = %range.holder, "cannot release an ended holder's ID range: {e}");
+            }
+        }
+    }
+
     async fn tear_down_idle(&mut self) {
         let empty_rules = DataPlaneRules::default();
         if let Err(e) = self.driver.data_plane.apply_rules(&empty_rules).await {
@@ -2580,6 +2824,7 @@ impl Reconciler {
             self.file_external_volume_faults(&app_name, &pod_update);
             // spec: FLT#workload-faults
             self.file_postgres_database_faults(&app_name, &pod_update);
+            self.file_volume_mappability_faults(&app_name, &pod_update);
             self.file_instance_registry_faults(&app_name, &pod_update);
             self.file_pod_actuation_faults(&app_name, &pod_update);
             for dep_name in &pod_update.rolling_deployments {
@@ -3727,6 +3972,7 @@ mod tests {
             ObservationFact::ContainerUnhealthy,
             ObservationFact::ContainerPresentIndeterminate,
             ObservationFact::ContainerSpecHash("h".into()),
+            ObservationFact::ContainerIdRange(524288),
             ObservationFact::NetworkPresent,
             ObservationFact::NetworkMissing,
             ObservationFact::VolumePresent,
@@ -4414,6 +4660,78 @@ mod tests {
         assert!(active_kinds(&oi, "demo").is_empty());
     }
 
+    // spec: FLT#workload-faults
+    // spec: FLT#filing-and-clearing
+    #[test]
+    fn a_withholding_fault_is_filed_once_and_cleared_only_for_the_instance_that_started() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let reconciler = test_reconciler(&oi);
+        let app = AppName::new("demo").unwrap();
+        let first = volume_instance("demo", "one");
+        let second = volume_instance("demo", "two");
+        let held = |kind: &str| -> Vec<(String, String)> {
+            let app = app.clone();
+            let kind = kind.to_owned();
+            let mut held: Vec<_> = oi.state.db.call(move |db| {
+                crate::runtime::faults::list_active_faults(db, Some(&app))
+                    .unwrap()
+                    .into_iter()
+                    .filter(|f| f.kind == kind)
+                    .map(|f| (f.subject, f.description))
+                    .collect()
+            });
+            held.sort();
+            held
+        };
+
+        let failing = pods::PodActuationUpdate {
+            external_volume_failures: vec![
+                (first.clone(), "share".to_owned()),
+                (second.clone(), "share".to_owned()),
+            ],
+            volume_not_mappable_failures: vec![
+                (first.clone(), "on nfs4".to_owned()),
+                (second.clone(), "on nfs4".to_owned()),
+            ],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            reconciler.file_external_volume_faults(&app, &failing);
+            reconciler.file_volume_mappability_faults(&app, &failing);
+        }
+        let both = |description: &str| {
+            let mut both = vec![
+                (first.id.to_hex(), description.to_owned()),
+                (second.id.to_hex(), description.to_owned()),
+            ];
+            both.sort();
+            both
+        };
+        assert_eq!(
+            held("external_volume_not_mapped"),
+            both("external volume 'share' is not mapped for app 'demo'")
+        );
+        assert_eq!(held("volume_not_mappable"), both("on nfs4"));
+
+        let started = pods::PodActuationUpdate {
+            unit_healthy: vec![first.clone()],
+            ..Default::default()
+        };
+        reconciler.file_external_volume_faults(&app, &started);
+        reconciler.file_volume_mappability_faults(&app, &started);
+        assert_eq!(
+            held("external_volume_not_mapped"),
+            vec![(
+                second.id.to_hex(),
+                "external volume 'share' is not mapped for app 'demo'".to_owned()
+            )]
+        );
+        assert_eq!(
+            held("volume_not_mappable"),
+            vec![(second.id.to_hex(), "on nfs4".to_owned())]
+        );
+    }
+
     // spec: FLT#ingress-and-service-faults
     #[test]
     fn site_ingress_target_missing_is_keyed_by_attachment() {
@@ -4868,6 +5186,173 @@ mod tests {
         assert!(!filed(&oi), "cleared once the translations are replaced");
     }
 
+    /// A test daemon on stub containers whose user database the test holds.
+    fn with_stub_users() -> (
+        crate::oi::test_support::TestOi,
+        Arc<crate::system::stub::StubContainerRuntime>,
+        Arc<crate::system::stub::StubUserDatabase>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let mut system = crate::system::System::for_tests(
+            crate::system::backends::Backends::working(Arc::clone(&container) as _, process),
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        let users = Arc::new(crate::system::stub::StubUserDatabase::default());
+        system.users = Arc::clone(&users) as _;
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::new(system));
+        (oi, container, users, dir)
+    }
+
+    // spec: ACTU#user-namespace-facilities
+    // spec: FLT#host-faults
+    #[test]
+    fn a_missing_user_namespace_facility_files_its_fault_and_holds_starts() {
+        let (oi, _containers, users, _dir) = with_stub_users();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": crate::oi::test_support::MINIMAL_SCRIPT }),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let fault = |kind: &str| (kind.to_owned(), String::new());
+
+        users.set_unconsulted(true);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            kinds.contains(&fault("user_namespaces_unavailable")),
+            "{kinds:?}"
+        );
+        assert!(!kinds.contains(&fault("user_namespaces_undetermined")));
+        assert!(
+            !kinds.contains(&fault("resolver_failed")),
+            "nothing past the facilities is attempted: {kinds:?}"
+        );
+
+        users.set_unconsulted(false);
+        users.set_unreadable(true);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            kinds.contains(&fault("user_namespaces_undetermined")),
+            "{kinds:?}"
+        );
+        assert!(
+            !kinds.contains(&fault("user_namespaces_unavailable")),
+            "neither facility was found missing: {kinds:?}"
+        );
+
+        users.set_unreadable(false);
+        users.set_unenumerable(true);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            kinds.contains(&fault("user_namespaces_undetermined")),
+            "a database that answers lookups but cannot be read in full: {kinds:?}"
+        );
+
+        users.set_unenumerable(false);
+        oi.block_on(reconciler.tick());
+        let kinds = active_kinds(&oi, "_system");
+        assert!(
+            !kinds.contains(&fault("user_namespaces_unavailable")),
+            "{kinds:?}"
+        );
+        assert!(
+            !kinds.contains(&fault("user_namespaces_undetermined")),
+            "{kinds:?}"
+        );
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn an_ended_sessions_range_is_released_once_its_container_is_gone() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, containers, _dir) = with_stub_containers();
+        let reconciler = test_reconciler(&oi);
+        let ended = seedling_protocol::names::SessionId::generate();
+        let lingering = seedling_protocol::names::SessionId::generate();
+        for id in [ended, lingering] {
+            reconciler
+                .actuator
+                .ensure_id_range(Holder::shell(id.to_string()))
+                .unwrap();
+        }
+        let lingering_id = lingering.to_string();
+        containers.seed_container(
+            "demo-tools-2",
+            &[(
+                crate::system::types::SESSION_ID_LABEL,
+                lingering_id.as_str(),
+            )],
+        );
+
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Shells));
+
+        let held = |id: seedling_protocol::names::SessionId| {
+            let holder = Holder::shell(id.to_string());
+            oi.state
+                .db
+                .call(move |db| recorded(db, &holder))
+                .unwrap()
+                .is_some()
+        };
+        assert!(
+            !held(ended),
+            "no container remains, so the range is released"
+        );
+        assert!(
+            held(lingering),
+            "its container remains, so the range is kept"
+        );
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn a_pods_range_is_released_once_nothing_of_it_remains_and_it_is_not_to_run() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, containers, _dir) = with_stub_containers();
+        let reconciler = test_reconciler(&oi);
+        for name in ["app-web-gone", "app-web-lingering", "app-web-running"] {
+            reconciler
+                .actuator
+                .ensure_id_range(Holder::pod(name))
+                .unwrap();
+        }
+        containers.seed_container("app-web-lingering", &[]);
+        let held = |name: &str| {
+            let holder = Holder::pod(name);
+            oi.state
+                .db
+                .call(move |db| recorded(db, &holder))
+                .unwrap()
+                .is_some()
+        };
+
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Shells));
+        assert!(
+            held("app-web-gone"),
+            "a sweep of shell sessions releases no pod's range"
+        );
+
+        let running = HashSet::from(["app-web-running".to_owned()]);
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Pods(&running)));
+        assert!(!held("app-web-gone"), "nothing of it remains");
+        assert!(held("app-web-lingering"), "its container remains");
+        assert!(held("app-web-running"), "it is to run");
+    }
+
     // spec: INFRA#mount-endpoint-addressing
     #[test]
     fn reaping_a_stray_shell_removes_its_mount_translations() {
@@ -5000,11 +5485,11 @@ mod tests {
         assert!(!filed(ISOLATION_FAULT_SUBJECT));
     }
 
-    // spec: DNS#resolver-lifecycle
+    // spec: ACTU#user-namespace-facilities
     #[test]
-    fn no_workload_is_started_while_the_resolver_is_not_up() {
-        // Reachable backends that cannot bring a resolver up: its container
-        // runtime fails every call, as one that has gone away mid-run does.
+    fn a_container_runtime_gone_mid_run_holds_starts_as_facilities_undetermined() {
+        // Reachable backends whose container runtime fails every call, as one
+        // that has gone away mid-run does.
         let dir = tempfile::tempdir().unwrap();
         let container: Arc<dyn crate::system::ContainerRuntime> =
             Arc::new(crate::system::unavailable::UnavailableContainerRuntime);
@@ -5018,6 +5503,35 @@ mod tests {
             dir.path(),
         ));
         let oi = crate::oi::test_support::TestOi::with_driver(system);
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "demo",
+                "script": r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#,
+            }),
+        )
+        .unwrap();
+        *oi.state.registry.read().get("demo").unwrap().phase.lock() = AppPhase::Installed;
+        let mut reconciler = test_reconciler(&oi);
+
+        assert!(oi.block_on(reconciler.tick()));
+        let held = active_kinds(&oi, "_system");
+        assert!(
+            held.iter()
+                .any(|(k, _)| k == "user_namespaces_undetermined"),
+            "{held:?}"
+        );
+        assert!(!held.iter().any(|(k, _)| k == "user_namespaces_unavailable"));
+        assert!(active_kinds(&oi, "demo").is_empty());
+    }
+
+    // spec: DNS#resolver-lifecycle
+    #[test]
+    fn no_workload_is_started_while_the_resolver_is_not_up() {
+        // Reachable backends that cannot bring a resolver up: its network
+        // cannot be created.
+        let (oi, containers, _dir) = with_stub_containers();
+        containers.refuse_network_creation(true);
         oi.call(
             "/apps/create",
             serde_json::json!({
@@ -5772,27 +6286,8 @@ mod tests {
         Arc<crate::system::stub::StubContainerRuntime>,
         tempfile::TempDir,
     ) {
-        let dir = tempfile::tempdir().unwrap();
-        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
-            dir.path().join("vols"),
-        ));
-        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
-            &container,
-        )));
-        let backends = crate::system::backends::Backends::working(
-            Arc::clone(&container) as Arc<dyn crate::system::ContainerRuntime>,
-            process,
-        );
-        let system = Arc::new(crate::system::System::for_tests(
-            backends,
-            Arc::new(crate::system::stub::StubNetworkProxy),
-            dir.path(),
-        ));
-        (
-            crate::oi::test_support::TestOi::with_driver(system),
-            container,
-            dir,
-        )
+        let (oi, container, _, dir) = with_stub_users();
+        (oi, container, dir)
     }
 
     /// Stand a pod instance up on the host, its container running on its pod
@@ -7060,6 +7555,497 @@ mod tests {
         assert!(anonymous_volumes_recorded(&oi, &job).is_empty());
     }
 
+    // spec: ACTU#volume-mounts
+    // spec: FLT#workload-faults
+    #[test]
+    fn a_pod_mounting_a_volume_that_cannot_be_id_mapped_is_held_with_a_fault() {
+        let (oi, _containers, dir) = with_stub_containers();
+        oi.seed_unmappable_site_volume(dir.path(), "share");
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"
+                let share = app.external_volume("share");
+                app.deployment("web")
+                    .image("docker.io/library/nginx:1.29")
+                    .mount("/share", share);
+            "# }),
+        )
+        .unwrap();
+        oi.call(
+            "/volumes/external/map",
+            serde_json::json!({
+                "app": "app",
+                "external_name": "share",
+                "target": { "kind": "site", "name": "share" },
+            }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        run_pods(&oi, &mut reconciler, 1);
+
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .find(|snapshot| snapshot.name.as_str() == "app")
+            .and_then(|snapshot| {
+                snapshot
+                    .desired
+                    .resources
+                    .iter()
+                    .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            })
+            .map(|resource| resource.instance.display_name.clone())
+            .expect("the deployment's instance is desired");
+        let descriptions: Vec<String> = oi.state.db.call(|db| {
+            crate::runtime::faults::list_active_faults(db, Some(&AppName::new_unchecked("app")))
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.kind == "volume_not_mappable")
+                .map(|f| f.description)
+                .collect()
+        });
+        // spec: FLT#workload-faults
+        assert!(
+            descriptions
+                .iter()
+                .any(|d| d.contains("the volume share mounted at") && d.contains("nfs4")),
+            "names the volume and its filesystem: {descriptions:?}"
+        );
+        assert!(!container_exists(&oi, &web), "{web} was started");
+    }
+
+    // spec: FLT#workload-faults
+    // A pod the actuator starts is next observed running on the spec it was
+    // started with, which clears the start faults filed against it.
+    #[test]
+    fn a_started_pod_is_observed_healthy_and_its_start_fault_cleared() {
+        let (oi, _containers, _dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"
+                app.deployment("web").image("docker.io/library/nginx:1.29");
+            "# }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .flat_map(|snapshot| &snapshot.desired.resources)
+            .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            .map(|resource| resource.instance.clone())
+            .expect("the deployment's instance is desired");
+        run_pods(&oi, &mut reconciler, 1);
+        let running = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(oi.state.driver.container.inspect(&web.display_name))
+                .unwrap()
+                .map(|state| (state.pid, state.spec_hash))
+        };
+        let started = running(&oi).expect("started");
+        assert!(started.1.is_some(), "carrying the spec it was started with");
+
+        let filed = web.clone();
+        oi.state.db.call(move |db| {
+            crate::runtime::faults::file_fault(
+                db,
+                &filed.app,
+                Some(filed.kind.type_name()),
+                filed.name.as_deref(),
+                Some(&filed.id.to_hex()),
+                "container_start_failed",
+                "the unit for web entered failed state",
+            )
+            .unwrap()
+        });
+        run_pods(&oi, &mut reconciler, 2);
+
+        assert_eq!(running(&oi), Some(started), "left running, not replaced");
+        assert!(
+            !active_kinds(&oi, "app")
+                .iter()
+                .any(|(kind, _)| kind == "container_start_failed"),
+            "{:?}",
+            active_kinds(&oi, "app")
+        );
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: UPD#stale-instances
+    // A running pod is kept while it is on its holder's recorded range, and
+    // replaced onto that range once it is found on another, or on none.
+    // The replace strategy starts the replacement under the stopped instance's
+    // own name, where a rolling update would start it beside it.
+    #[test]
+    fn a_running_pod_off_its_recorded_range_is_replaced_onto_it() {
+        use crate::{
+            runtime::id_ranges::{Holder, RANGE_SIZE, recorded},
+            system::types::ID_RANGE_LABEL,
+        };
+
+        let (oi, containers, _dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": r#"
+                app.deployment("web")
+                    .image("docker.io/library/nginx:1.29")
+                    .on_update(OnUpdate.Replace);
+            "# }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .flat_map(|snapshot| &snapshot.desired.resources)
+            .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            .map(|resource| resource.instance.display_name.clone())
+            .expect("the deployment's instance is desired");
+        let running = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(oi.state.driver.container.inspect(&web))
+                .unwrap()
+                .map(|state| (state.pid, state.id_range))
+        };
+        run_pods(&oi, &mut reconciler, 1);
+        let holder = Holder::pod(web.clone());
+        let base = oi
+            .state
+            .db
+            .call(move |db| recorded(db, &holder))
+            .unwrap()
+            .expect("the started pod's range is recorded")
+            .base;
+        let started = running(&oi).expect("started");
+        assert_eq!(started.1, Some(base), "labelled with its range");
+
+        run_pods(&oi, &mut reconciler, 2);
+        assert_eq!(running(&oi), Some(started), "left running on its range");
+
+        let other = (base + RANGE_SIZE).to_string();
+        for label in [Some(other.as_str()), None] {
+            let before = running(&oi).expect("running").0;
+            containers.relabel(&web, ID_RANGE_LABEL, label);
+            // The replacement is a repeated start of the same instance, so
+            // the start before it is aged past the back-off between starts.
+            oi.state.db.call(|db| {
+                db.conn
+                    .execute(
+                        "UPDATE autonomous_operations SET recorded_at = recorded_at - 3600000",
+                        [],
+                    )
+                    .unwrap();
+            });
+            run_pods(&oi, &mut reconciler, 3);
+            let after = running(&oi).expect("started again");
+            assert_ne!(after.0, before, "replaced off range {label:?}");
+            assert_eq!(after.1, Some(base), "onto its recorded range");
+        }
+    }
+
+    /// Run one tick's pods phase for an app whose one deployment runs nginx as
+    /// `user`, in an image whose user database holds `passwd` and can be read
+    /// where `readable`. Returns the instance's name and the descriptions of
+    /// the app's active faults.
+    fn start_as_image_user(
+        user: &str,
+        passwd: &str,
+        readable: bool,
+    ) -> (
+        crate::oi::test_support::TestOi,
+        Arc<crate::system::stub::StubContainerRuntime>,
+        String,
+        Vec<(String, String)>,
+        tempfile::TempDir,
+    ) {
+        let (oi, containers, dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": format!(r#"
+                app.deployment("web").image("docker.io/library/nginx:1.29").user("{user}");
+            "#) }),
+        )
+        .unwrap();
+        oi.block_on(
+            oi.state
+                .driver
+                .container
+                .pull_image("docker.io/library/nginx:1.29"),
+        )
+        .unwrap();
+        containers.set_image_user_files(
+            "docker.io/library/nginx:1.29",
+            crate::system::types::ImageUserFiles {
+                configured_user: None,
+                passwd: Some(passwd.into()),
+                group: None,
+            },
+        );
+        containers.refuse_image_user_files(!readable);
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let (apps, _) = reconciler.snapshot_all_apps();
+        let web = apps
+            .iter()
+            .flat_map(|snapshot| &snapshot.desired.resources)
+            .find(|resource| matches!(resource.definition, Resource::Deployment(_)))
+            .map(|resource| resource.instance.display_name.clone())
+            .expect("the deployment's instance is desired");
+        run_pods(&oi, &mut reconciler, 1);
+        let app = AppName::new_unchecked("app");
+        let faults = oi.state.db.call(move |db| {
+            crate::runtime::faults::list_active_faults(db, Some(&app))
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.kind, f.description))
+                .collect()
+        });
+        (oi, containers, web, faults, dir)
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: ACTU#failures-to-start
+    #[test]
+    fn a_pod_whose_image_user_resolves_outside_its_user_namespace_is_refused_naming_the_id() {
+        let (oi, _containers, web, faults, _dir) =
+            start_as_image_user("app", "app:x:70000:70000::/:/bin/sh\n", true);
+        assert!(!container_exists(&oi, &web), "{web} was started");
+        assert!(
+            faults
+                .iter()
+                .any(|(kind, why)| kind == "start_failed" && why.contains("user ID 70000")),
+            "{faults:?}"
+        );
+        let held = oi
+            .state
+            .db
+            .call(move |db| {
+                crate::runtime::id_ranges::recorded(
+                    db,
+                    &crate::runtime::id_ranges::Holder::pod(web),
+                )
+            })
+            .unwrap();
+        assert!(held.is_none(), "no range was allocated for it");
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn a_pod_whose_image_user_resolves_within_its_user_namespace_starts() {
+        let (oi, containers, web, faults, _dir) =
+            start_as_image_user("app", "app:x:1000:1000::/:/bin/sh\n", true);
+        assert!(container_exists(&oi, &web), "{faults:?}");
+        assert_eq!(containers.image_user_reads(), 1);
+    }
+
+    // spec: ACTU#user-namespaces
+    // An image whose databases cannot be read is left to the container
+    // runtime, which refuses an unmapped user itself as it starts it.
+    #[test]
+    fn a_pod_whose_image_databases_cannot_be_read_is_left_to_the_container_runtime() {
+        let (oi, containers, web, faults, _dir) =
+            start_as_image_user("app", "app:x:70000:70000::/:/bin/sh\n", false);
+        assert!(container_exists(&oi, &web), "{faults:?}");
+        assert_eq!(containers.image_user_reads(), 1);
+    }
+
+    /// Install an app running one deployment, for an iteration to bring the
+    /// infrastructure up for.
+    fn install_one_deployment(oi: &crate::oi::test_support::TestOi) {
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "app",
+                "script": r#"app.deployment("web").image("docker.io/library/nginx:1.29");"#,
+            }),
+        )
+        .unwrap();
+        oi.install("app");
+    }
+
+    fn system_faults_of(oi: &crate::oi::test_support::TestOi, kind: &str) -> Vec<String> {
+        let kind = kind.to_owned();
+        oi.state.db.call(move |db| {
+            crate::runtime::faults::list_active_faults(db, Some(&AppName::new_unchecked("_system")))
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.kind == kind)
+                .map(|f| f.description)
+                .collect()
+        })
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn the_proxy_gets_a_published_id_range_of_its_own_once_the_resolver_is_up() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, _users, _dir) = with_stub_users();
+        install_one_deployment(&oi);
+        let mut reconciler = test_reconciler(&oi);
+        oi.block_on(reconciler.tick());
+
+        assert_eq!(
+            system_faults_of(&oi, "resolver_failed"),
+            Vec::<String>::new()
+        );
+        let held = |holder: Holder| oi.state.db.call(move |db| recorded(db, &holder)).unwrap();
+        let resolver = held(Holder::resolver()).expect("the resolver's range is recorded");
+        let proxy = held(Holder::proxy()).expect("the proxy's range is recorded");
+        assert_ne!(proxy.base, resolver.base, "the proxy's range is its own");
+        assert!(proxy.published);
+        assert_eq!(
+            oi.state.driver.users.uid_name(proxy.base).unwrap(),
+            Some(proxy.record_name.clone()),
+            "and published"
+        );
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: ACTU#failures-to-start
+    // spec: FLT#host-faults
+    #[test]
+    fn a_proxy_range_that_cannot_be_published_holds_the_proxy_with_a_fault() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, users, _dir) = with_stub_users();
+        install_one_deployment(&oi);
+        let mut reconciler = test_reconciler(&oi);
+        reconciler
+            .actuator
+            .ensure_id_range(Holder::resolver())
+            .unwrap();
+        // The first settling of a run publishes every held range again.
+        reconciler.settle_id_ranges();
+        users.refuse_publish(true);
+        oi.block_on(reconciler.tick());
+
+        assert_eq!(
+            system_faults_of(&oi, "resolver_failed"),
+            Vec::<String>::new()
+        );
+        let held = system_faults_of(&oi, "caddy_failed");
+        assert!(
+            held.iter()
+                .any(|why| why.contains("cannot allocate the proxy's ID range")),
+            "{held:?}"
+        );
+        assert!(
+            oi.state
+                .db
+                .call(|db| recorded(db, &Holder::proxy()))
+                .unwrap()
+                .is_none(),
+            "no range is left recorded for it"
+        );
+    }
+
+    // spec: ACTU#user-namespaces
+    #[test]
+    fn a_pod_holds_a_published_id_range_from_its_start_until_its_stop() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, _dir) = with_stub_containers();
+        let mut reconciler = test_reconciler(&oi);
+        let (job, _) = run_anonymous_job_with_anonymous_volume(&oi, &mut reconciler, "app");
+        let held = || {
+            let holder = Holder::pod(job.display_name.clone());
+            oi.state.db.call(move |db| recorded(db, &holder)).unwrap()
+        };
+        let range = held().expect("the started pod's range is recorded");
+        assert!(range.published);
+        assert_eq!(
+            oi.state.driver.users.uid_name(range.base).unwrap(),
+            Some(range.record_name.clone()),
+            "and published"
+        );
+
+        let stand_in = crate::runtime::desired::undeclared_pod(&job).unwrap();
+        hold_in_operation(&oi, "app", &job, stand_in, true);
+        run_pods(&oi, &mut reconciler, 3);
+
+        assert!(held().is_none(), "the stopped pod's range is released");
+        assert_eq!(oi.state.driver.users.uid_name(range.base).unwrap(), None);
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: FLT#workload-faults
+    // spec: FLT#host-faults
+    #[test]
+    fn a_failed_unpublish_does_not_fail_a_pods_stop() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, users, _dir) = with_stub_users();
+        let mut reconciler = test_reconciler(&oi);
+        let (job, _) = run_anonymous_job_with_anonymous_volume(&oi, &mut reconciler, "app");
+        users.refuse_unpublish(true);
+
+        let stand_in = crate::runtime::desired::undeclared_pod(&job).unwrap();
+        hold_in_operation(&oi, "app", &job, stand_in, true);
+        run_pods(&oi, &mut reconciler, 3);
+
+        assert_eq!(stop_failed_faults(&oi, &job), 0);
+        let holder = Holder::pod(job.display_name.clone());
+        let range = oi.state.db.call(move |db| recorded(db, &holder)).unwrap();
+        assert!(
+            range.is_some_and(|r| r.released),
+            "the release is recorded, for settling to finish"
+        );
+        reconciler.settle_id_ranges();
+        assert!(
+            active_kinds(&oi, "_system")
+                .contains(&("id_ranges_unpublished".to_owned(), String::new())),
+            "{:?}",
+            active_kinds(&oi, "_system")
+        );
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: FLT#workload-faults
+    #[test]
+    fn a_range_release_the_database_refuses_does_not_fail_a_pods_stop() {
+        use crate::runtime::id_ranges::{Holder, recorded};
+
+        let (oi, _containers, _dir) = with_stub_containers();
+        let mut reconciler = test_reconciler(&oi);
+        let (job, _) = run_anonymous_job_with_anonymous_volume(&oi, &mut reconciler, "app");
+
+        rename_table(&oi, "id_ranges", "hidden_id_ranges");
+        oi.block_on(reconciler.actuator.stop_pod_instance(&job, &[]))
+            .expect("the pod is gone, so its stop is done");
+        rename_table(&oi, "hidden_id_ranges", "id_ranges");
+
+        let held = || {
+            let holder = Holder::pod(job.display_name.clone());
+            oi.state.db.call(move |db| recorded(db, &holder)).unwrap()
+        };
+        assert!(held().is_some(), "the range is left held");
+        oi.block_on(reconciler.release_ended_ranges(RangeSweep::Pods(&HashSet::new())));
+        assert!(held().is_none(), "the sweep of ended holders releases it");
+    }
+
     // spec: ACTU#deployment-and-job-instances
     // spec: TRD#teardown
     // An uninstall stops a pod an operation left standing from its recorded
@@ -8195,11 +9181,18 @@ mod tests {
         let (apps, _) = reconciler.snapshot_all_apps();
         let app = apps.iter().find(|a| a.name.as_str() == "demo").unwrap();
         // Nothing is started while the gate is unsatisfied, so each workload's
-        // pod network is recorded here, as a start would record it.
+        // pod network and ID range are recorded here, as a start would record
+        // them.
         for resource in &app.desired.resources {
             reconciler
                 .actuator
                 .allocate_pod_prefix(&resource.instance)
+                .unwrap();
+            reconciler
+                .actuator
+                .ensure_id_range(crate::runtime::id_ranges::Holder::pod(
+                    resource.instance.display_name.clone(),
+                ))
                 .unwrap();
         }
 

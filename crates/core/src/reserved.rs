@@ -25,6 +25,15 @@ use seedling_protocol::names::{AppName, ExternalVolumeName, SiteIngressName};
 /// one of these names would be shadowed, or would shadow a binding.
 pub const RESERVED_EXTERNAL_VOLUME_PREFIXES: &[&str] = &["seedling-op-"];
 
+/// The prefix of the user and group names the daemon publishes ID ranges under
+/// in the host's user database, an operator-shared namespace.
+///
+/// No operator request names a host user, so nothing is checked against it at
+/// creation; the daemon removes only the records it recorded publishing, never
+/// every record carrying the prefix.
+// spec: LINUX#container-id-ranges
+pub const ID_RANGE_RECORD_PREFIX: &str = "seedling-";
+
 /// Site-ingress names the daemon claims.
 pub const RESERVED_SITE_INGRESS_NAMES: &[&str] =
     &[crate::runtime::tailscale::TAILSCALE_INGRESS_NAME];

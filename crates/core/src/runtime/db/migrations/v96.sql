@@ -1,36 +1,22 @@
--- The published Postgres image catalog as last fetched. A successful fetch
--- replaces every row at once; a failed one writes nothing. `name` is '' for a
--- base image, so the key is never NULL. `library_dirs` is a JSON array of
--- paths within the image, `env` a JSON object of variable names to values.
-CREATE TABLE IF NOT EXISTS postgres_catalog_fetched (
-    kind         TEXT NOT NULL,
-    major        INTEGER NOT NULL,
-    name         TEXT NOT NULL,
-    image        TEXT NOT NULL,
-    library_dirs TEXT NOT NULL,
-    env          TEXT NOT NULL,
-    PRIMARY KEY (kind, major, name)
+-- The Postgres clusters an operator has created. A cluster's workloads run as
+-- a registered app under its key, `_postgres/<name>`; this row is what records
+-- that the app is a cluster rather than an operator's app. Its app priority is
+-- kept in `app_priorities` under the key, as an app's is.
+CREATE TABLE IF NOT EXISTS postgres_clusters (
+    name          TEXT NOT NULL PRIMARY KEY,
+    major         INTEGER NOT NULL,
+    base_image    TEXT NOT NULL,
+    -- The user and group the base image runs PostgreSQL as, which own the
+    -- cluster's data and socket directories.
+    uid           INTEGER NOT NULL,
+    gid           INTEGER NOT NULL,
+    budget_weight REAL NOT NULL,
+    created_at    TEXT NOT NULL
 );
 
--- The entries an operator added to the host catalog, each laid over the
--- fetched entry of the same key, if any.
-CREATE TABLE IF NOT EXISTS postgres_catalog_operator (
-    kind         TEXT NOT NULL,
-    major        INTEGER NOT NULL,
-    name         TEXT NOT NULL,
-    image        TEXT NOT NULL,
-    library_dirs TEXT NOT NULL,
-    env          TEXT NOT NULL,
-    PRIMARY KEY (kind, major, name)
-);
+-- A configuration snapshot reads which registered apps are clusters'.
+CREATE TRIGGER backup_config_postgres_clusters_insert AFTER INSERT ON postgres_clusters
+BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
 
--- When the published catalog was last fetched; no row before the first
--- successful fetch.
-CREATE TABLE IF NOT EXISTS postgres_catalog_state (
-    id         INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
-    fetched_at TEXT NOT NULL
-);
-
--- The PostgreSQL version a cluster's base image runs, as its probe read it.
--- NULL for a cluster recorded before the version was.
-ALTER TABLE postgres_clusters ADD COLUMN version TEXT;
+CREATE TRIGGER backup_config_postgres_clusters_delete AFTER DELETE ON postgres_clusters
+BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;

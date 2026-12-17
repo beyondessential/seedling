@@ -17,13 +17,14 @@ use crate::{
         priority::{UnitStanding, WorkloadStanding},
         startup_cleanup,
         tmpfs_writes::Standing,
-        types::{ActiveState, TransientRestart, TransientUnitSpec},
+        translate::container::podman_args,
+        types::{ActiveState, ContainerSpec, TransientRestart, TransientUnitSpec, UnitState},
     },
 };
 
 use super::{
     ActuateError, Actuator, AnonymousVolumeRecordSnafu, ContainerSnafu, ProcessSnafu,
-    RegistrySnafu, UnfitPodNetworkSnafu,
+    RegistrySnafu, UnfitPodNetworkSnafu, check_image_ids_mapped, check_mounts_mappable,
 };
 
 pub(crate) fn pod_network_name(instance: &ResourceInstance) -> String {
@@ -37,7 +38,13 @@ pub(crate) fn pod_network_name_of(display_name: &str) -> String {
 
 // spec: LINUX#supervised-units
 pub(crate) fn unit_name(instance: &ResourceInstance) -> String {
-    format!("seedling-{}.service", instance.display_name)
+    unit_name_of(&instance.display_name)
+}
+
+/// The name of the unit of the instance displayed as `display_name`.
+// spec: LINUX#supervised-units
+pub(crate) fn unit_name_of(display_name: &str) -> String {
+    format!("seedling-{display_name}.service")
 }
 
 pub(super) fn map_on_exit(on_exit: OnExit) -> TransientRestart {
@@ -379,7 +386,7 @@ impl Actuator {
         kill_signal: Option<String>,
         timeout_stop_secs: Option<u32>,
         standing: WorkloadStanding,
-        build_argv: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)]) -> Vec<String>,
+        build_spec: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)]) -> ContainerSpec,
     ) -> Result<Option<String>, ActuateError> {
         self.ensure_image_available_for(&instance.app, image)
             .await?;
@@ -465,11 +472,21 @@ impl Actuator {
             .remove_container(&instance.display_name, true)
             .await;
 
-        // Resolve service mounts and build the argv.
+        // Resolve service mounts and build the container's spec.
         let mounts = self
             .resolve_service_mounts(instance, raw_mounts)
             .context(RegistrySnafu)?;
-        let argv = build_argv(net_name, net_prefix, &mounts);
+        let mut spec = build_spec(net_name, net_prefix, &mounts);
+        check_mounts_mappable(&self.driver, &spec).await?;
+        check_image_ids_mapped(&self.driver, &spec).await?;
+
+        // spec: ACTU#user-namespaces
+        // Recorded and published before the container is created, and kept
+        // across the supervisor's restarts of it, which reuse this argv.
+        spec.id_range = Some(self.ensure_id_range(crate::runtime::id_ranges::Holder::pod(
+            instance.display_name.clone(),
+        ))?);
+        let argv = podman_args(&spec);
 
         let resource_kind_str = instance.kind.type_name();
         let unit_for_breadcrumb = unit.clone();
@@ -530,6 +547,28 @@ impl Actuator {
     }
 
     // spec: RCN#reconciliation-loop
+    /// Whether no unit and no container of the pod instance named
+    /// `display_name` is established to remain. A check that fails is not
+    /// established gone.
+    // spec: ACTU#user-namespaces
+    // Only once no unit and no container of the instance is left: a range
+    // released while either remained could be handed to another holder with
+    // this one's container still mapping it.
+    pub(crate) async fn pod_holder_gone(&self, display_name: &str) -> bool {
+        let unit_gone = matches!(
+            self.driver
+                .process
+                .unit_state(&unit_name_of(display_name))
+                .await,
+            Ok(None)
+                | Ok(Some(UnitState {
+                    active: ActiveState::Inactive | ActiveState::Failed,
+                    ..
+                }))
+        );
+        unit_gone && matches!(self.driver.container.inspect(display_name).await, Ok(None))
+    }
+
     /// Stop a pod instance and remove what it was set up with: its unit, its
     /// container, the anonymous volumes created for it, and its network.
     ///
@@ -596,6 +635,33 @@ impl Actuator {
         }
         // The network is gone, so its prefix is free for another.
         self.release_pod_prefix(instance);
+
+        if self.pod_holder_gone(&instance.display_name).await {
+            match self.release_id_range(crate::runtime::id_ranges::Holder::pod(
+                instance.display_name.clone(),
+            )) {
+                Ok(()) => {}
+                // spec: ACTU#user-namespaces
+                // The release is recorded and the stop is done: settling
+                // removes the publication later, filing
+                // `id_ranges_unpublished` while it cannot.
+                Err(
+                    e @ ActuateError::IdRange {
+                        source: crate::runtime::id_ranges::RangeError::Publish { .. },
+                        ..
+                    },
+                ) => {
+                    tracing::warn!(instance = %instance.display_name, "the ID range is released, and its publication is left for settling: {e}");
+                }
+                // spec: ACTU#user-namespaces
+                // Everything of the instance is gone, so the stop is done; a
+                // range left held is released by the reconciler's sweep of
+                // ended holders once the instance is not to run.
+                Err(e) => {
+                    tracing::warn!(instance = %instance.display_name, "the ID range could not be released, and is left for the sweep of ended holders: {e}");
+                }
+            }
+        }
 
         Ok(())
     }

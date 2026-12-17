@@ -14,8 +14,8 @@ use crate::system::{
     priority::AppStandings,
     types::{
         ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, DataPlaneRules,
-        ExecHandle, ExecOutput, ImageSummary, NetworkSummary, ProxyConfig, ServiceRoute,
-        TransientUnitSpec, UnitState, UnitSummary,
+        ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary, ProxyConfig,
+        ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
     },
 };
 
@@ -23,6 +23,7 @@ pub mod actuator;
 pub mod backends;
 pub mod host_probes;
 pub mod host_report;
+pub mod image_users;
 pub mod isolation;
 pub mod metadata_endpoint;
 pub mod metrics;
@@ -167,6 +168,20 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Option<String>, BoxError>>;
     /// Enumerate every image in local storage, with size and references.
     fn list_images<'a>(&'a self) -> BoxFuture<'a, Result<Vec<ImageSummary>, BoxError>>;
+    /// Whether the runtime gives a user-namespaced container its image by
+    /// mapping the image's content rather than copying it re-owned. An `Err`
+    /// is a runtime that could not say, never a "no".
+    // spec: ACTU#user-namespace-facilities
+    fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>>;
+    /// The user the locally stored image `reference` is configured to run as,
+    /// and its own user and group databases. A file the image does not have
+    /// is `None`; an `Err` is a runtime that could not read the image, never
+    /// an image without the files.
+    // spec: ACTU#user-namespaces
+    fn image_user_files<'a>(
+        &'a self,
+        reference: &'a str,
+    ) -> BoxFuture<'a, Result<ImageUserFiles, BoxError>>;
     /// Remove an image by reference (tag, digest ref, or image ID).
     /// Returns `true` when the image was removed, `false` when it was not
     /// present locally.
@@ -461,6 +476,11 @@ pub struct System {
     pub journal: Arc<dyn journal::JournalSource>,
     /// The host side of the NAT64 translator.
     pub translator: Arc<dyn TranslatorHost>,
+    /// The host's user database, in which ID ranges are checked free and
+    /// published.
+    pub users: Arc<dyn crate::runtime::id_ranges::UserDatabase>,
+    /// How the resolver is asked whether it is healthy.
+    pub resolver_health: Arc<dyn resolver::ResolverHealth>,
     /// Whether the container runtime and process manager are reachable.
     /// While either is not, the daemon runs degraded: the
     /// backend is an erroring stub (see [`unavailable`]), the OI, database and
@@ -497,6 +517,8 @@ pub struct System {
     /// the guards that hold a mapping still while an instance starts.
     // spec: PGDA#readiness
     pub postgres_databases: crate::runtime::postgres::running::Databases,
+    /// What each image resolves each container user to.
+    image_users: image_users::ImageUsers,
 }
 
 impl System {
@@ -505,6 +527,42 @@ impl System {
         translate::container::VolumeRoots {
             named: Some(self.volume_store.volumes_dir()),
             tmpfs: self.tmpfs.root(),
+        }
+    }
+
+    /// The ID the container `spec` would run as that its user namespace does
+    /// not map, resolved through its image's own user and group databases.
+    /// `None` where every ID is mapped, or where the image's databases could
+    /// not be read: the container runtime then refuses such a container
+    /// itself as it starts it, naming no ID, so an unreadable image does not
+    /// hold back a container that would run.
+    // spec: ACTU#user-namespaces
+    pub async fn unmapped_image_id(
+        &self,
+        spec: &types::ContainerSpec,
+    ) -> Option<image_users::UnmappedId> {
+        let image_id = match self.container.local_image_id(&spec.image).await {
+            Ok(Some(id)) => id,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(image = %spec.image, "cannot tell which image to resolve the container's user in: {e}");
+                return None;
+            }
+        };
+        let user = spec.user.as_deref();
+        if let Some(unmapped) = self.image_users.get(&image_id, user) {
+            return unmapped;
+        }
+        match self.container.image_user_files(&image_id).await {
+            Ok(files) => {
+                let unmapped = image_users::unmapped_id(user, &files);
+                self.image_users.insert(&image_id, user, unmapped);
+                unmapped
+            }
+            Err(e) => {
+                tracing::warn!(image = %spec.image, "cannot read the image's user and group databases: {e}");
+                None
+            }
         }
     }
 
@@ -549,6 +607,51 @@ impl System {
         self.metadata.reassert(&*self.data_plane).await
     }
 
+    /// Determine whether each user namespace facility is present, as a range
+    /// holder's container needs.
+    // spec: ACTU#user-namespace-facilities
+    pub async fn user_namespace_facilities(
+        &self,
+        db: &crate::runtime::db::DbHandle,
+    ) -> UserNamespaceFacilities {
+        const IMAGES: &str = "the container runtime giving user-namespaced containers their \
+                              images without copying them";
+        const USERS: &str = "the host's user database resolving the published ID ranges";
+
+        let images = self
+            .container
+            .maps_images_without_copying()
+            .await
+            .map_err(|e| e.to_string());
+        // spec: ACTU#user-namespaces
+        // The allocator reads every ID the database holds, so a database that
+        // answers single lookups but cannot be read in full is not
+        // established either.
+        let users = Arc::clone(&self.users);
+        let readable = tokio::task::spawn_blocking(move || users.taken().map(drop))
+            .await
+            .map_err(|e| e.to_string())
+            .flatten()
+            .map_err(|e| format!("reading every ID it holds: {e}"));
+        let resolves = match readable {
+            Ok(()) => {
+                let users = Arc::clone(&self.users);
+                db.call(move |db| crate::runtime::id_ranges::user_database_resolves(db, &*users))
+            }
+            Err(e) => Err(e),
+        };
+
+        let mut found = UserNamespaceFacilities::default();
+        for (facility, present) in [(IMAGES, images), (USERS, resolves)] {
+            match present {
+                Ok(true) => {}
+                Ok(false) => found.missing.push(facility),
+                Err(e) => found.undetermined.push(format!("{facility} ({e})")),
+            }
+        }
+        found
+    }
+
     /// The reason the daemon is running in degraded mode, if it is.
     pub fn degraded_reason(&self) -> Option<String> {
         self.backends.unavailable_reason()
@@ -558,6 +661,37 @@ impl System {
     /// has passed, and say why one is still unavailable.
     pub async fn probe_backends(&self) -> Option<String> {
         self.backends.probe_unavailable().await
+    }
+}
+
+/// What one determination of the user namespace facilities found. A facility
+/// in neither list was established present.
+#[derive(Debug, Default)]
+pub struct UserNamespaceFacilities {
+    /// The facilities established missing.
+    pub missing: Vec<&'static str>,
+    /// The facilities that could not be established, each with why.
+    pub undetermined: Vec<String>,
+}
+
+impl UserNamespaceFacilities {
+    /// Why no range holder's container may start, or `None` when both
+    /// facilities were established present.
+    // spec: ACTU#user-namespace-facilities
+    pub fn withheld(&self) -> Option<String> {
+        if !self.missing.is_empty() {
+            Some(format!(
+                "user namespace facilities missing: {}",
+                self.missing.join("; ")
+            ))
+        } else if !self.undetermined.is_empty() {
+            Some(format!(
+                "user namespace facilities could not be established: {}",
+                self.undetermined.join("; ")
+            ))
+        } else {
+            None
+        }
     }
 }
 
@@ -605,6 +739,7 @@ pub struct Platform {
     pub journal: Arc<dyn journal::JournalSource>,
     pub storage: Arc<dyn volume_store::VolumeStorage>,
     pub translator: Arc<dyn TranslatorHost>,
+    pub users: Arc<dyn crate::runtime::id_ranges::UserDatabase>,
     pub metadata_sockets: Arc<dyn MetadataSockets>,
     /// The sockets the service manager handed back at start, which an
     /// earlier run kept.
@@ -687,32 +822,14 @@ impl System {
             && startup_cleanup::replace_unfit_networks(&*container, recorded_pod_prefixes.as_ref())
                 .await;
 
-        // spec: PRX#proxy-lifecycle — bring Caddy up best-effort. A failure
-        // here (image build, container start, health check) must NOT take down
-        // the daemon: Caddy is workload-ingress infrastructure, and the
-        // reconciler re-runs ensure_caddy_running every tick — filing a
-        // `caddy_failed` fault and swapping the admin client to the live socket
-        // once it succeeds. So on failure we start with a placeholder client
-        // and let the reconciler heal it; the OI, DB, and scheduler come up
-        // regardless and the operator sees the fault.
-        let caddy_proxy = if backends.unavailable_reason().is_some() {
-            // No point trying to build/run Caddy through the unavailable
-            // container runtime — it would only error. Start with a placeholder;
-            // the reconciler's degraded guard files the overarching fault.
-            Arc::new(caddy::CaddyProxy::placeholder()?)
-        } else {
-            match caddy::ensure_caddy_running(&*container, &*process, &node_prefix, data_dir).await
-            {
-                Ok(initial) => Arc::new(caddy::CaddyProxy::new(&initial.addrs.admin_socket)?),
-                Err(e) => {
-                    tracing::error!(
-                        "initial Caddy bring-up failed: {e} — starting without ingress; \
-                     the reconciler will retry and file a caddy_failed fault"
-                    );
-                    Arc::new(caddy::CaddyProxy::placeholder()?)
-                }
-            }
-        };
+        // spec: PRX#proxy-lifecycle
+        // spec: ACTU#user-namespaces
+        // The proxy is brought up by the reconciler, which checks the user
+        // namespace facilities and allocates the proxy's ID range first, then
+        // swaps the admin client to the live socket. Until its first pass the
+        // daemon holds a placeholder client; a proxy still running from the
+        // previous run keeps serving meanwhile.
+        let caddy_proxy = Arc::new(caddy::CaddyProxy::placeholder()?);
         let caddy_admin_client = caddy_proxy.admin_client_handle();
         let proxy: Arc<dyn NetworkProxy> = caddy_proxy;
 
@@ -738,6 +855,8 @@ impl System {
             volume_store,
             journal: platform.journal,
             translator: platform.translator,
+            users: platform.users,
+            resolver_health: Arc::new(resolver::HttpResolverHealth::default()),
             backends,
             isolation,
             nat64_seen: translator::Observed::default(),
@@ -746,6 +865,7 @@ impl System {
             networks_checked: AtomicBool::new(networks_checked),
             postgres_tuner: Default::default(),
             postgres_databases: Default::default(),
+            image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -799,6 +919,9 @@ impl System {
             volume_store,
             journal,
             translator: Arc::new(stub::StubTranslatorHost::default()),
+            users: Arc::new(stub::StubUserDatabase::default()),
+            // The stub runtime's resolver container serves nothing to ask.
+            resolver_health: Arc::new(stub::StubResolverHealth),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
@@ -808,6 +931,7 @@ impl System {
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
             postgres_databases: Default::default(),
+            image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -840,6 +964,8 @@ impl System {
             volume_store,
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
+            users: Arc::new(stub::StubUserDatabase::default()),
+            resolver_health: Arc::new(resolver::HttpResolverHealth::default()),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
@@ -849,6 +975,7 @@ impl System {
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
             postgres_databases: Default::default(),
+            image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
     }
@@ -877,6 +1004,8 @@ impl System {
             .expect("the volume store opens"),
             journal: Arc::new(stub::StubJournal),
             translator: Arc::new(stub::StubTranslatorHost::default()),
+            users: Arc::new(stub::StubUserDatabase::default()),
+            resolver_health: Arc::new(stub::StubResolverHealth),
             backends,
             isolation: isolation::Isolation::default(),
             nat64_seen: translator::Observed::default(),
@@ -886,6 +1015,7 @@ impl System {
             networks_checked: AtomicBool::new(true),
             postgres_tuner: Default::default(),
             postgres_databases: Default::default(),
+            image_users: image_users::ImageUsers::default(),
         }
     }
 }

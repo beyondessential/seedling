@@ -171,6 +171,11 @@ impl ShellRegistry {
         self.sessions.lock().remove(id);
     }
 
+    /// Whether the session is registered: starting, running, or ending.
+    pub fn contains(&self, id: &SessionId) -> bool {
+        self.sessions.lock().contains_key(id)
+    }
+
     /// Records the pod network a starting session's job is about to start on,
     /// the display name of its instance and what it declares, before its
     /// container starts,

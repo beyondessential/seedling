@@ -12,6 +12,7 @@ use super::config::build_caddy_config;
 use super::proxy::{CaddyAddrs, CaddyProxy};
 use crate::system::{
     ContainerRuntime, NetworkProxy, PROXY_BRIDGE, ProcessManager, proxy_ipv4_subnet,
+    translate::container::{id_map_args, volume_arg},
     types::{ContainerState, ContainerStatus, ProxyConfig, TransientRestart, TransientUnitSpec},
 };
 use crate::system::{journal::INFRA_FIELD, priority::UnitStanding};
@@ -288,6 +289,7 @@ async fn start_slot(
     _container: &dyn ContainerRuntime,
     process: &dyn ProcessManager,
     data_dir: &Path,
+    id_range: u32,
 ) -> Result<(), CaddyStartupError> {
     let unit_name = &slot_unit(container_name);
 
@@ -324,7 +326,7 @@ async fn start_slot(
         .start_transient(TransientUnitSpec {
             name: unit_name.clone(),
             description: "seedling Caddy proxy".to_owned(),
-            exec_start: vec![
+            exec_start: [
                 "podman".to_owned(),
                 "run".to_owned(),
                 "--rm".to_owned(),
@@ -341,22 +343,29 @@ async fn start_slot(
                 "64".to_owned(),
                 "--ulimit".to_owned(),
                 "nofile=65536:65536".to_owned(),
+            ]
+            .into_iter()
+            // spec: ACTU#user-namespaces
+            .chain(id_map_args(id_range))
+            .chain([
                 "--name".to_owned(),
                 container_name.to_owned(),
                 "--network".to_owned(),
                 PROXY_NETWORK.to_owned(),
+                // spec: ACTU#volume-mounts
                 "--volume".to_owned(),
-                format!("{CADDY_DATA_VOLUME}:/data"),
+                volume_arg(CADDY_DATA_VOLUME, "/data", false, true),
                 "--volume".to_owned(),
-                format!("{admin_config_str}:/etc/caddy/admin.json:ro"),
+                volume_arg(&admin_config_str, "/etc/caddy/admin.json", true, true),
                 "--volume".to_owned(),
-                format!("{run_dir_str}:/run/caddy-admin"),
+                volume_arg(&run_dir_str, "/run/caddy-admin", false, true),
                 CADDY_IMAGE.to_owned(),
                 "caddy".to_owned(),
                 "run".to_owned(),
                 "--config".to_owned(),
                 "/etc/caddy/admin.json".to_owned(),
-            ],
+            ])
+            .collect(),
             restart: TransientRestart::Always,
             log_extra_fields: vec![(INFRA_FIELD.to_owned(), "proxy".to_owned())],
             kill_signal: None,
@@ -460,6 +469,16 @@ async fn poll_until_healthy(
     }
 }
 
+/// Whether a running proxy is the one wanted: of the desired image, and on the
+/// proxy's recorded ID range starting at `id_range`.
+fn running_proxy_is_current(state: &ContainerState, desired_image_id: &str, id_range: u32) -> bool {
+    // spec: ACTU#user-namespaces
+    // A proxy on another range, or in no user namespace, is unfit and
+    // replaced through an upgrade, as one on another image is.
+    state.image_id.as_deref() == Some(desired_image_id)
+        && crate::runtime::id_ranges::on_recorded_range(state.id_range, Some(id_range))
+}
+
 /// What [`ensure_caddy_running`] did about the proxy's image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProxyImageOutcome {
@@ -505,6 +524,7 @@ pub(crate) async fn ensure_caddy_running(
     process: &dyn ProcessManager,
     node_prefix: &Ipv6Net,
     data_dir: &Path,
+    id_range: u32,
 ) -> Result<EnsuredCaddy, CaddyStartupError> {
     // 1. Ensure the proxy network exists.
     let proxy_prefix = proxy_network_prefix(node_prefix);
@@ -610,7 +630,7 @@ pub(crate) async fn ensure_caddy_running(
 
     match active_state {
         Some(state) if matches!(state.status, ContainerStatus::Running) => {
-            if state.image_id.as_deref() == Some(&desired_id) {
+            if running_proxy_is_current(&state, &desired_id, id_range) {
                 // Correct image — check if already healthy.
                 let socket_path = admin_socket_path(data_dir, &active);
                 match proxy_addrs(&state) {
@@ -646,10 +666,12 @@ pub(crate) async fn ensure_caddy_running(
                     container = %active,
                     running_image = ?state.image_id,
                     desired_image = %desired_id,
-                    "caddy image mismatch; performing blue/green upgrade"
+                    running_id_range = ?state.id_range,
+                    desired_id_range = id_range,
+                    "caddy image or ID range mismatch; performing blue/green upgrade"
                 );
                 // spec: PRX#proxy-upgrades
-                start_slot(other, container, process, data_dir).await?;
+                start_slot(other, container, process, data_dir, id_range).await?;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
                 let other_socket = admin_socket_path(data_dir, other);
                 let new_addrs =
@@ -717,7 +739,7 @@ pub(crate) async fn ensure_caddy_running(
     }
 
     // 10. Fresh start.
-    start_slot(&active, container, process, data_dir).await?;
+    start_slot(&active, container, process, data_dir, id_range).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let active_socket = admin_socket_path(data_dir, &active);
     let addrs = poll_until_healthy(&active, container, deadline, &active_socket).await?;
@@ -765,7 +787,35 @@ mod addr_tests {
             pod_addr_v4: v4,
             image_id: None,
             spec_hash: None,
+            id_range: None,
         }
+    }
+
+    // spec: ACTU#user-namespaces
+    // spec: PRX#proxy-upgrades
+    #[test]
+    fn a_running_proxy_on_another_range_or_none_is_replaced() {
+        let on = |image: &str, id_range| ContainerState {
+            image_id: Some(image.to_owned()),
+            id_range,
+            ..proxy_state(None, None)
+        };
+        assert!(running_proxy_is_current(
+            &on("img", Some(524288)),
+            "img",
+            524288
+        ));
+        assert!(!running_proxy_is_current(
+            &on("img", Some(589824)),
+            "img",
+            524288
+        ));
+        assert!(!running_proxy_is_current(&on("img", None), "img", 524288));
+        assert!(!running_proxy_is_current(
+            &on("old-img", Some(524288)),
+            "img",
+            524288
+        ));
     }
 
     // spec: PRX#proxy-addresses

@@ -210,6 +210,28 @@ pub(crate) async fn open_volume_shell_session(
         }
     }
 
+    // spec: SHL#volume-shells
+    // spec: ACTU#volume-mounts
+    for mount in &resolved {
+        match state.driver.volume_store.id_mappable(&mount.source).await {
+            Ok(crate::system::volume_store::Mappability::Mappable) => {}
+            Ok(crate::system::volume_store::Mappability::NotMappable { fstype }) => err!(
+                "requirements_invalid",
+                format!(
+                    "volume {} is stored on a {fstype} filesystem, which cannot be ID-mapped into the shell",
+                    mount.display_name
+                )
+            ),
+            Err(e) => err!(
+                "internal",
+                format!(
+                    "cannot tell whether volume {}'s filesystem can be ID-mapped: {e}",
+                    mount.display_name
+                )
+            ),
+        }
+    }
+
     let session_name = resolved
         .iter()
         .map(|r| r.display_name.as_str())
@@ -277,6 +299,8 @@ pub(crate) async fn open_volume_shell_session(
         err!("internal", format!("create network failed: {e}"));
     }
 
+    let session_id = SessionId::generate();
+
     // Open daemon stdout/stderr uni streams.
     let (stdout_send, stdout_stream_id) = match conn.open_uni().await {
         Ok(s) => {
@@ -303,26 +327,42 @@ pub(crate) async fn open_volume_shell_session(
         }
     };
 
-    let session_id = SessionId::generate();
-
     let stop = StopSignal::new();
     let volumes_app = AppName::new_unchecked("_volumes");
     // spec: SHL#volume-shells
-    let session = ShellSession::starting(
-        session_id,
-        volumes_app,
-        session_name.clone(),
-        Some((*events.actor).clone()),
-        (params.rows, params.cols),
-        stop.clone(),
-    )
-    .volume();
+    // spec: ACTU#user-namespaces
+    // Registered before its range is allocated: the reconciler releases the
+    // range of any shell session it does not find registered.
+    state.shells.insert(
+        ShellSession::starting(
+            session_id,
+            volumes_app.clone(),
+            session_name.clone(),
+            Some((*events.actor).clone()),
+            (params.rows, params.cols),
+            stop.clone(),
+        )
+        .volume(),
+    );
+
+    // spec: ACTU#user-namespaces
+    // spec: SHL#volume-shells
+    let id_range = match super::ensure_session_range(&state, &session_id).await {
+        Ok(base) => base,
+        Err(e) => {
+            state.shells.remove(&session_id);
+            super::remove_session_network(&state, &net_name).await;
+            tracing::warn!(%net_name, "volume shell: {e}");
+            err!("internal", e);
+        }
+    };
+
     let event_name = ShellName::new_unchecked(session_name.as_str());
     if !begin_session(
         &state,
         &events,
         &mut send,
-        session,
+        (session_id, &volumes_app),
         &event_name,
         stdout_stream_id,
         stderr_stream_id,
@@ -357,6 +397,7 @@ pub(crate) async fn open_volume_shell_session(
             // default; the inherent read-only flag still wins for snapshot
             // site volumes when `force_ro` is false.
             read_only: r.read_only || force_ro,
+            volume: Some(r.display_name),
         })
         .collect();
 
@@ -373,6 +414,10 @@ pub(crate) async fn open_volume_shell_session(
             m.insert(
                 crate::system::types::SESSION_LABEL.into(),
                 "volume-shell".into(),
+            );
+            m.insert(
+                crate::system::types::SESSION_ID_LABEL.into(),
+                session_id.to_string(),
             );
             m
         },
@@ -401,6 +446,7 @@ pub(crate) async fn open_volume_shell_session(
         user: None,
         stop_signal: None,
         stop_timeout_secs: None,
+        id_range: Some(id_range),
     };
 
     // spec: SHL#session-startup
@@ -434,6 +480,7 @@ pub(crate) async fn open_volume_shell_session(
             tracing::warn!("volume shell: exec failed: {e}");
             let failure = StartupFailure::failed(format!("exec failed: {e}"), Some(net_name));
             abort_startup(&state, &events, session_id, failure, streams).await;
+            super::release_session_range(&state, &session_id, &container_name).await;
             return;
         }
     };

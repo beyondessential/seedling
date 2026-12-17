@@ -1,22 +1,15 @@
--- The Postgres clusters an operator has created. A cluster's workloads run as
--- a registered app under its key, `_postgres/<name>`; this row is what records
--- that the app is a cluster rather than an operator's app. Its app priority is
--- kept in `app_priorities` under the key, as an app's is.
-CREATE TABLE IF NOT EXISTS postgres_clusters (
-    name          TEXT NOT NULL PRIMARY KEY,
-    major         INTEGER NOT NULL,
-    base_image    TEXT NOT NULL,
-    -- The user and group the base image runs PostgreSQL as, which own the
-    -- cluster's data and socket directories.
-    uid           INTEGER NOT NULL,
-    gid           INTEGER NOT NULL,
-    budget_weight REAL NOT NULL,
-    created_at    TEXT NOT NULL
+-- The ID range each range holder's containers map their IDs 0 to 65535 onto,
+-- recorded before the holder's first container is created. `record_name` is
+-- the name the range is published under in the host's user database,
+-- recorded before the publication is written; `published` is set once it has
+-- been. `released` is set once no unit or container of the holder exists: the
+-- publication is then removed, and the row deleted after it.
+CREATE TABLE id_ranges (
+    base        INTEGER PRIMARY KEY,
+    holder_kind TEXT    NOT NULL,
+    holder_id   TEXT    NOT NULL,
+    record_name TEXT    NOT NULL UNIQUE,
+    published   INTEGER NOT NULL DEFAULT 0,
+    released    INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (holder_kind, holder_id)
 );
-
--- A configuration snapshot reads which registered apps are clusters'.
-CREATE TRIGGER backup_config_postgres_clusters_insert AFTER INSERT ON postgres_clusters
-BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;
-
-CREATE TRIGGER backup_config_postgres_clusters_delete AFTER DELETE ON postgres_clusters
-BEGIN UPDATE backup_config_state SET change_seq = change_seq + 1; END;

@@ -6,6 +6,8 @@ use std::{
 use rhai::{Array, Dynamic, EvalAltResult, TypeBuilder};
 use seedling_protocol::env::EnvVar;
 
+use crate::runtime::id_ranges::RANGE_SIZE;
+
 const FORBIDDEN_MOUNTPOINTS: &[&str] = &[
     "/", "/proc", "/sys", "/dev", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/usr", "/boot",
     "/run",
@@ -163,12 +165,10 @@ fn memory_limit(bytes: i64) -> Result<i64, Box<EvalAltResult>> {
     take_int_in_range("memory", bytes, 1..=i64::MAX)
 }
 
+/// The capabilities a container may be granted: those with an effect within the
+/// namespaces its user namespace owns.
+// spec: CTR#privileges
 const ALLOWED_CAPS: &[&str] = &[
-    "AUDIT_CONTROL",
-    "AUDIT_READ",
-    "AUDIT_WRITE",
-    "BLOCK_SUSPEND",
-    "BPF",
     "CHECKPOINT_RESTORE",
     "CHOWN",
     "DAC_OVERRIDE",
@@ -178,16 +178,10 @@ const ALLOWED_CAPS: &[&str] = &[
     "IPC_LOCK",
     "IPC_OWNER",
     "KILL",
-    "LEASE",
-    "LINUX_IMMUTABLE",
-    "MAC_ADMIN",
-    "MAC_OVERRIDE",
-    "MKNOD",
     "NET_ADMIN",
     "NET_BIND_SERVICE",
     "NET_BROADCAST",
     "NET_RAW",
-    "PERFMON",
     "SETFCAP",
     "SETGID",
     "SETPCAP",
@@ -195,12 +189,28 @@ const ALLOWED_CAPS: &[&str] = &[
     "SYS_ADMIN",
     "SYS_BOOT",
     "SYS_CHROOT",
-    "SYS_MODULE",
     "SYS_NICE",
-    "SYS_PACCT",
     "SYS_PTRACE",
-    "SYS_RAWIO",
     "SYS_RESOURCE",
+];
+
+/// Capabilities that only act on the host as a whole, so would have no effect in a
+/// container's user namespace. Named apart only to explain why they are refused.
+const HOST_ONLY_CAPS: &[&str] = &[
+    "AUDIT_CONTROL",
+    "AUDIT_READ",
+    "AUDIT_WRITE",
+    "BLOCK_SUSPEND",
+    "BPF",
+    "LEASE",
+    "LINUX_IMMUTABLE",
+    "MAC_ADMIN",
+    "MAC_OVERRIDE",
+    "MKNOD",
+    "PERFMON",
+    "SYS_MODULE",
+    "SYS_PACCT",
+    "SYS_RAWIO",
     "SYS_TIME",
     "SYS_TTY_CONFIG",
     "SYSLOG",
@@ -211,9 +221,41 @@ fn validate_capability(cap: &str) -> Result<String, Box<EvalAltResult>> {
     let normalised = cap.to_ascii_uppercase();
     if ALLOWED_CAPS.contains(&normalised.as_str()) {
         Ok(normalised)
+    } else if HOST_ONLY_CAPS.contains(&normalised.as_str()) {
+        Err(format!(
+            "capability '{cap}' only acts on the host as a whole, so a container cannot be granted it"
+        )
+        .into())
     } else {
         Err(format!("unknown Linux capability: '{cap}'").into())
     }
+}
+
+/// The highest user or group id a container's user namespace maps.
+const MAX_CONTAINER_ID: u64 = RANGE_SIZE as u64 - 1;
+
+/// Rejects a `user` spec naming a numeric user or group id the container's user
+/// namespace does not map. A part is numeric when it is digits after an
+/// optional sign, as the container runtime reads it. Names are resolved in the
+/// image, so are left alone.
+// spec: CTR#privileges
+fn check_numeric_ids_in_range(spec: &str) -> Result<(), Box<EvalAltResult>> {
+    for part in spec.split(':') {
+        let digits = part.strip_prefix(['+', '-']).unwrap_or(part);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let in_range = part
+            .parse::<i128>()
+            .is_ok_and(|id| (0..=i128::from(MAX_CONTAINER_ID)).contains(&id));
+        if !in_range {
+            return Err(format!(
+                "user and group ids must be at most {MAX_CONTAINER_ID}, got '{part}' in '{spec}'"
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// A healthcheck duration in whole seconds, which may not be below `least`.
@@ -694,6 +736,7 @@ impl ContainerDef {
                 if spec.chars().any(char::is_whitespace) {
                     return Err(format!("user must not contain whitespace, got '{spec}'").into());
                 }
+                check_numeric_ids_in_range(&spec)?;
                 ext(this).lock().user = Some(spec);
                 Ok(this.clone())
             },

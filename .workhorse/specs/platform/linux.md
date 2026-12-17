@@ -32,6 +32,10 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | PCR | A Platform Configuration Register of a TPM, which records measurements of the host's boot state, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
 | os-release | The file describing the operating system, `/etc/os-release`, [os-release(5)](https://www.freedesktop.org/software/systemd/man/latest/os-release.html). |
 | virtualisation identifier | The name systemd gives a virtualisation technology, or `none` where there is none, [systemd-detect-virt(1)](https://www.freedesktop.org/software/systemd/man/latest/systemd-detect-virt.html). |
+| user namespace | A kernel namespace that maps a range of user and group IDs inside it onto other IDs outside, [user_namespaces(7)](https://man7.org/linux/man-pages/man7/user_namespaces.7.html). |
+| ID-mapped mount | A mount through which file ownership is translated by a user namespace's mapping, [mount_setattr(2)](https://man7.org/linux/man-pages/man2/mount_setattr.2.html). |
+| systemd container range | The block of host user and group IDs systemd sets aside for container user namespaces, `524288` to `1879048191`, [systemd UID and GID ranges](https://systemd.io/UIDS-GIDS/). |
+| user database | The host's user and group records as the name service switch resolves them, including the JSON user records systemd serves, [nss-systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/nss-systemd.html) and [JSON user records](https://systemd.io/USER_RECORD/). |
 
 ## Host facilities
 
@@ -47,6 +51,8 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | NAT64 translator | a user-space translator exchanging packets with the host through a TUN interface, as the [NAT64 translator](#nat64-translator) section settles |
 | machine identifier | the contents of `/etc/machine-id`, with surrounding whitespace removed |
 | hardware key store | a TPM, as [secret key sealing](#secret-key-sealing) settles |
+| ID range | a block of the systemd container range, as [container ID ranges](#container-id-ranges) settles |
+| the host's user database | the user database |
 
 The host MUST run systemd as its service manager, with the unified cgroup v2 hierarchy.
 Unless the resolver is given its upstreams, the host MUST run systemd-resolved with its extra stub listener on `127.0.0.54`, which is the resolver's [default upstream](../runtime/resolver.md#upstreams).
@@ -197,6 +203,42 @@ The managed site volume a [promotion](../runtime/site-resources.md#snapshot-prom
 The host has a [hardware key store](../runtime/secrets.md#hardware-key-store) when the kernel exposes a TPM.
 The platform's [opt-out from sealing](../runtime/secrets.md#secret-key) MUST be the daemon's `--without-tpm` flag.
 The runtime MUST seal the secret key under the TPM's storage hierarchy, with no PCR in the seal's policy.
+
+## Container ID ranges
+
+The runtime MUST draw each [ID range](../runtime/actuation.md#id-range) from the systemd container range, as a block whose first ID is a multiple of 65536.
+The runtime MUST NOT draw a block that overlaps a subordinate ID range listed in `/etc/subuid` or `/etc/subgid`.
+The runtime MUST hold the host's password file lock from checking that a block is free until the block is published, or until it abandons the allocation.
+If publishing a newly allocated block fails, the runtime MUST abandon the allocation before it releases the lock.
+The runtime MUST also hold the lock while it publishes a range it holds again.
+If the first ID of a range it is about to publish again resolves to a record other than its own, the runtime MUST give that range up without publishing it.
+
+The runtime MUST publish each range it holds as drop-in records in `/run/userdb/`, laid out as [nss-systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/nss-systemd.html) reads them:
+
+| file | holds |
+| --- | --- |
+| `NAME.user` | a user record of disposition `container`, named `NAME`, whose ID is the block's first ID |
+| `NAME.group` | a group record of disposition `container`, named `NAME`, whose ID is the block's first ID |
+| `ID.user`, `ID.group` | links to the user and group record files, `ID` being the block's first ID in decimal |
+| `NAME:NAME.membership` | the user's membership of its group |
+
+A record's name MUST begin with `seedling-`, MUST identify the [range holder](../runtime/actuation.md#range-holder) the range is allocated to, and MUST be a valid user name under [systemd's user name rules](https://systemd.io/USER_NAMES/).
+The runtime MUST NOT publish a record under a name the host's user database already resolves.
+The runtime MUST NOT write to `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow`, `/etc/subuid` or `/etc/subgid`.
+
+> [!NOTE]
+> systemd's own allocators, and other container managers following its conventions, take a block only after finding its first ID unresolved under the password file lock, so a published block is never handed out twice.
+> Published records also give host tools a name for a container's processes and files.
+> Records under `/run/userdb/` do not survive a host restart; the runtime's own record is the allocation, and it publishes the ranges it holds again when it starts.
+
+## User namespace facilities
+
+The runtime determines the [user namespace facilities](../runtime/actuation.md#user-namespace-facilities) as follows on Linux.
+
+| facility | present when |
+| --- | --- |
+| images without copying | the container runtime stores images as overlay layers it can mount through an ID mapping |
+| the host's user database | the name service switch consults systemd's user database for users and groups, and every published range's first ID resolves to its record |
 
 ## Packet filter
 
