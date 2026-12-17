@@ -51,26 +51,12 @@ fn supplied_by(
     if let Some(image) = image {
         pull(state, image, PULL_WAIT)?;
     }
-    let spec = extensions::list_spec(runner, image, dir);
-    let container = spec.name.clone();
-    let ran = block_on(tokio::time::timeout(
+    let output = super::run_briefly(
+        state,
+        extensions::list_spec(runner, image, dir),
         LIST_WAIT,
-        state.container_runtime.run_to_completion(spec),
-    ));
-    let output = match ran {
-        Ok(Ok(output)) => output,
-        Ok(Err(e)) => {
-            return Err(OiError::internal(format!(
-                "listing the extensions of {key}: {e}"
-            )));
-        }
-        Err(_) => {
-            let _ = block_on(state.container_runtime.remove_container(&container, true));
-            return Err(OiError::internal(format!(
-                "listing the extensions of {key} took too long"
-            )));
-        }
-    };
+        &format!("listing the extensions of {key}"),
+    )?;
     let found = extensions::parse_listing(&output)
         .map_err(|e| OiError::internal(format!("listing the extensions of {key}: {e}")))?;
     let (indexed_key, indexed_id, indexed_found) = (key.clone(), local_id()?, found.clone());

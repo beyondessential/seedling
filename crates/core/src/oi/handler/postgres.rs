@@ -39,7 +39,9 @@ use crate::{
         registries, restart_gens,
         seeds::{AppSeed, Seed},
     },
-    system::types::{ContainerFilter, ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL},
+    system::types::{
+        ContainerFilter, ContainerSpec, ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL,
+    },
 };
 
 pub(crate) mod catalog;
@@ -500,26 +502,46 @@ fn pull(state: &OiState, image: &str, limit: Duration) -> Result<(), OiError> {
 /// PostgreSQL as, giving up after `limit`.
 // spec: PGCL#images
 fn probe_image(state: &OiState, image: &str, limit: Duration) -> Result<ExecOutput, OiError> {
-    let spec = image::probe_spec(image);
+    run_briefly(
+        state,
+        image::probe_spec(image),
+        limit,
+        "running the base image",
+    )
+}
+
+/// Run `spec` to completion, giving up after `limit`, with `what` naming the
+/// work for the errors it answers.
+///
+/// Giving up on a run stops nothing the container runtime started, so every
+/// path that gives up removes the container: one whose program never exits
+/// would stand for good, and a run that failed after creating it would be
+/// left behind.
+// spec: PGCL#images
+fn run_briefly(
+    state: &OiState,
+    spec: ContainerSpec,
+    limit: Duration,
+    what: &str,
+) -> Result<ExecOutput, OiError> {
     let container = spec.name.clone();
     let ran = block_on(tokio::time::timeout(
         limit,
         state.container_runtime.run_to_completion(spec),
     ));
-    match ran {
-        Ok(ran) => ran.map_err(|e| OiError::internal(format!("running the base image: {e}"))),
-        Err(_) => {
-            // Giving up on the run stops nothing the container runtime
-            // started, and a container whose program never exits would stand
-            // for good.
-            if let Err(e) = block_on(state.container_runtime.remove_container(&container, true)) {
-                tracing::warn!(%container, "removing the base image's probe container after it ran too long: {e}");
-            }
-            Err(OiError::internal(format!(
-                "running the base image: it did not finish within {} seconds",
-                limit.as_secs()
-            )))
+    let gave_up = |how: String| {
+        if let Err(e) = block_on(state.container_runtime.remove_container(&container, true)) {
+            tracing::warn!(%container, "removing the container of {what}: {e}");
         }
+        OiError::internal(how)
+    };
+    match ran {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(e)) => Err(gave_up(format!("{what}: {e}"))),
+        Err(_) => Err(gave_up(format!(
+            "{what} did not finish within {} seconds",
+            limit.as_secs()
+        ))),
     }
 }
 

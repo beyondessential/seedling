@@ -252,29 +252,12 @@ fn check_against_postgres(
     set: &BTreeMap<String, String>,
 ) -> Result<(), OiError> {
     let user = format!("{}:{}", record.uid, record.gid);
-    let spec = image::check_spec(&record.base_image, &user, set);
-    let container = spec.name.clone();
-    let ran = block_on(tokio::time::timeout(
+    let output = super::run_briefly(
+        state,
+        image::check_spec(&record.base_image, &user, set),
         CHECK_WAIT,
-        state.container_runtime.run_to_completion(spec),
-    ));
-    let output = match ran {
-        Ok(Ok(output)) => output,
-        Ok(Err(e)) => {
-            return Err(OiError::internal(format!(
-                "checking the overrides against the cluster's PostgreSQL: {e}"
-            )));
-        }
-        Err(_) => {
-            if let Err(e) = block_on(state.container_runtime.remove_container(&container, true)) {
-                tracing::warn!(%container, "removing the override check container after it ran too long: {e}");
-            }
-            return Err(OiError::internal(format!(
-                "checking the overrides against the cluster's PostgreSQL did not finish within {} seconds",
-                CHECK_WAIT.as_secs()
-            )));
-        }
-    };
+        "checking the overrides against the cluster's PostgreSQL",
+    )?;
     image::parse_check(&output).map_err(|refusal| {
         invalid(format!(
             "the cluster's PostgreSQL refuses the overrides: {refusal}"
