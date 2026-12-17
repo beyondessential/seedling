@@ -935,6 +935,12 @@ pub(crate) fn update_cluster(
 
     let planned = existing(state, &name)?;
     let key = planned.key();
+    // Asked before the rendering, so a weight the tuning refuses does not
+    // cost a pull and a plan first; the one under the lock below is the one
+    // the change rests on.
+    if let Some(w) = weight {
+        tuning::check_weight(state, &name, w)?;
+    }
     // spec: PGCL#images
     // The cluster's definition is rendered from its record, so a new base
     // image is a new definition, evaluated before anything is written.

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 use seedling_protocol::names::{AppName, PostgresClusterName};
 
@@ -60,6 +61,16 @@ impl Live {
         format!("{}/{}", self.app, self.database)
     }
 }
+
+/// The longest one cluster's readiness pass may take.
+///
+/// The pass runs in the reconcile loop, ahead of the pods it gates, and its
+/// statements have no bound of their own: a cluster that accepts its socket
+/// and then stops answering, as one whose disk has stalled does, would
+/// otherwise hold up every app's workloads on the host for as long as it
+/// stayed that way.
+// spec: PGDA#readiness
+const PASS_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether a live Postgres database is ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,10 +218,18 @@ pub async fn standings_of(
             .collect()
     };
     match probe::reach(sockets).await {
-        Reach::Accepting { .. } => match pass(sockets, cluster, db, live, holds).await {
-            Ok(standings) => standings,
-            Err(e) => all(format!("it could not be checked: {e}")),
-        },
+        Reach::Accepting { .. } => {
+            match tokio::time::timeout(PASS_TIMEOUT, pass(sockets, cluster, db, live, holds)).await
+            {
+                Ok(Ok(standings)) => standings,
+                Ok(Err(e)) => all(format!("it could not be checked: {e}")),
+                Err(_) => all(format!(
+                    "cluster {} did not answer within {} seconds",
+                    cluster.name,
+                    PASS_TIMEOUT.as_secs()
+                )),
+            }
+        }
         Reach::NotAccepting => all(format!("cluster {} is not running", cluster.name)),
         Reach::Failed(e) => all(format!("it could not be checked: {e}")),
     }

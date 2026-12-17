@@ -272,7 +272,6 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
 
     let lock = state.postgres_cluster_lock(&cluster_name);
     let _cluster = lock.lock();
-    let _changes = state.driver.postgres_tuner.hold_changes();
     let _database = block_on(
         state
             .driver
@@ -297,12 +296,10 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
         )));
     }
     check_major(&record, &declared)?;
-    admit(
-        state,
-        &[(&cluster_name, Connections::default(), bounds(&declared))],
-    )?;
 
-    let live = live_of(state, &params.app, &database, declared)?;
+    let live = live_of(state, &params.app, &database, declared.clone())?;
+    // A cluster connect, which the cluster's own lock is enough to keep the
+    // answer of, so it is made before the tuning hold is taken.
     if params.adopt {
         check_placed(state, &record, &live.dbname)?;
     }
@@ -314,26 +311,38 @@ pub(crate) fn map_database(state: &OiState, params: MapParams, ctx: &RequestCtx)
         params.adopt,
     );
     let wanted: Vec<Option<String>> = live.roles.iter().map(|r| r.declared.clone()).collect();
-    let created = state
-        .db
-        .call(move |db| {
-            db.atomically(|db| {
-                // Deregistering the app takes its hold and mapping does not,
-                // so the declaration is checked in the transaction that
-                // writes the mapping.
-                if declarations::recorded_one(db, &app, &db_name)?.is_none() {
-                    return Ok(Created::AppGone);
-                }
-                if !mappings::insert(db, &app, &db_name, &cluster, adopt)? {
-                    return Ok(Created::AlreadyMapped);
-                }
-                if adopt {
-                    mappings::record_objects(db, &app, &db_name, &wanted)?;
-                }
-                Ok(Created::Mapped)
+    // spec: PGDA#mappings
+    // The tuning hold covers the admission and the write it admits, which are
+    // one indivisible step, and nothing else: it is what every app's
+    // definition and parameter changes wait on, so the adoption's own cluster
+    // work is left outside it.
+    let created = {
+        let _changes = state.driver.postgres_tuner.hold_changes();
+        admit(
+            state,
+            &[(&cluster_name, Connections::default(), bounds(&declared))],
+        )?;
+        state
+            .db
+            .call(move |db| {
+                db.atomically(|db| {
+                    // Deregistering the app takes its hold and mapping does not,
+                    // so the declaration is checked in the transaction that
+                    // writes the mapping.
+                    if declarations::recorded_one(db, &app, &db_name)?.is_none() {
+                        return Ok(Created::AppGone);
+                    }
+                    if !mappings::insert(db, &app, &db_name, &cluster, adopt)? {
+                        return Ok(Created::AlreadyMapped);
+                    }
+                    if adopt {
+                        mappings::record_objects(db, &app, &db_name, &wanted)?;
+                    }
+                    Ok(Created::Mapped)
+                })
             })
-        })
-        .map_err(|e| OiError::internal(format!("recording the mapping: {e}")))?;
+            .map_err(|e| OiError::internal(format!("recording the mapping: {e}")))?
+    };
     match created {
         Created::Mapped => {}
         Created::AlreadyMapped => {
@@ -519,7 +528,6 @@ pub(crate) fn remap_database(
     let _first = first_lock.lock();
     let second_lock = state.postgres_cluster_lock(second);
     let _second = second_lock.lock();
-    let _changes = state.driver.postgres_tuner.hold_changes();
     let _database = block_on(
         state
             .driver
@@ -542,13 +550,6 @@ pub(crate) fn remap_database(
     } else {
         Connections::default()
     };
-    admit(
-        state,
-        &[
-            (&mapping.cluster, moved, Connections::default()),
-            (&target_name, Connections::default(), moved),
-        ],
-    )?;
 
     let live = live_of(state, &params.app, &database, declared)?;
     check_placed(state, &target, &live.dbname)?;
@@ -556,20 +557,33 @@ pub(crate) fn remap_database(
 
     let wanted: Vec<Option<String>> = live.roles.iter().map(|r| r.declared.clone()).collect();
     let (app, db_name, to) = (params.app.clone(), database.clone(), target_name.clone());
-    let changed = state
-        .db
-        .call(move |db| {
-            db.atomically(|db| {
-                // A remapping adopts the database on the target cluster.
-                if !mappings::move_to(db, &app, &db_name, &to, true)? {
-                    return Ok(false);
-                }
-                mappings::forget_objects(db, &app, &db_name)?;
-                mappings::record_objects(db, &app, &db_name, &wanted)?;
-                Ok(true)
+    // spec: PGDA#mappings
+    // As for a mapping: the hold is taken for the admission and the write it
+    // admits, and the adoption that follows runs without it.
+    let changed = {
+        let _changes = state.driver.postgres_tuner.hold_changes();
+        admit(
+            state,
+            &[
+                (&mapping.cluster, moved, Connections::default()),
+                (&target_name, Connections::default(), moved),
+            ],
+        )?;
+        state
+            .db
+            .call(move |db| {
+                db.atomically(|db| {
+                    // A remapping adopts the database on the target cluster.
+                    if !mappings::move_to(db, &app, &db_name, &to, true)? {
+                        return Ok(false);
+                    }
+                    mappings::forget_objects(db, &app, &db_name)?;
+                    mappings::record_objects(db, &app, &db_name, &wanted)?;
+                    Ok(true)
+                })
             })
-        })
-        .map_err(|e| OiError::internal(format!("recording the new mapping: {e}")))?;
+            .map_err(|e| OiError::internal(format!("recording the new mapping: {e}")))?
+    };
     if !changed {
         return Err(OiError::not_found(format!(
             "Postgres database {database} of app {} has no mapping",
