@@ -228,7 +228,12 @@ describe("Postgres view", () => {
     });
     await loaded();
     expect(await screen.findByText(/cannot read the databases/)).toBeTruthy();
-    expect(screen.queryByText("Every database is mapped to a cluster.")).toBeNull();
+    // The clusters were read, so they are still listed.
+    expect(row("main").getByText("18.3")).toBeTruthy();
+    // What could not be read reads as unread, never as nothing being there.
+    expect(section("main").getByText("The databases could not be read.")).toBeTruthy();
+    expect(screen.queryByText("No databases are mapped to this cluster.")).toBeNull();
+    expect(screen.queryByText("Unmapped databases")).toBeNull();
   });
 });
 

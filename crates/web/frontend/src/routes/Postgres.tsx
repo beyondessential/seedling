@@ -66,7 +66,9 @@ export default function Postgres() {
     (e) => e !== null,
   );
   const clusterList = clusters.data ?? [];
-  const databaseList = databases.data ?? [];
+  // A read that failed stays null rather than becoming an empty list, so a
+  // failure never reads as nothing being there.
+  const databaseList = databases.data;
 
   return (
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
@@ -117,13 +119,13 @@ export default function Postgres() {
           <ClusterSection
             key={c.name}
             cluster={c}
-            databases={clusterDatabases(databaseList, c.name)}
+            databases={databaseList === null ? null : clusterDatabases(databaseList, c.name)}
             clusters={clusterList}
             onChanged={reload}
           />
         ))}
 
-        {databases.data && clusters.data && (
+        {databaseList !== null && clusters.data && (
           <UnmappedDatabases
             databases={unmappedDatabases(databaseList)}
             clusters={clusterList}

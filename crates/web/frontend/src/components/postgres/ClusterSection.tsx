@@ -138,7 +138,9 @@ function ClusterDatabases({
   onChanged,
 }: {
   cluster: PostgresCluster;
-  databases: PostgresDatabase[];
+  /** The databases mapped to this cluster, or null where they could not be
+   *  read, which must not read as none being mapped. */
+  databases: PostgresDatabase[] | null;
   clusters: PostgresCluster[];
   onChanged: () => void;
 }) {
@@ -155,7 +157,11 @@ function ClusterDatabases({
       <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
         Databases
       </Typography>
-      {databases.length === 0 ? (
+      {databases === null ? (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          The databases could not be read.
+        </Typography>
+      ) : databases.length === 0 ? (
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No databases are mapped to this cluster.
         </Typography>
@@ -239,7 +245,8 @@ export function ClusterSection({
   onChanged,
 }: {
   cluster: PostgresCluster;
-  databases: PostgresDatabase[];
+  /** Null where the databases could not be read. */
+  databases: PostgresDatabase[] | null;
   clusters: PostgresCluster[];
   onChanged: () => void;
 }) {
