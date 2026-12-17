@@ -14,25 +14,37 @@ interface BudgetFields {
   processors: string;
 }
 
-/** The request a budget form makes, or why it cannot be made. A blank field
- *  is left out, which leaves that part of the budget as it was. */
-function budgetRequest(fields: BudgetFields): { memory?: number; processors?: number } | string {
-  const request: { memory?: number; processors?: number } = {};
-  if (fields.memory.trim() !== "") {
-    const parsed = parseQuantity(fields.memory.trim());
-    if (!("amount" in parsed)) return parsed.problem;
-    if (parsed.amount <= 0n) return "Memory must be greater than 0";
-    request.memory = Number(parsed.amount);
+/** What a budget form makes of its fields: the request they ask for, as far
+ *  as they are valid, why a field cannot be sent, under the field it belongs
+ *  to, and whether any field was given at all. A blank field is left out of
+ *  the request, which leaves that part of the budget as it was, so a form
+ *  with both blank asks for nothing and is not sent. */
+interface BudgetForm {
+  request: { memory?: number; processors?: number };
+  problems: { memory?: string; processors?: string };
+  given: boolean;
+}
+
+function budgetForm(fields: BudgetFields): BudgetForm {
+  const request: BudgetForm["request"] = {};
+  const problems: BudgetForm["problems"] = {};
+  const memory = fields.memory.trim();
+  const processors = fields.processors.trim();
+  if (memory !== "") {
+    const parsed = parseQuantity(memory);
+    if (!("amount" in parsed)) problems.memory = parsed.problem;
+    else if (parsed.amount <= 0n) problems.memory = "Must be greater than 0";
+    else request.memory = Number(parsed.amount);
   }
-  if (fields.processors.trim() !== "") {
-    const n = Number(fields.processors.trim());
-    if (!Number.isInteger(n) || n <= 0) return "Processors must be a whole number greater than 0";
-    request.processors = n;
+  if (processors !== "") {
+    const n = Number(processors);
+    if (!Number.isInteger(n) || n <= 0) {
+      problems.processors = "Must be a whole number greater than 0";
+    } else {
+      request.processors = n;
+    }
   }
-  if (request.memory === undefined && request.processors === undefined) {
-    return "Give a memory or a processor count";
-  }
-  return request;
+  return { request, problems, given: memory !== "" || processors !== "" };
 }
 
 function SetBudgetDialog({
@@ -46,11 +58,11 @@ function SetBudgetDialog({
 }) {
   const { execute, loading, error } = useOiAction();
   const [fields, setFields] = useState<BudgetFields>({ memory: "", processors: "" });
-  const request = budgetRequest(fields);
-  const problem = typeof request === "string" ? request : null;
+  const { request, problems, given } = budgetForm(fields);
+  const canSubmit = given && problems.memory === undefined && problems.processors === undefined;
 
   const submit = async () => {
-    if (typeof request === "string") return;
+    if (!canSubmit) return;
     if ((await execute("/postgres/budget/set", request)) === null) return;
     onDone();
   };
@@ -60,7 +72,7 @@ function SetBudgetDialog({
       title="Set the Postgres budget"
       submitLabel="Set budget"
       safety="write"
-      canSubmit={problem === null}
+      canSubmit={canSubmit}
       loading={loading}
       error={error}
       onSubmit={submit}
@@ -72,7 +84,8 @@ function SetBudgetDialog({
         value={fields.memory}
         onChange={(e) => setFields({ ...fields, memory: e.target.value })}
         placeholder={memoryText(budget.memory)}
-        helperText="A quantity, such as 4Gi. Leave blank to keep it as it is."
+        error={problems.memory !== undefined}
+        helperText={problems.memory ?? "A quantity, such as 4Gi. Leave blank to keep it as it is."}
       />
       <TextField
         label="Processors"
@@ -80,14 +93,9 @@ function SetBudgetDialog({
         value={fields.processors}
         onChange={(e) => setFields({ ...fields, processors: e.target.value })}
         placeholder={`${budget.processors}`}
-        helperText="Leave blank to keep it as it is."
-        error={fields.processors.trim() !== "" && problem !== null && problem.startsWith("Processors")}
+        error={problems.processors !== undefined}
+        helperText={problems.processors ?? "Leave blank to keep it as it is."}
       />
-      {problem !== null && (fields.memory.trim() !== "" || fields.processors.trim() !== "") && (
-        <Typography variant="body2" color="error">
-          {problem}
-        </Typography>
-      )}
     </ActionDialog>
   );
 }

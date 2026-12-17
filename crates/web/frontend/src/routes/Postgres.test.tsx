@@ -381,6 +381,30 @@ describe("Postgres view controls", () => {
   });
 
   // spec: UI#postgres
+  it("marks the field whose value it cannot use, leaving the other alone", async () => {
+    renderWithSession(<Postgres />, { fixtures: fixtures(), safetyMode: "write" });
+    await loaded();
+    fireEvent.click(button(within(document.body), "Set budget"));
+    const memory = dialog().getByLabelText("Memory");
+    const processors = dialog().getByLabelText("Processors");
+
+    fireEvent.change(memory, { target: { value: "lots" } });
+    expect(dialog().getByText(/Must be a quantity/)).toBeTruthy();
+    expect(button(dialog(), "Set budget").disabled).toBe(true);
+    // The other field keeps its own helper text.
+    expect(dialog().getByText("Leave blank to keep it as it is.")).toBeTruthy();
+
+    fireEvent.change(memory, { target: { value: "4Gi" } });
+    fireEvent.change(processors, { target: { value: "2.5" } });
+    expect(dialog().getByText("Must be a whole number greater than 0")).toBeTruthy();
+    expect(button(dialog(), "Set budget").disabled).toBe(true);
+    expect(dialog().queryByText(/Must be a quantity/)).toBeNull();
+
+    fireEvent.change(processors, { target: { value: "2" } });
+    expect(button(dialog(), "Set budget").disabled).toBe(false);
+  });
+
+  // spec: UI#postgres
   it("clears the budget with nulls, without asking", async () => {
     const { request } = renderWithSession(<Postgres />, {
       fixtures: fixtures({ "/postgres/budget/set": { updated: true } }),
