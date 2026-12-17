@@ -100,29 +100,14 @@ pub fn live(
     let mut live = Vec::new();
     let mut names: BTreeMap<AppName, BTreeMap<Key, Allocation>> = BTreeMap::new();
     let installed = installed_apps(db)?;
-    for mapping in mappings::to_cluster(db, cluster)? {
-        if !installed.contains(&mapping.app) {
+    for (app, database, declared) in declarations::on_cluster(db, cluster)? {
+        if !installed.contains(&app) || !declared.declared {
             continue;
         }
-        let Some(declared) = declarations::recorded_one(db, &mapping.app, &mapping.database)?
-        else {
-            continue;
-        };
-        if !declared.declared {
-            continue;
+        if !names.contains_key(&app) {
+            names.insert(app.clone(), databases::recorded(db, cipher, &app)?);
         }
-        if !names.contains_key(&mapping.app) {
-            names.insert(
-                mapping.app.clone(),
-                databases::recorded(db, cipher, &mapping.app)?,
-            );
-        }
-        if let Some(one) = build_from(
-            &names[&mapping.app],
-            &mapping.app,
-            &mapping.database,
-            declared,
-        ) {
+        if let Some(one) = build_from(&names[&app], &app, &database, declared) {
             live.push(one);
         }
     }

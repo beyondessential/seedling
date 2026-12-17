@@ -19,6 +19,7 @@ import Keys from "./routes/Keys";
 import Login from "./routes/Login";
 import Logs from "./routes/Logs";
 import Registries from "./routes/Registries";
+import Postgres from "./routes/Postgres";
 import NewTemplate from "./routes/NewTemplate";
 import Restarts from "./routes/Restarts";
 import Services from "./routes/Services";
@@ -52,6 +53,7 @@ export const routes: RouteObject[] = [
       { path: "keys", element: <Keys /> },
       { path: "registries", element: <Registries /> },
       { path: "backups", element: <Backups /> },
+      { path: "postgres", element: <Postgres /> },
       { path: "canopy", element: <Canopy /> },
       { path: "images", element: <Images /> },
       { path: "apps/:name/logs", element: <Logs /> },
