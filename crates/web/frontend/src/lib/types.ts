@@ -513,6 +513,10 @@ export interface SeedlingEvent {
   volume_name?: string;
   // HeldVolumeRestored
   site_name?: string;
+  // PostgresCluster* / PostgresDatabase*
+  cluster?: string;
+  previous_cluster?: string;
+  database?: string;
 }
 
 export interface Actor {
@@ -1452,4 +1456,103 @@ export interface MetricsQueryResult {
   kind: MetricKind;
   step: number;
   series: MetricSeries[];
+}
+
+// ---------------------------------------------------------------------------
+// Postgres clusters, databases and the host catalog
+// ---------------------------------------------------------------------------
+
+export type PostgresClusterState = "starting" | "running" | "stopped" | "failed" | "unknown";
+
+export type PostgresPriority = "high" | "normal" | "low";
+
+/** What waits for a cluster's restart: setting names and extension names. */
+export interface PostgresAwaitingRestart {
+  settings: string[];
+  extensions: string[];
+}
+
+/** A cluster's connections. Null where the runtime has no tuning for it. */
+export interface PostgresConnections {
+  capacity: number;
+  count: number;
+  minimum: number;
+}
+
+/** A cluster's backup runs, as a backup type's status gives them. */
+export interface PostgresClusterBackup {
+  running: BackupRunning | null;
+  last_run: BackupLastRun | null;
+  last_success: string | null;
+  retry_after: string | null;
+}
+
+/** One record of `/postgres/clusters/list`. */
+export interface PostgresCluster {
+  name: string;
+  key: string;
+  major: number;
+  version: string | null;
+  base_image: string;
+  behind: string | null;
+  behind_known: boolean;
+  state: PostgresClusterState;
+  budget_weight: number;
+  priority: PostgresPriority;
+  overrides: Record<string, string>;
+  connections: PostgresConnections | null;
+  awaiting_restart: PostgresAwaitingRestart | null;
+  awaiting_restart_known: boolean;
+  extensions: string[];
+  databases: number;
+  held_databases: number;
+  backup: PostgresClusterBackup;
+}
+
+/** `/postgres/budget/get`. */
+export interface PostgresBudget {
+  memory: number;
+  processors: number;
+  default_memory: number;
+  default_processors: number;
+  set: boolean;
+}
+
+export interface PostgresDatabaseRole {
+  /** The declared role name, null for the owner role. */
+  role: string | null;
+  name: string;
+}
+
+/** One record of `/postgres/databases/list`. */
+export interface PostgresDatabase {
+  app: string;
+  database: string;
+  declared: boolean;
+  cluster: string | null;
+  dbname: string;
+  roles: PostgresDatabaseRole[];
+  extensions: string[];
+  min_major: number;
+  ready: boolean;
+  not_ready: string | null;
+}
+
+export type PostgresCatalogKind = "base" | "extension";
+
+export interface PostgresCatalogEntry {
+  kind: PostgresCatalogKind;
+  major: number;
+  name: string | null;
+  image: string;
+  library_dirs: string[];
+  env: Record<string, string>;
+  source: "fetched" | "operator";
+  replaces: string | null;
+}
+
+/** `/postgres/catalog/list`. */
+export interface PostgresCatalog {
+  fetched_at: string | null;
+  entries: PostgresCatalogEntry[];
 }
