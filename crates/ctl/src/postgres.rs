@@ -1,0 +1,416 @@
+//! Postgres clusters: the PostgreSQL servers the host runs for apps' databases.
+
+use std::collections::BTreeMap;
+
+use clap::Subcommand;
+use seedling_protocol::{
+    client::OiClient,
+    names::{AppName, PostgresClusterName},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::print_result;
+
+#[derive(Subcommand)]
+pub(super) enum PostgresCommand {
+    /// Postgres clusters
+    Clusters {
+        #[command(subcommand)]
+        command: ClustersCommand,
+    },
+    /// Apps' Postgres databases and the clusters they are mapped to
+    Databases {
+        #[command(subcommand)]
+        command: DatabasesCommand,
+    },
+    /// The host catalog of Postgres images
+    Catalog {
+        #[command(subcommand)]
+        command: CatalogCommand,
+    },
+    /// The memory and processors the host's clusters share
+    Budget {
+        #[command(subcommand)]
+        command: BudgetCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum DatabasesCommand {
+    /// List the Postgres databases apps declare or have mapped
+    List,
+    /// Map an app's Postgres database to a cluster
+    Map {
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        /// Take over the database the cluster already holds under the recorded name
+        #[arg(long, conflicts_with = "held_database_id")]
+        adopt: bool,
+        /// Restore a held database on the cluster
+        #[arg(long)]
+        held_database_id: Option<String>,
+    },
+    /// Move a database's mapping to another cluster, by adopting the database placed there
+    Remap {
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        /// Remap; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Remove a database's mapping
+    Unmap {
+        app: AppName,
+        database: String,
+        /// Unmap; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum BudgetCommand {
+    /// Show the host's Postgres budget
+    Get,
+    /// Set the host's Postgres budget, or return a part of it to the default
+    Set {
+        /// The budget's memory in bytes, or `default`
+        #[arg(long, value_parser = parse_or_default::<u64>)]
+        memory: Option<OrDefault<u64>>,
+        /// The budget's processors, or `default`
+        #[arg(long, value_parser = parse_or_default::<u32>)]
+        processors: Option<OrDefault<u32>>,
+    },
+}
+
+/// A value, or `None` for the default.
+#[derive(Clone)]
+pub(super) struct OrDefault<T>(Option<T>);
+
+fn parse_or_default<T: std::str::FromStr>(s: &str) -> Result<OrDefault<T>, String>
+where
+    T::Err: std::fmt::Display,
+{
+    if s == "default" {
+        return Ok(OrDefault(None));
+    }
+    s.parse()
+        .map(|v| OrDefault(Some(v)))
+        .map_err(|e| format!("expected a number or `default`: {e}"))
+}
+
+#[derive(Subcommand)]
+pub(super) enum CatalogCommand {
+    /// List the host catalog
+    List,
+    /// Add an entry to the host catalog, replacing any of the same kind, major and name
+    Add {
+        /// base or extension
+        kind: String,
+        /// The major version the image is for
+        major: u32,
+        /// The image
+        image: String,
+        /// An extension image's name
+        #[arg(long)]
+        name: Option<String>,
+        /// A library directory of an extension image, a path within the image (repeatable)
+        #[arg(long = "library-dir")]
+        library_dirs: Vec<String>,
+        /// An environment variable of an extension image, as NAME=VALUE (repeatable)
+        #[arg(long = "env", value_parser = parse_env)]
+        env: Vec<(String, String)>,
+    },
+    /// Remove an entry an operator added, bringing back the fetched one it replaced
+    Remove {
+        /// base or extension
+        kind: String,
+        /// The major version the image is for
+        major: u32,
+        /// An extension image's name
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+fn parse_env(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .ok_or_else(|| format!("expected NAME=VALUE, got {s:?}"))
+}
+
+#[derive(Subcommand)]
+pub(super) enum ClustersCommand {
+    /// List the host's clusters
+    List,
+    /// Create a cluster
+    Create {
+        name: PostgresClusterName,
+        /// The base image: an image of PostgreSQL 18 or later (default the host catalog's for the major version)
+        #[arg(long)]
+        base_image: Option<String>,
+        /// The major version, which the base image must run (default the latest the host catalog lists)
+        #[arg(long)]
+        major: Option<u32>,
+        /// The cluster's part of the host's Postgres budget against other clusters (default 1)
+        #[arg(long)]
+        budget_weight: Option<f64>,
+        /// The cluster's app priority: high, normal or low (default high)
+        #[arg(long)]
+        priority: Option<String>,
+    },
+    /// Change a cluster's base image, budget weight or app priority
+    Update {
+        name: PostgresClusterName,
+        /// A new base image of the cluster's major version; the cluster restarts on it
+        #[arg(long, conflicts_with = "catalog_image")]
+        base_image: Option<String>,
+        /// Take the host catalog's current image for the cluster's major version
+        #[arg(long)]
+        catalog_image: bool,
+        #[arg(long)]
+        budget_weight: Option<f64>,
+        #[arg(long)]
+        priority: Option<String>,
+    },
+    /// Set or remove a cluster's setting overrides
+    Settings {
+        name: PostgresClusterName,
+        /// An override to set, as SETTING=VALUE (repeatable)
+        #[arg(long = "set", value_parser = parse_env)]
+        set: Vec<(String, String)>,
+        /// A setting whose override to remove (repeatable)
+        #[arg(long = "unset")]
+        unset: Vec<String>,
+    },
+    /// Restart a cluster
+    Restart {
+        name: PostgresClusterName,
+        /// Restart; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Show a cluster's logs
+    Logs {
+        name: PostgresClusterName,
+        /// Follow log output
+        #[arg(short, long)]
+        follow: bool,
+        /// Number of historical lines
+        #[arg(short = 'n', long = "lines", default_value = "10")]
+        tail: u64,
+        /// Print raw JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a cluster, holding its data
+    Delete {
+        name: PostgresClusterName,
+        /// Delete; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+// spec: UI#postgres
+const RESTART_NOTICE: &str =
+    "Every app with a database on the cluster loses its connections while it restarts.";
+// spec: UI#postgres
+const DELETE_NOTICE: &str =
+    "The cluster stops, and its data is held, awaiting the operator's confirmation.";
+// spec: UI#postgres
+const UNMAP_NOTICE: &str =
+    "The database is held on the cluster, and the app's workloads using it cannot start.";
+// spec: UI#postgres
+const REMAP_NOTICE: &str =
+    "The database on the previous cluster is held, and the app uses the one placed on the target.";
+
+fn refuse(notice: &str, doing: &str) -> ! {
+    eprintln!("{notice} Run again with --yes to {doing}.");
+    std::process::exit(1);
+}
+
+/// Set `params[key]` to `value`, leaving it absent where `value` is `None`.
+fn set(params: &mut Value, key: &str, value: Option<impl Serialize>) {
+    if let Some(value) = value {
+        params[key] = json!(value);
+    }
+}
+
+// spec: CLI#postgres
+pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
+    match cmd {
+        PostgresCommand::Clusters { command } => clusters(client, command).await,
+        PostgresCommand::Databases { command } => databases(client, command).await,
+        PostgresCommand::Catalog { command } => catalog(client, command).await,
+        PostgresCommand::Budget { command } => budget(client, command).await,
+    }
+}
+
+async fn databases(client: &OiClient, command: DatabasesCommand) {
+    match command {
+        DatabasesCommand::List => {
+            print_result(client.request("/postgres/databases/list", json!({})).await);
+        }
+        DatabasesCommand::Map {
+            app,
+            database,
+            cluster,
+            adopt,
+            held_database_id,
+        } => {
+            let mut params = json!({ "app": app, "database": database, "cluster": cluster });
+            if adopt {
+                params["adopt"] = json!(true);
+            }
+            set(&mut params, "held_database_id", held_database_id);
+            print_result(client.request("/postgres/databases/map", params).await);
+        }
+        DatabasesCommand::Remap {
+            app,
+            database,
+            cluster,
+            yes,
+        } => {
+            if !yes {
+                refuse(REMAP_NOTICE, "remap the database");
+            }
+            let params = json!({ "app": app, "database": database, "cluster": cluster });
+            print_result(client.request("/postgres/databases/remap", params).await);
+        }
+        DatabasesCommand::Unmap { app, database, yes } => {
+            if !yes {
+                refuse(UNMAP_NOTICE, "unmap the database");
+            }
+            let params = json!({ "app": app, "database": database });
+            print_result(client.request("/postgres/databases/unmap", params).await);
+        }
+    }
+}
+
+async fn budget(client: &OiClient, command: BudgetCommand) {
+    match command {
+        BudgetCommand::Get => {
+            print_result(client.request("/postgres/budget/get", json!({})).await);
+        }
+        BudgetCommand::Set { memory, processors } => {
+            let mut params = json!({});
+            set(&mut params, "memory", memory.map(|m| m.0));
+            set(&mut params, "processors", processors.map(|p| p.0));
+            print_result(client.request("/postgres/budget/set", params).await);
+        }
+    }
+}
+
+async fn catalog(client: &OiClient, command: CatalogCommand) {
+    match command {
+        CatalogCommand::List => {
+            print_result(client.request("/postgres/catalog/list", json!({})).await);
+        }
+        CatalogCommand::Add {
+            kind,
+            major,
+            image,
+            name,
+            library_dirs,
+            env,
+        } => {
+            let mut params = json!({ "kind": kind, "major": major, "image": image });
+            set(&mut params, "name", name);
+            // Neither given, an extension entry takes the fetched entry's.
+            if !library_dirs.is_empty() || !env.is_empty() {
+                params["library_dirs"] = json!(library_dirs);
+                params["env"] = json!(env.into_iter().collect::<BTreeMap<_, _>>());
+            }
+            print_result(client.request("/postgres/catalog/add", params).await);
+        }
+        CatalogCommand::Remove { kind, major, name } => {
+            let mut params = json!({ "kind": kind, "major": major });
+            set(&mut params, "name", name);
+            print_result(client.request("/postgres/catalog/remove", params).await);
+        }
+    }
+}
+
+async fn clusters(client: &OiClient, command: ClustersCommand) {
+    match command {
+        ClustersCommand::List => {
+            print_result(client.request("/postgres/clusters/list", json!({})).await);
+        }
+        ClustersCommand::Create {
+            name,
+            base_image,
+            major,
+            budget_weight,
+            priority,
+        } => {
+            let mut params = json!({ "name": name });
+            set(&mut params, "base_image", base_image);
+            set(&mut params, "major", major);
+            set(&mut params, "budget_weight", budget_weight);
+            set(&mut params, "priority", priority);
+            print_result(client.request("/postgres/clusters/create", params).await);
+        }
+        ClustersCommand::Update {
+            name,
+            base_image,
+            catalog_image,
+            budget_weight,
+            priority,
+        } => {
+            let mut params = json!({ "name": name });
+            set(&mut params, "base_image", base_image);
+            if catalog_image {
+                params["base_image"] = Value::Null;
+            }
+            set(&mut params, "budget_weight", budget_weight);
+            set(&mut params, "priority", priority);
+            print_result(client.request("/postgres/clusters/update", params).await);
+        }
+        ClustersCommand::Settings { name, set, unset } => {
+            let params = json!({
+                "name": name,
+                "set": set.into_iter().collect::<BTreeMap<_, _>>(),
+                "unset": unset,
+            });
+            print_result(client.request("/postgres/clusters/settings", params).await);
+        }
+        ClustersCommand::Restart { name, yes } => {
+            if !yes {
+                refuse(RESTART_NOTICE, "restart the cluster");
+            }
+            print_result(
+                client
+                    .request("/postgres/clusters/restart", json!({ "name": name }))
+                    .await,
+            );
+        }
+        // spec: LOG#log-stream-request
+        ClustersCommand::Logs {
+            name,
+            follow,
+            tail,
+            json,
+        } => {
+            let params = json!({
+                "app": name.key(),
+                "follow": follow,
+                "tail": tail,
+            });
+            super::logs::stream_logs(client, params, json, follow).await;
+        }
+        ClustersCommand::Delete { name, yes } => {
+            if !yes {
+                refuse(DELETE_NOTICE, "delete the cluster");
+            }
+            print_result(
+                client
+                    .request("/postgres/clusters/delete", json!({ "name": name }))
+                    .await,
+            );
+        }
+    }
+}

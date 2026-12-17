@@ -904,6 +904,7 @@ fn last_metadata_reads_the_bundle_of_the_last_success() {
             &bundle,
             &Default::default(),
             &crate::runtime::seeds::AppSeed::for_tests(),
+            crate::runtime::postgres::names::Names::placeholders(),
             &crate::ScriptLimits::default(),
         );
         assert!(err.is_none(), "the script evaluates: {err:?}");

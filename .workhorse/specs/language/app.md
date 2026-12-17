@@ -101,7 +101,7 @@ A Canopy type MUST NOT be `seedling`.
 
 ### Resource Canopy types
 
-Every resource type MUST offer a `canopy_type(type: string)` builder method, which declares that the resource belongs to the Canopy application of `type` within its app, and returns the resource.
+Every resource type other than [`PostgresDatabase`](postgres.md#builder-methods) MUST offer a `canopy_type(type: string)` builder method, which declares that the resource belongs to the Canopy application of `type` within its app, and returns the resource.
 Calling `canopy_type` again on the same resource MUST replace the earlier declaration.
 A resource that never calls it belongs to the app's own Canopy application, as does a resource that declares the app's own type.
 `canopy_type` MUST accept and refuse a type as `app.canopy_type` does.

@@ -29,7 +29,7 @@ On success the result is `{}`.
 The server MUST reject with `requirements_invalid` a request that carries both `app` and `infra`, or neither.
 The server MUST reject with `requirements_invalid` a request that carries `resource` or `instance` without `app`, or `instance` without `resource`.
 The server MUST reject an `infra` other than `"proxy"`, `"resolver"`, `"nat64"`, `"daemon"` or `"web"` with `requirements_invalid`.
-The server MUST reject a request naming an app that is not registered with `not_found`.
+The server MUST reject a request naming an app that is not registered, and is not the [key](../runtime/postgres/clusters.md#cluster-key) of a Postgres cluster, with `not_found`.
 If the server cannot open the host's log store, it MUST answer with `internal`.
 
 ## Entry selection

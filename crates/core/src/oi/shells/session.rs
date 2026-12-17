@@ -1090,6 +1090,7 @@ impl AppShellHost {
         }
 
         let service_mounts = exec_target.job_def.pod.lock().service_mounts.clone();
+        let postgres_mounts = exec_target.job_def.pod.lock().postgres_mounts.clone();
         // spec: INFRA#mount-endpoint-addressing
         // In place before the container starts, from the backends of the last
         // applied rules: a session never waits for an apply that includes it.
@@ -1104,6 +1105,7 @@ impl AppShellHost {
                     app: exec_target.app_name.clone(),
                     prefix: net_prefix,
                     mounts: service_mounts.clone(),
+                    postgres: postgres_mounts.clone(),
                 },
             )
             .await;
@@ -1114,30 +1116,26 @@ impl AppShellHost {
         }
 
         let resolved_mounts: Vec<(u16, Ipv6Addr, u16)> = {
-            if service_mounts.is_empty() {
-                vec![]
-            } else {
-                let mount_registry = DbInstanceRegistry::new(state.db.clone());
-                let result: Result<Vec<_>, RegistryError> = service_mounts
-                    .iter()
-                    .map(|sp| {
-                        let svc_instance = mount_registry.get_or_create_singleton(
-                            &exec_target.app_name,
-                            ResourceKind::Service,
-                            Some(sp.service.name().as_str()),
-                        )?;
-                        let svc_ip =
-                            mount_registry.service_address(&state.node_prefix, &svc_instance)?;
-                        Ok((sp.port.get(), svc_ip, sp.port.get()))
-                    })
-                    .collect();
-                match result {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!(app = %app_name, shell = %shell_name, "service mount registry lookup failed: {e}");
-                        super::remove_session_network(state, &net_name).await;
-                        return Err(format!("service mount lookup failed: {e}"));
-                    }
+            let mount_registry = DbInstanceRegistry::new(state.db.clone());
+            let result: Result<Vec<_>, RegistryError> = service_mounts
+                .iter()
+                .map(|sp| {
+                    let svc_instance = mount_registry.get_or_create_singleton(
+                        &exec_target.app_name,
+                        ResourceKind::Service,
+                        Some(sp.service.name().as_str()),
+                    )?;
+                    let svc_ip =
+                        mount_registry.service_address(&state.node_prefix, &svc_instance)?;
+                    Ok((sp.port.get(), svc_ip, sp.port.get()))
+                })
+                .collect();
+            match result {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!(app = %app_name, shell = %shell_name, "service mount registry lookup failed: {e}");
+                    super::remove_session_network(state, &net_name).await;
+                    return Err(format!("service mount lookup failed: {e}"));
                 }
             }
         };

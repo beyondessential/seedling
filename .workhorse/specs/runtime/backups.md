@@ -4,14 +4,15 @@ id: BKP
 
 # Backups
 
-Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs: the backup types it registers, how it stages the journal logs they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
+Applies to the backups the [runtime](../overview.md#runtime) runs through [Canopy](../overview.md#canopy) of its own state and logs, and of [Postgres clusters](postgres/clusters.md#backups): the backup types it registers, how it stages the journal logs they carry, what starts a run, and how a run reaches Canopy's repository and reports to it.
 
 ## Borrowed terms
 
 | term | meaning |
 | --- | --- |
 | backup type | the name a machine agent registers a kind of backup under, and Canopy schedules, issues credentials and tracks snapshots under, per Canopy's [device backups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#backup-type) (BAK) |
-| run | one attempt at a backup of one backup type, named by a run identifier the machine agent mints, per BAK |
+| backup source, instance | a backup type with an optional instance, which a machine agent registers and Canopy schedules and tracks snapshots under, per Canopy's [capabilities](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#capabilities) (BAK) |
+| run | one attempt at a backup of one backup source, named by a run identifier the machine agent mints, per BAK |
 | snapshot moment | the moment a run froze the data it backs up, per BAK |
 | backup target | the coordinates and passphrase of the group's repository that Canopy hands a machine agent, per BAK's [target](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#target) |
 | repository | the kopia repository a backup target names, in the [kopia](https://kopia.io/docs/) repository format |
@@ -26,6 +27,12 @@ A backup type the runtime registers for its own state, which no app declares.
 | --- | --- | --- |
 | `seedling-config` | the host's [configuration](#configuration) | a [configuration change](#configuration-changes), Canopy, or an operator |
 | `seedling-logs` | the [audit log](audit-log.md) and the [journal logs](#journal-logs) | Canopy, or an operator |
+| `bestool-sql-audit-logs` | the [database shell audit](#database-shell-audit) | Canopy, or an operator |
+
+### Backup sources
+
+The runtime's backup sources are each own backup type, as a source with no instance, and each [Postgres cluster](postgres/clusters.md#backups)'s source, of type `postgres` with the cluster's key as its instance.
+Where this spec speaks of a type's runs, back-off, snapshots, outcome and fault, it means those of a backup source.
 
 ### Configuration
 
@@ -54,7 +61,11 @@ It MUST also hold, for the host:
 - its allowed image registries;
 - its authorised and revoked [keys](../interface/keys.md);
 - its [crash-loop settings](../interface/faults.md#crash-loop-settings);
-- its [Canopy DNS settings](canopy-dns.md#settings).
+- its [Canopy DNS settings](canopy-dns.md#settings);
+- its [Postgres clusters](postgres/clusters.md#clusters), each with its major version, base image, budget weight and setting overrides, and the entries an operator added to its [host catalog](postgres/clusters.md#host-catalog).
+
+For each registered app, it MUST also hold each of its [Postgres databases](../language/postgres.md#postgres-database)' recorded names, its roles' passwords and its mapping.
+It MUST hold the record of each [held database](postgres/databases.md#held-databases).
 
 A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records of DNS names](canopy-dns.md#records), the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
 
@@ -63,7 +74,7 @@ A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records
 
 ### Configuration secrets
 
-A snapshot MUST hold secret parameter values, seeds, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
+A snapshot MUST hold secret parameter values, seeds, Postgres role passwords, DNS provider credentials and certificate keys in plain form, protected by the repository's own encryption.
 The runtime MUST NOT put the [secret key](secrets.md#secret-key) in a snapshot, or anything protected under it.
 Where the runtime stages a `seedling-config` snapshot's content on the host before it is uploaded, it MUST write it readable by its owner only, MUST remove it when the run ends, and MUST remove any it finds left behind when it starts.
 
@@ -170,25 +181,33 @@ A removal MUST NOT fail a run in progress, nor change what its snapshot holds.
 > Each snapshot holds only the entries staged since the previous successful run, so one day's entries are spread over several snapshots, and an entry leaves the repository with the snapshot holding it.
 > A retention policy for `seedling-logs` that thins out snapshots within its window loses entries; one that keeps every snapshot until it expires does not.
 
+## Database shell audit
+
+A `bestool-sql-audit-logs` snapshot MUST hold the [database shell audit](../interface/shells.md#database-shell-audit) directory whole, as it stands at the snapshot moment, mapped to its absolute path, as bestool backs up its own client's audit directories under that type.
+
+> [!NOTE]
+> Sharing bestool's type and shape lets Canopy and bestool's audit tools read a Seedling host's database shell audit as they read any other host's.
+
 ## Registration
 
-While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every own backup type with Canopy.
-It MUST register them after each [new registration](canopy.md#new-registration), and each time it starts while enrolled, and MUST retry a registration that does not succeed until one does.
+While the host is [enrolled](canopy.md#enrolled), the runtime MUST register every backup source with Canopy, naming each in Canopy's `sources`.
+It MUST register them after each [new registration](canopy.md#new-registration), each time it starts while enrolled, and each time a Postgres cluster is created or deleted, and MUST retry a registration that does not succeed until one does.
+While it cannot read the Postgres clusters, the runtime MUST NOT register, so that no cluster's source is left out as though it were deleted.
 
 > [!NOTE]
 > Canopy records a type the machine has not registered before as enabled only where the type's fleet-wide default enables it, so participation, like the schedule, is set in Canopy.
 
 ## Starting a run
 
-The runtime MUST start a run of a type when the response to the [host report](canopy-reporting.md#report-response) lists that type to back up now.
-It MUST ignore a type the response lists that is not an own backup type.
-It MUST start a run of a type when an operator [asks for one](../interface/backups.md#running-a-backup), whatever back-off is in force for the type.
+The runtime MUST start a run of a backup source when the response to the [host report](canopy-reporting.md#report-response) lists that source in `backup_sources_now`, and MUST NOT act on `backup_now`.
+It MUST ignore a source the response lists that is not one of its backup sources.
+It MUST start a run of a source when an operator asks for one, through [`/backups/run`](../interface/backups.md#running-a-backup) for an own backup type or [`/postgres/clusters/backup`](../interface/postgres.md#backing-up-a-cluster) for a cluster, whatever back-off is in force for the source.
 
-The runtime MUST run at most one run of each type at a time.
-A start of a type while a run of it is in progress MUST NOT start a second run.
+The runtime MUST run at most one run of each backup source at a time.
+A start of a source while a run of it is in progress MUST NOT start a second run.
 
-After a run of a type fails, the runtime MUST NOT start another run of it until a back-off has passed, which starts at one minute, doubles with each consecutive failure of that type, and is capped at one hour.
-A successful run MUST reset the back-off of its type.
+After a run of a backup source fails, the runtime MUST NOT start another run of it until a back-off has passed, which starts at one minute, doubles with each consecutive failure of that source, and is capped at one hour.
+A successful run MUST reset the back-off of its source.
 A restart MUST NOT reset a back-off.
 
 > [!NOTE]
@@ -213,7 +232,7 @@ For each run, the runtime MUST mint a run identifier, a random UUID, and MUST se
 A run MUST:
 
 1. fetch the backup target;
-2. fetch credentials for the run's type, with the `backup` purpose;
+2. fetch credentials for the run's backup source, with the `backup` purpose;
 3. freeze what the type holds, recording the moment it did so as the snapshot moment;
 4. snapshot it into the repository;
 5. report the run's outcome.
@@ -237,9 +256,9 @@ It MUST fail the run once Canopy has refused it this way for an hour.
 
 ### Snapshot identity
 
-The runtime MUST file each type's snapshots under one snapshot source that is the same for every run of the type on the host, so that Canopy and its retention policies see the type's snapshots as one series.
+The runtime MUST file each backup source's snapshots under one snapshot source that is the same for every run of the source on the host, as BAK's [snapshot sources](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#snapshot-sources) give it, so that Canopy and its retention policies see the source's snapshots as one series.
 A snapshot MUST name as its user `canopy`, and as its host the [registration](canopy.md#registration)'s server identifier.
-A snapshot MUST carry the tags `canopy-type`, the backup type, `canopy-run`, the run identifier, and `canopy-device`, the registration's device identifier.
+A snapshot MUST carry the tags `canopy-type`, the backup type, `canopy-run`, the run identifier, and `canopy-device`, the registration's device identifier, and for a source with an instance, `canopy-instance`, the instance.
 
 > [!NOTE]
 > These are the snapshot source and tags bestool's agent files its snapshots under, so a group's repository reads the same whichever agent a machine runs.
@@ -255,7 +274,7 @@ The runtime MUST report the outcome of every run it started, successful or faile
 A successful run's report MUST carry the snapshot identifier, the snapshot moment, and the bytes the run uploaded.
 A failed run's report MUST carry the failure.
 
-The runtime MUST record durably the outcome of the latest run of each type, and when the latest successful run of each type ended.
+The runtime MUST record durably the outcome of the latest run of each backup source, and when the latest successful run of each source ended.
 
 When a report cannot be sent because Canopy cannot be contacted, or cannot take it just now, the runtime MUST keep it durably and send it once Canopy can be contacted.
 A report Canopy refuses outright is not kept.
@@ -270,5 +289,5 @@ A run so cancelled MUST NOT be recorded or reported.
 
 ## Failure fault
 
-When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, and MUST log the failure.
-The fault MUST carry the latest failure of that type, and MUST clear when a run of that type succeeds, or on a [deregistration](canopy.md#deregistration).
+When a run fails, the runtime MUST file a [`backup_failed`](faults.md#reporting-faults) fault whose subject is the run's type, or for a source with an instance its instance, and MUST log the failure.
+The fault MUST carry the latest failure of that source, and MUST clear when a run of that source succeeds, when a cluster whose source it is is deleted, or on a [deregistration](canopy.md#deregistration).

@@ -26,6 +26,7 @@ Resources in BSL are either **static** or **dynamic** depending on where they ar
 | `Volume` | ✓ create | ✓ reference | ✗ error | ✓ create |
 | `Ingress` | ✓ create | ✓ reference | ✗ error | ✗ error |
 | `ExternalVolume` | ✓ reference | ✓ reference | ✗ error | ✗ error |
+| `PostgresDatabase` | ✓ create | ✓ reference | ✗ error | ✗ error |
 
 ### References are frozen
 

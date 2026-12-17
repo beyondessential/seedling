@@ -39,7 +39,7 @@ For any other fault, all three MUST be `null`, and its `description` SHOULD name
 
 The result is an array of [fault records](#fault-records).
 Without `app` the server MUST list every active fault on the host.
-The server MUST refuse an `app` that names no registered app, other than `_system` and `seedling`, with `not_found`.
+The server MUST refuse an `app` that names no registered app, other than `_system`, `seedling` and the [key](../runtime/postgres/clusters.md#cluster-key) of a Postgres cluster, with `not_found`.
 
 ## Clearing faults
 
@@ -49,7 +49,7 @@ The server MUST refuse an `app` that names no registered app, other than `_syste
 | --- | --- | --- | --- |
 | `app` | string | yes | the app whose faults to clear, or `_system` or `seedling` |
 
-The server MUST refuse an `app` that names no registered app, other than `_system` and `seedling`, with `not_found`.
+The server MUST refuse an `app` that names no registered app, other than `_system`, `seedling` and the [key](../runtime/postgres/clusters.md#cluster-key) of a Postgres cluster, with `not_found`.
 The result is `{ "app": <string>, "cleared": <integer> }`, where `cleared` is the number of faults that went from active to cleared.
 The server MUST emit a `FaultCleared` event for each fault it clears.
 Clearing a fault MUST NOT stop the runtime filing it again while its [filing condition](../runtime/faults.md#filing-and-clearing) holds.
@@ -80,7 +80,7 @@ For `"signalled"` and `"dumped"`, `exit_code` MUST be the number of the signal t
 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
-| `app` | string | no | restricts the list to that app's restarts |
+| `app` | string | no | restricts the list to that app's restarts, or, given a Postgres cluster's key, that cluster's |
 | `instance` | string | no | restricts the list to the restarts of the instance with that instance ID |
 | `limit` | integer | no, default `100` | the most records to return |
 

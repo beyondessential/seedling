@@ -171,6 +171,15 @@ pub trait VolumeStorage: Send + Sync + 'static {
         owner: VolumeOwner,
     ) -> BoxFuture<'a, Result<(), ConfinedWriteError>>;
 
+    /// Give the directory at `path` to the user `uid` and group `gid`, with
+    /// access for that user alone.
+    fn give_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>>;
+
     /// Give the volume root at `path` the owner `owner`, without following a
     /// symlink standing at `path`.
     // spec: ACTU#volume-ownership
@@ -240,6 +249,16 @@ pub trait VolumeStorage: Send + Sync + 'static {
         root: &'a Path,
         rel: &'a ConfinedPath,
     ) -> BoxFuture<'a, Result<RmdirOutcome, ConfinedWriteError>>;
+
+    /// Give everything under the directory at `path` to the user `uid` and
+    /// the group `gid`, and the directory itself last, following no symlink.
+    /// Modes are left as they are.
+    fn give_tree_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>>;
 }
 
 /// Whether `path` is a directory the daemon may act on as its own
@@ -273,6 +292,62 @@ pub fn owned_dir(path: &Path) -> std::io::Result<bool> {
     )))
 }
 
+/// Whether what `meta` describes is already given to `uid` and `gid` with
+/// access for that user alone, as [`VolumeStorage::give_to`] leaves it.
+#[cfg(unix)]
+fn given_to(meta: &std::fs::Metadata, uid: u32, gid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.uid() == uid && meta.gid() == gid && meta.mode() & 0o7777 == 0o700
+}
+
+/// A directory is given away by Unix ownership and mode, so off Unix there is
+/// nothing to read back: no directory counts as already given, and the giving
+/// itself reports what it cannot do.
+#[cfg(not(unix))]
+fn given_to(_meta: &std::fs::Metadata, _uid: u32, _gid: u32) -> bool {
+    false
+}
+
+/// Make the directory at `path` stand, owned by the daemon's own user and
+/// open to it alone.
+///
+/// A directory owned by anyone else is refused rather than taken over:
+/// somebody could already be inside it, so changing its mode would not keep
+/// them out.
+#[cfg(unix)]
+fn confine_to_daemon(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if !owned_dir(path)? {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    let daemon = rustix::process::geteuid().as_raw();
+    if meta.uid() != daemon {
+        return Err(std::io::Error::other(format!(
+            "{} is owned by user {}, not by seedling; \
+             resolve it by hand before seedling puts cluster sockets in it",
+            path.display(),
+            meta.uid()
+        )));
+    }
+    if meta.mode() & 0o7777 != 0o700 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Off Unix there is no ownership or mode to set, so there is nothing to
+/// confine and no directory is made.
+#[cfg(not(unix))]
+fn confine_to_daemon(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "a directory is confined by Unix ownership and mode, which this platform has none of",
+    ))
+}
+
 /// Async wrapper around [`owned_dir`].
 pub async fn owned_dir_async(path: &Path) -> std::io::Result<bool> {
     let path = path.to_path_buf();
@@ -296,6 +371,10 @@ pub struct VolumeStore {
     /// only while a caller holds or waits on it.
     // spec: ACTU#volume-creation-and-seeding
     creating: parking_lot::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    /// Where Postgres clusters' socket directories are kept.
+    postgres_sockets: PathBuf,
+    /// Where Postgres clusters' configuration directories are kept.
+    postgres_conf: PathBuf,
 }
 
 /// The right to create and seed the storage at one path, released on drop.
@@ -324,6 +403,14 @@ impl Drop for CreationHold<'_> {
 }
 
 impl VolumeStore {
+    /// A store over the data directory `data_dir`, keeping everything it
+    /// makes, Postgres clusters' socket directories included, beneath it.
+    ///
+    /// The host's own store keeps those sockets elsewhere, and says so with
+    /// [`with_postgres_sockets`](Self::with_postgres_sockets). A store that
+    /// does not is confined to its data directory, so one made for a test or
+    /// for a daemon standing on stubs neither writes to the host's run
+    /// directory nor collides with another store's clusters.
     pub fn new(data_dir: &Path, storage: Arc<dyn VolumeStorage>) -> std::io::Result<Self> {
         let volumes_dir = data_dir.join("volumes");
         std::fs::create_dir_all(&volumes_dir)?;
@@ -332,7 +419,186 @@ impl VolumeStore {
             storage,
             site_name_claim: parking_lot::Mutex::new(()),
             creating: parking_lot::Mutex::new(HashMap::new()),
+            postgres_sockets: data_dir.join("postgres-run"),
+            postgres_conf: data_dir.join("postgres-conf"),
         })
+    }
+
+    /// Keep Postgres clusters' socket directories under `root` rather than
+    /// beneath the data directory, as the host's store does.
+    pub fn with_postgres_sockets(mut self, root: PathBuf) -> Self {
+        self.postgres_sockets = root;
+        self
+    }
+
+    /// Keep Postgres clusters' configuration directories under `root` rather
+    /// than beneath the data directory, as the host's store does.
+    pub fn with_postgres_conf(mut self, root: PathBuf) -> Self {
+        self.postgres_conf = root;
+        self
+    }
+
+    /// The host directory holding the Postgres cluster `name`'s
+    /// configuration file, which the cluster mounts read-only.
+    // spec: PGCL#settings
+    pub fn postgres_conf_dir(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+    ) -> PathBuf {
+        self.postgres_conf.join(name.as_str())
+    }
+
+    /// Write the Postgres cluster `name`'s configuration file, saying whether
+    /// it changed.
+    ///
+    /// The directory belongs to the daemon, beneath a root only the daemon may
+    /// enter, and is readable by the cluster's user through its mount. The
+    /// file is replaced whole, so the cluster never reads half of one.
+    // spec: PGCL#settings
+    pub async fn write_postgres_conf(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        text: &str,
+    ) -> std::io::Result<bool> {
+        self.write_postgres_conf_file(name, crate::runtime::postgres::paths::CONF_FILE, text)
+            .await
+    }
+
+    /// As [`Self::write_postgres_conf`], for the file `file` of the cluster's
+    /// configuration directory.
+    // spec: PGDA#readiness
+    #[cfg(unix)]
+    pub async fn write_postgres_conf_file(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        file: &'static str,
+        text: &str,
+    ) -> std::io::Result<bool> {
+        let root = self.postgres_conf.clone();
+        let dir = self.postgres_conf_dir(name);
+        let text = text.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            confine_to_daemon(&root)?;
+            if !owned_dir(&dir)? {
+                std::fs::DirBuilder::new().mode(0o755).create(&dir)?;
+            }
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+            let path = dir.join(file);
+            match std::fs::read_to_string(&path) {
+                Ok(current) if current == text => return Ok(false),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            let temp = dir.join(format!(".{file}.tmp"));
+            std::fs::write(&temp, text.as_bytes())?;
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o644))?;
+            std::fs::rename(&temp, &path)?;
+            Ok(true)
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    #[cfg(not(unix))]
+    pub async fn write_postgres_conf_file(
+        &self,
+        _name: &seedling_protocol::names::PostgresClusterName,
+        _file: &'static str,
+        _text: &str,
+    ) -> std::io::Result<bool> {
+        todo!(
+            "a cluster's configuration is confined by Unix ownership and mode, which this platform has none of"
+        )
+    }
+
+    /// The host directory holding the Postgres cluster `name`'s socket.
+    // spec: PGCL#reaching-a-cluster
+    pub fn postgres_socket_dir(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+    ) -> PathBuf {
+        self.postgres_sockets.join(name.as_str())
+    }
+
+    pub async fn give_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        self.storage.give_to(path, uid, gid).await
+    }
+
+    /// Give the Postgres cluster `name`'s data, and everything in it, to the
+    /// user `uid` and the group `gid`, where its directory is not theirs
+    /// already: a cluster whose base image changed to one running PostgreSQL
+    /// as another user finds its data that user's when it next starts.
+    ///
+    /// The directory itself is read first, so a start that finds it as it
+    /// should be pays for a look.
+    // spec: PGCL#images
+    #[cfg(unix)]
+    pub async fn ensure_postgres_data_given_to(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        uid: u32,
+        gid: u32,
+    ) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let path = self.path(&crate::runtime::postgres::paths::data_volume(name));
+        let meta = tokio::fs::symlink_metadata(&path).await?;
+        if !meta.is_dir() {
+            return Err(std::io::Error::other(format!(
+                "the cluster's data at {} is not a directory",
+                path.display()
+            )));
+        }
+        if meta.uid() == uid && meta.gid() == gid {
+            return Ok(());
+        }
+        self.storage.give_tree_to(&path, uid, gid).await
+    }
+
+    /// Make the Postgres cluster `name`'s socket directory stand, given to
+    /// the cluster's user `uid` and group `gid` alone, beneath a root only
+    /// the daemon may enter.
+    ///
+    /// The directory belongs to whatever ID the cluster's image runs
+    /// PostgreSQL as, which a host account can share, and the cluster trusts
+    /// its superuser over the socket in it. The root above it is what keeps
+    /// such an account from walking to the socket, so it is put right on
+    /// every call rather than only when first made.
+    // spec: PGCL#reaching-a-cluster
+    pub async fn ensure_postgres_socket_dir(
+        &self,
+        name: &seedling_protocol::names::PostgresClusterName,
+        uid: u32,
+        gid: u32,
+    ) -> std::io::Result<()> {
+        let root = self.postgres_sockets.clone();
+        tokio::task::spawn_blocking(move || confine_to_daemon(&root))
+            .await
+            .map_err(std::io::Error::other)??;
+        self.ensure_given_to(&self.postgres_socket_dir(name), uid, gid)
+            .await
+    }
+
+    /// Make the directory at `path` stand, given to the user `uid` and the
+    /// group `gid` with access for that user alone: created where nothing is
+    /// there, given away again where it is somebody else's or open to
+    /// somebody else, and left alone where it is already as it should be.
+    ///
+    /// The directory is read before anything is written, so a caller on a
+    /// path that is already right pays for a look and nothing more, however
+    /// often it calls.
+    pub async fn ensure_given_to(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        // spec: ACTU#storage-confinement — a symlink or a file wearing the
+        // name is refused rather than handed to somebody.
+        if owned_dir_async(path).await? {
+            if given_to(&tokio::fs::metadata(path).await?, uid, gid) {
+                return Ok(());
+            }
+        } else {
+            tokio::fs::create_dir_all(path).await?;
+        }
+        self.storage.give_to(path, uid, gid).await
     }
 
     /// Whether the filesystem `path` is on can be ID-mapped.
@@ -523,6 +789,22 @@ impl VolumeStore {
     ) -> std::io::Result<Option<HeldVolumeMeta>> {
         let s = name.as_str();
         self.hold_inner(&self.path(name), s, s, app, reason).await
+    }
+
+    /// Hold a volume in the store under a volume name of the caller's choosing,
+    /// as a Postgres cluster's data is held as `data` under the cluster's key.
+    ///
+    /// `Ok(None)` means there was no storage to hold; see [`Self::hold`].
+    // spec: ACTU#held-volumes
+    pub async fn hold_as(
+        &self,
+        name: &VolumeName,
+        volume_name: &str,
+        app: &str,
+        reason: &str,
+    ) -> std::io::Result<Option<HeldVolumeMeta>> {
+        self.hold_inner(&self.path(name), name.as_str(), volume_name, app, reason)
+            .await
     }
 
     /// Hold a managed or snapshot site volume for operator review.
@@ -965,6 +1247,22 @@ mod tests {
         )
         .unwrap();
         (data, store)
+    }
+
+    /// A store that has not been told where the host keeps clusters' sockets
+    /// keeps them to its own data directory, rather than reaching for a
+    /// machine-global path it shares with every other store on the machine.
+    // spec: PGCL#reaching-a-cluster
+    #[test]
+    fn a_store_keeps_cluster_sockets_under_its_data_directory() {
+        let (data, store) = store();
+        let name = seedling_protocol::names::PostgresClusterName::new("main").unwrap();
+
+        assert!(
+            store.postgres_socket_dir(&name).starts_with(data.path()),
+            "cluster sockets went outside the data directory: {}",
+            store.postgres_socket_dir(&name).display()
+        );
     }
 
     /// A volume directory that is really a symlink — storage an operator

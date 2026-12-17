@@ -8,8 +8,8 @@ use crate::{
     actor::Actor,
     names::{
         ActionName, AppName, AppServiceName, ExternalServiceName, ExternalVolumeName, ForwardId,
-        GateName, HeldVolumeId, ParamName, ServiceRef, SessionId, ShellName, SiteIngressName,
-        TemplateName, VolumeRef,
+        GateName, HeldVolumeId, ParamName, PostgresClusterName, ServiceRef, SessionId, ShellName,
+        SiteIngressName, TemplateName, VolumeRef,
     },
 };
 
@@ -432,6 +432,112 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+    // spec: EVT#postgres-events
+    PostgresClusterCreated {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        major: u32,
+        base_image: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresClusterUpdated {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        /// Each member of the change set, keyed as the request names it, with
+        /// its new value.
+        changes: serde_json::Map<String, serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresClusterRestarted {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        /// `operator`, or `base_image` for a restart a base image change made.
+        cause: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresBudgetUpdated {
+        timestamp: Timestamp,
+        /// Each member the request named, with its new value, `null` for one
+        /// returned to its default.
+        changes: serde_json::Map<String, serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresClusterDeleted {
+        timestamp: Timestamp,
+        cluster: PostgresClusterName,
+        /// The held volume holding the cluster's data, `None` where the data
+        /// had no storage to hold.
+        held_id: Option<HeldVolumeId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresCatalogChanged {
+        timestamp: Timestamp,
+        /// `base` or `extension`.
+        kind: String,
+        major: u32,
+        /// The extension image's name, absent for a base image.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The image added, absent where an entry was removed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        /// An added extension entry's library directories.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        library_dirs: Option<Vec<String>>,
+        /// An added extension entry's environment variables.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        env: Option<std::collections::BTreeMap<String, String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresDatabaseMapped {
+        timestamp: Timestamp,
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        /// Whether the mapping took over a database the cluster held.
+        adopted: bool,
+        /// The held database the mapping restored, where it did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        restored: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresDatabaseRemapped {
+        timestamp: Timestamp,
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        previous_cluster: PostgresClusterName,
+        /// The held database left on the previous cluster.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_database_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresDatabaseUnmapped {
+        timestamp: Timestamp,
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_database_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
     // spec: ACTU#held-volumes
     HeldVolumeRestored {
         timestamp: Timestamp,
@@ -680,6 +786,26 @@ pub enum OiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
+}
+
+/// A change to the host catalog, as `PostgresCatalogChanged` reports it.
+#[derive(Debug, Clone)]
+pub struct PostgresCatalogChange {
+    /// `base` or `extension`.
+    pub kind: String,
+    pub major: u32,
+    /// The extension image's name, `None` for a base image.
+    pub name: Option<String>,
+    /// The entry added, `None` where one was removed.
+    pub added: Option<PostgresCatalogImage>,
+}
+
+/// The image of an entry added to the host catalog.
+#[derive(Debug, Clone)]
+pub struct PostgresCatalogImage {
+    pub image: String,
+    pub library_dirs: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The target of a site ingress attachment, as an event reports it.
@@ -1154,6 +1280,177 @@ impl EventSender {
         self.emit(OiEvent::HeldVolumeDeleted {
             timestamp: now(),
             held_id,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_created(
+        &self,
+        cluster: &PostgresClusterName,
+        major: u32,
+        base_image: &str,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterCreated {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            major,
+            base_image: base_image.to_owned(),
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_updated(
+        &self,
+        cluster: &PostgresClusterName,
+        changes: serde_json::Map<String, serde_json::Value>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterUpdated {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            changes,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_restarted(
+        &self,
+        cluster: &PostgresClusterName,
+        cause: &str,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterRestarted {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            cause: cause.to_owned(),
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_budget_updated(
+        &self,
+        changes: serde_json::Map<String, serde_json::Value>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresBudgetUpdated {
+            timestamp: now(),
+            changes,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_deleted(
+        &self,
+        cluster: &PostgresClusterName,
+        held_id: Option<HeldVolumeId>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresClusterDeleted {
+            timestamp: now(),
+            cluster: cluster.clone(),
+            held_id,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_catalog_changed(
+        &self,
+        change: PostgresCatalogChange,
+        actor: Option<Arc<Actor>>,
+    ) {
+        let PostgresCatalogChange {
+            kind,
+            major,
+            name,
+            added,
+        } = change;
+        let (image, library_dirs, env) = match added {
+            None => (None, None, None),
+            Some(added) => {
+                let extension = name.is_some();
+                (
+                    Some(added.image),
+                    extension.then_some(added.library_dirs),
+                    extension.then_some(added.env),
+                )
+            }
+        };
+        self.emit(OiEvent::PostgresCatalogChanged {
+            timestamp: now(),
+            kind,
+            major,
+            name,
+            image,
+            library_dirs,
+            env,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_mapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        adopted: bool,
+        restored: Option<String>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresDatabaseMapped {
+            timestamp: now(),
+            app: app.clone(),
+            database: database.to_owned(),
+            cluster: cluster.clone(),
+            adopted,
+            restored,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_remapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        previous_cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresDatabaseRemapped {
+            timestamp: now(),
+            app: app.clone(),
+            database: database.to_owned(),
+            cluster: cluster.clone(),
+            previous_cluster: previous_cluster.clone(),
+            held_database_id,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_unmapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresDatabaseUnmapped {
+            timestamp: now(),
+            app: app.clone(),
+            database: database.to_owned(),
+            cluster: cluster.clone(),
+            held_database_id,
             actor,
         });
     }
@@ -1875,6 +2172,114 @@ impl EventSenderWithActor {
     pub fn held_volume_deleted(&self, held_id: HeldVolumeId) {
         self.inner
             .held_volume_deleted(held_id, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_created(
+        &self,
+        cluster: &PostgresClusterName,
+        major: u32,
+        base_image: &str,
+    ) {
+        self.inner.postgres_cluster_created(
+            cluster,
+            major,
+            base_image,
+            Some(Arc::clone(&self.actor)),
+        );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_updated(
+        &self,
+        cluster: &PostgresClusterName,
+        changes: serde_json::Map<String, serde_json::Value>,
+    ) {
+        self.inner
+            .postgres_cluster_updated(cluster, changes, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_budget_updated(&self, changes: serde_json::Map<String, serde_json::Value>) {
+        self.inner
+            .postgres_budget_updated(changes, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_restarted(&self, cluster: &PostgresClusterName, cause: &str) {
+        self.inner
+            .postgres_cluster_restarted(cluster, cause, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_cluster_deleted(
+        &self,
+        cluster: &PostgresClusterName,
+        held_id: Option<HeldVolumeId>,
+    ) {
+        self.inner
+            .postgres_cluster_deleted(cluster, held_id, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_catalog_changed(&self, change: PostgresCatalogChange) {
+        self.inner
+            .postgres_catalog_changed(change, Some(Arc::clone(&self.actor)));
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_mapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        adopted: bool,
+        restored: Option<String>,
+    ) {
+        self.inner.postgres_database_mapped(
+            app,
+            database,
+            cluster,
+            adopted,
+            restored,
+            Some(Arc::clone(&self.actor)),
+        );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_remapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        previous_cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+    ) {
+        self.inner.postgres_database_remapped(
+            app,
+            database,
+            cluster,
+            previous_cluster,
+            held_database_id,
+            Some(Arc::clone(&self.actor)),
+        );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_unmapped(
+        &self,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        held_database_id: Option<String>,
+    ) {
+        self.inner.postgres_database_unmapped(
+            app,
+            database,
+            cluster,
+            held_database_id,
+            Some(Arc::clone(&self.actor)),
+        );
     }
 
     // spec: ACTU#held-volumes

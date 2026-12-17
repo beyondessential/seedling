@@ -26,6 +26,8 @@ Every method in this spec is a [builder method](overview.md#builder-method) avai
 The runtime MUST make a mounted Service Port reachable at the hostname `localmount`, on the Service Port's port number, as [pod service mounts](../runtime/infrastructure.md#mount-endpoint-addressing) specifies.
 Mounting a Service Port whose port number matches a Service Port the pod already mounts MUST throw, and MUST leave the earlier mount as it was.
 
+`pod.mount(db: PostgresDatabase)` mounts a Postgres database the same way, as [PGDB](postgres.md#mounting) specifies, and a Postgres database's port and a Service Port's port number are matched against each other.
+
 ## Identity tokens
 
 `pod.canopy_oidc()` MUST declare that the pod may obtain Canopy identity tokens for its app, for any audience, from the [metadata endpoint](../runtime/metadata-endpoint.md#identity-tokens).

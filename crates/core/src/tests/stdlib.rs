@@ -237,6 +237,7 @@ fn evaluate_with(
         &std::sync::Arc::new(seedling_bundle::Bundle::from_stored_script(script)),
         &std::collections::BTreeMap::new(),
         seed,
+        crate::runtime::postgres::names::Names::placeholders(),
         &crate::ScriptLimits::default(),
     )
 }
@@ -294,6 +295,7 @@ fn a_validator_derives_what_the_top_level_derives() {
         &proposed,
         &crate::runtime::apps::supplied_values(&proposed),
         &seed(1),
+        crate::runtime::postgres::names::Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert_eq!(outcome.failure, None, "evaluates");
@@ -399,6 +401,7 @@ fn a_multibyte_string_is_held_to_the_engine_limit_in_bytes() {
             ))),
             &std::collections::BTreeMap::new(),
             &seed(1),
+            crate::runtime::postgres::names::Names::placeholders(),
             &limits,
         )
         .1
@@ -422,6 +425,7 @@ fn an_evaluation_is_held_to_its_limit_on_derived_values() {
             ))),
             &std::collections::BTreeMap::new(),
             &seed(1),
+            crate::runtime::postgres::names::Names::placeholders(),
             &crate::ScriptLimits {
                 max_derived_values,
                 ..Default::default()
@@ -682,6 +686,7 @@ fn evaluate_bundle(
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
         &seed(1),
+        crate::runtime::postgres::names::Names::placeholders(),
         limits,
     )
 }

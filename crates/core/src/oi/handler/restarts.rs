@@ -14,7 +14,7 @@ const MAX_LIMIT: usize = 1000;
 
 #[derive(Deserialize)]
 pub(crate) struct ListRestartsParams {
-    pub app: Option<AppName>,
+    pub app: Option<String>,
     pub instance: Option<String>,
     pub limit: Option<usize>,
 }
@@ -27,6 +27,11 @@ pub(crate) fn list_restarts(state: &OiState, params: ListRestartsParams) -> Hand
         limit,
     } = params;
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    // spec: FLTS#listing-restarts
+    let app: Option<AppName> = app
+        .as_deref()
+        .map(|raw| super::faults::requested_app(state, raw))
+        .transpose()?;
     let records = state
         .db
         .call(move |db| restarts::list(db, app.as_ref(), instance.as_deref(), limit))

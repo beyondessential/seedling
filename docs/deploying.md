@@ -676,6 +676,81 @@ an administrator there to deal with. It is exercised end to
 end by the status reports the runtime sends every minute, whose outcome
 `canopy status` shows.
 
+## Postgres clusters
+
+Seedling runs PostgreSQL servers itself, as named clusters, for apps' databases.
+A cluster is created by an operator and never by an app's definition.
+
+```bash
+seedling-ctl postgres clusters create main
+seedling-ctl postgres clusters create reports --major 18
+seedling-ctl postgres clusters list
+seedling-ctl postgres clusters update main --priority normal
+seedling-ctl postgres clusters update main --catalog-image
+seedling-ctl postgres clusters restart main --yes
+seedling-ctl postgres clusters delete main --yes
+```
+
+The base image must be an image of PostgreSQL 18 or later; Seedling runs it once when the cluster is created, or its base image changed, to read its version and the user it runs PostgreSQL as, and refuses one it cannot read.
+CloudNativePG's minimal images and the official `postgres` images both work.
+Its registry must be on the registry allowlist.
+
+### The image catalog
+
+Seedling fetches CloudNativePG's catalog of minimal PostgreSQL images, with their extension images, once a day, and keeps the last copy it fetched.
+A failed fetch is retried after a minute, then two, doubling to an hour; after five in a row Seedling holds the `postgres_catalog_fetch_failed` fault until a fetch succeeds, and goes on using the copy it has.
+A host that has never fetched the catalog lists only the entries an operator added, and creates no cluster without a `--base-image`.
+
+A cluster created without `--major` takes the latest major version in the catalog, and without `--base-image` the catalog's image for its major version.
+It stays on that image when the catalog moves on: `clusters list` reports the cluster as `behind`, with the catalog's later version, and `clusters update <name> --catalog-image` (or `--base-image <image>` for another image of the same major version) moves it, restarting it on the new image.
+
+```bash
+seedling-ctl postgres catalog list
+seedling-ctl postgres catalog add base 18 registry.example.com/postgres:18.7
+seedling-ctl postgres catalog add extension 18 registry.example.com/postgis:3.7 \
+  --name postgis --library-dir system --env 'GDAL_DATA=${image_root}/share/gdal'
+seedling-ctl postgres catalog remove base 18
+```
+
+An operator's entry lies over the fetched entry of the same kind, major version and name, and removing it brings the fetched one back.
+An extension entry added with neither `--library-dir` nor `--env` takes those of the fetched entry it replaces.
+Changing the catalog changes no running cluster.
+
+While a cluster's image comes from a registry off the allowlist, the cluster holds a `disallowed_registry` fault, and Seedling pulls nothing from that registry for it; a cluster whose images are already on the host keeps running.
+
+A cluster runs as a set of workloads under its key, `_postgres/<name>`, which no app can be named, so a cluster can share a name with an app.
+Its faults, restarts, logs and metrics are those of its key: `seedling-ctl faults --app _postgres/main`, `seedling-ctl restarts list --app _postgres/main`, and `seedling-ctl postgres clusters logs main`.
+It gets the same container hardening as an app's workloads, with no added privileges, and defaults to the `high` app priority.
+It does not appear among the apps.
+
+A cluster's data is a volume in Seedling's volume store, a BTRFS subvolume where the data directory is on BTRFS.
+Its socket is in `/run/seedling/postgres/<name>`, which only Seedling and the cluster can reach: Seedling connects as the `postgres` superuser over it, and every other connection is refused.
+Deleting a cluster stops it and holds its data as a held volume under its key, named `data`, to delete or restore like any other held volume.
+
+### Tuning
+
+Seedling tunes each cluster itself.
+It sets aside headroom for the host and its apps (4 GiB of memory and up to 4 processors, or half the memory on a host with less than 8 GiB), and splits the rest, the Postgres budget, between the clusters by their budget weights.
+Each cluster's settings (`shared_buffers`, `work_mem`, the parallel workers and the rest) are computed from its part, starting from the values bestool's tuning gives a server of that size.
+Its part of the memory is reserved for it against the apps' memory demands, and memory it uses beyond its part is reclaimed rather than its processes being stopped.
+
+```bash
+seedling-ctl postgres budget get
+seedling-ctl postgres budget set --memory 17179869184 --processors 6
+seedling-ctl postgres budget set --memory default
+seedling-ctl postgres clusters update main --budget-weight 2
+seedling-ctl postgres clusters settings main --set work_mem=64MB --unset jit
+```
+
+An override replaces one computed setting, and is checked against the cluster's own PostgreSQL first, so the cluster must be running to set one; removing one works in any state.
+The settings Seedling manages (the listening address and port, the socket, file paths, TLS, archiving, the extension paths, logging destination, reserved connections, WAL level and senders, and `allow_alter_system`) cannot be overridden, and `ALTER SYSTEM` is turned off, so overrides are the only way to change a cluster's settings.
+A change that PostgreSQL takes only on a restart shows in `clusters list` under `awaiting_restart`, with the settings it names, until the cluster is restarted.
+Creating or deleting a cluster changes every other cluster's part, so it can leave them awaiting a restart too.
+
+A cluster's connection count, run as `max_connections`, is the sum of the connection maximums of the databases mapped to it, within what its part can sustain, plus connections Seedling keeps for itself and for shells; `clusters list` gives each cluster's `connections` capacity, count and minimum.
+A budget weight, budget or new cluster that would leave a cluster unable to sustain its databases' connection minimums is refused, as is an override of `max_connections` below them.
+Where the host itself loses memory or processors and leaves a cluster short, the cluster holds a `postgres_connections_unsustainable` fault until it is not.
+
 ## The web interface (seedling-web)
 
 `seedling-web.service` is **enabled and started on install**. Its daemon
@@ -804,3 +879,33 @@ verifiable with `gh attestation verify <file> -R beyondessential/seedling`.
 Running the daemon from a tarball means creating the state directories, the
 systemd unit, and the log rotation yourself; the package is the supported way to
 run the daemon.
+
+### Postgres databases
+
+An app declares its Postgres databases in its definition, and an operator maps each one onto a cluster.
+
+```bash
+seedling-ctl postgres databases list
+seedling-ctl postgres databases map shop orders main
+seedling-ctl postgres databases map shop orders main --adopt
+seedling-ctl postgres databases remap shop orders other --yes
+seedling-ctl postgres databases unmap shop orders --yes
+```
+
+`databases list` gives each database its recorded names (never a password), its cluster, and whether it is ready; where it is not, `not_ready` says why.
+While a database is mapped and its app is installed, Seedling creates the database and its roles on the cluster, creates the extensions the definition declares, sets each role's password, and restricts the roles to their own database and a connection limit of the declared maximum.
+It does this before the app's pods start, and again whenever a definition changes, so a password or role changed by hand is put back.
+A database or role that the cluster already holds under a recorded name, which Seedling did not create, is left alone and the database is not ready until you adopt it or remove the object.
+
+`--adopt` takes over a database an operator placed on the cluster under the recorded database name, as a restored backup would be: its roles are brought in line (no superuser, no database or role creation, no memberships), its objects are given to the owner role, and each role gets its recorded password.
+`remap` changes the mapping to a cluster that holds the database placed there by adoption, and `unmap` removes the mapping; each is refused while an instance of a pod that mounts the database is running.
+Holding the database on the cluster afterwards is not available yet, so a mapping change is refused where the cluster still holds the database, and so is deregistering an app that has a mapping.
+Uninstalling an app leaves its databases on their clusters under their recorded names, and a reinstall carries on with them.
+
+A cluster cannot be deleted while a database is mapped to it.
+
+#### Extensions
+
+A cluster runs the extension images of the host catalog that supply the extensions its databases hold or declare and that its base image does not.
+Seedling works the set out when a restart is recorded, whether you restart the cluster or change its base image, so mapping a database that declares a new extension leaves it not ready and the cluster under `awaiting_restart.extensions` until you restart it.
+Two extension images that set one environment variable to different values stop the cluster from starting, and the failure names the variable and both images.

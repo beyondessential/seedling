@@ -52,6 +52,37 @@ pub const INFRA_APP_NAME: &str = "infra";
 /// other systems against.
 pub const RESERVED_APP_NAMES: &[&str] = &[INFRA_APP_NAME, "seedling"];
 
+/// Postgres role names the daemon keeps for itself, besides those beginning
+/// [`RESERVED_POSTGRES_ROLE_PREFIXES`].
+// spec: IDN#reserved-names
+pub const RESERVED_POSTGRES_ROLE_NAMES: &[&str] = &["postgres", "seedling"];
+
+/// Postgres role name prefixes PostgreSQL itself reserves.
+// spec: IDN#reserved-names
+pub const RESERVED_POSTGRES_ROLE_PREFIXES: &[&str] = &["pg_"];
+
+/// Postgres database names PostgreSQL creates in every cluster.
+// spec: IDN#reserved-names
+pub const RESERVED_POSTGRES_DATABASE_NAMES: &[&str] = &["postgres", "template0", "template1"];
+
+/// Whether a Postgres role name is one the runtime must not allocate.
+///
+/// Allocation only: a role an operator placed on a cluster under one of these
+/// names is the cluster's business, not something to refuse to look at.
+// spec: IDN#reserved-names
+pub fn is_reserved_postgres_role(name: &str) -> bool {
+    RESERVED_POSTGRES_ROLE_NAMES.contains(&name)
+        || RESERVED_POSTGRES_ROLE_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a Postgres database name is one the runtime must not allocate.
+// spec: IDN#reserved-names
+pub fn is_reserved_postgres_database(name: &str) -> bool {
+    RESERVED_POSTGRES_DATABASE_NAMES.contains(&name)
+}
+
 /// A name that belongs to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReservedName {

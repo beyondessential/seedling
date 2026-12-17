@@ -68,6 +68,40 @@ impl VolumeStorage for HostVolumeStorage {
         self.btrfs
     }
 
+    fn give_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>> {
+        use std::os::unix::fs::PermissionsExt;
+        async move {
+            let path = path.to_owned();
+            tokio::task::spawn_blocking(move || {
+                std::os::unix::fs::lchown(&path, Some(uid), Some(gid))?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        }
+        .boxed()
+    }
+
+    fn give_tree_to<'a>(
+        &'a self,
+        path: &'a Path,
+        uid: u32,
+        gid: u32,
+    ) -> BoxFuture<'a, std::io::Result<()>> {
+        async move {
+            let path = path.to_owned();
+            tokio::task::spawn_blocking(move || crate::confined::give_tree(&path, uid, gid))
+                .await
+                .map_err(std::io::Error::other)?
+        }
+        .boxed()
+    }
+
     // spec: ACTU#volume-mounts
     fn id_mappable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<Mappability>> {
         async move {

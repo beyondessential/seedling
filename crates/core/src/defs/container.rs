@@ -53,7 +53,9 @@ fn canonical_mountpoint(path: &str) -> Result<PathBuf, Box<EvalAltResult>> {
 }
 
 // spec: CTR#image
-fn validate_image_ref(image: &str) -> Result<(), Box<EvalAltResult>> {
+/// Check that `image` is a fully qualified image reference, with a tag or a
+/// digest. The error says what is wrong with it.
+pub fn check_image_ref(image: &str) -> Result<(), String> {
     let (name_tag, digest) = match image.split_once('@') {
         Some((left, right)) => (left, Some(right)),
         None => (image, None),
@@ -61,14 +63,16 @@ fn validate_image_ref(image: &str) -> Result<(), Box<EvalAltResult>> {
 
     if let Some(digest) = digest {
         let Some((algo, hex)) = digest.split_once(':') else {
-            return Err(format!("invalid image digest (expected algorithm:hex): '{image}'").into());
+            return Err(format!(
+                "invalid image digest (expected algorithm:hex): '{image}'"
+            ));
         };
         if algo.is_empty()
             || !algo
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         {
-            return Err(format!("invalid digest algorithm: '{algo}'").into());
+            return Err(format!("invalid digest algorithm: '{algo}'"));
         }
         // `is_ascii_lowercase` accepts g–z, so "sha256:gggg…" passed as hex.
         if hex.len() < 32
@@ -78,23 +82,20 @@ fn validate_image_ref(image: &str) -> Result<(), Box<EvalAltResult>> {
         {
             return Err(format!(
                 "invalid digest hex (must be at least 32 lowercase hex characters): '{hex}'"
-            )
-            .into());
+            ));
         }
     }
 
     let Some((registry, rest)) = name_tag.split_once('/') else {
         return Err(format!(
             "image must be fully qualified (registry/path[:tag][@digest]): '{image}'"
-        )
-        .into());
+        ));
     };
 
     if !registry.contains('.') && !registry.contains(':') {
         return Err(format!(
             "image registry must be a hostname (contain '.' or ':'): '{registry}'"
-        )
-        .into());
+        ));
     }
 
     let (path, tag) = if let Some(colon_pos) = rest.rfind(':') {
@@ -107,8 +108,7 @@ fn validate_image_ref(image: &str) -> Result<(), Box<EvalAltResult>> {
     if tag.is_none() && digest.is_none() {
         return Err(format!(
             "image must have a tag or digest (registry/path:tag or registry/path@digest): '{image}'"
-        )
-        .into());
+        ));
     }
 
     if let Some(tag) = tag
@@ -117,22 +117,22 @@ fn validate_image_ref(image: &str) -> Result<(), Box<EvalAltResult>> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
     {
-        return Err(format!("invalid image tag: '{tag}'").into());
+        return Err(format!("invalid image tag: '{tag}'"));
     }
 
     if path.is_empty() {
-        return Err(format!("image path must not be empty: '{image}'").into());
+        return Err(format!("image path must not be empty: '{image}'"));
     }
     for segment in path.split('/') {
         if segment.is_empty() {
-            return Err(format!("image path contains empty segment: '{image}'").into());
+            return Err(format!("image path contains empty segment: '{image}'"));
         }
         if !segment.chars().all(|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-'
         }) {
-            return Err(
-                format!("image path segment contains invalid characters: '{segment}'").into(),
-            );
+            return Err(format!(
+                "image path segment contains invalid characters: '{segment}'"
+            ));
         }
     }
 
@@ -486,7 +486,7 @@ impl ContainerDef {
             "image",
             move |this: &mut T, image: &str| -> Result<T, Box<EvalAltResult>> {
                 this.ensure_unfrozen()?;
-                validate_image_ref(image)?;
+                check_image_ref(image)?;
                 ext(this).lock().image = Some(image.into());
                 Ok(this.clone())
             },

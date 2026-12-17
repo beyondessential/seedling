@@ -30,6 +30,7 @@ use crate::{
         health::InstanceHealth,
         identity::InstanceId,
         lifecycle::LifecycleState,
+        postgres::tuner::MemoryReservation,
         priority::AppPriority,
         scaling,
         scheduler::Scheduler,
@@ -50,6 +51,7 @@ use crate::{
 
 pub use restarts::gc as gc_restart_records;
 
+mod databases;
 mod faults;
 mod images;
 mod phases;
@@ -523,6 +525,10 @@ pub struct Reconciler {
     /// One gate, not one per slice: the set is synced as a whole.
     // spec: PRIO#resource-control-groups
     slice_retry: crate::runtime::retry::RetryGate,
+    /// The memory each Postgres cluster's group last reserved, which stands
+    /// while the tuning cannot be worked out.
+    // spec: PGCL#resource-parts
+    postgres_reservations: Option<BTreeMap<AppName, MemoryReservation>>,
     /// Whether seedling is providing its own NAT64 translator.
     nat64_active: bool,
     /// What the reconciler knows of the NAT64 translator on this host. The
@@ -905,6 +911,7 @@ impl Reconciler {
             event_tx,
             prev_states: BTreeMap::new(),
             prev_health: BTreeMap::new(),
+            postgres_reservations: None,
             slice_retry: crate::runtime::retry::RetryGate::new(
                 SLICE_BACKOFF_BASE,
                 SLICE_BACKOFF_CAP,
@@ -1003,7 +1010,7 @@ impl Reconciler {
                          persists. Error: {e}"
                     ),
                 );
-                return (Vec::new(), reg.names().len().max(1));
+                return (Vec::new(), reg.all_names().len().max(1));
             }
         };
         // spec: AUTO#scale
@@ -1037,11 +1044,11 @@ impl Reconciler {
                          advances while this persists. Error: {e}"
                     ),
                 );
-                return (Vec::new(), reg.names().len().max(1));
+                return (Vec::new(), reg.all_names().len().max(1));
             }
         };
 
-        for name in reg.names() {
+        for name in reg.all_names() {
             let entry = match reg.get(name.as_str()) {
                 Some(e) => e,
                 None => continue,
@@ -1359,7 +1366,10 @@ fn caddy_fault_action(
 /// Pure so the derivation can be checked without a supervisor: applying it is
 /// [`Reconciler::reconcile_groups`].
 // spec: PRIO#resource-control-groups
-fn desired_standings(apps: &[AppSnapshot]) -> Vec<AppStandings> {
+fn desired_standings(
+    apps: &[AppSnapshot],
+    reservations: &BTreeMap<AppName, MemoryReservation>,
+) -> Vec<AppStandings> {
     apps.iter()
         .map(|app| {
             // The levels this app's definition actually declares, plus Normal,
@@ -1378,6 +1388,8 @@ fn desired_standings(apps: &[AppSnapshot]) -> Vec<AppStandings> {
                 app: app.name.clone(),
                 priority: app.app_priority,
                 levels,
+                // spec: PGCL#resource-parts
+                memory: reservations.get(&app.name).copied(),
             }
         })
         .collect()
@@ -1421,12 +1433,33 @@ impl Reconciler {
     /// take effect without a redeploy.
     // spec: PRIO#resource-control-groups
     async fn reconcile_groups(&mut self, apps: &[AppSnapshot], dropped_apps: usize) {
+        // spec: PGCL#applying-settings
+        // Every cluster's settings and reservation are worked out together,
+        // since each cluster's part rests on all the others.
+        match self
+            .driver
+            .postgres_tuner
+            .apply(&self.db, &self.driver.volume_store)
+            .await
+        {
+            Ok(applied) => self.postgres_reservations = Some(applied.reservations),
+            Err(e) => error!("applying the Postgres clusters' tuning: {e}"),
+        }
         let now = Instant::now();
         if !self.slice_retry.should_attempt(now) {
             return;
         }
+        // spec: RCN#applying-absolute-state
+        // The groups are applied whole, so with no reservation ever worked out
+        // a cluster's group would be written as though it reserved nothing.
+        let Some(reservations) = &self.postgres_reservations else {
+            warn!(
+                "withholding the resource-control groups until the clusters' memory reservations are known"
+            );
+            return;
+        };
 
-        let desired = desired_standings(apps);
+        let desired = desired_standings(apps, reservations);
         // spec: RCN#applying-absolute-state
         // Forgetting a group is only safe when every app was accounted for. An
         // app dropped by a transient error is absent from `apps` while its
@@ -1749,6 +1782,10 @@ impl Reconciler {
         let app_coverage = Coverage::of(dropped_apps);
 
         self.reconcile_groups(&apps, dropped_apps).await;
+        // spec: PGDA#readiness
+        // Before any pod is actuated, so a database that becomes ready starts
+        // the pods that wait on it in this iteration.
+        self.reconcile_postgres_databases().await;
 
         // spec: NAT64#translator-lifecycle
         // The translator is set up before any pod starts, and checked on every
@@ -2785,6 +2822,8 @@ impl Reconciler {
             self.file_health_check_faults(&app_name, &pod_update);
             // spec: FLT#workload-faults
             self.file_external_volume_faults(&app_name, &pod_update);
+            // spec: FLT#workload-faults
+            self.file_postgres_database_faults(&app_name, &pod_update);
             self.file_volume_mappability_faults(&app_name, &pod_update);
             self.file_instance_registry_faults(&app_name, &pod_update);
             self.file_pod_actuation_faults(&app_name, &pod_update);
@@ -3553,6 +3592,16 @@ impl Reconciler {
                             error!(
                                 app = %app_name_owned,
                                 "uninstall: could not discard the pods' check reports; trying again next tick: {e}"
+                            );
+                            return false;
+                        }
+                        // spec: TRD#teardown
+                        if let Err(e) =
+                            crate::runtime::postgres::holding::on_uninstall(db, &app_name_owned)
+                        {
+                            error!(
+                                app = %app_name_owned,
+                                "uninstall: could not deal with the app's Postgres databases; trying again next tick: {e}"
                             );
                             return false;
                         }
@@ -4525,6 +4574,60 @@ mod tests {
     }
 
     // spec: FLT#workload-faults
+    // spec: PGDB#mounting
+    #[test]
+    fn postgres_database_unavailable_names_the_database_and_clears_when_the_instance_starts() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let reconciler = test_reconciler(&oi);
+        let app = AppName::new("demo").unwrap();
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            app.clone(),
+            crate::defs::resource::ResourceKind::Deployment,
+            "web",
+        );
+        let withheld = pods::PodActuationUpdate {
+            postgres_database_failures: vec![(
+                instance.clone(),
+                "'orders' is not mapped".to_owned(),
+            )],
+            ..Default::default()
+        };
+        reconciler.file_postgres_database_faults(&app, &withheld);
+        reconciler.file_postgres_database_faults(&app, &withheld);
+        let faults: Vec<_> = {
+            let app = app.clone();
+            oi.state
+                .db
+                .call(move |db| crate::runtime::faults::list_active_faults(db, Some(&app)).unwrap())
+        }
+        .into_iter()
+        .filter(|f| f.kind == "postgres_database_unavailable")
+        .collect();
+        assert_eq!(faults.len(), 1, "one fault per instance: {faults:?}");
+        assert!(
+            faults[0]
+                .description
+                .contains("Postgres database 'orders' is not mapped"),
+            "{}",
+            faults[0].description
+        );
+        assert!(
+            crate::runtime::faults::WITHHOLDING_KINDS.contains(&"postgres_database_unavailable")
+        );
+
+        let started = pods::PodActuationUpdate {
+            unit_healthy: vec![instance],
+            ..Default::default()
+        };
+        reconciler.file_postgres_database_faults(&app, &started);
+        assert!(
+            !active_kinds(&oi, "demo")
+                .iter()
+                .any(|(kind, _)| kind == "postgres_database_unavailable")
+        );
+    }
+
+    // spec: FLT#workload-faults
     #[test]
     fn image_pull_failed_is_keyed_by_reference_and_clears_when_the_image_is_present() {
         let oi = crate::oi::test_support::TestOi::with_app("demo");
@@ -5054,6 +5157,7 @@ mod tests {
                 app: AppName::new_unchecked("demo"),
                 prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
                 mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db.port(5432))"),
+                postgres: Vec::new(),
             },
         ))
         .unwrap();
@@ -5295,6 +5399,7 @@ mod tests {
                         mounts: crate::system::session_mounts::tests::tools_mounts(
                             ".mount(db.port(5432))",
                         ),
+                        postgres: Vec::new(),
                     },
                 )
                 .await
@@ -9330,7 +9435,7 @@ mod tests {
                 .priority(Priority.Low);
             "#,
         )];
-        let standings = desired_standings(&apps);
+        let standings = desired_standings(&apps, &BTreeMap::new());
 
         assert_eq!(standings.len(), 1);
         // Normal is always there: Jobs and other non-Deployment workloads
@@ -9348,9 +9453,14 @@ mod tests {
     #[test]
     fn changing_the_app_priority_changes_the_apps_standing() {
         let script = r#"app.deployment("api").image("docker.io/library/nginx:1");"#;
-        let high =
-            desired_standings(&[snapshot_with_priorities("demo", AppPriority::High, script)]);
-        let low = desired_standings(&[snapshot_with_priorities("demo", AppPriority::Low, script)]);
+        let high = desired_standings(
+            &[snapshot_with_priorities("demo", AppPriority::High, script)],
+            &BTreeMap::new(),
+        );
+        let low = desired_standings(
+            &[snapshot_with_priorities("demo", AppPriority::Low, script)],
+            &BTreeMap::new(),
+        );
         assert_eq!(high[0].priority, AppPriority::High);
         assert_eq!(low[0].priority, AppPriority::Low);
         assert_eq!(high[0].levels, low[0].levels);

@@ -46,7 +46,33 @@ fn collect_image_registries(entry: &AppEntry) -> BTreeSet<String> {
 
 // spec: CTR#registry-allowlist
 pub fn sync_registry_faults(db: &Db, entry: &AppEntry) {
-    sync_used_registries(db, &entry.name, &collect_image_registries(entry));
+    sync_registries_of_app(db, &entry.name, collect_image_registries(entry));
+}
+
+/// As [`sync_used_registries`], for an app that may be a cluster, whose
+/// extension images' registries are among those it uses.
+// spec: PGCL#extensions
+pub fn sync_registries_of_app(db: &Db, app: &AppName, mut used: BTreeSet<String>) {
+    // A cluster that cannot be read says nothing of which images it runs, so
+    // the faults stay as they are.
+    match crate::runtime::postgres::clusters::by_key(db, app) {
+        Ok(Some(cluster)) => {
+            for image in &cluster.extension_images {
+                if let Some(registry) = image_registry(&image.image) {
+                    used.insert(registry.to_owned());
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(
+                app = %app,
+                "could not read the cluster the app keys, leaving {FAULT_KIND} faults as they are: {e}",
+            );
+            return;
+        }
+    }
+    sync_used_registries(db, app, &used);
 }
 
 /// File, replace or clear the app's `disallowed_registry` fault for the given

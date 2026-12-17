@@ -204,6 +204,10 @@ pub fn list_for_site_target(
 pub struct ExternalServiceSnapshot {
     pub mappings: HashMap<(AppName, ExternalServiceName), ServiceRef>,
     pub site_endpoints: HashMap<SiteServiceName, Vec<SiteServiceEndpoint>>,
+    /// The cluster each app's Postgres database is mapped to, by the
+    /// database's name in the app's definition.
+    // spec: PGDB#mounting
+    pub postgres: HashMap<(AppName, String), seedling_protocol::names::PostgresClusterName>,
 }
 
 impl ExternalServiceSnapshot {
@@ -217,9 +221,15 @@ impl ExternalServiceSnapshot {
             .collect();
         let site_endpoints = sites.into_iter().map(|s| (s.name, s.endpoints)).collect();
 
+        let postgres = crate::runtime::postgres::mappings::list(db)?
+            .into_iter()
+            .map(|m| ((m.app, m.database), m.cluster))
+            .collect();
+
         Ok(Self {
             mappings,
             site_endpoints,
+            postgres,
         })
     }
 }

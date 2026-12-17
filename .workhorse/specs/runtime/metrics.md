@@ -122,6 +122,7 @@ The Seedling metrics describe what Seedling runs for the host as a whole rather 
 ## App metrics
 
 The app metrics have a series for each Deployment and Job of an app, labelled `app` with the app's name and `resource` with the resource as a fault's [`resource`](canopy-reporting.md#application-health) names it.
+A [Postgres cluster](postgres/clusters.md#cluster-workloads) has app metrics as an app does, labelled `app` with the cluster's key.
 A resource's series carries the figures of all its instances' containers together, so that it continues across replicas, restarts and upgrades.
 
 | metric | kind | labels | meaning |

@@ -133,6 +133,7 @@ The server MUST authenticate to a registry with the credentials the host's conta
 ## Provenance reporting
 
 The server MUST store each definition's provenance with it, and MUST report it as an object whose `kind` member selects the other members.
+A definition the runtime supplies itself, rather than one fetched or pushed, has the kind `"built_in"`.
 
 | kind | member | type | meaning |
 | --- | --- | --- | --- |
@@ -140,9 +141,10 @@ The server MUST store each definition's provenance with it, and MUST report it a
 | `"fetched"` | `digest` | string | the digest of the definition manifest selected |
 | `"pushed"` | `pushed_by` | object or null | the [actor](wire.md#actor) that supplied the bundle, or `null` where none was recorded |
 | `"pushed"` | `reported_origin` | object or null | the `origin` the client reported, or `null` where it reported none |
-| either | `content_hash` | string | the bundle's [content hash](#content-hash-computation) |
-| either | `seedling_versions` | string or null | the bundle's declared Seedling version requirement, or `null` where it declares none |
-| either | `metadata` | object or null | the bundle's [metadata table](../language/bundle.md#metadata-table), converted to JSON, or `null` where the metadata table itself breaks the [bundle rules](#bundle-rules) |
+| `"built_in"` | `seedling_version` | string | the version of the Seedling that supplied the definition |
+| every kind | `content_hash` | string | the bundle's [content hash](#content-hash-computation) |
+| every kind | `seedling_versions` | string or null | the bundle's declared Seedling version requirement, or `null` where it declares none |
+| every kind | `metadata` | object or null | the bundle's [metadata table](../language/bundle.md#metadata-table), converted to JSON, or `null` where the metadata table itself breaks the [bundle rules](#bundle-rules) |
 
 The `metadata` member MUST hold each value of the metadata table as the JSON value of the BSL value [`app.metadata()`](../language/bundle.md#metadata-table) converts it to, with a map as an object and an array as an array.
 A bundle whose metadata has no `metadata` field MUST report an empty object.

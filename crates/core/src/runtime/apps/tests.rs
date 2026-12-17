@@ -70,6 +70,7 @@ fn upsert_param_replaces_existing_value() {
 fn make_entry(name: &str, script_error: Option<&str>) -> AppEntry {
     AppEntry {
         name: app(name),
+        kind: crate::runtime::apps::AppKind::Operator,
         bundle: Arc::default(),
         source: Source::unknown_push(),
         app: crate::defs::app::App::default(),
@@ -530,6 +531,7 @@ fn replace_definition_installs_bundle_and_source() {
         &bundle,
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert!(err.is_none());
@@ -753,11 +755,15 @@ fn failed_reload_keeps_the_previous_definition() {
     )
     .unwrap();
 
-    let outcome = reg.reevaluate(
+    let Reevaluated::Done(outcome) = reg.reevaluate(
         &app("myapp"),
         &BTreeMap::from([("mode".to_owned(), "broken".to_owned())]),
+        Names::placeholders(),
+        &Declarations::new(),
         &crate::ScriptLimits::default(),
-    );
+    ) else {
+        panic!("a definition that proposes no Postgres names is not held back for recording");
+    };
 
     assert!(
         matches!(outcome, ReloadOutcome::KeptPrevious(_)),
@@ -890,11 +896,15 @@ fn reload_of_unknown_app_is_noop() {
     // No panic, no registration — and not reported as applied, since a caller
     // gating destructive work on `is_applied` must not be told the registry
     // holds a definition it never stored.
-    let outcome = reg.reevaluate(
+    let Reevaluated::Done(outcome) = reg.reevaluate(
         &app("ghost"),
         &BTreeMap::new(),
+        Names::placeholders(),
+        &Declarations::new(),
         &crate::ScriptLimits::default(),
-    );
+    ) else {
+        panic!("an unregistered app has nothing to record");
+    };
     assert!(matches!(outcome, ReloadOutcome::NotRegistered));
     assert!(!outcome.is_applied());
     assert!(!reg.is_registered("ghost"));
@@ -1071,6 +1081,7 @@ fn script_error_at(files: &[(&str, &str)]) -> ScriptError {
         &Arc::new(bundle),
         &BTreeMap::new(),
         &crate::runtime::seeds::AppSeed::for_tests(),
+        Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     err.expect("the script throws")
@@ -1124,4 +1135,74 @@ fn an_error_with_no_position_in_a_function_is_not_placed_at_its_call() {
 fn a_syntax_error_lies_at_its_line() {
     let err = script_error_at(&[("app.seed.rhai", "let a = 1;\nlet = ;\n")]);
     assert_eq!(err.at(), Some(&("app.seed.rhai".to_owned(), 2)), "{err}");
+}
+
+// spec: PGDA#declarations
+#[test]
+fn an_evaluation_whose_declarations_differ_from_those_recorded_is_handed_back() {
+    let mut reg = AppRegistry::new();
+    reg.register(
+        app("myapp"),
+        bundle_of(r#"app.postgres("main");"#),
+        Source::unknown_push(),
+        Arc::new(Notify::new()),
+        &crate::ScriptLimits::default(),
+    )
+    .unwrap();
+
+    let evaluated = reg.reevaluate(
+        &app("myapp"),
+        &BTreeMap::new(),
+        Names::placeholders(),
+        &Declarations::new(),
+        &crate::ScriptLimits::default(),
+    );
+
+    assert!(
+        matches!(evaluated, Reevaluated::Unrecorded(_)),
+        "declarations nothing recorded are held back for recording"
+    );
+}
+
+// spec: PGDA#declarations
+#[test]
+fn an_evaluation_declaring_what_is_recorded_is_published_at_once() {
+    let mut reg = AppRegistry::new();
+    reg.register(
+        app("myapp"),
+        bundle_of(r#"app.postgres("main");"#),
+        Source::unknown_push(),
+        Arc::new(Notify::new()),
+        &crate::ScriptLimits::default(),
+    )
+    .unwrap();
+    let Reevaluated::Unrecorded(first) = reg.reevaluate(
+        &app("myapp"),
+        &BTreeMap::new(),
+        Names::placeholders(),
+        &Declarations::new(),
+        &crate::ScriptLimits::default(),
+    ) else {
+        panic!("declarations nothing recorded are held back for recording");
+    };
+    let recording = Recording::of(&first.app, true);
+    let names = Names::new(
+        "myapp",
+        recording.proposals.clone(),
+        Default::default(),
+        Default::default(),
+    );
+
+    let evaluated = reg.reevaluate(
+        &app("myapp"),
+        &BTreeMap::new(),
+        names,
+        &recording.declarations.expect("it declares"),
+        &crate::ScriptLimits::default(),
+    );
+
+    assert!(matches!(
+        evaluated,
+        Reevaluated::Done(ReloadOutcome::Applied)
+    ));
 }

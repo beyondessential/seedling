@@ -1150,6 +1150,40 @@ fn exec_argv(name: &str, argv: &[String], extra_env: &[(String, String)]) -> Vec
     out
 }
 
+/// Run `podman` with `args` to completion and capture what it wrote. `what`
+/// names the subcommand in the message of a failure to spawn it.
+///
+/// A caller that stops waiting kills the `podman` process rather than leaving
+/// it running unwatched. What that process started in the container runtime
+/// may outlive it, and is for the caller to take away.
+async fn podman_output(args: &[String], what: &str) -> Result<ExecOutput, BoxError> {
+    let output = Command::new("podman")
+        .args(args)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| -> BoxError {
+            ProtocolSnafu {
+                message: format!("podman {what} spawn failed: {e}"),
+            }
+            .build()
+            .into()
+        })?;
+    // status.code() is None when the process was killed by a signal;
+    // mirror the Unix convention of 128 + signum so callers see a
+    // non-zero exit and don't silently treat it as success.
+    let status = output.status;
+    let exit_code = status.code().unwrap_or_else(|| {
+        use std::os::unix::process::ExitStatusExt;
+        128 + status.signal().unwrap_or(0)
+    });
+    Ok(ExecOutput {
+        exit_code,
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
 fn is_not_running(e: &podman_rest_client::Error) -> bool {
     match e {
         podman_rest_client::Error::Api { code, body } => {
@@ -1424,29 +1458,17 @@ impl ContainerRuntime for PodmanRuntime {
             // caller to record with the container's logs, and return the exit
             // code. The libpod REST exec/start endpoint upgrades to a
             // streaming protocol we don't need; subprocess avoids parsing it.
-            let mut cmd = tokio::process::Command::new("podman");
-            cmd.args(exec_argv(name, argv, extra_env));
-            let output = cmd.output().await.map_err(|e| -> BoxError {
-                ProtocolSnafu {
-                    message: format!("podman exec spawn failed: {e}"),
-                }
-                .build()
-                .into()
-            })?;
-            // status.code() is None when the process was killed by a signal;
-            // mirror the Unix convention of 128 + signum so callers see a
-            // non-zero exit and don't silently treat it as success.
-            let status = output.status;
-            let exit_code = status.code().unwrap_or_else(|| {
-                use std::os::unix::process::ExitStatusExt;
-                128 + status.signal().unwrap_or(0)
-            });
-            Ok(ExecOutput {
-                exit_code,
-                stdout: output.stdout,
-                stderr: output.stderr,
-            })
+            podman_output(&exec_argv(name, argv, extra_env), "exec").await
         })
+    }
+
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
+        // podman_args gives the whole command line, program first, and
+        // podman_output runs podman itself, so the program is dropped here.
+        Box::pin(async move { podman_output(&podman_args(&spec)[1..], "run").await })
     }
 }
 

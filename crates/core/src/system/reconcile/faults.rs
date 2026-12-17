@@ -294,6 +294,31 @@ impl Reconciler {
     }
 
     // spec: FLT#workload-faults
+    // spec: PGDB#mounting
+    pub(super) fn file_postgres_database_faults(
+        &self,
+        app: &AppName,
+        update: &pods::PodActuationUpdate,
+    ) {
+        let failures = update
+            .postgres_database_failures
+            .iter()
+            .map(|(inst, standing)| {
+                (
+                    inst.clone(),
+                    format!("Postgres database {standing} for app '{app}'"),
+                )
+            })
+            .collect();
+        self.file_withholding_instance_faults(
+            app,
+            "postgres_database_unavailable",
+            failures,
+            update.unit_healthy.to_vec(),
+        );
+    }
+
+    // spec: FLT#workload-faults
     // spec: ACTU#volume-mounts
     pub(super) fn file_volume_mappability_faults(
         &self,
@@ -320,8 +345,44 @@ impl Reconciler {
     ) {
         let app = app.clone();
         self.db.call(move |db| {
-            Self::file_instance_faults(db, &app, &failures, kind);
-            Self::clear_instance_faults(db, &app, kind, &healthy);
+            // One reading serves the whole pass. A list that cannot be read
+            // says nothing about which faults are held, so nothing is filed
+            // or cleared on it: filing would duplicate, clearing would guess.
+            let active = match faults::list_active_faults(db, Some(&app)) {
+                Ok(active) => active,
+                Err(e) => {
+                    tracing::warn!(app = %app, "could not read active faults to sync {kind}: {e}");
+                    return;
+                }
+            };
+            let held = |f: &faults::FaultRecord, inst_hex: &str| {
+                f.kind == kind && f.instance_id.as_deref() == Some(inst_hex)
+            };
+            for (instance, description) in &failures {
+                let inst_hex = instance.id.to_hex();
+                let kind_str = instance.kind.type_name().to_owned();
+                if !active.iter().any(|f| held(f, &inst_hex))
+                    && let Err(e) = faults::file_fault(
+                        db,
+                        &app,
+                        Some(&kind_str),
+                        instance.name.as_deref(),
+                        Some(&inst_hex),
+                        kind,
+                        description,
+                    )
+                {
+                    tracing::warn!(app = %app, instance = %inst_hex, "failed to file {kind} fault: {e}");
+                }
+            }
+            for instance in &healthy {
+                let inst_hex = instance.id.to_hex();
+                for f in active.iter().filter(|f| held(f, &inst_hex)) {
+                    if let Err(e) = faults::clear_fault(db, &f.id, &app) {
+                        tracing::warn!(app = %app, fault_id = %f.id, "failed to clear {kind} fault: {e}");
+                    }
+                }
+            }
         });
     }
 

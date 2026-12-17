@@ -17,6 +17,7 @@ An [app](../overview.md#app)'s standing against the other apps on its host, set 
 Each registered app MUST have an app priority of `high`, `normal` or `low`.
 An app's priority MUST default to `normal`.
 Only an operator sets an app's priority, [through the Operator Interface](../interface/app-control.md#app-priority); an app's definition does not declare it.
+A [Postgres cluster](postgres/clusters.md#cluster-workloads) has an app priority as an app does, set through the [Postgres methods](../interface/postgres.md#changing-a-cluster), and defaulting to `high`, since every app with a database on it depends on it.
 
 App priority orders apps against each other under contention.
 The runtime MUST NOT use it to limit an app's consumption when capacity is free.

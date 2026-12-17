@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use seedling_protocol::names::AppName;
 
 use seedling_core::defs::enums::Priority;
+use seedling_core::runtime::postgres::tuner::MemoryReservation;
 use seedling_core::runtime::priority::AppPriority;
 use seedling_core::system::priority::{AppStandings, UnitStanding};
 
@@ -36,6 +37,9 @@ pub struct SliceSpec {
     /// standing is one thing, and nothing in the mapping distinguishes its
     /// claim on CPU from its claim on I/O.
     pub weight: u64,
+    /// The memory the slice reserves, for a Postgres cluster's app slice.
+    // spec: PGCL#resource-parts
+    pub memory: Option<MemoryReservation>,
 }
 
 /// The app-name component of a slice name.
@@ -44,9 +48,11 @@ pub struct SliceSpec {
 /// called `a-b` would realise `seedling-a-b.slice`, which nests inside the slice
 /// of an app called `a` and would take its weights. `_` cannot occur in an
 /// [`AppName`], so mapping `-` onto it keeps distinct apps distinct while
-/// leaving every app slice a direct child of the root.
+/// leaving every app slice a direct child of the root. A Postgres cluster's key
+/// becomes its [name component](AppName::name_component), which begins with `_`
+/// where no app's does.
 fn slice_component(app: &AppName) -> String {
-    app.as_str().replace('-', "_")
+    app.name_component().replace('-', "_")
 }
 
 // spec: LINUX#resource-control-groups
@@ -163,6 +169,7 @@ pub fn desired_slices(apps: &[AppStandings]) -> BTreeMap<String, SliceSpec> {
                 name: app_slice,
                 description: format!("seedling app {}", app.app),
                 weight: app_weight(app.priority),
+                memory: app.memory,
             },
         );
         for &tier in &app.levels {
@@ -173,6 +180,7 @@ pub fn desired_slices(apps: &[AppStandings]) -> BTreeMap<String, SliceSpec> {
                     name,
                     description: format!("seedling app {} at {}", app.app, tier.as_str()),
                     weight: deployment_weight(tier),
+                    memory: None,
                 },
             );
         }
@@ -188,6 +196,7 @@ pub fn desired_slices(apps: &[AppStandings]) -> BTreeMap<String, SliceSpec> {
             name: INFRA_SLICE.to_owned(),
             description: "seedling infrastructure".to_owned(),
             weight: INFRA_WEIGHT,
+            memory: None,
         },
     );
 
@@ -213,7 +222,40 @@ mod tests {
             app: AppName::new(app).unwrap(),
             priority,
             levels: levels.iter().copied().collect::<BTreeSet<_>>(),
+            memory: None,
         }
+    }
+
+    // spec: PGCL#resource-parts
+    #[test]
+    fn a_cluster_reserves_its_memory_on_its_app_slice_alone() {
+        let key = seedling_protocol::names::PostgresClusterName::new("main")
+            .unwrap()
+            .key();
+        let reservation = MemoryReservation {
+            low: 1 << 30,
+            high: 2 << 30,
+        };
+        let mut app = standings("main", AppPriority::High, &[Priority::Normal]);
+        app.app = key.clone();
+        app.memory = Some(reservation);
+        let slices = desired_slices(&[app]);
+        assert_eq!(slices[&app_slice(&key)].memory, Some(reservation));
+        assert_eq!(slices[&tier_slice(&key, Priority::Normal)].memory, None);
+    }
+
+    // spec: PGCL#cluster-workloads
+    #[test]
+    fn a_cluster_slice_is_a_valid_root_child_distinct_from_every_app() {
+        let key = seedling_protocol::names::PostgresClusterName::new("pg-main")
+            .unwrap()
+            .key();
+        let slice = app_slice(&key);
+        assert_eq!(slice, "seedling-_postgres.pg_main.slice");
+        assert!(!slice.contains('/'));
+        // A `-` in the component would nest the slice under another's.
+        assert_eq!(slice.matches('-').count(), 1);
+        assert_ne!(slice, app_slice(&AppName::new("postgres").unwrap()));
     }
 
     // spec: LINUX#kill-order

@@ -82,6 +82,7 @@ fn evaluated(name: &str, params: &BTreeMap<String, String>) -> defs::app::App {
         &demo(name),
         params,
         &crate::runtime::seeds::AppSeed::for_tests(),
+        crate::runtime::postgres::names::Names::placeholders(),
         &crate::ScriptLimits::default(),
     );
     assert!(err.is_none(), "{name} evaluates: {err:?}");

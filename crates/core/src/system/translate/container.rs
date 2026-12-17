@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv6Addr},
     path::Path,
 };
@@ -23,8 +23,9 @@ use crate::{
     system::{
         translate::proxy::{node_metadata_addr, node_mount_addr},
         types::{
-            APP_LABEL, ContainerSpec, HealthCheckSpec, ID_RANGE_LABEL, Mount, MountSource,
-            ResolvedExternalMount, SPEC_HASH_LABEL,
+            APP_LABEL, ContainerSpec, HealthCheckSpec, ID_RANGE_LABEL, INSTANCE_LABEL, Mount,
+            MountSource, POSTGRES_DATABASES_LABEL, RESTART_GEN_LABEL, ResolvedExternalMount,
+            SPEC_HASH_LABEL,
         },
     },
 };
@@ -52,10 +53,8 @@ impl ConfigStamp {
         use sha2::{Digest, Sha256};
         // spec: CTL#deployment-restart
         if self.restart_gen > 0 {
-            spec.labels.insert(
-                "seedling.restart-gen".to_string(),
-                self.restart_gen.to_string(),
-            );
+            spec.labels
+                .insert(RESTART_GEN_LABEL.to_string(), self.restart_gen.to_string());
         }
         // spec: UPD#spec-hash
         if !self.gate_keys.is_empty() {
@@ -254,6 +253,14 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
                     &mount.target,
                     mount.read_only,
                     spec.id_range.is_some(),
+                ));
+            }
+            // spec: PGCL#extensions
+            MountSource::Image(reference) => {
+                args.push("--mount".to_string());
+                args.push(format!(
+                    "type=image,source={reference},destination={},readonly=true",
+                    mount.target
                 ));
             }
             MountSource::Bind(path) => {
@@ -490,12 +497,23 @@ fn spec_from_pod(
 
     let mut labels = BTreeMap::new();
     labels.insert(APP_LABEL.to_string(), instance.app.as_str().to_owned());
-    labels.insert("seedling.instance".to_string(), instance.id.to_hex());
+    labels.insert(INSTANCE_LABEL.to_string(), instance.id.to_hex());
     labels.insert("seedling.kind".to_string(), format!("{:?}", instance.kind));
     labels.insert(
         "seedling.display-name".to_string(),
         instance.display_name.clone(),
     );
+    if !pod.postgres_mounts.is_empty() {
+        let databases: BTreeSet<&str> = pod
+            .postgres_mounts
+            .iter()
+            .map(|m| m.database.as_str())
+            .collect();
+        labels.insert(
+            POSTGRES_DATABASES_LABEL.to_string(),
+            databases.into_iter().collect::<Vec<_>>().join(","),
+        );
+    }
     // Changing this value forces a spec-hash change and container restart,
     // ensuring all running containers pick up new systemd unit properties.
     labels.insert("seedling.unit-gen".to_string(), "1".to_string());
@@ -503,7 +521,8 @@ fn spec_from_pod(
     // spec: INFRA#metadata-endpoint-addressing
     let mut hosts = vec![metadata_host(&network.1)];
     // spec: INFRA#mount-endpoint-addressing
-    if !mounts.is_empty() {
+    // spec: PGDB#mounting
+    if !mounts.is_empty() || !pod.postgres_mounts.is_empty() {
         let mount_endpoint = node_mount_addr(&network.1);
         hosts.push(("localmount".to_string(), IpAddr::V6(mount_endpoint)));
     }

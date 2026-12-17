@@ -25,6 +25,7 @@ fn deployment_summary_with_image(image: Option<&str>, scale: (u16, u16)) -> Depl
         },
         pod: PodSummary {
             service_mounts: Vec::new(),
+            postgres_mounts: Vec::new(),
             http_bindings: Vec::new(),
             tcp_bindings: Vec::new(),
             udp_bindings: Vec::new(),

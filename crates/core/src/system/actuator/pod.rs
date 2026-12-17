@@ -388,7 +388,29 @@ impl Actuator {
         standing: WorkloadStanding,
         build_spec: impl FnOnce(String, Ipv6Net, &[(u16, std::net::Ipv6Addr, u16)]) -> ContainerSpec,
     ) -> Result<Option<String>, ActuateError> {
-        self.ensure_image_available(image).await?;
+        self.ensure_image_available_for(&instance.app, image)
+            .await?;
+        // spec: PGCL#extensions
+        // The extension images a cluster runs with are pulled and checked as
+        // its own image is.
+        let lookup = instance.app.clone();
+        let cluster = self
+            .db
+            .call(move |db| crate::runtime::postgres::clusters::by_key(db, &lookup))
+            .context(super::ClusterLookupSnafu)?;
+        if let Some(cluster) = &cluster
+            && let Err(conflict) =
+                crate::runtime::postgres::extensions::environment(&cluster.extension_images)
+        {
+            return super::ClusterExtensionsSnafu {
+                message: format!("cluster {} cannot start: {conflict}", cluster.name),
+            }
+            .fail();
+        }
+        for extension in cluster.iter().flat_map(|c| &c.extension_images) {
+            self.ensure_image_available_for(&instance.app, &extension.image)
+                .await?;
+        }
 
         // spec: ACTU#deployment-and-job-instances
         // Each anonymous volume is recorded against the instance before its
@@ -402,13 +424,22 @@ impl Actuator {
                 .context(AnonymousVolumeRecordSnafu)?;
         }
 
-        // Set up volumes and network concurrently — neither depends on the other.
         let net_name = pod_network_name(instance);
         let net_prefix = self.allocate_pod_prefix(instance)?;
 
-        let ((), bridge_name) = tokio::try_join!(
+        // Set up volumes and network concurrently with the socket directory
+        // of the cluster this app keys, if it keys one: none depends on the
+        // others, and all three stand before the container starts.
+        let ((), bridge_name, ()) = tokio::try_join!(
             ensure_volumes(&self.driver, volumes),
             ensure_network(&self.driver, &net_name, net_prefix),
+            // spec: PGCL#reaching-a-cluster
+            super::ensure_cluster_socket_dir(
+                &self.db,
+                &self.driver.volume_store,
+                &self.driver.postgres_tuner,
+                &instance.app
+            ),
         )?;
 
         // Handle any pre-existing unit or orphaned container with this name.

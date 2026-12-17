@@ -670,7 +670,7 @@ fn known_desired_state(apps: &[AppSnapshot], registry: &AppRegistry) -> KnownDes
             );
         }
     }
-    for name in registry.names() {
+    for name in registry.all_names() {
         if registry.get(name.as_str()).is_some_and(|entry| {
             *entry.phase.lock() == AppPhase::NotInstalled
                 && entry.active_progress.read().is_none()

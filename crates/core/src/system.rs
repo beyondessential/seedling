@@ -260,6 +260,13 @@ pub trait ContainerRuntime: Send + Sync + 'static {
         argv: &'a [String],
         extra_env: &'a [(String, String)],
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>>;
+
+    /// Run a container from `spec` to completion and return what it wrote and
+    /// its exit code. The container is removed once it exits.
+    fn run_to_completion<'a>(
+        &'a self,
+        spec: ContainerSpec,
+    ) -> BoxFuture<'a, Result<ExecOutput, BoxError>>;
 }
 
 pub trait ProcessManager: Send + Sync + 'static {
@@ -503,6 +510,13 @@ pub struct System {
     /// an unfiltered bridge, or one the container runtime isolates, dropping
     /// traffic the isolation rules admit.
     networks_checked: AtomicBool,
+    /// Applies each Postgres cluster's tuning.
+    // spec: PGCL#settings
+    pub postgres_tuner: crate::runtime::postgres::tuner::Tuner,
+    /// How each live Postgres database stood at the last readiness pass, and
+    /// the guards that hold a mapping still while an instance starts.
+    // spec: PGDA#readiness
+    pub postgres_databases: crate::runtime::postgres::running::Databases,
     /// What each image resolves each container user to.
     image_users: image_users::ImageUsers,
 }
@@ -819,7 +833,18 @@ impl System {
         let caddy_admin_client = caddy_proxy.admin_client_handle();
         let proxy: Arc<dyn NetworkProxy> = caddy_proxy;
 
-        let volume_store = volume_store::VolumeStore::new(data_dir, platform.storage)?;
+        // The host keeps clusters' socket directories under its run
+        // directory, so a socket path fits the platform's limit whatever the
+        // data directory is. Only the host's store does: every other one
+        // keeps them under its own data directory.
+        // spec: PGCL#reaching-a-cluster
+        let volume_store = volume_store::VolumeStore::new(data_dir, platform.storage)?
+            .with_postgres_sockets(std::path::PathBuf::from(
+                crate::runtime::postgres::paths::SOCKET_ROOT,
+            ))
+            .with_postgres_conf(std::path::PathBuf::from(
+                crate::runtime::postgres::paths::CONF_ROOT,
+            ));
 
         let system = Arc::new(Self {
             tmpfs: tmpfs_writes::TmpfsVolumes::new(platform.cipher, TMPFS_VOLUMES_DIR.into()),
@@ -838,6 +863,8 @@ impl System {
             metadata,
             session_mounts,
             networks_checked: AtomicBool::new(networks_checked),
+            postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
             image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
@@ -902,6 +929,8 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
             image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
@@ -944,6 +973,8 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
             image_users: image_users::ImageUsers::default(),
         });
         Ok((system, caddy_admin_client))
@@ -982,6 +1013,8 @@ impl System {
             session_mounts: session_mounts::SessionMounts::default(),
             // No network here predates an upgrade.
             networks_checked: AtomicBool::new(true),
+            postgres_tuner: Default::default(),
+            postgres_databases: Default::default(),
             image_users: image_users::ImageUsers::default(),
         }
     }

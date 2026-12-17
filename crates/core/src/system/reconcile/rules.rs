@@ -4,17 +4,21 @@ use std::{
 };
 
 use ipnet::Ipv6Net;
-use seedling_protocol::names::{AppName, ExternalServiceName, ServiceRef, SiteServiceName};
+use seedling_protocol::names::{
+    AppName, AppServiceName, ExternalServiceName, PostgresClusterName, ServiceRef, SiteServiceName,
+};
 
 use super::RunningPod;
 use crate::{
     defs::{
+        postgres::PostgresMount,
         resource::{Resource, ResourceKind},
         service::{BoundService, ServicePort},
     },
     runtime::{
         InstanceRegistry,
         external_service_mappings::ExternalServiceSnapshot,
+        postgres::paths::PORT as POSTGRES_PORT,
         registry::RegistryError,
         site_services::{
             SiteServiceProtocol,
@@ -291,6 +295,16 @@ fn pod_service_mounts(pod: &RunningPod) -> Vec<ServicePort> {
     }
 }
 
+/// The Postgres databases a running pod mounts.
+// spec: PGDB#mounting
+fn pod_postgres_mounts(pod: &RunningPod) -> Vec<PostgresMount> {
+    match &pod.resource {
+        Resource::Deployment(dep) => dep.def.lock().pod.lock().postgres_mounts.clone(),
+        Resource::Job(job) => job.def.lock().pod.lock().postgres_mounts.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// Walk a running app's pods and collect the external-service ports they
 /// mount as `(slot name, service port, transport protocol)` triples,
 /// de-duplicated so we emit at most one DNAT rule per slot+port+proto. A
@@ -327,6 +341,7 @@ pub struct BackendView {
     by_app: HashMap<AppName, AppBackendMap>,
     mappings: HashMap<(AppName, ExternalServiceName), ServiceRef>,
     site_endpoints: HashMap<SiteServiceName, Vec<ResolvedEndpoint>>,
+    postgres: HashMap<(AppName, String), PostgresClusterName>,
 }
 
 /// A site service endpoint and the addresses it resolved to.
@@ -389,6 +404,7 @@ impl BackendView {
             by_app,
             mappings: snapshot.mappings.clone(),
             site_endpoints,
+            postgres: snapshot.postgres.clone(),
         }
     }
 
@@ -418,6 +434,28 @@ impl BackendView {
                 .map(|target| self.external_backends(target, mount.port.get(), proto))
                 .unwrap_or_default(),
         }
+    }
+
+    /// The backends of `app`'s mount of the Postgres database `mount`: the
+    /// `postgres` service of the cluster the database is mapped to, which is
+    /// where an external service mapped to that service would reach.
+    // spec: PGDB#mounting
+    // spec: INFRA#mount-endpoint-addressing
+    fn postgres_backends(&self, app: &AppName, mount: &PostgresMount) -> Vec<(Ipv6Addr, u16)> {
+        let Some(cluster) = self
+            .postgres
+            .get(&(app.clone(), mount.database.as_str().to_owned()))
+        else {
+            return Vec::new();
+        };
+        self.external_backends(
+            &ServiceRef::App {
+                app: cluster.key(),
+                service: AppServiceName::new_unchecked("postgres"),
+            },
+            POSTGRES_PORT,
+            ForwardProto::Tcp,
+        )
     }
 
     /// Turn a mapping target into the `(backend_ip, backend_port)` list that
@@ -481,7 +519,15 @@ pub(super) fn build_mount_rules(
 ) -> Vec<MountRule> {
     running_pods
         .iter()
-        .flat_map(|pod| mount_rules(backends, app_name, pod.pod_prefix, &pod_service_mounts(pod)))
+        .flat_map(|pod| {
+            mount_rules(
+                backends,
+                app_name,
+                pod.pod_prefix,
+                &pod_service_mounts(pod),
+                &pod_postgres_mounts(pod),
+            )
+        })
         .collect()
 }
 
@@ -493,9 +539,24 @@ pub fn mount_rules(
     app: &AppName,
     pod_prefix: Ipv6Net,
     mounts: &[ServicePort],
+    postgres: &[PostgresMount],
 ) -> Vec<MountRule> {
     let mount_addr = crate::system::translate::proxy::node_mount_addr(&pod_prefix);
     let mut rules = Vec::new();
+    // spec: PGDB#mounting
+    for mount in postgres {
+        let svc_backends = backends.postgres_backends(app, mount);
+        if svc_backends.is_empty() {
+            continue;
+        }
+        rules.push(MountRule {
+            pod_prefix,
+            mount_addr,
+            mount_port: mount.port().get(),
+            backends: svc_backends,
+            proto: ForwardProto::Tcp,
+        });
+    }
     for sp in mounts {
         // Emit a mount rule for each protocol that has backends for this
         // (service, port) pair.  Most mounts are TCP but UDP is valid too.
@@ -518,7 +579,7 @@ pub fn mount_rules(
 
 #[cfg(test)]
 mod tests {
-    use seedling_protocol::names::{AppName, AppServiceName};
+    use seedling_protocol::names::{AppName, AppServiceName, PostgresClusterName};
 
     use super::*;
     use crate::{
@@ -953,5 +1014,83 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rules_for(&config), vec![(443, ForwardProto::Both)]);
+    }
+
+    // spec: PGDB#mounting
+    // spec: INFRA#mount-endpoint-addressing
+    #[test]
+    fn a_mounted_postgres_database_reaches_its_clusters_server_at_the_databases_port() {
+        let app_def = crate::tests::run_test_script_app(
+            r#"
+            let db = app.postgres("orders").port(6543);
+            app.deployment("web").image("ghcr.io/example/web:1").mount(db);
+        "#,
+        )
+        .def
+        .load_full();
+        let web = app_def
+            .resources
+            .iter()
+            .find(|(id, _)| id.name.as_str() == "web")
+            .map(|(_, r)| r.clone())
+            .unwrap();
+        let app = AppName::new_unchecked("demo");
+        let pod = RunningPod {
+            instance: crate::runtime::identity::ResourceInstance::new_singleton(
+                app.clone(),
+                ResourceKind::Deployment,
+                "web",
+            ),
+            pod_prefix: "fd00:1:2:3::/64".parse().unwrap(),
+            pod_ip: ipv6("fd00:1:2:3::2"),
+            resource: web,
+            observed_healthy: true,
+        };
+        let cluster = PostgresClusterName::new("main").unwrap();
+        let server = ipv6("fd00:9:9:9::2");
+        let by_app = HashMap::from([(
+            cluster.key(),
+            HashMap::from([(
+                ("postgres".to_owned(), 5432, ForwardProto::Tcp),
+                vec![(server, 5432)],
+            )]),
+        )]);
+        let mut snap = ExternalServiceSnapshot::default();
+        snap.postgres
+            .insert((app.clone(), "orders".to_owned()), cluster);
+        let view = BackendView::new(by_app, Some(&snap), &ctx(&empty_resolver()));
+
+        let mounts = build_mount_rules(&[pod], &app, &view);
+
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].mount_port, 6543);
+        assert_eq!(mounts[0].backends, vec![(server, 5432)]);
+        assert_eq!(mounts[0].proto, ForwardProto::Tcp);
+
+        let unmapped = BackendView::new(
+            HashMap::new(),
+            Some(&ExternalServiceSnapshot::default()),
+            &ctx(&empty_resolver()),
+        );
+        let pod2 = RunningPod {
+            instance: crate::runtime::identity::ResourceInstance::new_singleton(
+                app.clone(),
+                ResourceKind::Deployment,
+                "web",
+            ),
+            pod_prefix: "fd00:1:2:3::/64".parse().unwrap(),
+            pod_ip: ipv6("fd00:1:2:3::2"),
+            resource: app_def
+                .resources
+                .iter()
+                .find(|(id, _)| id.name.as_str() == "web")
+                .map(|(_, r)| r.clone())
+                .unwrap(),
+            observed_healthy: true,
+        };
+        assert!(
+            build_mount_rules(&[pod2], &app, &unmapped).is_empty(),
+            "a database that is not mapped has nothing to reach"
+        );
     }
 }

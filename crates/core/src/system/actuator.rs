@@ -178,6 +178,59 @@ pub enum ActuateError {
         name: String,
         backtrace: snafu::Backtrace,
     },
+    // spec: FLT#workload-faults
+    #[snafu(display("Postgres database '{name}' {standing}"))]
+    PostgresDatabaseUnavailable {
+        name: String,
+        /// Whether it is unmapped or not ready, and why: `is not mapped`, or
+        /// `is not ready: <reason>`.
+        standing: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGDA#mappings
+    #[snafu(display("cannot read the mapping of Postgres database '{name}': {message}"))]
+    PostgresMappingRead {
+        name: String,
+        message: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#extensions
+    #[snafu(display("{message}"))]
+    ClusterExtensions {
+        message: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#reaching-a-cluster
+    #[snafu(display("cannot read the Postgres cluster the app keys: {source}"))]
+    ClusterLookup {
+        source: rusqlite::Error,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#reaching-a-cluster
+    #[snafu(display("preparing the cluster's socket directory {path:?}: {source}"))]
+    ClusterSocketDir {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#images
+    #[snafu(display("cannot read the registry allowlist: {source}"))]
+    RegistryAllowlist {
+        source: rusqlite::Error,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#settings
+    #[snafu(display("writing the cluster's settings: {message}"))]
+    ClusterSettings {
+        message: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#images
+    #[snafu(display("giving the cluster's data to its base image's user: {source}"))]
+    ClusterDataOwner {
+        source: std::io::Error,
+        backtrace: snafu::Backtrace,
+    },
     // spec: UPD#spec-hash
     #[snafu(display("cannot start with a spec hash that leaves out a gate key: {source}"))]
     GateKeyUnavailable {
@@ -532,6 +585,7 @@ impl Actuator {
             .context(GateKeyUnavailableSnafu)?;
         match resource {
             Resource::Deployment(dep) => {
+                let postgres_mounts;
                 let (image, raw_mounts, restart, vols, required_ext_vols) = {
                     let def = dep.def.lock();
                     let pod = def.pod.lock();
@@ -553,6 +607,7 @@ impl Actuator {
                     drop(container);
                     let vols =
                         collect_container_volumes(&pod, instance, self.driver.volume_roots());
+                    postgres_mounts = postgres_mount_names(&pod);
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -568,6 +623,12 @@ impl Actuator {
                         return Err(ExternalVolumeNotMappedSnafu { name: name.clone() }.build());
                     }
                 }
+                // spec: PGDA#mappings
+                // Held to the end of the start, so that no mapping changes
+                // between the check that the database is ready and the start.
+                let _postgres = self
+                    .hold_postgres_databases(instance, &postgres_mounts)
+                    .await?;
                 // spec: CTL#deployment-restart
                 let restart_gen = {
                     let app_name = instance.app.clone();
@@ -615,6 +676,7 @@ impl Actuator {
                 .await
             }
             Resource::Job(job) => {
+                let postgres_mounts;
                 let (image, raw_mounts, restart, vols, required_ext_vols) = {
                     let def = job.def.lock();
                     let pod = def.pod.lock();
@@ -637,6 +699,7 @@ impl Actuator {
                     drop(container);
                     let vols =
                         collect_container_volumes(&pod, instance, self.driver.volume_roots());
+                    postgres_mounts = postgres_mount_names(&pod);
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -652,6 +715,12 @@ impl Actuator {
                         return Err(ExternalVolumeNotMappedSnafu { name: name.clone() }.build());
                     }
                 }
+                // spec: PGDA#mappings
+                // Held to the end of the start, so that no mapping changes
+                // between the check that the database is ready and the start.
+                let _postgres = self
+                    .hold_postgres_databases(instance, &postgres_mounts)
+                    .await?;
                 let (kill_signal, timeout_stop_secs) = {
                     let def = job.def.lock();
                     let pod = def.pod.lock();
@@ -745,7 +814,12 @@ impl Actuator {
                 }
                 Ok(None)
             }
-            Resource::ExternalVolume(_) | Resource::ExternalService(_) => Ok(None),
+            // spec: PGDB#declaration
+            // A Postgres database lives on a cluster, which an operator maps it
+            // to; the host holds nothing for it.
+            Resource::ExternalVolume(_)
+            | Resource::ExternalService(_)
+            | Resource::PostgresDatabase(_) => Ok(None),
             Resource::Service(_) => Ok(None),
             Resource::Ingress(_) => Ok(None),
             // A pod-backed workload is started through `start`, which
@@ -817,7 +891,9 @@ impl Actuator {
                     self.hold_named_volume(instance).await
                 }
             }
-            Resource::ExternalVolume(_) | Resource::ExternalService(_) => Ok(()),
+            Resource::ExternalVolume(_)
+            | Resource::ExternalService(_)
+            | Resource::PostgresDatabase(_) => Ok(()),
             Resource::Service(_) => Ok(()),
             Resource::Ingress(_) => Ok(()),
         }
@@ -1202,6 +1278,71 @@ impl Actuator {
     }
 }
 
+/// Bring the socket directory of the Postgres cluster `app` is the key of
+/// into being, owned by the cluster's recorded user, before a container that
+/// mounts it starts, give the cluster's data to that user where it is
+/// another's, and write the cluster's configuration file.
+///
+/// On the host the directory does not outlive a restart, and mounting it
+/// does not make it: the first start after one would bind-mount a path
+/// nothing had
+/// made, the container runtime would make it as root, and the server, which
+/// runs as the cluster's recorded user, could then neither create its socket
+/// in it nor rest its local trust on a directory only that user may enter.
+/// Every start therefore reads the directory and corrects it where it is
+/// missing or not the cluster's; one that finds it as it should be writes
+/// nothing, so the per-pass cost of the check is a look.
+///
+/// An app that keys no recorded cluster has no such directory and is left
+/// alone. A lookup that fails is not that answer: it fails the start, which
+/// the caller reports, rather than passing for an app that is no cluster.
+// spec: PGCL#reaching-a-cluster
+pub(crate) async fn ensure_cluster_socket_dir(
+    db: &DbHandle,
+    vol_store: &VolumeStore,
+    tuner: &crate::runtime::postgres::tuner::Tuner,
+    app: &AppName,
+) -> Result<(), ActuateError> {
+    let lookup = app.clone();
+    let cluster = db
+        .call(move |db| crate::runtime::postgres::clusters::by_key(db, &lookup))
+        .context(ClusterLookupSnafu)?;
+    let Some(cluster) = cluster else {
+        return Ok(());
+    };
+    // spec: PGCL#extensions
+    // Two images that set a variable differently are not run together.
+    if let Err(conflict) =
+        crate::runtime::postgres::extensions::environment(&cluster.extension_images)
+    {
+        return ClusterExtensionsSnafu {
+            message: format!("cluster {} cannot start: {conflict}", cluster.name),
+        }
+        .fail();
+    }
+    let path = vol_store.postgres_socket_dir(&cluster.name);
+    let prepared = vol_store
+        .ensure_postgres_socket_dir(&cluster.name, cluster.uid, cluster.gid)
+        .await;
+    prepared.context(ClusterSocketDirSnafu { path })?;
+    // spec: PGCL#images
+    // A base image that runs PostgreSQL as another user than the last takes
+    // the data over here, once the cluster's previous container has stopped:
+    // the cluster's definition replaces rather than rolls.
+    #[cfg(unix)]
+    vol_store
+        .ensure_postgres_data_given_to(&cluster.name, cluster.uid, cluster.gid)
+        .await
+        .context(ClusterDataOwnerSnafu)?;
+    // spec: PGCL#settings
+    // The configuration file is the cluster's to read when it starts, and on
+    // the host it does not outlive a restart any more than the socket does.
+    if let Err(message) = tuner.prepare(db, vol_store, &cluster.name).await {
+        return ClusterSettingsSnafu { message }.fail();
+    }
+    Ok(())
+}
+
 /// Resolve the external-volume mappings for an app into concrete
 /// `ResolvedExternalMount` entries keyed by the BSL external-volume name.
 ///
@@ -1230,13 +1371,51 @@ pub fn try_resolve_external_volumes(
     use crate::system::types::{MountSource, ResolvedExternalMount};
 
     let app_owned = app.clone();
-    let (mappings, site_vols) = db.call(move |db| {
+    let (mappings, site_vols, cluster) = db.call(move |db| {
         let mappings = external_volume_mappings::list_for_app(db, &app_owned)?;
         let site_vols = site_volumes::list(db)?;
-        Ok::<_, rusqlite::Error>((mappings, site_vols))
+        let cluster = crate::runtime::postgres::clusters::by_key(db, &app_owned)?;
+        Ok::<_, rusqlite::Error>((mappings, site_vols, cluster))
     })?;
 
     let mut resolved = HashMap::new();
+    // spec: PGCL#clusters
+    // spec: PGCL#reaching-a-cluster
+    // A cluster's data and socket directory are bound by the runtime from the
+    // cluster's record. No operator mapping can name a cluster's key.
+    if let Some(cluster) = &cluster {
+        use crate::runtime::postgres::paths;
+        let data = vol_store.path(&paths::data_volume(&cluster.name));
+        let socket = vol_store.postgres_socket_dir(&cluster.name);
+        // spec: PGCL#settings
+        // The configuration directory is the runtime's alone to write.
+        let conf = vol_store.postgres_conf_dir(&cluster.name);
+        for (volume, path, read_only) in [
+            (paths::DATA_VOLUME, data, false),
+            (paths::SOCKET_VOLUME, socket, false),
+            (paths::CONF_VOLUME, conf, true),
+        ] {
+            resolved.insert(
+                ExternalVolumeName::new_unchecked(volume),
+                ResolvedExternalMount {
+                    source: MountSource::Bind(path),
+                    read_only,
+                },
+            );
+        }
+        // spec: PGCL#extensions
+        for (index, image) in cluster.extension_images.iter().enumerate() {
+            resolved.insert(
+                ExternalVolumeName::new_unchecked(
+                    crate::runtime::postgres::extensions::volume_name(index),
+                ),
+                ResolvedExternalMount {
+                    source: MountSource::Image(image.image.clone()),
+                    read_only: true,
+                },
+            );
+        }
+    }
     for mapping in mappings {
         let mount = match &mapping.target {
             VolumeRef::Site { name } => {
@@ -1290,9 +1469,309 @@ pub fn try_resolve_external_volumes(
     Ok(resolved)
 }
 
+/// The names of the Postgres databases `pod` mounts, each once, in order.
+// spec: PGDB#mounting
+fn postgres_mount_names(pod: &crate::defs::pod::PodDef) -> Vec<String> {
+    let names: std::collections::BTreeSet<String> = pod
+        .postgres_mounts
+        .iter()
+        .map(|mount| mount.database.as_str().to_owned())
+        .collect();
+    names.into_iter().collect()
+}
+
+impl Actuator {
+    /// Hold every Postgres database `instance` mounts against a change of its
+    /// mapping, and refuse to start while one of them is not mapped or not
+    /// ready.
+    ///
+    /// The guards are taken before the check and returned for the caller to
+    /// hold until the start is done, so that an unmapping, which checks that
+    /// no instance is running and changes the mapping in one step, cannot slip
+    /// between them.
+    // spec: PGDB#mounting
+    // spec: PGDA#mappings
+    // spec: FLT#workload-faults
+    async fn hold_postgres_databases(
+        &self,
+        instance: &ResourceInstance,
+        databases: &[String],
+    ) -> Result<Vec<tokio::sync::OwnedRwLockReadGuard<()>>, ActuateError> {
+        let mut guards = Vec::with_capacity(databases.len());
+        for name in databases {
+            guards.push(
+                self.driver
+                    .postgres_databases
+                    .hold_for_start(&instance.app, name)
+                    .await,
+            );
+            let (app, database) = (instance.app.clone(), name.clone());
+            let mapping = self
+                .db
+                .call(move |db| crate::runtime::postgres::mappings::get(db, &app, &database))
+                .map_err(|e| {
+                    PostgresMappingReadSnafu {
+                        name: name.clone(),
+                        message: e.to_string(),
+                    }
+                    .build()
+                })?;
+            let standing = if mapping.is_none() {
+                Some("is not mapped".to_owned())
+            } else {
+                use crate::runtime::postgres::readiness::Standing;
+                match self.driver.postgres_databases.standing(&instance.app, name) {
+                    Some(Standing::Ready) => None,
+                    Some(Standing::NotReady(reason)) => Some(format!("is not ready: {reason}")),
+                    None => Some("is not ready: it has not been checked yet".to_owned()),
+                }
+            };
+            if let Some(standing) = standing {
+                tracing::warn!(
+                    app = %instance.app,
+                    instance = %instance.display_name,
+                    database = %name,
+                    %standing,
+                    "Postgres database unavailable, blocking start"
+                );
+                return Err(PostgresDatabaseUnavailableSnafu {
+                    name: name.clone(),
+                    standing,
+                }
+                .build());
+            }
+        }
+        Ok(guards)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const POSTGRES_IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
+
+    /// A harness holding the cluster `main`, an actuator over its backends,
+    /// and the cluster's socket directory.
+    fn clustered() -> (
+        crate::oi::test_support::TestOi,
+        Actuator,
+        std::path::PathBuf,
+    ) {
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/postgres/clusters/create",
+            serde_json::json!({ "name": "main", "base_image": POSTGRES_IMAGE }),
+        )
+        .expect("the cluster is created");
+        let actuator = Actuator::new(
+            Arc::clone(&oi.state.driver),
+            oi.state.node_prefix,
+            Arc::new(crate::runtime::registry::DbInstanceRegistry::new(
+                oi.state.db.clone(),
+            )),
+            Vec::new(),
+            oi.state.db.clone(),
+            oi.state.event_tx.clone(),
+        );
+        let name = seedling_protocol::names::PostgresClusterName::new("main").unwrap();
+        let socket = oi.state.driver.volume_store.postgres_socket_dir(&name);
+        (oi, actuator, socket)
+    }
+
+    /// Start a workload of the cluster's app, as the reconciler does each
+    /// pass once the cluster is recorded.
+    fn start_a_cluster_workload(
+        oi: &crate::oi::test_support::TestOi,
+        actuator: &Actuator,
+    ) -> Result<Option<String>, ActuateError> {
+        let job = crate::defs::job::Job {
+            name: Arc::new("probe".to_owned()),
+            def: Default::default(),
+            frozen: false,
+            anon_id: None,
+        };
+        job.def.lock().pod.lock().container.lock().image = Some(POSTGRES_IMAGE.to_owned());
+        let key = seedling_protocol::names::PostgresClusterName::new("main")
+            .unwrap()
+            .key();
+        let instance = ResourceInstance::new_singleton(key, ResourceKind::Job, "probe");
+        oi.block_on(async {
+            oi.state
+                .container_runtime
+                .pull_image(POSTGRES_IMAGE)
+                .await
+                .unwrap();
+            actuator
+                .start(
+                    &instance,
+                    &Resource::Job(job),
+                    AppPriority::default(),
+                    &GateKeyDigests::default(),
+                )
+                .await
+        })
+    }
+
+    /// A cluster whose extension images set a variable to different values
+    /// does not start, and the refusal names the variable and both images.
+    // spec: PGCL#extensions
+    #[test]
+    fn a_cluster_whose_extension_images_conflict_is_not_started() {
+        use crate::runtime::postgres::clusters::{self, RunningImage};
+
+        let (oi, actuator, _socket) = clustered();
+        let image = |name: &str, value: &str| RunningImage {
+            name: name.to_owned(),
+            image: format!("ghcr.io/example/{name}:1"),
+            supplies: vec![name.to_owned()],
+            library_dirs: Vec::new(),
+            env: std::collections::BTreeMap::from([("GDAL_DATA".to_owned(), value.to_owned())]),
+        };
+        oi.state.db.call(move |db| {
+            clusters::set_extension_images(
+                db,
+                &"main".parse().unwrap(),
+                &[image("alpha", "/one"), image("beta", "/two")],
+            )
+            .unwrap()
+        });
+
+        let err = start_a_cluster_workload(&oi, &actuator).expect_err("the start is refused");
+
+        let message = err.to_string();
+        assert!(
+            matches!(err, ActuateError::ClusterExtensions { .. }),
+            "{message}"
+        );
+        for needle in ["GDAL_DATA", "alpha", "beta"] {
+            assert!(message.contains(needle), "{message}");
+        }
+    }
+
+    /// A pod mounting a Postgres database that no mapping places on a
+    /// cluster is not started, and the refusal names the database.
+    // spec: PGDB#mounting
+    #[test]
+    fn a_pod_mounting_an_unmapped_postgres_database_is_not_started() {
+        let oi = crate::oi::test_support::TestOi::new();
+        let actuator = Actuator::new(
+            Arc::clone(&oi.state.driver),
+            oi.state.node_prefix,
+            Arc::new(crate::runtime::registry::DbInstanceRegistry::new(
+                oi.state.db.clone(),
+            )),
+            Vec::new(),
+            oi.state.db.clone(),
+            oi.state.event_tx.clone(),
+        );
+        let job = crate::defs::job::Job {
+            name: Arc::new("migrate".to_owned()),
+            def: Default::default(),
+            frozen: false,
+            anon_id: None,
+        };
+        {
+            let def = job.def.lock();
+            let mut pod = def.pod.lock();
+            pod.container.lock().image = Some(POSTGRES_IMAGE.to_owned());
+            let db = crate::defs::postgres::PostgresDatabase::new(
+                crate::defs::resource::ResourceName::new("orders".into()),
+            );
+            pod.postgres_mounts
+                .push(crate::defs::postgres::PostgresMount::from(&db));
+        }
+        let instance = ResourceInstance::new_singleton(
+            AppName::new("shop").unwrap(),
+            ResourceKind::Job,
+            "migrate",
+        );
+        let err = oi
+            .block_on(async {
+                actuator
+                    .start(
+                        &instance,
+                        &Resource::Job(job),
+                        AppPriority::default(),
+                        &GateKeyDigests::default(),
+                    )
+                    .await
+            })
+            .expect_err("the start is withheld");
+        assert!(
+            matches!(&err, ActuateError::PostgresDatabaseUnavailable { name, standing, .. } if name == "orders" && standing == "is not mapped"),
+            "{err}"
+        );
+    }
+
+    /// The socket directory does not outlive a host restart, and the mount
+    /// does not make it: the start after one must put it back, as the
+    /// cluster's own, rather than leaving the container runtime to make it as
+    /// root under the mount.
+    // spec: PGCL#reaching-a-cluster
+    #[cfg(unix)]
+    #[test]
+    fn a_start_puts_back_a_socket_directory_that_is_gone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (oi, actuator, socket) = clustered();
+        // As a host restart does, with nothing told about it.
+        std::fs::remove_dir_all(&socket).unwrap();
+
+        start_a_cluster_workload(&oi, &actuator).expect("the workload starts");
+
+        let meta = std::fs::metadata(&socket).expect("the socket directory stands again");
+        assert!(meta.is_dir());
+        // The stub volume storage gives a directory away by its mode alone,
+        // so the ownership the host would also set is not observable here.
+        assert_eq!(
+            meta.permissions().mode() & 0o7777,
+            0o700,
+            "the socket directory is open to the cluster's user alone"
+        );
+    }
+
+    /// The cluster's socket directory belongs to an ID a host account can
+    /// share, so the root holding it is what keeps that account from the
+    /// socket the superuser is trusted over: a start closes it again where
+    /// it has been opened up.
+    // spec: PGCL#reaching-a-cluster
+    #[cfg(unix)]
+    #[test]
+    fn a_start_closes_the_socket_root_to_everyone_but_the_daemon() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (oi, actuator, socket) = clustered();
+        let root = socket.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        start_a_cluster_workload(&oi, &actuator).expect("the workload starts");
+
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o7777,
+            0o700,
+            "the socket root is open to the daemon alone"
+        );
+    }
+
+    /// A socket directory that could not be prepared leaves the cluster
+    /// unreachable, so the start says so rather than running a container on
+    /// whatever stands at the path.
+    // spec: PGCL#reaching-a-cluster
+    #[test]
+    fn a_socket_directory_that_cannot_be_prepared_fails_the_start() {
+        let (oi, actuator, socket) = clustered();
+        std::fs::remove_dir_all(&socket).unwrap();
+        // Storage the runtime did not make, which it may not hand to anybody.
+        std::fs::write(&socket, b"not the cluster's").unwrap();
+
+        let err = start_a_cluster_workload(&oi, &actuator).expect_err("the start fails");
+
+        assert!(
+            matches!(err, ActuateError::ClusterSocketDir { .. }),
+            "the failure to prepare the socket directory was reported as {err}"
+        );
+    }
 
     fn declared(files: Vec<(String, bytes::Bytes)>) -> DeclaredWrites {
         DeclaredWrites {
