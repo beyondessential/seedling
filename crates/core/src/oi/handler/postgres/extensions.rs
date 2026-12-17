@@ -12,7 +12,7 @@ use crate::{
     runtime::{
         postgres::{
             admin::Session,
-            catalog::Kind,
+            catalog::{Entry, Kind},
             clusters::{ClusterRecord, RunningImage},
             declarations, extensions,
         },
@@ -129,7 +129,14 @@ pub(crate) fn plan_images(
             image_registry(&e.image).is_some_and(|registry| allowed.iter().any(|r| r == registry))
         })
         .collect();
-    entries.sort_by(|a, b| a.key.name.cmp(&b.key.name));
+    // Entries named for an extension still missing come first, so that a
+    // plan that finds them does not pull and list the rest.
+    entries.sort_by(|a, b| {
+        let named = |e: &&Entry| e.key.name.as_ref().is_some_and(|n| remaining.contains(n));
+        named(b)
+            .cmp(&named(a))
+            .then_with(|| a.key.name.cmp(&b.key.name))
+    });
     let mut candidates = Vec::new();
     // An entry whose image cannot be pulled or listed is held back rather
     // than failing the plan, since it may well supply nothing the cluster
