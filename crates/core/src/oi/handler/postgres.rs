@@ -29,8 +29,8 @@ use crate::{
         gates, generations, history,
         postgres::{
             catalog as runtime_catalog,
-            clusters::{self, ClusterRecord},
-            definition, image, paths,
+            clusters::{self, ClusterRecord, RunningImage},
+            definition, image, mappings, paths,
             probe::{self, Reach},
             state::{self as cluster_state, Observed},
             tuner::Inputs,
@@ -39,10 +39,14 @@ use crate::{
         registries, restart_gens,
         seeds::{AppSeed, Seed},
     },
-    system::types::{ContainerFilter, ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL},
+    system::types::{
+        ContainerFilter, ContainerSpec, ExecOutput, INSTANCE_LABEL, RESTART_GEN_LABEL,
+    },
 };
 
 pub(crate) mod catalog;
+pub(crate) mod databases;
+pub(crate) mod extensions;
 pub(crate) mod tuning;
 
 /// The major version below which a cluster is refused.
@@ -256,16 +260,21 @@ fn reach_all(
 
 // spec: PGM#listing-clusters
 pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
-    let (records, priorities, tuning_inputs) = state
+    let (records, priorities, tuning_inputs, mapped) = state
         .db
         .call(|db| {
             Ok::<_, rusqlite::Error>((
                 clusters::list(db)?,
                 priority::load_all_app_priorities(db)?,
                 Inputs::read(db)?,
+                mappings::list(db)?,
             ))
         })
         .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
+    let mut mapped_counts: BTreeMap<PostgresClusterName, usize> = BTreeMap::new();
+    for mapping in &mapped {
+        *mapped_counts.entry(mapping.cluster.clone()).or_default() += 1;
+    }
     let tuned = tuning::tuned(&tuning_inputs);
 
     // spec: PGM#listing-clusters
@@ -327,8 +336,12 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
             "connections": tuning::connections(tuned.as_ref().and_then(|t| t.get(&record.name))),
             "awaiting_restart": awaiting,
             "awaiting_restart_known": awaiting_known,
-            "extensions": [],
-            "databases": 0,
+            "extensions": record
+                .extension_images
+                .iter()
+                .map(|image| image.name.as_str())
+                .collect::<Vec<_>>(),
+            "databases": mapped_counts.get(&record.name).copied().unwrap_or(0),
             "held_databases": 0,
             "backup": {
                 "running": Value::Null,
@@ -489,26 +502,46 @@ fn pull(state: &OiState, image: &str, limit: Duration) -> Result<(), OiError> {
 /// PostgreSQL as, giving up after `limit`.
 // spec: PGCL#images
 fn probe_image(state: &OiState, image: &str, limit: Duration) -> Result<ExecOutput, OiError> {
-    let spec = image::probe_spec(image);
+    run_briefly(
+        state,
+        image::probe_spec(image),
+        limit,
+        "running the base image",
+    )
+}
+
+/// Run `spec` to completion, giving up after `limit`, with `what` naming the
+/// work for the errors it answers.
+///
+/// Giving up on a run stops nothing the container runtime started, so every
+/// path that gives up removes the container: one whose program never exits
+/// would stand for good, and a run that failed after creating it would be
+/// left behind.
+// spec: PGCL#images
+fn run_briefly(
+    state: &OiState,
+    spec: ContainerSpec,
+    limit: Duration,
+    what: &str,
+) -> Result<ExecOutput, OiError> {
     let container = spec.name.clone();
     let ran = block_on(tokio::time::timeout(
         limit,
         state.container_runtime.run_to_completion(spec),
     ));
-    match ran {
-        Ok(ran) => ran.map_err(|e| OiError::internal(format!("running the base image: {e}"))),
-        Err(_) => {
-            // Giving up on the run stops nothing the container runtime
-            // started, and a container whose program never exits would stand
-            // for good.
-            if let Err(e) = block_on(state.container_runtime.remove_container(&container, true)) {
-                tracing::warn!(%container, "removing the base image's probe container after it ran too long: {e}");
-            }
-            Err(OiError::internal(format!(
-                "running the base image: it did not finish within {} seconds",
-                limit.as_secs()
-            )))
+    let gave_up = |how: String| {
+        if let Err(e) = block_on(state.container_runtime.remove_container(&container, true)) {
+            tracing::warn!(%container, "removing the container of {what}: {e}");
         }
+        OiError::internal(how)
+    };
+    match ran {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(e)) => Err(gave_up(format!("{what}: {e}"))),
+        Err(_) => Err(gave_up(format!(
+            "{what} did not finish within {} seconds",
+            limit.as_secs()
+        ))),
     }
 }
 
@@ -603,6 +636,7 @@ pub(crate) fn create_cluster(
         gid: facts.gid,
         budget_weight: weight,
         created_at: jiff::Timestamp::now().to_string(),
+        extension_images: Vec::new(),
     };
     let key = record.key();
 
@@ -747,6 +781,80 @@ struct RequestedBaseImage {
     change: Option<NewBaseImage>,
 }
 
+/// What rendering a cluster's definition and planning its extension images
+/// rest on, so that work done before the cluster's lock is known to still
+/// hold once the lock is taken.
+// spec: PGCL#extensions
+// spec: PGCL#images
+fn rests_on(record: &ClusterRecord) -> (u32, String, u32, u32, Vec<RunningImage>) {
+    (
+        record.major,
+        record.base_image.clone(),
+        record.uid,
+        record.gid,
+        record.extension_images.clone(),
+    )
+}
+
+/// A cluster's definition rendered from a record it is to move to, ready to
+/// be adopted once the record is written.
+struct Rebuilt {
+    bundle: Arc<seedling_bundle::Bundle>,
+    app: crate::defs::app::App,
+    seed: AppSeed,
+}
+
+/// Render `next`'s definition and evaluate it, before anything is written.
+///
+/// The cluster's definition is rendered from its record, so a record a change
+/// moves the cluster to is a new definition, which is evaluated first so that
+/// one that does not evaluate changes nothing.
+// spec: PGCL#images
+// spec: PGCL#extensions
+fn rebuild(state: &OiState, next: &ClusterRecord) -> Result<Rebuilt, OiError> {
+    let key = next.key();
+    let bundle = definition::bundle(next);
+    let seed = registered_seed(state, &key)?;
+    let (app, script_error) = crate::runtime::apps::evaluate(
+        &key,
+        &bundle,
+        &BTreeMap::new(),
+        &seed,
+        super::apps::postgres_names(state, &key)?,
+        &state.script_limits,
+    );
+    if let Some(e) = script_error {
+        return Err(OiError::internal(format!(
+            "the built-in cluster definition does not evaluate: {e}"
+        )));
+    }
+    Ok(Rebuilt { bundle, app, seed })
+}
+
+/// Put a [`Rebuilt`] definition in the registry under `generation`, the
+/// generation its record was written with.
+///
+/// Called only after that write has committed: the definition is durable by
+/// the time it is observable, so a crash between the two leaves the registry
+/// behind the record rather than ahead of it.
+// spec: PGCL#clusters
+fn adopt_rebuilt(state: &OiState, key: &AppName, rebuilt: Rebuilt, generation: u64) {
+    let Rebuilt { bundle, app, seed } = rebuilt;
+    super::apps::record_initial_run(state, key, &bundle, &seed, generation, &app, None);
+    // Durable; now observable.
+    state.registry.write().replace_definition(
+        key,
+        bundle,
+        Source::built_in(),
+        app,
+        None,
+        generation,
+    );
+    if let Some(entry) = state.registry.read().get(key.as_str()) {
+        super::apps::sync_fault_state(&state.db, entry);
+    }
+}
+
 /// A base image to move a cluster to, with what its probe read of it.
 struct NewBaseImage {
     image: String,
@@ -807,29 +915,11 @@ pub(crate) fn update_cluster(
         .map(|requested| new_base_image(state, &name, requested))
         .transpose()?;
 
-    let cluster = state.postgres_cluster_lock(&name);
-    let _cluster = cluster.lock();
-    let _changes = state.driver.postgres_tuner.hold_changes();
-    let record = existing(state, &name)?;
-    let key = record.key();
-    // spec: PGM#changing-a-cluster
-    if let Some(w) = weight {
-        tuning::check_weight(state, &name, w)?;
-    }
-
+    let (ran, base_image) = match requested {
+        Some(requested) => (Some(requested.from), requested.change),
+        None => (None, None),
+    };
     let mut changes = Map::new();
-    // spec: PGM#changing-a-cluster
-    // Compared under the lock, so a request whose image the cluster already
-    // ran is a no-op only while it still runs it.
-    if let Some(requested) = &requested
-        && record.base_image != requested.from
-    {
-        return Err(invalid(format!(
-            "cluster {name}'s base image changed to {} while this request ran",
-            record.base_image
-        )));
-    }
-    let base_image = requested.and_then(|r| r.change);
     if let Some(new) = &base_image {
         changes.insert("base_image".to_owned(), json!(new.image));
     }
@@ -843,40 +933,68 @@ pub(crate) fn update_cluster(
         return Err(invalid("the request changes nothing"));
     }
 
+    let planned = existing(state, &name)?;
+    let key = planned.key();
+    // Asked before the rendering, so a weight the tuning refuses does not
+    // cost a pull and a plan first; the one under the lock below is the one
+    // the change rests on.
+    if let Some(w) = weight {
+        tuning::check_weight(state, &name, w)?;
+    }
     // spec: PGCL#images
     // The cluster's definition is rendered from its record, so a new base
     // image is a new definition, evaluated before anything is written.
+    //
+    // Rendered before the lock and the tuning hold, as the base image's own
+    // pull is: working out the extension images pulls and runs an image for
+    // each of the host catalog's entries, and the hold is what every app's
+    // definition and parameter changes wait on. What it rested on is checked
+    // under them.
     let rebuilt = match &base_image {
         None => None,
         Some(new) => {
-            let mut next = record.clone();
+            let mut next = planned.clone();
             next.base_image = new.image.clone();
             next.version = Some(new.facts.version.clone());
             next.uid = new.facts.uid;
             next.gid = new.facts.gid;
-            let bundle = definition::bundle(&next);
-            let seed = registered_seed(state, &key)?;
-            let (app, script_error) = crate::runtime::apps::evaluate(
-                &key,
-                &bundle,
-                &BTreeMap::new(),
-                &seed,
-                super::apps::postgres_names(state, &key)?,
-                &state.script_limits,
-            );
-            if let Some(e) = script_error {
-                return Err(OiError::internal(format!(
-                    "the built-in cluster definition does not evaluate: {e}"
-                )));
-            }
-            Some((next, bundle, app, seed))
+            // spec: PGCL#extensions
+            next.extension_images = extensions::plan_images(state, &next)?;
+            let rebuilt = rebuild(state, &next)?;
+            Some((next, rebuilt))
         }
     };
+
+    let cluster = state.postgres_cluster_lock(&name);
+    let _cluster = cluster.lock();
+    let _changes = state.driver.postgres_tuner.hold_changes();
+    let record = existing(state, &name)?;
+    // spec: PGM#changing-a-cluster
+    // Compared under the lock, so a request whose image the cluster already
+    // ran is a no-op only while it still runs it.
+    if let Some(ran) = &ran
+        && record.base_image != *ran
+    {
+        return Err(invalid(format!(
+            "cluster {name}'s base image changed to {} while this request ran",
+            record.base_image
+        )));
+    }
+    if rebuilt.is_some() && rests_on(&record) != rests_on(&planned) {
+        return Err(invalid(format!(
+            "cluster {name} changed while this request rendered its definition; \
+             ask for the change again"
+        )));
+    }
+    // spec: PGM#changing-a-cluster
+    if let Some(w) = weight {
+        tuning::check_weight(state, &name, w)?;
+    }
 
     let (name_owned, key_owned) = (name.clone(), key.clone());
     let written = rebuilt
         .as_ref()
-        .map(|(next, bundle, ..)| (next.clone(), Arc::clone(bundle)));
+        .map(|(next, rebuilt)| (next.clone(), Arc::clone(&rebuilt.bundle)));
     let generation = state
         .db
         .call(move |db| {
@@ -899,6 +1017,7 @@ pub(crate) fn update_cluster(
                     next.uid,
                     next.gid,
                 )?;
+                clusters::set_extension_images(db, &name_owned, &next.extension_images)?;
                 // spec: PGCL#clusters
                 generations::bump_script_update(db, &key_owned, &bundle, &Source::built_in(), None)
                     .map(Some)
@@ -906,20 +1025,8 @@ pub(crate) fn update_cluster(
         })
         .map_err(|e| OiError::internal(format!("recording the change: {e}")))?;
 
-    if let (Some((_, bundle, app, seed)), Some(generation)) = (rebuilt, generation) {
-        super::apps::record_initial_run(state, &key, &bundle, &seed, generation, &app, None);
-        // Durable; now observable.
-        state.registry.write().replace_definition(
-            &key,
-            bundle,
-            Source::built_in(),
-            app,
-            None,
-            generation,
-        );
-        if let Some(entry) = state.registry.read().get(key.as_str()) {
-            super::apps::sync_fault_state(&state.db, entry);
-        }
+    if let (Some((_, rebuilt)), Some(generation)) = (rebuilt, generation) {
+        adopt_rebuilt(state, &key, rebuilt, generation);
     }
 
     // spec: PGCL#clusters
@@ -1144,24 +1251,50 @@ fn still_recorded(
 // spec: PGM#restarting-a-cluster
 // spec: PGCL#settings
 pub(crate) fn restart_cluster(
-    state: &OiState,
+    state: &Arc<OiState>,
     params: NameParams,
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = cluster_name(&params.name)?;
     // Nothing that waits on the cluster itself runs under the lock, which
     // this cluster's every other change waits on.
+    let planned = existing(state, &name)?;
+    let running = |record: &ClusterRecord| {
+        phase_of(state, &record.key()).is_some_and(|p| *p.lock() == AppPhase::Installed)
+    };
+    // Asked before the planning, so a cluster that is not running its
+    // workloads is refused without pulling anything; the lock's own check
+    // below is the one the restart rests on.
+    if !running(&planned) {
+        return Err(invalid(format!(
+            "cluster {name} is not running its workloads"
+        )));
+    }
+    // spec: PGCL#extensions
+    // The extension images are worked out only now, as a restart is
+    // recorded, so a cluster keeps the images it started with until then.
+    // Working them out pulls and runs an image for each of the host
+    // catalog's entries and connects to every database on the cluster, so it
+    // happens before the lock, and what it rested on is checked under it.
+    let images = extensions::plan_images(state, &planned)?;
+
     let (record, key, generation) = {
         let cluster = state.postgres_cluster_lock(&name);
         let _cluster = cluster.lock();
         let record = existing(state, &name)?;
         let key = record.key();
-        let installed = phase_of(state, &key).is_some_and(|p| *p.lock() == AppPhase::Installed);
-        if !installed {
+        if !running(&record) {
             return Err(invalid(format!(
                 "cluster {name} is not running its workloads"
             )));
         }
+        if rests_on(&record) != rests_on(&planned) {
+            return Err(invalid(format!(
+                "cluster {name} changed while this request worked out its extension images; \
+                 ask for the restart again"
+            )));
+        }
+        extensions::apply_images(state, &record, images)?;
 
         // spec: CTL#deployment-restart
         // The cluster's container is respecified, which replaces it.
@@ -1316,6 +1449,18 @@ pub(crate) fn delete_cluster(
     let cluster = state.postgres_cluster_lock(&name);
     let _cluster = cluster.lock();
     let record = existing(state, &name)?;
+    // spec: PGCL#cluster-deletion
+    let lookup = name.clone();
+    let mapped = state
+        .db
+        .call(move |db| mappings::to_cluster(db, &lookup))
+        .map_err(|e| OiError::internal(format!("reading the cluster's mappings: {e}")))?;
+    if !mapped.is_empty() {
+        return Err(invalid(format!(
+            "cluster {name} has Postgres databases mapped to it: {}",
+            mappings::describe(&mapped)
+        )));
+    }
     let key = record.key();
     let phase = phase_of(state, &key).ok_or_else(|| {
         OiError::internal(format!(

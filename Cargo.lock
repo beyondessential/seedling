@@ -5464,6 +5464,7 @@ dependencies = [
  "oci-client",
  "orion",
  "parking_lot 0.13.0",
+ "pbkdf2",
  "pem 4.0.0",
  "percent-encoding",
  "prometheus-parse",

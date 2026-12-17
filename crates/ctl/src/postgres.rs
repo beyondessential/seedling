@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 
 use clap::Subcommand;
-use seedling_protocol::{client::OiClient, names::PostgresClusterName};
+use seedling_protocol::{
+    client::OiClient,
+    names::{AppName, PostgresClusterName},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -16,6 +19,11 @@ pub(super) enum PostgresCommand {
         #[command(subcommand)]
         command: ClustersCommand,
     },
+    /// Apps' Postgres databases and the clusters they are mapped to
+    Databases {
+        #[command(subcommand)]
+        command: DatabasesCommand,
+    },
     /// The host catalog of Postgres images
     Catalog {
         #[command(subcommand)]
@@ -25,6 +33,41 @@ pub(super) enum PostgresCommand {
     Budget {
         #[command(subcommand)]
         command: BudgetCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum DatabasesCommand {
+    /// List the Postgres databases apps declare or have mapped
+    List,
+    /// Map an app's Postgres database to a cluster
+    Map {
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        /// Take over the database the cluster already holds under the recorded name
+        #[arg(long, conflicts_with = "held_database_id")]
+        adopt: bool,
+        /// Restore a held database on the cluster
+        #[arg(long)]
+        held_database_id: Option<String>,
+    },
+    /// Move a database's mapping to another cluster, by adopting the database placed there
+    Remap {
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        /// Remap; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Remove a database's mapping
+    Unmap {
+        app: AppName,
+        database: String,
+        /// Unmap; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -178,6 +221,12 @@ const RESTART_NOTICE: &str =
 // spec: UI#postgres
 const DELETE_NOTICE: &str =
     "The cluster stops, and its data is held, awaiting the operator's confirmation.";
+// spec: UI#postgres
+const UNMAP_NOTICE: &str =
+    "The database is held on the cluster, and the app's workloads using it cannot start.";
+// spec: UI#postgres
+const REMAP_NOTICE: &str =
+    "The database on the previous cluster is held, and the app uses the one placed on the target.";
 
 fn refuse(notice: &str, doing: &str) -> ! {
     eprintln!("{notice} Run again with --yes to {doing}.");
@@ -195,8 +244,50 @@ fn set(params: &mut Value, key: &str, value: Option<impl Serialize>) {
 pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
     match cmd {
         PostgresCommand::Clusters { command } => clusters(client, command).await,
+        PostgresCommand::Databases { command } => databases(client, command).await,
         PostgresCommand::Catalog { command } => catalog(client, command).await,
         PostgresCommand::Budget { command } => budget(client, command).await,
+    }
+}
+
+async fn databases(client: &OiClient, command: DatabasesCommand) {
+    match command {
+        DatabasesCommand::List => {
+            print_result(client.request("/postgres/databases/list", json!({})).await);
+        }
+        DatabasesCommand::Map {
+            app,
+            database,
+            cluster,
+            adopt,
+            held_database_id,
+        } => {
+            let mut params = json!({ "app": app, "database": database, "cluster": cluster });
+            if adopt {
+                params["adopt"] = json!(true);
+            }
+            set(&mut params, "held_database_id", held_database_id);
+            print_result(client.request("/postgres/databases/map", params).await);
+        }
+        DatabasesCommand::Remap {
+            app,
+            database,
+            cluster,
+            yes,
+        } => {
+            if !yes {
+                refuse(REMAP_NOTICE, "remap the database");
+            }
+            let params = json!({ "app": app, "database": database, "cluster": cluster });
+            print_result(client.request("/postgres/databases/remap", params).await);
+        }
+        DatabasesCommand::Unmap { app, database, yes } => {
+            if !yes {
+                refuse(UNMAP_NOTICE, "unmap the database");
+            }
+            let params = json!({ "app": app, "database": database });
+            print_result(client.request("/postgres/databases/unmap", params).await);
+        }
     }
 }
 

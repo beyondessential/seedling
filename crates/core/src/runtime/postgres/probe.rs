@@ -33,14 +33,24 @@ pub enum Reach {
 
 /// Connect to the cluster whose socket is in `socket_dir` as its superuser.
 // spec: PGCL#reaching-a-cluster
-#[cfg(unix)]
 async fn connect(socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
+    connect_to(socket_dir, "postgres").await
+}
+
+/// Connect to the database `dbname` of the cluster whose socket is in
+/// `socket_dir` as its superuser.
+// spec: PGCL#reaching-a-cluster
+#[cfg(unix)]
+pub(crate) async fn connect_to(
+    socket_dir: &Path,
+    dbname: &str,
+) -> Result<Client, tokio_postgres::Error> {
     let mut config = tokio_postgres::Config::new();
     config
         .host_path(socket_dir)
         .port(PORT)
         .user("postgres")
-        .dbname("postgres")
+        .dbname(dbname)
         .application_name("seedling")
         .connect_timeout(CONNECT_TIMEOUT);
     let (client, connection) = config.connect(NoTls).await?;
@@ -53,7 +63,10 @@ async fn connect(socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
 }
 
 #[cfg(not(unix))]
-async fn connect(_socket_dir: &Path) -> Result<Client, tokio_postgres::Error> {
+pub(crate) async fn connect_to(
+    _socket_dir: &Path,
+    _dbname: &str,
+) -> Result<Client, tokio_postgres::Error> {
     todo!("a cluster is reached over its Unix socket, which this platform has none of")
 }
 

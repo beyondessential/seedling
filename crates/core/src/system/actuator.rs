@@ -124,9 +124,25 @@ pub enum ActuateError {
         backtrace: snafu::Backtrace,
     },
     // spec: FLT#workload-faults
-    #[snafu(display("Postgres database '{name}' is not mapped"))]
-    PostgresDatabaseUnmapped {
+    #[snafu(display("Postgres database '{name}' {standing}"))]
+    PostgresDatabaseUnavailable {
         name: String,
+        /// Whether it is unmapped or not ready, and why: `is not mapped`, or
+        /// `is not ready: <reason>`.
+        standing: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGDA#mappings
+    #[snafu(display("cannot read the mapping of Postgres database '{name}': {message}"))]
+    PostgresMappingRead {
+        name: String,
+        message: String,
+        backtrace: snafu::Backtrace,
+    },
+    // spec: PGCL#extensions
+    #[snafu(display("{message}"))]
+    ClusterExtensions {
+        message: String,
         backtrace: snafu::Backtrace,
     },
     // spec: PGCL#reaching-a-cluster
@@ -498,7 +514,7 @@ impl Actuator {
             .context(GateKeyUnavailableSnafu)?;
         match resource {
             Resource::Deployment(dep) => {
-                let unmapped_postgres;
+                let postgres_mounts;
                 let (image, raw_mounts, restart, vols, required_ext_vols) = {
                     let def = dep.def.lock();
                     let pod = def.pod.lock();
@@ -520,7 +536,7 @@ impl Actuator {
                     drop(container);
                     let vols =
                         collect_container_volumes(&pod, instance, self.driver.volume_roots());
-                    unmapped_postgres = unmapped_postgres_databases(&pod);
+                    postgres_mounts = postgres_mount_names(&pod);
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -536,7 +552,12 @@ impl Actuator {
                         return Err(ExternalVolumeNotMappedSnafu { name: name.clone() }.build());
                     }
                 }
-                withhold_for_postgres(instance, &unmapped_postgres)?;
+                // spec: PGDA#mappings
+                // Held to the end of the start, so that no mapping changes
+                // between the check that the database is ready and the start.
+                let _postgres = self
+                    .hold_postgres_databases(instance, &postgres_mounts)
+                    .await?;
                 // spec: CTL#deployment-restart
                 let restart_gen = {
                     let app_name = instance.app.clone();
@@ -585,7 +606,7 @@ impl Actuator {
                 .await
             }
             Resource::Job(job) => {
-                let unmapped_postgres;
+                let postgres_mounts;
                 let (image, raw_mounts, restart, vols, required_ext_vols) = {
                     let def = job.def.lock();
                     let pod = def.pod.lock();
@@ -608,7 +629,7 @@ impl Actuator {
                     drop(container);
                     let vols =
                         collect_container_volumes(&pod, instance, self.driver.volume_roots());
-                    unmapped_postgres = unmapped_postgres_databases(&pod);
+                    postgres_mounts = postgres_mount_names(&pod);
                     (image, raw_mounts, restart, vols, required_ext_vols)
                 };
                 let external_vols = self.resolve_external_volumes(&instance.app);
@@ -624,7 +645,12 @@ impl Actuator {
                         return Err(ExternalVolumeNotMappedSnafu { name: name.clone() }.build());
                     }
                 }
-                withhold_for_postgres(instance, &unmapped_postgres)?;
+                // spec: PGDA#mappings
+                // Held to the end of the start, so that no mapping changes
+                // between the check that the database is ready and the start.
+                let _postgres = self
+                    .hold_postgres_databases(instance, &postgres_mounts)
+                    .await?;
                 let (kill_signal, timeout_stop_secs) = {
                     let def = job.def.lock();
                     let pod = def.pod.lock();
@@ -1171,6 +1197,16 @@ pub(crate) async fn ensure_cluster_socket_dir(
     let Some(cluster) = cluster else {
         return Ok(());
     };
+    // spec: PGCL#extensions
+    // Two images that set a variable differently are not run together.
+    if let Err(conflict) =
+        crate::runtime::postgres::extensions::environment(&cluster.extension_images)
+    {
+        return ClusterExtensionsSnafu {
+            message: format!("cluster {} cannot start: {conflict}", cluster.name),
+        }
+        .fail();
+    }
     let path = vol_store.postgres_socket_dir(&cluster.name);
     let prepared = vol_store
         .ensure_postgres_socket_dir(&cluster.name, cluster.uid, cluster.gid)
@@ -1254,6 +1290,18 @@ pub fn try_resolve_external_volumes(
                 },
             );
         }
+        // spec: PGCL#extensions
+        for (index, image) in cluster.extension_images.iter().enumerate() {
+            resolved.insert(
+                ExternalVolumeName::new_unchecked(
+                    crate::runtime::postgres::extensions::volume_name(index),
+                ),
+                ResolvedExternalMount {
+                    source: MountSource::Image(image.image.clone()),
+                    read_only: true,
+                },
+            );
+        }
     }
     for mapping in mappings {
         let mount = match &mapping.target {
@@ -1308,35 +1356,80 @@ pub fn try_resolve_external_volumes(
     Ok(resolved)
 }
 
-/// The Postgres databases `pod` mounts that no mapping places on a cluster:
-/// every one it mounts, since the runtime keeps no mapping of a Postgres
-/// database to a cluster.
+/// The names of the Postgres databases `pod` mounts, each once, in order.
 // spec: PGDB#mounting
-fn unmapped_postgres_databases(pod: &crate::defs::pod::PodDef) -> Vec<String> {
-    pod.postgres_mounts
+fn postgres_mount_names(pod: &crate::defs::pod::PodDef) -> Vec<String> {
+    let names: std::collections::BTreeSet<String> = pod
+        .postgres_mounts
         .iter()
         .map(|mount| mount.database.as_str().to_owned())
-        .collect()
+        .collect();
+    names.into_iter().collect()
 }
 
-/// Refuse to start `instance` while a Postgres database it mounts is in
-/// `unmapped`.
-// spec: PGDB#mounting
-// spec: FLT#workload-faults
-fn withhold_for_postgres(
-    instance: &ResourceInstance,
-    unmapped: &[String],
-) -> Result<(), ActuateError> {
-    let Some(name) = unmapped.first() else {
-        return Ok(());
-    };
-    tracing::warn!(
-        app = %instance.app,
-        instance = %instance.display_name,
-        database = %name,
-        "Postgres database not mapped, blocking start"
-    );
-    Err(PostgresDatabaseUnmappedSnafu { name: name.clone() }.build())
+impl Actuator {
+    /// Hold every Postgres database `instance` mounts against a change of its
+    /// mapping, and refuse to start while one of them is not mapped or not
+    /// ready.
+    ///
+    /// The guards are taken before the check and returned for the caller to
+    /// hold until the start is done, so that an unmapping, which checks that
+    /// no instance is running and changes the mapping in one step, cannot slip
+    /// between them.
+    // spec: PGDB#mounting
+    // spec: PGDA#mappings
+    // spec: FLT#workload-faults
+    async fn hold_postgres_databases(
+        &self,
+        instance: &ResourceInstance,
+        databases: &[String],
+    ) -> Result<Vec<tokio::sync::OwnedRwLockReadGuard<()>>, ActuateError> {
+        let mut guards = Vec::with_capacity(databases.len());
+        for name in databases {
+            guards.push(
+                self.driver
+                    .postgres_databases
+                    .hold_for_start(&instance.app, name)
+                    .await,
+            );
+            let (app, database) = (instance.app.clone(), name.clone());
+            let mapping = self
+                .db
+                .call(move |db| crate::runtime::postgres::mappings::get(db, &app, &database))
+                .map_err(|e| {
+                    PostgresMappingReadSnafu {
+                        name: name.clone(),
+                        message: e.to_string(),
+                    }
+                    .build()
+                })?;
+            let standing = if mapping.is_none() {
+                Some("is not mapped".to_owned())
+            } else {
+                use crate::runtime::postgres::readiness::Standing;
+                match self.driver.postgres_databases.standing(&instance.app, name) {
+                    Some(Standing::Ready) => None,
+                    Some(Standing::NotReady(reason)) => Some(format!("is not ready: {reason}")),
+                    None => Some("is not ready: it has not been checked yet".to_owned()),
+                }
+            };
+            if let Some(standing) = standing {
+                tracing::warn!(
+                    app = %instance.app,
+                    instance = %instance.display_name,
+                    database = %name,
+                    %standing,
+                    "Postgres database unavailable, blocking start"
+                );
+                return Err(PostgresDatabaseUnavailableSnafu {
+                    name: name.clone(),
+                    standing,
+                }
+                .build());
+            }
+        }
+        Ok(guards)
+    }
 }
 
 #[cfg(test)]
@@ -1407,6 +1500,42 @@ mod tests {
         })
     }
 
+    /// A cluster whose extension images set a variable to different values
+    /// does not start, and the refusal names the variable and both images.
+    // spec: PGCL#extensions
+    #[test]
+    fn a_cluster_whose_extension_images_conflict_is_not_started() {
+        use crate::runtime::postgres::clusters::{self, RunningImage};
+
+        let (oi, actuator, _socket) = clustered();
+        let image = |name: &str, value: &str| RunningImage {
+            name: name.to_owned(),
+            image: format!("ghcr.io/example/{name}:1"),
+            supplies: vec![name.to_owned()],
+            library_dirs: Vec::new(),
+            env: std::collections::BTreeMap::from([("GDAL_DATA".to_owned(), value.to_owned())]),
+        };
+        oi.state.db.call(move |db| {
+            clusters::set_extension_images(
+                db,
+                &"main".parse().unwrap(),
+                &[image("alpha", "/one"), image("beta", "/two")],
+            )
+            .unwrap()
+        });
+
+        let err = start_a_cluster_workload(&oi, &actuator).expect_err("the start is refused");
+
+        let message = err.to_string();
+        assert!(
+            matches!(err, ActuateError::ClusterExtensions { .. }),
+            "{message}"
+        );
+        for needle in ["GDAL_DATA", "alpha", "beta"] {
+            assert!(message.contains(needle), "{message}");
+        }
+    }
+
     /// A pod mounting a Postgres database that no mapping places on a
     /// cluster is not started, and the refusal names the database.
     // spec: PGDB#mounting
@@ -1457,7 +1586,7 @@ mod tests {
             })
             .expect_err("the start is withheld");
         assert!(
-            matches!(&err, ActuateError::PostgresDatabaseUnmapped { name, .. } if name == "orders"),
+            matches!(&err, ActuateError::PostgresDatabaseUnavailable { name, standing, .. } if name == "orders" && standing == "is not mapped"),
             "{err}"
         );
     }

@@ -59,13 +59,13 @@ pub(crate) fn is_managed(name: &str) -> bool {
 }
 
 /// The host's memory and processors, or an answer saying they cannot be read.
-fn host() -> Result<HostResources, OiError> {
+pub(crate) fn host() -> Result<HostResources, OiError> {
     tuner::host_resources()
         .ok_or_else(|| OiError::internal("the host's memory and processors cannot be read"))
 }
 
 /// The tuning inputs as recorded now.
-fn inputs(state: &OiState) -> Result<Inputs, OiError> {
+pub(crate) fn inputs(state: &OiState) -> Result<Inputs, OiError> {
     state
         .db
         .call(Inputs::read)
@@ -74,20 +74,35 @@ fn inputs(state: &OiState) -> Result<Inputs, OiError> {
 
 /// Refuse a change from `before` to `after` that leaves a cluster short of its
 /// connections, naming each.
+///
+/// `asking` names the clusters the change asks more connections of, as
+/// [`tuner::shortfalls`] takes them.
 // spec: PGCL#resource-parts
+// spec: PGDA#mappings
 pub(crate) fn refuse_shortfalls(
     host: HostResources,
     before: &Inputs,
     after: &Inputs,
+    asking: &[&PostgresClusterName],
 ) -> Result<(), OiError> {
-    let short = tuner::shortfalls(&tuner::tune(host, before), &tuner::tune(host, after));
+    let tuned = tuner::tune(host, after);
+    let short = tuner::shortfalls(&tuner::tune(host, before), &tuned, asking);
     if short.is_empty() {
         return Ok(());
     }
-    let names: Vec<String> = short.iter().map(ToString::to_string).collect();
+    let named: Vec<String> = short
+        .iter()
+        .map(|name| match tuned.get(name) {
+            Some(t) => format!(
+                "{name} (it could sustain {} connections, and its databases need {})",
+                t.sustainable, t.connections.minimum
+            ),
+            None => name.to_string(),
+        })
+        .collect();
     Err(invalid(format!(
         "the change would leave too few connections for the databases of cluster {}",
-        names.join(", ")
+        named.join(", ")
     )))
 }
 
@@ -106,7 +121,7 @@ pub(crate) fn check_weight(
             cluster.budget_weight = weight;
         }
     }
-    refuse_shortfalls(host()?, &before, &after)
+    refuse_shortfalls(host()?, &before, &after, &[])
 }
 
 /// Refuse creating `record`, where it would leave another cluster short of its
@@ -117,7 +132,7 @@ pub(crate) fn check_new(state: &OiState, record: &ClusterRecord) -> Result<(), O
     let mut after = before.clone();
     after.clusters.push(record.clone());
     after.clusters.sort_by(|a, b| a.name.cmp(&b.name));
-    refuse_shortfalls(host()?, &before, &after)
+    refuse_shortfalls(host()?, &before, &after, &[])
 }
 
 /// What waits for the cluster to restart, as the listing gives it, and
@@ -131,10 +146,17 @@ pub(crate) fn awaiting_restart(
     match cluster_state {
         ClusterState::Running => {
             let socket = state.driver.volume_store.postgres_socket_dir(name);
-            match block_on(probe::pending_restart(&socket)) {
-                Ok(pending) if pending.is_empty() => (Value::Null, true),
-                Ok(pending) => (json!({ "settings": pending, "extensions": [] }), true),
-                Err(e) => {
+            let settings = block_on(probe::pending_restart(&socket));
+            let extensions = block_on(missing_extensions(state, name, &socket));
+            match (settings, extensions) {
+                (Ok(settings), Ok(extensions)) if settings.is_empty() && extensions.is_empty() => {
+                    (Value::Null, true)
+                }
+                (Ok(settings), Ok(extensions)) => (
+                    json!({ "settings": settings, "extensions": extensions }),
+                    true,
+                ),
+                (Err(e), _) | (_, Err(e)) => {
                     tracing::debug!(cluster = %name, "reading what waits for a restart: {e}");
                     (Value::Null, false)
                 }
@@ -146,6 +168,33 @@ pub(crate) fn awaiting_restart(
             (Value::Null, true)
         }
     }
+}
+
+/// The extensions the databases mapped to the running cluster `name` declare
+/// that the cluster does not run, which wait for it to restart.
+// spec: PGCL#extensions
+async fn missing_extensions(
+    state: &OiState,
+    name: &PostgresClusterName,
+    socket: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    use crate::runtime::postgres::{admin::Session, declarations};
+
+    let lookup = name.clone();
+    let declared = state
+        .db
+        .call(move |db| declarations::declared_on_cluster(db, &lookup))
+        .map_err(|e| format!("reading the extensions mapped databases declare: {e}"))?;
+    if declared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let available: std::collections::BTreeSet<String> = Session::connect(socket, "postgres")
+        .await?
+        .available_extensions()
+        .await?
+        .into_iter()
+        .collect();
+    Ok(declared.difference(&available).cloned().collect())
 }
 
 /// Each cluster's tuning as it stands, for the listing, `None` where it
@@ -203,29 +252,12 @@ fn check_against_postgres(
     set: &BTreeMap<String, String>,
 ) -> Result<(), OiError> {
     let user = format!("{}:{}", record.uid, record.gid);
-    let spec = image::check_spec(&record.base_image, &user, set);
-    let container = spec.name.clone();
-    let ran = block_on(tokio::time::timeout(
+    let output = super::run_briefly(
+        state,
+        image::check_spec(&record.base_image, &user, set),
         CHECK_WAIT,
-        state.container_runtime.run_to_completion(spec),
-    ));
-    let output = match ran {
-        Ok(Ok(output)) => output,
-        Ok(Err(e)) => {
-            return Err(OiError::internal(format!(
-                "checking the overrides against the cluster's PostgreSQL: {e}"
-            )));
-        }
-        Err(_) => {
-            if let Err(e) = block_on(state.container_runtime.remove_container(&container, true)) {
-                tracing::warn!(%container, "removing the override check container after it ran too long: {e}");
-            }
-            return Err(OiError::internal(format!(
-                "checking the overrides against the cluster's PostgreSQL did not finish within {} seconds",
-                CHECK_WAIT.as_secs()
-            )));
-        }
-    };
+        "checking the overrides against the cluster's PostgreSQL",
+    )?;
     image::parse_check(&output).map_err(|refusal| {
         invalid(format!(
             "the cluster's PostgreSQL refuses the overrides: {refusal}"
@@ -404,7 +436,7 @@ pub(crate) fn set_budget(state: &OiState, params: BudgetParams, ctx: &RequestCtx
     if let Some(processors) = params.processors {
         after.operator.processors = processors;
     }
-    refuse_shortfalls(host, &before, &after)?;
+    refuse_shortfalls(host, &before, &after, &[])?;
 
     let operator = after.operator;
     state

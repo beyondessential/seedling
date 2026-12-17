@@ -167,7 +167,9 @@ async fn a_start_soon_after_a_fetch_waits_out_the_day() {
     let task = start(&db, &source);
     run_for(58 * MINUTE).await;
     assert_eq!(source.fetches(), 0);
-    run_for(3 * MINUTE).await;
+    // The wait is taken from the wall clock, so a slow host shortens it a
+    // little; stop short of where the failing fetch's own retry would fall.
+    run_for(2 * MINUTE + MINUTE / 2).await;
     assert_eq!(source.fetches(), 1);
     task.abort();
     // A fetch never made leaves what was stored.

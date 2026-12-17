@@ -443,24 +443,35 @@ mod tests {
         assert_eq!(address_of(&message), Some((4, addr("2001:db8::1"))));
     }
 
-    async fn serve_once(body: &'static str) -> String {
+    /// A service on loopback answering every request with `body`.
+    ///
+    /// It answers for as long as the test runs, rather than closing after one
+    /// request: a listener dropped part-way through frees its port back to the
+    /// ephemeral range, where the next service of the same test can be given
+    /// it, and a connection to the port the last one closed meets what is
+    /// left of that connection rather than the new listener. The task and its
+    /// listener go when the test's runtime does.
+    async fn serve(body: &'static str) -> String {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .await
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).await.unwrap();
-                request.push(byte[0]);
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    if stream.read_exact(&mut byte).await.is_err() {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
             }
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
         });
         format!("http://127.0.0.1:{port}/")
     }
@@ -468,7 +479,7 @@ mod tests {
     // spec: HOST#public-addresses
     #[tokio::test]
     async fn the_public_address_is_the_one_the_service_gives() {
-        let service = serve_once("203.0.113.7\n").await;
+        let service = serve("203.0.113.7\n").await;
         assert_eq!(look_up(&service, Family::V4).await, Ok(addr("203.0.113.7")));
     }
 
@@ -481,15 +492,15 @@ mod tests {
                 .unwrap();
             format!("http://{}/", listener.local_addr().unwrap())
         };
-        let wrong = serve_once("not an address").await;
-        let right = serve_once("203.0.113.9").await;
+        let wrong = serve("not an address").await;
+        let right = serve("203.0.113.9").await;
 
         assert_eq!(
             look_up_first(&[&unanswered, &wrong, &right], Family::V4).await,
             Ok(addr("203.0.113.9"))
         );
 
-        let wrong = serve_once("2001:db8::9").await;
+        let wrong = serve("2001:db8::9").await;
         let err = look_up_first(&[&unanswered, &wrong], Family::V4)
             .await
             .unwrap_err();
@@ -499,11 +510,11 @@ mod tests {
     // spec: HOST#public-addresses
     #[tokio::test]
     async fn an_answer_that_is_not_an_address_of_the_family_is_a_failed_lookup() {
-        let service = serve_once("not an address").await;
+        let service = serve("not an address").await;
         let err = look_up(&service, Family::V4).await.unwrap_err();
         assert!(err.contains("not an address"), "{err}");
 
-        let service = serve_once("2001:db8::7").await;
+        let service = serve("2001:db8::7").await;
         let err = look_up(&service, Family::V4).await.unwrap_err();
         assert!(err.contains("over IPv4"), "{err}");
     }

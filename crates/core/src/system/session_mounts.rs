@@ -34,6 +34,8 @@ pub struct SessionMount {
     /// The session's pod network prefix.
     pub prefix: Ipv6Net,
     pub mounts: Vec<ServicePort>,
+    /// The Postgres databases the session's job mounts.
+    pub postgres: Vec<crate::defs::postgres::PostgresMount>,
 }
 
 struct Live {
@@ -73,7 +75,15 @@ impl State {
     fn rules_for(&self, mount: &SessionMount) -> Vec<MountRule> {
         self.backends
             .as_deref()
-            .map(|backends| mount_rules(backends, &mount.app, mount.prefix, &mount.mounts))
+            .map(|backends| {
+                mount_rules(
+                    backends,
+                    &mount.app,
+                    mount.prefix,
+                    &mount.mounts,
+                    &mount.postgres,
+                )
+            })
             .unwrap_or_default()
     }
 
@@ -305,6 +315,7 @@ pub(crate) mod tests {
             app: app(),
             prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
             mounts: tools_mounts(mount),
+            postgres: Vec::new(),
         }
     }
 

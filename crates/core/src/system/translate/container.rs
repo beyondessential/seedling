@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv6Addr},
     path::Path,
 };
@@ -24,7 +24,7 @@ use crate::{
         translate::proxy::{node_metadata_addr, node_mount_addr},
         types::{
             APP_LABEL, ContainerSpec, HealthCheckSpec, INSTANCE_LABEL, Mount, MountSource,
-            RESTART_GEN_LABEL, ResolvedExternalMount, SPEC_HASH_LABEL,
+            POSTGRES_DATABASES_LABEL, RESTART_GEN_LABEL, ResolvedExternalMount, SPEC_HASH_LABEL,
         },
     },
 };
@@ -213,6 +213,14 @@ pub fn podman_args(spec: &ContainerSpec) -> Vec<String> {
                 }
                 args.push("--volume".to_string());
                 args.push(s);
+            }
+            // spec: PGCL#extensions
+            MountSource::Image(reference) => {
+                args.push("--mount".to_string());
+                args.push(format!(
+                    "type=image,source={reference},destination={},readonly=true",
+                    mount.target
+                ));
             }
             MountSource::Bind(path) => {
                 let mut s = format!("{}:{}", path.display(), mount.target);
@@ -439,6 +447,17 @@ fn spec_from_pod(
         "seedling.display-name".to_string(),
         instance.display_name.clone(),
     );
+    if !pod.postgres_mounts.is_empty() {
+        let databases: BTreeSet<&str> = pod
+            .postgres_mounts
+            .iter()
+            .map(|m| m.database.as_str())
+            .collect();
+        labels.insert(
+            POSTGRES_DATABASES_LABEL.to_string(),
+            databases.into_iter().collect::<Vec<_>>().join(","),
+        );
+    }
     // Changing this value forces a spec-hash change and container restart,
     // ensuring all running containers pick up new systemd unit properties.
     labels.insert("seedling.unit-gen".to_string(), "1".to_string());
@@ -446,7 +465,8 @@ fn spec_from_pod(
     // spec: INFRA#metadata-endpoint-addressing
     let mut hosts = vec![metadata_host(&network.1)];
     // spec: INFRA#mount-endpoint-addressing
-    if !mounts.is_empty() {
+    // spec: PGDB#mounting
+    if !mounts.is_empty() || !pod.postgres_mounts.is_empty() {
         let mount_endpoint = node_mount_addr(&network.1);
         hosts.push(("localmount".to_string(), IpAddr::V6(mount_endpoint)));
     }

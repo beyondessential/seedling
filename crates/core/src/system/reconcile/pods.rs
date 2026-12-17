@@ -938,17 +938,20 @@ async fn actuate_one_pod(
                     format!("error: external_volume_unmapped {name}")
                 }
                 // spec: PGDB#mounting
-                Err(crate::system::actuator::ActuateError::PostgresDatabaseUnmapped {
+                Err(crate::system::actuator::ActuateError::PostgresDatabaseUnavailable {
                     ref name,
+                    ref standing,
                     ..
                 }) => {
                     error!(
                         instance = %dr.instance.display_name,
                         database = %name,
-                        "pods: Postgres database not mapped"
+                        %standing,
+                        "pods: Postgres database unavailable"
                     );
-                    result.postgres_database_failure = Some((dr.instance.clone(), name.clone()));
-                    format!("error: postgres_database_unmapped {name}")
+                    result.postgres_database_failure =
+                        Some((dr.instance.clone(), format!("'{name}' {standing}")));
+                    format!("error: postgres_database_unavailable {name}")
                 }
                 // spec: ACTU#ordering-and-workloads
                 // Not a failed start: the volume's pass runs in the volumes

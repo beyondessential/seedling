@@ -23,7 +23,11 @@ use crate::{
         definition::Source,
         desired::OperationProgress,
         generations,
-        postgres::names::{Key, Names, NamesFrame},
+        postgres::{
+            databases::Recording,
+            declarations::{self, Declarations},
+            names::{Key, Names, NamesFrame},
+        },
         scaling,
         secrets::Cipher,
     },
@@ -39,7 +43,7 @@ pub mod status;
 pub use params::{
     delete_app_params, delete_one_param, load_params_for_app, sync_script_error_fault, upsert_param,
 };
-pub use registry_faults::{sync_registry_faults, sync_used_registries};
+pub use registry_faults::{sync_registries_of_app, sync_registry_faults, sync_used_registries};
 
 /// Why an evaluation of a definition failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -561,6 +565,7 @@ impl AppRegistry {
         name: &AppName,
         params: &BTreeMap<String, String>,
         names: Names,
+        recorded: &Declarations,
         limits: &crate::ScriptLimits,
     ) -> Reevaluated {
         // Checked before evaluating: an unregistered app has no definition to
@@ -578,13 +583,10 @@ impl AppRegistry {
         // spec: PGDA#allocation
         // Only an evaluation that would be published has proposals worth
         // recording; a failed one that is not is dropped with them.
+        // spec: PGDA#declarations
+        // So is one whose declarations differ from those recorded.
         let published = raw_error.is_none() || entry.provisional;
-        if published
-            && app
-                .postgres
-                .as_ref()
-                .is_some_and(|held| !held.proposals().is_empty())
-        {
+        if published && Recording::of(&app, raw_error.is_none()).is_needed(recorded) {
             return Reevaluated::Unrecorded(Unrecorded {
                 app,
                 error: raw_error,
@@ -915,7 +917,7 @@ fn evaluate_recorded_at_load(
     seed: &crate::runtime::seeds::AppSeed,
     limits: &crate::ScriptLimits,
 ) -> (App, Option<ScriptError>) {
-    use crate::runtime::postgres::databases::{self, RecordError};
+    use crate::runtime::postgres::databases::{self, RecordError, Recording};
 
     let failed = |why: String| {
         tracing::error!(app = %name, "{why}");
@@ -930,12 +932,7 @@ fn evaluate_recorded_at_load(
             Err(e) => return failed(format!("the app's Postgres names could not be read: {e}")),
         };
         let (app, raw_error) = evaluate(name, bundle, stored, seed, names, limits);
-        let proposals = app
-            .postgres
-            .as_ref()
-            .map(|held| held.proposals().clone())
-            .unwrap_or_default();
-        match databases::record_all(db, cipher, name, &proposals) {
+        match Recording::of(&app, raw_error.is_none()).record_all(db, cipher, name) {
             Ok(()) => return (app, raw_error),
             Err(RecordError::NameTaken { name: taken }) => {
                 tracing::info!(app = %name, taken = %taken, "a proposed Postgres name was taken meanwhile; evaluating again");
@@ -1210,21 +1207,31 @@ fn reevaluate_recorded(
                     .keep_previous(name, ScriptError::failed(why));
             }
         };
-        let evaluated = match registry.write().reevaluate(name, params, names, limits) {
+        let declared = {
+            let name = name.clone();
+            db.call(move |db| declarations::recorded(db, &name))
+        };
+        let declared = match declared {
+            Ok(declared) => declared,
+            Err(e) => {
+                let why = format!("the app's Postgres declarations could not be read: {e}");
+                tracing::error!(app = %name, "{why}");
+                return registry
+                    .write()
+                    .keep_previous(name, ScriptError::failed(why));
+            }
+        };
+        let evaluated = match registry
+            .write()
+            .reevaluate(name, params, names, &declared, limits)
+        {
             Reevaluated::Done(outcome) => return outcome,
             Reevaluated::Unrecorded(evaluated) => evaluated,
         };
         let recorded = {
             let (name, cipher) = (name.clone(), Arc::clone(cipher));
-            let proposals = evaluated
-                .app
-                .postgres
-                .as_ref()
-                .map(|held| held.proposals().clone())
-                .unwrap_or_default();
-            db.call(move |db| {
-                crate::runtime::postgres::databases::record_all(db, &cipher, &name, &proposals)
-            })
+            let recording = Recording::of(&evaluated.app, evaluated.error.is_none());
+            db.call(move |db| recording.record_all(db, &cipher, &name))
         };
         match recorded {
             Ok(()) => return registry.write().adopt_recorded(name, evaluated),

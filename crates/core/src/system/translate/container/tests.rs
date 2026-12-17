@@ -676,6 +676,25 @@ fn podman_args_tmpfs_and_bind_mounts() {
     assert_eq!(volume_args, ["/host/data:/data:ro", "/host/rw:/rw"]);
 }
 
+// spec: PGCL#extensions
+#[test]
+fn podman_args_image_mount_is_read_only() {
+    let mut spec = bare_spec();
+    spec.mounts = vec![Mount {
+        source: MountSource::Image("ghcr.io/example/ext:1".to_owned()),
+        target: "/extensions/ext".to_string(),
+        read_only: true,
+    }];
+
+    let args = podman_args(&spec);
+
+    let mount_pos = args.iter().position(|a| a == "--mount").unwrap();
+    assert_eq!(
+        args[mount_pos + 1],
+        "type=image,source=ghcr.io/example/ext:1,destination=/extensions/ext,readonly=true"
+    );
+}
+
 #[test]
 fn podman_args_entrypoint_override_clears_image_entrypoint() {
     let mut spec = bare_spec();
@@ -1137,4 +1156,37 @@ fn spec_hash_is_unchanged_when_neither_is_set() {
     let digest = Sha256::digest(podman_args(&spec).join("\x00").as_bytes());
     let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(spec_hash(&spec), expected);
+}
+
+// spec: PGDA#removing-a-mapping
+#[test]
+fn a_container_names_the_databases_its_pod_mounts_and_a_pod_with_none_carries_no_label() {
+    let app = crate::tests::run_test_script_app(
+        r#"
+        let orders = app.postgres("orders");
+        let reports = app.postgres("reports");
+        reports.port(6000);
+        app.deployment("web").image("docker.io/library/nginx:1.29").mount(reports).mount(orders);
+        app.deployment("plain").image("docker.io/library/nginx:1.29");
+    "#,
+    );
+    let def = app.def.load();
+    let label_of = |name: &str| {
+        let resource = def
+            .resources
+            .iter()
+            .find(|(id, _)| *id.name == name)
+            .expect("the deployment was declared")
+            .1;
+        let crate::defs::resource::Resource::Deployment(d) = resource else {
+            panic!("expected a deployment");
+        };
+        spec_for_deployment(&d.def.lock(), &[], None, &HashMap::new(), 0)
+            .labels
+            .get(crate::system::types::POSTGRES_DATABASES_LABEL)
+            .cloned()
+    };
+
+    assert_eq!(label_of("web").as_deref(), Some("orders,reports"));
+    assert_eq!(label_of("plain"), None);
 }

@@ -51,6 +51,7 @@ use crate::{
 
 pub use restarts::gc as gc_restart_records;
 
+mod databases;
 mod faults;
 mod images;
 mod phases;
@@ -1736,6 +1737,10 @@ impl Reconciler {
         let app_coverage = Coverage::of(dropped_apps);
 
         self.reconcile_groups(&apps, dropped_apps).await;
+        // spec: PGDA#readiness
+        // Before any pod is actuated, so a database that becomes ready starts
+        // the pods that wait on it in this iteration.
+        self.reconcile_postgres_databases().await;
 
         // spec: NAT64#translator-lifecycle
         // The translator is set up before any pod starts, and checked on every
@@ -3345,6 +3350,16 @@ impl Reconciler {
                             );
                             return false;
                         }
+                        // spec: TRD#teardown
+                        if let Err(e) =
+                            crate::runtime::postgres::holding::on_uninstall(db, &app_name_owned)
+                        {
+                            error!(
+                                app = %app_name_owned,
+                                "uninstall: could not deal with the app's Postgres databases; trying again next tick: {e}"
+                            );
+                            return false;
+                        }
                         if let Err(e) = transition_phase(
                             &phase_handle,
                             AppPhase::NotInstalled,
@@ -4325,7 +4340,10 @@ mod tests {
             "web",
         );
         let withheld = pods::PodActuationUpdate {
-            postgres_database_failures: vec![(instance.clone(), "orders".to_owned())],
+            postgres_database_failures: vec![(
+                instance.clone(),
+                "'orders' is not mapped".to_owned(),
+            )],
             ..Default::default()
         };
         reconciler.file_postgres_database_faults(&app, &withheld);
@@ -4341,7 +4359,9 @@ mod tests {
         .collect();
         assert_eq!(faults.len(), 1, "one fault per instance: {faults:?}");
         assert!(
-            faults[0].description.contains("'orders' is not mapped"),
+            faults[0]
+                .description
+                .contains("Postgres database 'orders' is not mapped"),
             "{}",
             faults[0].description
         );
@@ -4819,6 +4839,7 @@ mod tests {
                 app: AppName::new_unchecked("demo"),
                 prefix: "fd5e:ed11:9000:5001::/64".parse().unwrap(),
                 mounts: crate::system::session_mounts::tests::tools_mounts(".mount(db.port(5432))"),
+                postgres: Vec::new(),
             },
         ))
         .unwrap();
@@ -4893,6 +4914,7 @@ mod tests {
                         mounts: crate::system::session_mounts::tests::tools_mounts(
                             ".mount(db.port(5432))",
                         ),
+                        postgres: Vec::new(),
                     },
                 )
                 .await

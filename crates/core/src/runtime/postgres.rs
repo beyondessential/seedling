@@ -6,15 +6,26 @@
 //! faults, priority and metrics take it as they take an app. What makes that
 //! app a cluster is its row in `postgres_clusters`, never the shape of its key.
 
+pub mod admin;
 pub mod catalog;
 pub mod clusters;
 pub mod databases;
+pub mod declarations;
 pub mod definition;
+pub mod extensions;
+pub mod hba;
+pub mod holding;
 pub mod image;
+pub mod mappings;
 pub mod names;
 pub mod paths;
 pub mod probe;
+pub mod readiness;
+pub mod running;
 pub mod settings;
 pub mod state;
 pub mod tuner;
 pub mod tuning;
+
+#[cfg(test)]
+pub(crate) mod testing;

@@ -6,7 +6,8 @@ use seedling_bundle::Bundle;
 
 use super::{
     clusters::ClusterRecord,
-    paths::{CONF_FILE, CONF_VOLUME, DATA_VOLUME, PORT, SOCKET_VOLUME},
+    extensions,
+    paths::{CONF_FILE, CONF_VOLUME, DATA_VOLUME, HBA_FILE, PORT, SOCKET_VOLUME},
 };
 
 /// Where the data volume is mounted in the cluster's container.
@@ -40,7 +41,7 @@ let postgres = app.service("postgres");
 let data = app.external_volume("@DATA_VOLUME@");
 let run = app.external_volume("@SOCKET_VOLUME@");
 let conf = app.external_volume("@CONF_VOLUME@");
-
+@EXT_VOLUMES@
 app.deployment("@DEPLOYMENT@")
     .image(@BASE_IMAGE@)
     .user(@USER@)
@@ -48,7 +49,7 @@ app.deployment("@DEPLOYMENT@")
     .tcp(@PORT@, postgres.port(@PORT@))
     .mount("@DATA_MOUNT@", data)
     .mount("@SOCKET_MOUNT@", run)
-    .mount("@CONF_MOUNT@", conf)
+    .mount("@CONF_MOUNT@", conf)@EXT_MOUNTS@
     .on_update(OnUpdate.Replace)
     .stop_signal("SIGINT")
     .stop_timeout("60s");
@@ -60,9 +61,11 @@ app.deployment("@DEPLOYMENT@")
 /// configuration file can change them, and every other setting read from the
 /// configuration file the runtime writes.
 ///
+/// The authentication rules are the runtime's to write, in the configuration
+/// directory, from the databases mapped to the cluster.
+///
 /// The superuser is reached only over the socket, whose directory only the
-/// runtime's own containers mount; every other connection is refused until a
-/// database is mapped.
+/// runtime's own containers mount.
 // spec: PGCL#reaching-a-cluster
 // spec: PGCL#overrides
 const ENTRY: &str = r#"set -eu
@@ -73,14 +76,9 @@ if [ ! -s "$pgdata/PG_VERSION" ]; then
     --locale-provider=builtin --builtin-locale=C.UTF-8 \
     --auth-local=trust --auth-host=reject
 fi
-cat > @DATA_MOUNT@/pg_hba.conf <<'HBA'
-local all postgres trust
-local all all reject
-host all all all reject
-HBA
-exec postgres -D "$pgdata" \
+@EXT_EXPORTS@exec postgres -D "$pgdata" \
   -c config_file=@CONF_MOUNT@/@CONF_FILE@ \
-  -c hba_file=@DATA_MOUNT@/pg_hba.conf \
+  -c hba_file=@CONF_MOUNT@/@HBA_FILE@ \
   -c listen_addresses='*' \
   -c port=@PORT@ \
   -c unix_socket_directories=@SOCKET_MOUNT@ \
@@ -91,8 +89,13 @@ exec postgres -D "$pgdata" \
   -c superuser_reserved_connections=@SUPERUSER_RESERVED@ \
   -c reserved_connections=0 \
   -c wal_level=replica \
-  -c max_wal_senders=10
+  -c max_wal_senders=10@EXT_ARGS@
 "#;
+
+/// `s` as one word of a shell script.
+fn shell_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
 
 fn quoted(s: &str) -> String {
     serde_json::to_string(s).expect("a string always serialises")
@@ -104,14 +107,59 @@ fn quoted(s: &str) -> String {
 /// an operator writes freely, last of all, so no text in a record's value is
 /// taken for a placeholder.
 pub fn script(record: &ClusterRecord) -> String {
+    let images = &record.extension_images;
+    let volumes: String = (0..images.len())
+        .map(|i| {
+            format!(
+                "let {name} = app.external_volume({});\n",
+                quoted(&extensions::volume_name(i)),
+                name = extensions::volume_name(i)
+            )
+        })
+        .collect();
+    let mounts: String = images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| {
+            format!(
+                "\n    .mount({}, {})",
+                quoted(&extensions::mount_point(image)),
+                extensions::volume_name(i)
+            )
+        })
+        .collect();
+    // Two images that set a variable differently are refused when the cluster
+    // starts, so what is written here for them is never run. The variables
+    // are exported by the entry script, since a script may not set the ones a
+    // dynamic loader reads.
+    let exports: String = extensions::environment(images)
+        .unwrap_or_default()
+        .iter()
+        .map(|(name, value)| format!("export {name}={}\n", shell_quoted(value)))
+        .collect();
+    let mut args = String::new();
+    for (setting, value) in [
+        ("extension_control_path", extensions::control_path(images)),
+        ("dynamic_library_path", extensions::library_path(images)),
+    ] {
+        if let Some(value) = value {
+            args.push_str(&format!(" \\\n  -c {setting}={}", shell_quoted(&value)));
+        }
+    }
+    let entry = ENTRY
+        .replace("@EXT_ARGS@", &args)
+        .replace("@EXT_EXPORTS@", &exports);
     TEMPLATE
-        .replace("@ENTRY@", &quoted(ENTRY))
+        .replace("@ENTRY@", &quoted(&entry))
+        .replace("@EXT_VOLUMES@", &volumes)
+        .replace("@EXT_MOUNTS@", &mounts)
         .replace("@DEPLOYMENT@", DEPLOYMENT)
         .replace("@DATA_VOLUME@", DATA_VOLUME)
         .replace("@SOCKET_VOLUME@", SOCKET_VOLUME)
         .replace("@CONF_VOLUME@", CONF_VOLUME)
         .replace("@CONF_MOUNT@", CONF_MOUNT)
         .replace("@CONF_FILE@", CONF_FILE)
+        .replace("@HBA_FILE@", HBA_FILE)
         .replace(
             "@SUPERUSER_RESERVED@",
             &super::tuning::SUPERUSER_RESERVED_CONNECTIONS.to_string(),
@@ -177,6 +225,83 @@ mod tests {
         assert!(script(&record).contains(r#".image("x\"); app.deployment(\"evil")"#));
     }
 
+    fn with_images() -> ClusterRecord {
+        use crate::runtime::postgres::clusters::RunningImage;
+        let mut record = ClusterRecord::for_tests("main");
+        record.extension_images = vec![RunningImage {
+            name: "postgis".to_owned(),
+            image: "ghcr.io/example/postgis:1".to_owned(),
+            supplies: vec!["postgis".to_owned()],
+            library_dirs: vec!["lib".to_owned()],
+            env: BTreeMap::from([(
+                "PROJ_DATA".to_owned(),
+                "${image_root}/share/proj".to_owned(),
+            )]),
+        }];
+        record
+    }
+
+    // spec: PGCL#extensions
+    #[test]
+    fn a_cluster_with_extension_images_mounts_them_and_puts_them_on_the_search_paths() {
+        let record = with_images();
+        let text = script(&record);
+        assert!(
+            text.contains(r#"let ext1 = app.external_volume("ext1");"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#".mount("/extensions/postgis", ext1)"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r"export PROJ_DATA='/extensions/postgis/share/proj'"),
+            "{text}"
+        );
+        assert!(
+            text.contains("export LD_LIBRARY_PATH='/extensions/postgis/lib'"),
+            "{text}"
+        );
+        assert!(text.contains("extension_control_path='/extensions/postgis/share:$system'"));
+        assert!(text.contains("dynamic_library_path='/extensions/postgis/lib:$libdir'"));
+
+        let (app, error) = crate::runtime::apps::evaluate(
+            &record.key(),
+            &bundle(&record),
+            &BTreeMap::new(),
+            &crate::runtime::seeds::AppSeed::for_tests(),
+            crate::runtime::postgres::names::Names::placeholders(),
+            &crate::ScriptLimits::default(),
+        );
+        assert!(error.is_none(), "{error:?}");
+        let def = app.def.load();
+        assert!(
+            def.resources
+                .values()
+                .any(|r| matches!(r, Resource::ExternalVolume(v) if v.name.as_str() == "ext1"))
+        );
+    }
+
+    // spec: PGCL#extensions
+    #[test]
+    fn a_cluster_with_no_extension_images_is_written_as_it_always_was() {
+        let text = script(&ClusterRecord::for_tests("main"));
+        assert!(!text.contains("extension_control_path"));
+        assert!(!text.contains("/extensions"));
+    }
+
+    // spec: PGCL#extensions
+    #[test]
+    fn a_path_setting_cannot_leave_its_quotes() {
+        let mut record = with_images();
+        record.extension_images[0].library_dirs = vec!["lib';id;'".to_owned()];
+        let text = script(&record);
+        assert!(
+            text.contains(r"dynamic_library_path='/extensions/postgis/lib'\\'';id;'\\'':$libdir'"),
+            "{text}"
+        );
+    }
+
     /// The bundle's hash is taken over this text, so any change to it changes
     /// every cluster's recorded bundle.
     #[test]
@@ -194,7 +319,7 @@ let conf = app.external_volume("conf");
 app.deployment("postgres")
     .image("ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie")
     .user("26:26")
-    .command(["/bin/sh", "-c", "set -eu\nexport PATH=\"/usr/lib/postgresql/18/bin:$PATH\"\npgdata=/var/lib/postgresql/data/pgdata\nif [ ! -s \"$pgdata/PG_VERSION\" ]; then\n  initdb --pgdata=\"$pgdata\" --username=postgres --encoding=UTF8 --locale=C \\\n    --locale-provider=builtin --builtin-locale=C.UTF-8 \\\n    --auth-local=trust --auth-host=reject\nfi\ncat > /var/lib/postgresql/data/pg_hba.conf <<'HBA'\nlocal all postgres trust\nlocal all all reject\nhost all all all reject\nHBA\nexec postgres -D \"$pgdata\" \\\n  -c config_file=/run/seedling/postgresql.conf \\\n  -c hba_file=/var/lib/postgresql/data/pg_hba.conf \\\n  -c listen_addresses='*' \\\n  -c port=5432 \\\n  -c unix_socket_directories=/run/postgresql \\\n  -c password_encryption=scram-sha-256 \\\n  -c allow_alter_system=off \\\n  -c logging_collector=off \\\n  -c log_destination=stderr \\\n  -c superuser_reserved_connections=3 \\\n  -c reserved_connections=0 \\\n  -c wal_level=replica \\\n  -c max_wal_senders=10\n"])
+    .command(["/bin/sh", "-c", "set -eu\nexport PATH=\"/usr/lib/postgresql/18/bin:$PATH\"\npgdata=/var/lib/postgresql/data/pgdata\nif [ ! -s \"$pgdata/PG_VERSION\" ]; then\n  initdb --pgdata=\"$pgdata\" --username=postgres --encoding=UTF8 --locale=C \\\n    --locale-provider=builtin --builtin-locale=C.UTF-8 \\\n    --auth-local=trust --auth-host=reject\nfi\nexec postgres -D \"$pgdata\" \\\n  -c config_file=/run/seedling/postgresql.conf \\\n  -c hba_file=/run/seedling/pg_hba.conf \\\n  -c listen_addresses='*' \\\n  -c port=5432 \\\n  -c unix_socket_directories=/run/postgresql \\\n  -c password_encryption=scram-sha-256 \\\n  -c allow_alter_system=off \\\n  -c logging_collector=off \\\n  -c log_destination=stderr \\\n  -c superuser_reserved_connections=3 \\\n  -c reserved_connections=0 \\\n  -c wal_level=replica \\\n  -c max_wal_senders=10\n"])
     .tcp(5432, postgres.port(5432))
     .mount("/var/lib/postgresql/data", data)
     .mount("/run/postgresql", run)

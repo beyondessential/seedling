@@ -233,7 +233,7 @@ pub(crate) fn sync_fault_state(
             script_error.as_ref().map(|(e, _)| e),
             &phase,
         );
-        crate::runtime::apps::sync_used_registries(db, &app_name, &used_registries);
+        crate::runtime::apps::sync_registries_of_app(db, &app_name, used_registries);
     });
 }
 
@@ -1595,21 +1595,6 @@ pub(crate) fn postgres_names(
         .map_err(|e| OiError::internal(format!("reading the app's Postgres names: {e}")))
 }
 
-/// What `app`'s evaluation proposed of its Postgres names and passwords, for
-/// the commit adopting it to record.
-// spec: PGDA#allocation
-pub(crate) fn postgres_proposals(
-    app: &crate::defs::app::App,
-) -> std::collections::BTreeMap<
-    crate::runtime::postgres::names::Key,
-    crate::runtime::postgres::names::Allocation,
-> {
-    app.postgres
-        .as_ref()
-        .map(|held| held.proposals().clone())
-        .unwrap_or_default()
-}
-
 /// The refusal of a commit that could not record its evaluation's Postgres
 /// proposals, `context` naming what the commit was.
 // spec: PGDA#allocation
@@ -1707,7 +1692,8 @@ pub(crate) fn register_resolved(
     let bundle_owned = Arc::clone(&bundle);
     let source_owned = source.clone();
     let cipher = Arc::clone(&state.cipher);
-    let proposals = postgres_proposals(&app);
+    let recording =
+        crate::runtime::postgres::databases::Recording::of(&app, script_error.is_none());
     let generation = state
         .db
         .call(
@@ -1726,7 +1712,8 @@ pub(crate) fn register_resolved(
                 )?;
                 persist_app_fields(db, &name_owned, generation, false, false)?;
                 // spec: PGDA#allocation
-                crate::runtime::postgres::databases::record(db, &cipher, &name_owned, &proposals)?;
+                // spec: PGDA#declarations
+                recording.record(db, &cipher, &name_owned)?;
                 tx.commit()?;
                 Ok(generation)
             },
@@ -1838,13 +1825,36 @@ pub(crate) fn deregister_app(
     }
 
     // spec: TRD#deregistration
+    // spec: PGDA#removing-a-mapping
     // Every piece of the app's state goes, or none does: a removal that left
     // some behind would hand it to the next app registered under this name.
+    // A mapping places a database on a cluster, and deregistering the app
+    // would have to hold it, which holding being unavailable leaves refused.
+    // The mappings are read in the removal's own transaction, since mapping
+    // does not take the app's hold.
     let name_owned = params.app.clone();
-    state
+    let mapped = state
         .db
-        .call(move |db| db.atomically(|db| discard_app_state(db, &name_owned)))
+        .call(move |db| {
+            db.atomically(|db| {
+                let mapped = crate::runtime::postgres::mappings::of_app(db, &name_owned)?;
+                if !mapped.is_empty() {
+                    return Ok(mapped);
+                }
+                discard_app_state(db, &name_owned)?;
+                Ok(Vec::new())
+            })
+        })
         .map_err(|e| OiError::internal(format!("removing the app's state: {e}")))?;
+    if !mapped.is_empty() {
+        return Err(OiError::new(
+            ErrorCode::RequirementsInvalid,
+            format!(
+                "app {name} has Postgres databases mapped to clusters ({}), which deregistering would have to hold, and holding a database is not available yet; unmap them first",
+                crate::runtime::postgres::mappings::describe(&mapped)
+            ),
+        ));
+    }
 
     // Remove from in-memory registry.
     state.registry.write().deregister(name);
@@ -2332,7 +2342,15 @@ pub(crate) fn update_app(
         .keys()
         .map(|id| (id.kind, id.name.as_str().to_owned()))
         .collect();
-    let proposals = postgres_proposals(&app);
+    let recording = crate::runtime::postgres::databases::Recording::of(&app, applied);
+    // spec: PGDA#mappings
+    // Checked and committed under one hold of the tuning, so that the
+    // connections the new declarations need are not taken by another change in
+    // between.
+    let changes = state.driver.postgres_tuner.hold_changes();
+    if let Some(declared) = &recording.declarations {
+        super::postgres::databases::admit_declarations(state, &params.app, declared)?;
+    }
     let (generation, stored) = state
         .db
         .call(
@@ -2374,12 +2392,14 @@ pub(crate) fn update_app(
                 // spec: CTL#resource-stop
                 stopped::discard_undeclared(db, &name_owned, &declared)?;
                 // spec: PGDA#allocation
-                crate::runtime::postgres::databases::record(db, &cipher, &name_owned, &proposals)?;
+                // spec: PGDA#declarations
+                recording.record(db, &cipher, &name_owned)?;
                 tx.commit()?;
                 Ok((generation, stored))
             },
         )
         .map_err(|e| commit_error("db generation", e))?;
+    drop(changes);
 
     // spec: LIM#breakers
     // The new definition is now the app's own, with the values it was

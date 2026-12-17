@@ -214,7 +214,9 @@ The database and role names, and each role's password, are the runtime's own. Th
 
 `seedling-ctl definitions check` has no host to allocate from, so it gives placeholder names and passwords of the same form, the same on every run.
 
-Until the database is mapped onto a cluster, a pod that mounts it is not started, and its instances hold the `postgres_database_unavailable` fault.
+An operator maps each database onto a cluster. Once it is mapped and ready, a pod that mounts it reaches the cluster's server at `localmount` on the database's port. Until then, a pod that mounts it is not started, and its instances hold the `postgres_database_unavailable` fault, which says whether the database is unmapped or not ready and why.
+
+The connection minimum is what the cluster has to be able to sustain for the app: a mapping, or a registration, update or parameter change, that would leave the cluster unable to sustain the sum of its databases' minimums is refused. The maximum is the most connections all the database's roles can hold open together.
 
 ### Parameter
 

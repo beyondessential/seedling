@@ -12,6 +12,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use seedling_protocol::names::AppName;
 
 use crate::runtime::db::Db;
+use crate::runtime::postgres::declarations::{self, Declarations};
 use crate::runtime::postgres::names::{Allocation, Key, Names};
 use crate::runtime::secrets::Cipher;
 
@@ -214,11 +215,80 @@ fn taken_name(db: &Db, key: &Key, allocation: &Allocation) -> rusqlite::Result<S
     })
 }
 
+/// What an evaluation leaves to record of an app's Postgres databases: the
+/// names and passwords it proposed, and what it declares.
+///
+/// Both are recorded by the one commit that adopts the evaluation.
+// spec: PGDA#allocation
+// spec: PGDA#declarations
+#[derive(Debug, Clone, Default)]
+pub struct Recording {
+    pub proposals: BTreeMap<Key, Allocation>,
+    /// What the evaluation declares, where it succeeded. An evaluation that
+    /// failed says nothing of which databases the app declares, so it leaves
+    /// the recorded declarations as they are.
+    pub declarations: Option<Declarations>,
+}
+
+impl Recording {
+    /// What `app`'s evaluation leaves to record, `succeeded` saying whether the
+    /// evaluation ran to the end.
+    pub fn of(app: &crate::defs::app::App, succeeded: bool) -> Self {
+        Self {
+            proposals: app
+                .postgres
+                .as_ref()
+                .map(|held| held.proposals().clone())
+                .unwrap_or_default(),
+            declarations: succeeded.then(|| declarations::declared_by(&app.def.load())),
+        }
+    }
+
+    /// Whether recording this changes anything, given what is recorded of the
+    /// app's declarations.
+    pub fn is_needed(&self, recorded: &Declarations) -> bool {
+        !self.proposals.is_empty()
+            || self
+                .declarations
+                .as_ref()
+                .is_some_and(|declared| !same_declarations(declared, recorded))
+    }
+
+    /// Record it for `app`, in the caller's transaction.
+    pub fn record(&self, db: &Db, cipher: &Cipher, app: &AppName) -> Result<(), RecordError> {
+        record(db, cipher, app, &self.proposals)?;
+        if let Some(declared) = &self.declarations {
+            declarations::record(db, app, declared)?;
+        }
+        Ok(())
+    }
+
+    /// Record it for `app` in a commit of its own, all of it or none.
+    pub fn record_all(&self, db: &Db, cipher: &Cipher, app: &AppName) -> Result<(), RecordError> {
+        let tx = db.conn.unchecked_transaction()?;
+        self.record(db, cipher, app)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Whether recording `declared` over `recorded` would leave the databases it
+/// declares as they are, and none of the others declared.
+fn same_declarations(declared: &Declarations, recorded: &Declarations) -> bool {
+    let declared_now: Declarations = recorded
+        .iter()
+        .filter(|(_, d)| d.declared)
+        .map(|(k, d)| (k.clone(), d.clone()))
+        .collect();
+    *declared == declared_now
+}
+
 /// Discard every allocation recorded for `app`.
 // spec: PGDA#allocation
 pub fn delete_app(db: &Db, app: &AppName) -> rusqlite::Result<()> {
     db.conn
         .execute("DELETE FROM postgres_database_names WHERE app = ?1", [app])?;
+    declarations::delete_app(db, app)?;
     Ok(())
 }
 
@@ -409,5 +479,40 @@ mod tests {
             "shop_2_orders"
         );
         record(&db, &cipher, &other, &names.proposals()).expect("they record beside the first");
+    }
+
+    // spec: PGDA#declarations
+    #[test]
+    fn a_failed_evaluation_leaves_the_recorded_declarations_as_they_are() {
+        use crate::runtime::postgres::declarations::Declared;
+
+        let db = db();
+        let cipher = Cipher::for_tests();
+        let app = app();
+        let wanted = Declarations::from([(
+            "main".to_owned(),
+            Declared {
+                declared: true,
+                min_major: 18,
+                port: 5432,
+                connections: crate::defs::postgres::Connections { min: 1, max: 20 },
+                extensions: BTreeSet::new(),
+                roles: BTreeSet::new(),
+            },
+        )]);
+        let recorded = Recording {
+            proposals: BTreeMap::new(),
+            declarations: Some(wanted.clone()),
+        };
+        recorded.record_all(&db, &cipher, &app).expect("records");
+
+        let failed = Recording {
+            proposals: BTreeMap::new(),
+            declarations: None,
+        };
+        failed.record_all(&db, &cipher, &app).expect("records");
+
+        assert_eq!(declarations::recorded(&db, &app).expect("reads"), wanted);
+        assert!(!failed.is_needed(&wanted));
     }
 }
