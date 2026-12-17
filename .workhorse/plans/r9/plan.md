@@ -2,7 +2,7 @@
 
 R9 is the tracking card for managed Postgres. The specs from its working doc cover clusters, databases, roles, extensions, tuning, major upgrades, base backups, Canopy reporting, database shells and the console view. WAL archiving, point-in-time restore and cluster metrics follow as cards in R9's breakdown, redesigned from E5's entries for managed clusters (an issue on E5 asks for those entries to be dropped there).
 
-Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (runtime/postgres/databases.md), PGM (interface/postgres.md), with edits to SHL, WIRE, EVT, FLT, BKP, CNR, SEC, POD, APP, CONST, UI and the root terminology. Mockup: the Postgres view.
+Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (runtime/postgres/databases.md), PGM (interface/postgres.md), with edits to SHL, WIRE, EVT, FLT, BKP, CNR, SEC, POD, APP, CONST, UI and the root terminology. Mockup: the Postgres view. The build is tracked through R9's work cards, not a checklist here.
 
 ## Design notes
 
@@ -78,25 +78,6 @@ Specs: PGDB (language/postgres.md), PGCL (runtime/postgres/clusters.md), PGDA (r
 - **Explicit mounts.** Inferring mounts from use would break once a value is rebuilt by string formatting or passed through a volume.
 - **Whole-cluster backups.** Restoring as a new cluster and remapping by adoption already recovers one database.
 - **Named operator-made clusters.** One per host makes upgrades hit every app at once; one per app splits tuning and multiplies archives.
-
-## Steps
-
-- [ ] Reserved `_postgres/` keys, cluster records and storage (cluster create, list, delete with held data)
-- [ ] Built-in cluster definition: base image, data volume, service, socket, computed settings, hba
-- [ ] Shipped image and extension catalog tables; operator catalog entries; extension image mounts
-- [ ] `app.postgres` BSL: builder methods, roles, connection details, `pod.mount(db)`, `ResourceType.PostgresDatabase`
-- [ ] Allocation of names and passwords at generation commit, with the unique-name check
-- [ ] Mappings: map, readiness loop (create database, roles, extensions, revoke public connect), unmap, remap by adoption, adoption on map
-- [ ] Held databases: hold on uninstall, unmap, remap and deregistration; restore; drop
-- [ ] Faults: `postgres_database_unavailable`, `postgres_database_not_ready`, `postgres_upgrade_failed`, cluster-key filing
-- [ ] Tuning with Seedling's own algorithm, weights, reserved memory parts, connection counts, overrides with the refused list, and `awaiting_restart`
-- [ ] Major upgrade operation with snapshot and rollback
-- [ ] Canopy: cluster applications and the `postgres` backup source
-- [ ] Database shells: `psql` and embedded `bestool-psql`, audit directory, `bestool-sql-audit-logs` own type
-- [ ] Configuration backup: clusters, catalog entries, recorded names, passwords, mappings
-- [ ] OI methods (PGM), events, CLI commands for each method
-- [ ] Console Postgres view
-- [ ] Docs in `docs/` for operators and definition authors
 
 ## Follow-on work
 
