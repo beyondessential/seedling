@@ -28,15 +28,27 @@ export function unmappedDatabases(databases: PostgresDatabase[]): PostgresDataba
   return databases.filter((d) => d.cluster === null);
 }
 
-/** Whether nothing in the listings is still on its way to a settled state: no
- *  cluster is starting, and every database mapped to a cluster is ready.
- *  Readiness and cluster state have no event of their own, so the view reads
- *  again on a timer until this holds. */
-export function isSettled(clusters: PostgresCluster[], databases: PostgresDatabase[]): boolean {
-  return (
-    clusters.every((c) => c.state !== "starting") &&
-    databases.every((d) => d.cluster === null || d.ready)
-  );
+/** What the listings are still waiting on, as text that changes whenever any
+ *  of it does, or null where nothing is waiting: no cluster is starting, and
+ *  every database mapped to a cluster is ready. Readiness and cluster state
+ *  have no event of their own, so the view reads again on a timer until this
+ *  is null, and starts that timer afresh whenever the text changes, which is
+ *  whenever something has moved.
+ *
+ *  A reason a database is not ready can stand for as long as the view is
+ *  open, so the text is what tells progress from a wait that is getting
+ *  nowhere, rather than the wait itself ending. */
+export function unsettledSignature(
+  clusters: PostgresCluster[],
+  databases: PostgresDatabase[],
+): string | null {
+  const waiting = [
+    ...clusters.filter((c) => c.state === "starting").map((c) => `cluster ${c.name}`),
+    ...databases
+      .filter((d) => d.cluster !== null && !d.ready)
+      .map((d) => `database ${d.app}/${d.database}: ${d.not_ready ?? ""}`),
+  ];
+  return waiting.length === 0 ? null : waiting.join("\n");
 }
 
 /** What waits for a cluster's restart. `known` is false where the runtime

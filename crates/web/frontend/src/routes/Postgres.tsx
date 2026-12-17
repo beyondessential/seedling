@@ -12,7 +12,12 @@ import { PostgresBudget } from "../components/postgres/PostgresBudget";
 import { UnmappedDatabases } from "../components/postgres/UnmappedDatabases";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
-import { clusterDatabases, isPostgresEvent, isSettled, unmappedDatabases } from "../lib/postgres";
+import {
+  clusterDatabases,
+  isPostgresEvent,
+  unmappedDatabases,
+  unsettledSignature,
+} from "../lib/postgres";
 import type {
   PostgresBudget as Budget,
   PostgresCatalog,
@@ -20,9 +25,15 @@ import type {
   PostgresDatabase,
 } from "../lib/types";
 
-/** How often the listings are read again while a cluster is starting or a
- *  mapped database is not yet ready, neither of which has an event. */
+/** How long the view waits before reading the listings again while a cluster
+ *  is starting or a mapped database is not yet ready, neither of which has an
+ *  event. The wait doubles up to MAX_POLL_MS while what it is waiting on
+ *  stands unchanged, and starts again at POLL_MS as soon as any of it moves,
+ *  so a database that will not become ready settles into an occasional check
+ *  rather than reading twice every five seconds for as long as the view is
+ *  open. */
 const POLL_MS = 5000;
+const MAX_POLL_MS = 60_000;
 
 // spec: UI#postgres
 export default function Postgres() {
@@ -47,19 +58,39 @@ export default function Postgres() {
 
   // spec: UI#postgres
   // A cluster's state and a database's readiness change with no event, so the
-  // view reads them again until both have settled.
-  const settled =
+  // view reads them again until neither is waiting on anything. A read that
+  // failed is waiting on nothing: there is no state to follow until it is read.
+  const unsettled =
     clusters.data === null || databases.data === null
-      ? true
-      : isSettled(clusters.data, databases.data);
+      ? null
+      : unsettledSignature(clusters.data, databases.data);
   useEffect(() => {
-    if (settled) return;
-    const timer = setInterval(() => {
+    if (unsettled === null) return;
+    let stopped = false;
+    let wait = POLL_MS;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      if (!stopped) timer = setTimeout(tick, wait);
+    };
+    const tick = () => {
+      // A hidden tab is not being watched, so nothing is read until it is
+      // shown again, as the event refresh also defers. The wait does not grow
+      // meanwhile, so a tab brought back reads promptly.
+      if (document.hidden) {
+        schedule();
+        return;
+      }
       refetchClusters();
       refetchDatabases();
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [settled, refetchClusters, refetchDatabases]);
+      wait = Math.min(wait * 2, MAX_POLL_MS);
+      schedule();
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [unsettled, refetchClusters, refetchDatabases]);
 
   const loading = clusters.loading || budget.loading || databases.loading || catalog.loading;
   const errors = [clusters.error, budget.error, databases.error, catalog.error].filter(

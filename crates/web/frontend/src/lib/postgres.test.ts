@@ -4,8 +4,8 @@ import {
   behind,
   clusterDatabases,
   isPostgresEvent,
-  isSettled,
   unmappedDatabases,
+  unsettledSignature,
   versionText,
 } from "./postgres";
 import { cluster, database } from "../test/postgresFixtures";
@@ -32,16 +32,27 @@ describe("database grouping", () => {
   });
 });
 
-describe("isSettled", () => {
-  it("is false while a cluster is starting", () => {
-    expect(isSettled([cluster({ state: "starting" })], [])).toBe(false);
+describe("unsettledSignature", () => {
+  it("is null once nothing is waiting", () => {
+    expect(unsettledSignature([cluster()], [database()])).toBeNull();
   });
-  it("is false while a mapped database is not ready, but not for an unmapped one", () => {
-    expect(isSettled([cluster()], [database({ ready: false })])).toBe(false);
-    expect(isSettled([cluster()], [database({ cluster: null, ready: false })])).toBe(true);
+  it("names a starting cluster", () => {
+    expect(unsettledSignature([cluster({ state: "starting" })], [])).toBe("cluster main");
   });
-  it("is true for a failed cluster, which no wait will change", () => {
-    expect(isSettled([cluster({ state: "failed" })], [])).toBe(true);
+  it("names a mapped database that is not ready, and not an unmapped one", () => {
+    expect(
+      unsettledSignature([cluster()], [database({ ready: false, not_ready: "no extension" })]),
+    ).toBe("database clinic/main: no extension");
+    expect(unsettledSignature([cluster()], [database({ cluster: null, ready: false })])).toBeNull();
+  });
+  it("leaves out a failed or stopped cluster, which no wait will change", () => {
+    expect(unsettledSignature([cluster({ state: "failed" })], [])).toBeNull();
+    expect(unsettledSignature([cluster({ state: "stopped" })], [])).toBeNull();
+  });
+  it("changes when a reason changes, so progress is told from a wait going nowhere", () => {
+    const before = unsettledSignature([cluster()], [database({ ready: false, not_ready: "one" })]);
+    const after = unsettledSignature([cluster()], [database({ ready: false, not_ready: "two" })]);
+    expect(before).not.toBe(after);
   });
 });
 

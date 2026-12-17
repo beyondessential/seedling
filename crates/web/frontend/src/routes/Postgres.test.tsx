@@ -682,7 +682,55 @@ describe("Postgres view freshness", () => {
   });
 
   // spec: UI#postgres
-  it("reads the listings again while a database is not ready, and stops once it is", async () => {
+  it("reads nothing while the tab is hidden, and reads once it is shown again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      const { request } = renderWithSession(<Postgres />, { fixtures: fixtures() });
+      await screen.findByText("extension vector unavailable");
+      const before = calls(request, "/postgres/databases/list").length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000);
+      });
+      expect(calls(request, "/postgres/databases/list").length).toBe(before);
+
+      hidden.mockReturnValue(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5200);
+      });
+      expect(calls(request, "/postgres/databases/list").length).toBeGreaterThan(before);
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
+  // spec: UI#postgres
+  it("waits longer each time while what it waits on stands unchanged", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { request } = renderWithSession(<Postgres />, { fixtures: fixtures() });
+    await screen.findByText("extension vector unavailable");
+    const reads = () => calls(request, "/postgres/databases/list").length;
+    const first = reads();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(reads()).toBe(first + 1);
+
+    // The next wait is twice as long, so the same step reads nothing.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(reads()).toBe(first + 1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(reads()).toBe(first + 2);
+  });
+
+  // spec: UI#postgres
+  it("reads the listings again while a database is not ready, and stops once it is", async () =>{
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let ready = false;
     const { request } = renderWithSession(<Postgres />, {
