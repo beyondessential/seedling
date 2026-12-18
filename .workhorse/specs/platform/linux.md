@@ -109,6 +109,11 @@ Every service and slice unit the runtime creates MUST have a name beginning `see
 The runtime MUST create each transient unit so that systemd discards it once it is inactive with no restart pending.
 The runtime MUST keep a failed unit loaded until it has observed the unit's result, and MUST then discard the unit.
 
+The runtime MUST create each transient unit with processor, memory and storage I/O accounting enabled, so that its resource-control group reports the use the [app metrics](../runtime/metrics.md#app-metrics) read.
+
+> [!NOTE]
+> systemd accounts storage I/O only where asked, so a unit started without it has a group with no `io.stat`, and its use cannot be read.
+
 ### Exit status
 
 A run's exit status, as [termination](../language/rt.md#termination) and the [restart record](../runtime/autonomous.md#restart-record) use it, is the exit status systemd records for the unit's main process.
