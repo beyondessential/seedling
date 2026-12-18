@@ -109,6 +109,18 @@ Every service and slice unit the runtime creates MUST have a name beginning `see
 The runtime MUST create each transient unit so that systemd discards it once it is inactive with no restart pending.
 The runtime MUST keep a failed unit loaded until it has observed the unit's result, and MUST then discard the unit.
 
+The runtime MUST create each transient unit with processor, memory and storage I/O accounting enabled, so that its resource-control group reports the use the [app metrics](../runtime/metrics.md#app-metrics) read.
+
+The runtime MUST run each container it starts with the host's own overlay mount options for container storage, with the overlay's inode index and NFS export turned off, so that a container whose user namespace has ID mappings can have its root filesystem mounted.
+The runtime MUST NOT replace the host's other overlay mount options.
+
+> [!NOTE]
+> Some kernels refuse an overlay mount whose lower layers carry different ID mappings unless those two are off, and a container started with ID mappings then never starts.
+> Neither is used by container workloads.
+
+> [!NOTE]
+> systemd accounts storage I/O only where asked, so a unit started without it has a group with no `io.stat`, and its use cannot be read.
+
 ### Exit status
 
 A run's exit status, as [termination](../language/rt.md#termination) and the [restart record](../runtime/autonomous.md#restart-record) use it, is the exit status systemd records for the unit's main process.
