@@ -1819,15 +1819,53 @@ impl Reconciler {
 
         // spec: DNS#resolver-lifecycle
         // The resolver is running and healthy before any workload container
-        // starts, so it is brought up ahead of the phase that starts them, not
-        // alongside it. While it is not, the iteration goes no further.
+        // starts, so it is brought up ahead of the phase that starts them. While
+        // it is not, no workload is started, and the rest of the iteration (stops,
+        // volumes, teardown, the proxy) carries on, as none of it needs it.
         // spec: ACTU#user-namespaces
         // spec: ACTU#failures-to-start
-        let resolver_range = match self
+        let resolver_up = match self
             .actuator
             .ensure_id_range(crate::runtime::id_ranges::Holder::resolver())
         {
-            Ok(base) => base,
+            Ok(resolver_range) => {
+                let resolver_result = tokio::time::timeout(
+                    INFRA_ENSURE_TIMEOUT,
+                    resolver::ensure_resolver_running(
+                        &*self.driver.container,
+                        &*self.driver.process,
+                        &*self.driver.resolver_health,
+                        &self.node_prefix,
+                        &self.data_dir,
+                        &self.dns_upstreams,
+                        self.nat64_active,
+                        self.force_dns64_translation,
+                        &self.resolver_health_fail_count,
+                        resolver_range,
+                    ),
+                )
+                .await;
+                match resolver_result {
+                    Ok(Ok(addrs)) => {
+                        self.clear_system_fault("resolver_failed");
+                        self.resolver_addr = Some(addrs.v6);
+                        true
+                    }
+                    Ok(Err(e)) => {
+                        error!(error = %e, "resolver startup failed this tick; no workload is started");
+                        self.file_system_fault(
+                            "resolver_failed",
+                            &format!("resolver startup failed: {e}"),
+                        );
+                        false
+                    }
+                    Err(_) => {
+                        warn!("resolver startup timed out this tick; no workload is started");
+                        self.file_system_fault("resolver_failed", "resolver startup timed out");
+                        false
+                    }
+                }
+            }
             Err(e) => {
                 error!(error = %e, "cannot allocate the resolver's ID range; no workload is started");
                 if !e.is_facility_failure() {
@@ -1836,40 +1874,11 @@ impl Reconciler {
                         &format!("cannot allocate the resolver's ID range: {e}"),
                     );
                 }
-                return true;
+                false
             }
         };
-        let resolver_result = tokio::time::timeout(
-            INFRA_ENSURE_TIMEOUT,
-            resolver::ensure_resolver_running(
-                &*self.driver.container,
-                &*self.driver.process,
-                &*self.driver.resolver_health,
-                &self.node_prefix,
-                &self.data_dir,
-                &self.dns_upstreams,
-                self.nat64_active,
-                self.force_dns64_translation,
-                &self.resolver_health_fail_count,
-                resolver_range,
-            ),
-        )
-        .await;
-        match resolver_result {
-            Ok(Ok(addrs)) => {
-                self.clear_system_fault("resolver_failed");
-                self.resolver_addr = Some(addrs.v6);
-            }
-            Ok(Err(e)) => {
-                error!(error = %e, "resolver startup failed this tick; no workload is started");
-                self.file_system_fault("resolver_failed", &format!("resolver startup failed: {e}"));
-                return true;
-            }
-            Err(_) => {
-                warn!("resolver startup timed out this tick; no workload is started");
-                self.file_system_fault("resolver_failed", "resolver startup timed out");
-                return true;
-            }
+        if !resolver_up {
+            self.resolver_addr = None;
         }
 
         // spec: RCN#reconciliation-loop
@@ -1894,6 +1903,7 @@ impl Reconciler {
                 &self.started_jobs,
                 &self.completed_jobs,
                 &self.crash_looped,
+                resolver_up,
             ),
             phases::run_volumes_phase(&self.observer, &self.actuator, &self.db, &apps),
             async {
@@ -4396,6 +4406,7 @@ mod tests {
             &reconciler.started_jobs,
             &reconciler.completed_jobs,
             &reconciler.crash_looped,
+            true,
         ));
         reconciler.ingest_pod_results(&apps, pods);
         let units = oi
@@ -6268,6 +6279,7 @@ mod tests {
                 &reconciler.started_jobs,
                 &reconciler.completed_jobs,
                 &reconciler.crash_looped,
+                true,
             ));
             let (running, _) = reconciler.ingest_pod_results(&apps, pod_updates);
             oi.block_on(reconciler.run_uninstall_phase(&apps, &running));
@@ -6831,6 +6843,26 @@ mod tests {
 
         oi.block_on(oi.state.container_runtime.pull_image(IMAGE))
             .unwrap();
+        // spec: DNS#resolver-lifecycle
+        let held = oi.block_on(pods::observe_and_actuate(
+            &reconciler.observer,
+            &reconciler.actuator,
+            &reconciler.driver,
+            &reconciler.db,
+            &running.desired,
+            running.app_priority,
+            &running.gate_keys,
+            &running.gates,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            false,
+        ));
+        assert!(
+            held.started_instances.is_empty(),
+            "no start while the resolver is not healthy"
+        );
         let update = oi.block_on(pods::observe_and_actuate(
             &reconciler.observer,
             &reconciler.actuator,
@@ -6844,6 +6876,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            true,
         ));
         let started: Vec<_> = update.started_instances.iter().map(|i| i.id).collect();
         assert!(started.contains(&api.0.id), "{started:?}");
@@ -6919,6 +6952,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            true,
         ));
         assert!(
             update.start_failures.is_empty(),
@@ -7468,6 +7502,7 @@ mod tests {
                 &reconciler.started_jobs,
                 &reconciler.completed_jobs,
                 &reconciler.crash_looped,
+                true,
             ));
             reconciler.ingest_pod_results(&apps, pod_updates);
         }
@@ -8978,6 +9013,7 @@ mod tests {
                 &HashSet::new(),
                 &HashSet::new(),
                 crash_looped,
+                true,
             ))
         };
         oi.block_on(container.pull_image("docker.io/library/nginx:1.30"))
@@ -9058,6 +9094,7 @@ mod tests {
                 &HashSet::new(),
                 &HashSet::new(),
                 &HashSet::new(),
+                true,
             ))
         };
         oi.block_on(container.pull_image("docker.io/library/nginx:1.30"))
