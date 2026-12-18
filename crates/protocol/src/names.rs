@@ -226,11 +226,15 @@ impl AppName {
     /// This name as it appears inside unit, network, slice and volume names.
     ///
     /// An operator app's name is used as it is. A Postgres cluster's key holds
-    /// a `/`, which none of those names may, so it becomes a `.`. No app name
-    /// holds `_` or `.`, so no cluster's component equals any app's.
+    /// a `/`, which none of those names may, and a leading `_`, which a
+    /// container name may not start with, so it becomes `postgres.` followed by
+    /// the cluster's name. No app name holds `.`, so no cluster's component
+    /// equals any app's.
     pub fn name_component(&self) -> std::borrow::Cow<'_, str> {
         let s = self.as_str();
-        if s.contains('/') {
+        if let Some(cluster) = s.strip_prefix(POSTGRES_CLUSTER_KEY_PREFIX) {
+            std::borrow::Cow::Owned(format!("postgres.{}", cluster.replace('/', ".")))
+        } else if s.contains('/') {
             std::borrow::Cow::Owned(s.replace('/', "."))
         } else {
             std::borrow::Cow::Borrowed(s)
@@ -573,7 +577,7 @@ mod tests {
             .key()
             .name_component()
             .into_owned();
-        assert_eq!(component, "_postgres.pg-main");
+        assert_eq!(component, "postgres.pg-main");
         assert!(!component.contains('/'));
         assert!(AppName::new(component.as_str()).is_err());
     }
