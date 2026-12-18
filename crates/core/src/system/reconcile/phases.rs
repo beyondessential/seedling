@@ -35,6 +35,7 @@ pub(super) async fn run_pods_phase(
     started_jobs: &HashSet<InstanceId>,
     completed_jobs: &HashSet<InstanceId>,
     crash_looped: &HashSet<InstanceId>,
+    may_start: bool,
 ) -> Vec<(AppName, pods::PodActuationUpdate)> {
     let futures: Vec<_> = apps
         .iter()
@@ -52,6 +53,7 @@ pub(super) async fn run_pods_phase(
                 started_jobs,
                 completed_jobs,
                 crash_looped,
+                may_start,
             )
             .await;
             (app.name.clone(), update)
