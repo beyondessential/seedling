@@ -245,7 +245,7 @@ mod tests {
             .key();
         let dep =
             ResourceInstance::new_singleton(key.clone(), ResourceKind::Deployment, "postgres");
-        assert_eq!(dep.display_name, "_postgres.main-postgres");
+        assert_eq!(dep.display_name, "postgres.main-postgres");
         let vol = ResourceInstance::new_singleton(key.clone(), ResourceKind::Volume, "data");
         assert_eq!(
             VolumeName::of_instance(&vol),

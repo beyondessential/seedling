@@ -251,7 +251,7 @@ mod tests {
             .unwrap()
             .key();
         let slice = app_slice(&key);
-        assert_eq!(slice, "seedling-_postgres.pg_main.slice");
+        assert_eq!(slice, "seedling-postgres.pg_main.slice");
         assert!(!slice.contains('/'));
         // A `-` in the component would nest the slice under another's.
         assert_eq!(slice.matches('-').count(), 1);
