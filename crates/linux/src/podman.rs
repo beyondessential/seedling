@@ -899,6 +899,11 @@ impl PodmanRuntime {
         argv.insert(3, "-t".to_string());
         argv.insert(3, "-i".to_string());
         // argv = ["podman", "run", "--rm", "-i", "-t", "--name", …]
+        // spec: LINUX#supervised-units
+        let global = crate::overlay_mount::podman_global_args()
+            .await
+            .map_err(|message| ProtocolSnafu { message }.build())?;
+        let mut argv = crate::overlay_mount::with_global_args(&argv, &global);
 
         let program = argv.remove(0);
         let mut cmd = Command::new(program);
@@ -1468,7 +1473,12 @@ impl ContainerRuntime for PodmanRuntime {
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
         // podman_args gives the whole command line, program first, and
         // podman_output runs podman itself, so the program is dropped here.
-        Box::pin(async move { podman_output(&podman_args(&spec)[1..], "run").await })
+        Box::pin(async move {
+            // spec: LINUX#supervised-units
+            let global = crate::overlay_mount::podman_global_args().await?;
+            let argv = crate::overlay_mount::with_global_args(&podman_args(&spec), &global);
+            podman_output(&argv[1..], "run").await
+        })
     }
 }
 

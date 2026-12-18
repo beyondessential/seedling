@@ -11,6 +11,7 @@ pub mod idmap_probe;
 pub mod journal;
 pub mod metrics;
 pub mod netinfo;
+mod overlay_mount;
 pub mod podman;
 pub mod systemd;
 pub mod tayga;
