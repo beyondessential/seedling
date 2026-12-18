@@ -90,6 +90,8 @@ An autonomous operation MUST NOT block the loop for an unbounded or long time.
 An autonomous operation MUST NOT block the loop to wait on an external condition, such as a process exiting.
 It MUST instead return control to the loop, and a later iteration MUST re-evaluate the condition.
 
+The runtime MUST bound how many resource instances an iteration observes or acts on at once, so that an app with very many instances recorded does not exhaust the runtime's file descriptors and fail every other part of the runtime.
+
 ## Applying absolute state
 
 An app contributes to absolute state while it is `Installed` or `Uninstalling`.

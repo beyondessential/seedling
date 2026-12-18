@@ -1,6 +1,6 @@
 use std::{collections::HashMap, collections::HashSet, sync::Arc};
 
-use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use serde_json::json;
 use tracing::{debug, error};
 
@@ -20,6 +20,15 @@ use crate::{
 };
 
 use super::RunningPod;
+
+/// How many instances of one app a tick observes, or actuates, at once.
+///
+/// Each takes connections to the container runtime, so an app with thousands
+/// of instances recorded, as an app that runs many Jobs has, would otherwise
+/// open them all together and use up the process's file descriptors, which
+/// every other part of the runtime then fails for.
+// spec: RCN#reconciliation-loop
+const CONCURRENT_INSTANCES: usize = 16;
 
 #[derive(Default)]
 pub(super) struct PodActuationUpdate {
@@ -1336,7 +1345,11 @@ pub(super) async fn observe_and_actuate(
     // rather than being told the instance is gone.
     let mut observed: Vec<ObservedInstance<'_>> = Vec::with_capacity(pod_resources.len());
     let mut failed_results: Vec<PodInstanceResult> = Vec::new();
-    for observation in join_all(observe_futures).await {
+    let observations: Vec<_> = stream::iter(observe_futures)
+        .buffered(CONCURRENT_INSTANCES)
+        .collect()
+        .await;
+    for observation in observations {
         match observation {
             PodObservation::Observed(obs) => observed.push(*obs),
             PodObservation::Failed { dr, result } => {
@@ -1424,7 +1437,10 @@ pub(super) async fn observe_and_actuate(
         ));
     }
 
-    let results = join_all(actuate_futures).await;
+    let results: Vec<_> = stream::iter(actuate_futures)
+        .buffered(CONCURRENT_INSTANCES)
+        .collect()
+        .await;
     let results: Vec<PodInstanceResult> = results
         .into_iter()
         .flatten()
