@@ -984,13 +984,14 @@ impl RuntimeInstance {
         }
 
         // spec: RT#selections
-        // The other resource handles — volumes, external volumes and
-        // external services — are selections whose resources a runtime
-        // handle method ignores, so `rt.start(app)` and the like take an
-        // app's whole collection. Any other value is no selection at all.
+        // The other resource handles — volumes, external volumes, external
+        // services and Postgres databases — are selections whose resources a
+        // runtime handle method ignores, so `rt.start(app)` and the like take
+        // an app's whole collection. Any other value is no selection at all.
         let ignored_resource = resources.is::<crate::defs::volume::Volume>()
             || resources.is::<crate::defs::volume::ExternalVolume>()
-            || resources.is::<crate::defs::service::ExternalService>();
+            || resources.is::<crate::defs::service::ExternalService>()
+            || resources.is::<crate::defs::postgres::PostgresDatabase>();
         if ignored_resource {
             return Ok(vec![]);
         }
