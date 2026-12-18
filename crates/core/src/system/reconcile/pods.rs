@@ -568,6 +568,7 @@ async fn actuate_one_pod(
     started_jobs: &HashSet<InstanceId>,
     completed_jobs: &HashSet<InstanceId>,
     crash_looped: &HashSet<InstanceId>,
+    may_start: bool,
 ) -> Option<PodInstanceResult> {
     let dr = obs.dr;
     let result = &mut obs.result;
@@ -888,6 +889,12 @@ async fn actuate_one_pod(
                         return Some(obs.result);
                     }
                 }
+            }
+            // spec: DNS#resolver-lifecycle
+            // No workload is started while the resolver is not healthy; what
+            // is already running, and every stop, carry on.
+            if !may_start {
+                return Some(obs.result);
             }
             // spec: AUTO#recovery-restart
             // spec: LCY#derivation
@@ -1287,6 +1294,7 @@ pub(super) async fn observe_and_actuate(
     started_jobs: &HashSet<InstanceId>,
     completed_jobs: &HashSet<InstanceId>,
     crash_looped: &HashSet<InstanceId>,
+    may_start: bool,
 ) -> PodActuationUpdate {
     // spec: TRD#teardown
     // An undeclared pod instance is held Unscheduled like any other, and
@@ -1412,6 +1420,7 @@ pub(super) async fn observe_and_actuate(
             started_jobs,
             completed_jobs,
             crash_looped,
+            may_start,
         ));
     }
 
@@ -1810,6 +1819,7 @@ mod update_tests {
                     &none,
                     &none,
                     &none,
+                    true,
                 )
                 .await
             })
@@ -1907,6 +1917,7 @@ mod update_tests {
                     &none,
                     &none,
                     &none,
+                    true,
                 )
                 .await
             })
