@@ -349,6 +349,8 @@ pub fn drop_tracking(db: &Db, image_id: &str) -> rusqlite::Result<()> {
 
 /// Refresh `image_references` from an authoritative `(reference, image_id)` list.
 /// Rows not present in `refs` are deleted; present rows are inserted or updated.
+/// A reference listed more than once, as a digest an image was pulled by is
+/// under both its tags and its digests, is one row.
 // spec: IMG#image-usage-tracking
 pub fn refresh_references(db: &Db, refs: &[(String, String)]) -> rusqlite::Result<()> {
     let now = now_ms();
@@ -357,7 +359,10 @@ pub fn refresh_references(db: &Db, refs: &[(String, String)]) -> rusqlite::Resul
     for (reference, image_id) in refs {
         tx.execute(
             "INSERT INTO image_references (reference, image_id, observed_at)
-             VALUES (?1, ?2, ?3)",
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(reference) DO UPDATE SET
+                 image_id = excluded.image_id,
+                 observed_at = excluded.observed_at",
             params![reference, image_id, now],
         )?;
     }
@@ -410,6 +415,33 @@ mod tests {
 
     fn app(s: &str) -> AppName {
         AppName::new(s).unwrap()
+    }
+
+    // spec: IMG#image-usage-tracking
+    // An image pulled by digest is reported with that digest as both a tag and
+    // a digest, and the refresh failed on the repeat, so the table stayed as it
+    // was and nothing was tracked.
+    #[test]
+    fn a_reference_listed_twice_is_refreshed_not_rejected() {
+        let db = Db::open_in_memory().unwrap();
+        let digest = "ghcr.io/x@sha256:aa".to_owned();
+        refresh_references(
+            &db,
+            &[
+                (digest.clone(), "img1".to_owned()),
+                ("ghcr.io/x:1".to_owned(), "img1".to_owned()),
+                (digest.clone(), "img1".to_owned()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            lookup_reference(&db, &digest).unwrap().as_deref(),
+            Some("img1")
+        );
+        assert_eq!(
+            lookup_reference(&db, "ghcr.io/x:1").unwrap().as_deref(),
+            Some("img1")
+        );
     }
 
     // spec: IMG#pin-expiry
