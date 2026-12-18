@@ -111,6 +111,13 @@ The runtime MUST keep a failed unit loaded until it has observed the unit's resu
 
 The runtime MUST create each transient unit with processor, memory and storage I/O accounting enabled, so that its resource-control group reports the use the [app metrics](../runtime/metrics.md#app-metrics) read.
 
+The runtime MUST run each container it starts with the host's own overlay mount options for container storage, with the overlay's inode index and NFS export turned off, so that a container whose user namespace has ID mappings can have its root filesystem mounted.
+The runtime MUST NOT replace the host's other overlay mount options.
+
+> [!NOTE]
+> Some kernels refuse an overlay mount whose lower layers carry different ID mappings unless those two are off, and a container started with ID mappings then never starts.
+> Neither is used by container workloads.
+
 > [!NOTE]
 > systemd accounts storage I/O only where asked, so a unit started without it has a group with no `io.stat`, and its use cannot be read.
 
