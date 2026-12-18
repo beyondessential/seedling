@@ -389,6 +389,22 @@ fn an_array_is_a_selection_of_its_elements_and_other_values_are_not() {
     }
 }
 
+// spec: RT#selections
+#[test]
+fn a_postgres_database_is_a_selection_whose_resources_are_ignored() {
+    exercise(
+        r#"
+        let db = app.postgres("orders");
+        let dep = app.deployment("web").image("docker.io/library/nginx:1");
+        app.on_action("start", |rt, _p| {
+            rt.start(db);
+            rt.start([db, dep]);
+            rt.start(app);
+        });
+    "#,
+    );
+}
+
 /// Stands in for the host: records each effect, and whether the call's entry
 /// was already on record, as begun, when the effect was made.
 #[derive(Default)]
