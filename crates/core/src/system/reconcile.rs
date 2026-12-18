@@ -298,6 +298,11 @@ const OBS_KINDS: &[&str] = &[
 /// last recorded for the instance, so a start-up that read a health result that
 /// had failed and then passed would otherwise take the failure for recorded and
 /// miss its recurrence.
+///
+/// A `container_removed` that a later container fact follows is likewise not on
+/// record: the container came back after it was removed and has gone again
+/// since, and reading the old removal as current meant a restart in between
+/// never recorded the new one, so the instance stayed `Terminating` for good.
 // spec: OBS#recording
 fn seed_written_obs(db: &DbHandle) -> HashSet<(InstanceId, &'static str)> {
     fn intern(s: &str) -> Option<&'static str> {
@@ -330,6 +335,12 @@ fn seed_written_obs(db: &DbHandle) -> HashSet<(InstanceId, &'static str)> {
             let id = InstanceId(uuid::Uuid::from_u128(n));
             for other in Reconciler::contradicting_kinds(kind) {
                 set.remove(&(id, *other));
+            }
+            if matches!(
+                kind,
+                "container_created" | "container_running" | "container_exited"
+            ) {
+                set.remove(&(id, "container_removed"));
             }
             set.insert((id, kind));
         }
@@ -4094,6 +4105,51 @@ mod tests {
     };
 
     use super::*;
+
+    // spec: OBS#recording
+    // A container removed, brought back and removed again before a restart is
+    // not recorded as removed after it: the removal on record is the old one,
+    // and the instance stayed `Terminating` with nothing to record the new.
+    #[test]
+    fn a_removal_older_than_the_container_that_came_back_is_not_on_record_at_start() {
+        let db = DbHandle::open_in_memory().unwrap();
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            AppName::new("app").unwrap(),
+            crate::defs::resource::ResourceKind::Deployment,
+            "web",
+        );
+        for kind in ["container_removed", "container_running", "stop_sent"] {
+            let (instance, kind) = (instance.clone(), kind);
+            db.call(move |db| {
+                crate::runtime::history::insert_observation(
+                    db,
+                    &instance,
+                    kind,
+                    &serde_json::json!({}),
+                )
+                .unwrap()
+            });
+        }
+        let seeded = seed_written_obs(&db);
+        assert!(seeded.contains(&(instance.id, "container_running")));
+        assert!(seeded.contains(&(instance.id, "stop_sent")));
+        assert!(!seeded.contains(&(instance.id, "container_removed")));
+
+        let kept = DbHandle::open_in_memory().unwrap();
+        for kind in ["container_running", "container_removed"] {
+            let (instance, kind) = (instance.clone(), kind);
+            kept.call(move |db| {
+                crate::runtime::history::insert_observation(
+                    db,
+                    &instance,
+                    kind,
+                    &serde_json::json!({}),
+                )
+                .unwrap()
+            });
+        }
+        assert!(seed_written_obs(&kept).contains(&(instance.id, "container_removed")));
+    }
 
     /// A registry that fails for one named app and succeeds for every other.
     ///
