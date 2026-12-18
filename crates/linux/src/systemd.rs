@@ -373,6 +373,8 @@ impl SystemdManager {
             name: "Slice",
             value: Value::from(slice),
         });
+        // spec: LINUX#supervised-units
+        props.extend(accounting_properties());
         // spec: LINUX#kill-order
         // Set here rather than adjusted later because the supervisor applies it
         // when it spawns the process and cannot change it afterwards.
@@ -888,9 +890,28 @@ impl ProcessManager for SystemdManager {
     }
 }
 
+/// The properties that make a unit's group report the use the app metrics
+/// read. `IOAccounting` defaults off, and without it the group has no
+/// `io.stat`.
+fn accounting_properties() -> [UnitProperty<'static>; 3] {
+    ["CPUAccounting", "MemoryAccounting", "IOAccounting"].map(|name| UnitProperty {
+        name,
+        value: Value::from(true),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{UnitExit, UnitExitKind, parse_exec_main, validate_unit_name};
+    use super::{
+        UnitExit, UnitExitKind, accounting_properties, parse_exec_main, validate_unit_name,
+    };
+
+    // spec: LINUX#supervised-units
+    #[test]
+    fn a_transient_unit_asks_for_cpu_memory_and_io_accounting() {
+        let names: Vec<_> = accounting_properties().iter().map(|p| p.name).collect();
+        assert_eq!(names, ["CPUAccounting", "MemoryAccounting", "IOAccounting"]);
+    }
 
     // spec: PGCL#resource-parts
     #[test]
