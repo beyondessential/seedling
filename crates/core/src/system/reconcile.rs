@@ -337,6 +337,12 @@ fn seed_written_obs(db: &DbHandle) -> HashSet<(InstanceId, &'static str)> {
                 continue;
             };
             let id = InstanceId(uuid::Uuid::from_u128(n));
+            // As recording a start does, and by the same rule: nothing
+            // recorded before it is still on record, itself included.
+            if kind == "start_issued" {
+                set.retain(|(other, _)| *other != id);
+                continue;
+            }
             for other in Reconciler::contradicting_kinds(kind) {
                 set.remove(&(id, *other));
             }
@@ -9587,10 +9593,8 @@ mod tests {
 
     // spec: OBS#recording
     // spec: LCY#runs
-    // A start is an action and not a state, so every one is recorded, and it
-    // leaves the absence that prompted it no longer the fact last recorded.
     #[test]
-    fn every_start_is_recorded_and_puts_the_absence_before_it_back_in_play() {
+    fn every_start_is_recorded_and_so_is_what_is_observed_after_it() {
         let oi = crate::oi::test_support::TestOi::with_app("demo");
         let mut reconciler = test_reconciler(&oi);
         let instance = crate::runtime::identity::ResourceInstance::new_singleton(
@@ -9636,7 +9640,7 @@ mod tests {
     // spec: OBS#recording
     // spec: LCY#runs
     #[test]
-    fn a_start_recorded_before_a_restart_puts_the_absence_before_it_back_in_play() {
+    fn facts_from_before_a_start_are_recorded_again_after_a_restart() {
         let oi = crate::oi::test_support::TestOi::with_app("demo");
         let instance = crate::runtime::identity::ResourceInstance::new_singleton(
             AppName::new("demo").unwrap(),
@@ -9644,12 +9648,12 @@ mod tests {
             "migrate",
         );
         let mut first = test_reconciler(&oi);
-        for kind in ["container_removed", "unit_inactive", "start_issued"] {
+        for kind in ["container_running", "container_removed", "start_issued"] {
             first.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
         }
 
         let mut restarted = test_reconciler(&oi);
-        for kind in ["container_removed", "unit_inactive"] {
+        for kind in ["container_running", "start_issued"] {
             restarted.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
         }
 
@@ -9663,13 +9667,13 @@ mod tests {
         assert_eq!(
             kinds,
             [
+                "container_running",
                 "container_removed",
-                "unit_inactive",
                 "start_issued",
-                "container_removed",
-                "unit_inactive",
+                "container_running",
+                "start_issued",
             ],
-            "the start is what was last recorded, so the instance being gone is news"
+            "nothing recorded before the start is still on record, nor is the start"
         );
     }
 

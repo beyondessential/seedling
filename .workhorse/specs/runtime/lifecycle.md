@@ -70,15 +70,17 @@ A later healthy observation MUST return it to `Ready`.
 ### Runs
 
 A run of a deployment or job instance is one execution of its container.
-An instance's latest run is the one marked by the latest of these on record: a start the runtime [recorded](observation.md#recording) for the instance, an observation of its container running, and an observation of its container having exited.
-An instance with none of them on record has not run.
+An instance's latest run begins at the later of the last start the runtime [recorded](observation.md#recording) for it and the last observation of its container running, or at the first observation of its container having exited where neither is on record.
+An instance with none of these on record has not run.
 
-The runtime MUST decide how an instance's latest run ended from the observations recorded at or after that run began alone.
+The runtime MUST decide how an instance's latest run ended only from the observations recorded since that run began.
 The runtime MUST NOT report an outcome for an instance that has not run.
 
+Between a start and the first observation of the container it sets up, the instance MUST stay `Scheduled` while its container is missing, until the supervisor also reports that its unit has ended.
+
 > [!NOTE]
-> The iteration that starts an instance observes it before starting it, and records what it observed after, so an instance that has never run has a removal on record that is the absence the start answered rather than the end of a run.
-> Reading that removal as a run's end let a gate check pass before its Job had run.
+> The iteration that starts an instance observes it missing beforehand, and a later one can find it missing still, while the supervisor sets its container up.
+> Neither absence is the end of a run.
 
 ## Services
 

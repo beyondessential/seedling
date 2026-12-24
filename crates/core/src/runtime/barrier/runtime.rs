@@ -2776,7 +2776,7 @@ impl Started {
             _ => self
                 .resources
                 .iter()
-                .fold(true, |all, r| match g.world.lifecycle_state(r) {
+                .fold(true, |all, r| match g.world.run_state(r) {
                     Ok(state) => all && state.has_reached(required),
                     Err(_) => {
                         undetermined = true;

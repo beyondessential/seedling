@@ -1850,7 +1850,7 @@ mod update_tests {
                     false,
                     false,
                     false,
-                    &none,
+                    &HashSet::new(),
                     &none,
                     &none,
                     &none,

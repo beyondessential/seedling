@@ -151,16 +151,18 @@ pub(crate) const UNSCHEDULED_OBS_KINDS: &[&str] = &[
 ///
 /// Only the most recent observation counts, as a terminal observation earlier
 /// in the history belongs to a previous cycle of an instance that has since
-/// started again.
+/// started again. Nor does it count for a `Scheduled` instance, whose
+/// container is missing because it is still being set up.
 // spec: GC#instances-started-by-actions
 pub(crate) fn is_torn_down(
     state: LifecycleState,
     observations: &[crate::runtime::history::WorldObservation],
 ) -> bool {
     state == LifecycleState::Unscheduled
-        || observations
-            .last()
-            .is_some_and(|o| UNSCHEDULED_OBS_KINDS.contains(&o.obs_kind.as_str()))
+        || state != LifecycleState::Scheduled
+            && observations
+                .last()
+                .is_some_and(|o| UNSCHEDULED_OBS_KINDS.contains(&o.obs_kind.as_str()))
 }
 
 /// Collection settings the reconciler applies itself: the unscheduled-instance

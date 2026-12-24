@@ -208,6 +208,8 @@ A `Started` returned by a Collection method MUST keep the barriers of the `Start
 | `ready_eventually()` | Ready | none | the `Started` |
 | `terminated_eventually()` | Terminated | none | a `Termination` |
 
+A deployment or job instance that has not [run](../runtime/lifecycle.md#runs) MUST NOT satisfy a barrier on the ground that its container is missing.
+
 The runtime sets the value of each default deadline.
 A short default deadline MUST be on the order of tens of seconds.
 A long default deadline MUST be on the order of hours.
