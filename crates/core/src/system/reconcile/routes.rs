@@ -250,7 +250,11 @@ pub(super) fn build(
 /// Returns `true` if the pod's definition contains any TCP, UDP, or HTTP
 /// binding that references `service_name`.
 fn pod_backs_service(pod: &RunningPod, service_name: &str) -> bool {
-    match &pod.resource {
+    pod.serves(service_name) && pod_binds_service(&pod.resource, service_name)
+}
+
+fn pod_binds_service(resource: &Resource, service_name: &str) -> bool {
+    match resource {
         Resource::Deployment(dep) => {
             let def = dep.def.lock();
             let pod_def = def.pod.lock();
@@ -336,7 +340,7 @@ fn pod_backs_port(pod: &RunningPod, service_name: &str, port: u16) -> bool {
         Resource::Job(job) => collect_ports(&job.def.lock().pod.lock(), service_name, &mut ports),
         _ => {}
     }
-    ports.contains(&port)
+    pod.serves(service_name) && ports.contains(&port)
 }
 
 fn pod_def_backs_service(pod: &PodDef, service_name: &str) -> bool {

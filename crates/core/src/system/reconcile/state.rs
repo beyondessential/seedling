@@ -880,7 +880,7 @@ mod tests {
                     .map(|i| entry(i, false))
                     .chain(excess.iter().map(|i| entry(i, true)))
                     .collect(),
-                undeclared: Vec::new(),
+                ..Default::default()
             },
             steady: true,
             app_def: Default::default(),

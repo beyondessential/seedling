@@ -366,6 +366,18 @@ pub(crate) struct RunningPod {
     /// the routing layer to prefer healthy backends in the service pool.
     /// spec: LCY#routing-pool
     pub observed_healthy: bool,
+    /// The services of the pod's app that are held stopped, which the pod is
+    /// no backend of whatever it binds.
+    // spec: LCY#routing-pool
+    pub stopped_services: Arc<BTreeSet<String>>,
+}
+
+impl RunningPod {
+    /// Whether the pod's binding of its app's `service` makes it a backend.
+    // spec: LCY#routing-pool
+    fn serves(&self, service: &str) -> bool {
+        !self.stopped_services.contains(service)
+    }
 }
 
 /// Whether a tick's view of the installed apps is complete enough to apply as
@@ -459,6 +471,18 @@ struct AppSnapshot {
     /// The current declared writes of each named tmpfs volume of the app.
     // spec: ACTU#tmpfs-declared-write-changes
     tmpfs_targets: Vec<(String, crate::system::tmpfs_writes::Target)>,
+}
+
+impl AppSnapshot {
+    /// Whether the app's declared ingresses, services and mounts are served.
+    ///
+    /// An uninstalling app has all of them held stopped. One that is not
+    /// installed is snapshotted only for the shell sessions and gate checks
+    /// being torn down on it, and desires nothing it declares.
+    // spec: RCN#applying-absolute-state
+    fn is_served(&self) -> bool {
+        self.phase == AppPhase::Installed
+    }
 }
 
 /// Single global reconciler that processes all installed apps each tick.
@@ -2288,10 +2312,23 @@ impl Reconciler {
                         // not just `ListFaults` for `_system`.
                         let app_ingresses: Vec<(AppName, String)> = apps
                             .iter()
+                            .filter(|a| a.is_served())
                             .flat_map(|a| {
                                 a.app_def.resources.values().filter_map(|r| match r {
                                     crate::defs::resource::Resource::Ingress(ing) => {
-                                        Some((a.name.clone(), ing.name.as_str().to_owned()))
+                                        // spec: ING#stopped-ingresses
+                                        // The configuration that failed left
+                                        // a stopped ingress out.
+                                        let stopped = self
+                                            .registry
+                                            .get_or_create_singleton(
+                                                &a.name,
+                                                crate::defs::resource::ResourceKind::Ingress,
+                                                Some(ing.name.as_str()),
+                                            )
+                                            .is_ok_and(|instance| a.desired.stops(&instance));
+                                        (!stopped)
+                                            .then(|| (a.name.clone(), ing.name.as_str().to_owned()))
                                     }
                                     _ => None,
                                 })
@@ -6090,6 +6127,7 @@ mod tests {
             pod_ip: "fd00:1:2:3::2".parse().unwrap(),
             resource: crate::runtime::desired::undeclared_pod(instance).unwrap(),
             observed_healthy: true,
+            stopped_services: Default::default(),
         }
     }
 
@@ -8529,6 +8567,383 @@ mod tests {
                 .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
                 .unwrap();
         });
+    }
+
+    /// Each port redirected to the proxy for the installed apps, whose ingresses
+    /// have no termination, with the upstream the proxy serves it from.
+    fn served_ports(reconciler: &Reconciler) -> Vec<(u16, String)> {
+        let (apps, dropped) = reconciler.snapshot_all_apps();
+        assert_eq!(dropped, 0);
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let proxy = phases::compute_proxy_config(
+            &apps,
+            Coverage::Complete,
+            Some(&site_proxy::SiteIngressSnapshot {
+                ingresses: Vec::new(),
+                attachments: Vec::new(),
+            }),
+            &HashMap::new(),
+            &reconciler.node_prefix,
+            &*reconciler.registry,
+            None,
+            &std::collections::BTreeMap::new(),
+        );
+        let nft = phases::compute_nftables_rules(
+            &apps,
+            &HashMap::new(),
+            std::net::Ipv6Addr::LOCALHOST,
+            std::net::Ipv4Addr::LOCALHOST,
+            &reconciler.node_prefix,
+            &*reconciler.registry,
+            Some(&Default::default()),
+            &ResolveCtx {
+                nat64_active: false,
+                has_ipv6_egress: true,
+                resolver: &empty_lookup,
+            },
+            &proxy,
+        );
+        nft.rules
+            .ingress
+            .iter()
+            .map(|rule| {
+                let route = proxy
+                    .config
+                    .l4_routes
+                    .iter()
+                    .find(|route| route.port == rule.external_port)
+                    .expect("every redirected port is served");
+                (rule.external_port, route.upstreams.join(","))
+            })
+            .collect()
+    }
+
+    // spec: ING#stopped-ingresses
+    // spec: CTL#resource-stop
+    // spec: INFRA#ingress-redirection
+    #[test]
+    fn an_ingress_an_operator_stopped_is_not_served_until_it_is_started_again() {
+        let oi = crate::oi::test_support::TestOi::new();
+        for app in ["first", "second"] {
+            oi.call(
+                "/apps/create",
+                serde_json::json!({
+                    "app": app,
+                    "script": r#"
+                        app.service("web").ingress("a.example.com", 2222);
+                        app.deployment("web").image("docker.io/library/nginx:1.29");
+                    "#,
+                }),
+            )
+            .unwrap();
+            oi.install(app);
+        }
+        let reconciler = test_reconciler(&oi);
+        let resource = |method: &str, app: &str| {
+            oi.call(
+                method,
+                serde_json::json!({
+                    "app": app, "kind": "ingress", "name": "a.example.com:2222",
+                }),
+            )
+            .unwrap();
+        };
+        let instance = |kind: ResourceKind| {
+            let (apps, _) = reconciler.snapshot_all_apps();
+            apps.iter()
+                .find(|a| a.name.as_str() == "first")
+                .unwrap()
+                .desired
+                .resources
+                .iter()
+                .find(|r| r.instance.kind == kind)
+                .map(|r| r.instance.clone())
+                .unwrap()
+        };
+        let (ingress, deployment) = (
+            instance(ResourceKind::Ingress),
+            instance(ResourceKind::Deployment),
+        );
+        let steer = |place: &dyn Fn(&mut crate::runtime::OperationProgress)| {
+            let registry = oi.state.registry.read();
+            let entry = registry.get("first").unwrap();
+            let mut progress = crate::runtime::OperationProgress::new();
+            progress.definition = Some(entry.app.def.load_full());
+            place(&mut progress);
+            *entry.active_progress.write() = Some(progress);
+        };
+
+        let first = served_ports(&reconciler);
+        assert_eq!(first.len(), 1, "one app holds the port: {first:?}");
+
+        resource("/apps/resource/stop", "first");
+        let second = served_ports(&reconciler);
+        assert_eq!(second.len(), 1);
+        assert_ne!(
+            first, second,
+            "the stopped ingress leaves its port to the other app's"
+        );
+        resource("/apps/resource/stop", "second");
+        assert!(served_ports(&reconciler).is_empty());
+
+        steer(&|progress| progress.started(deployment.clone()));
+        assert!(
+            served_ports(&reconciler).is_empty(),
+            "an operation that has not named the ingress leaves it stopped"
+        );
+        steer(&|progress| progress.started(ingress.clone()));
+        assert_eq!(served_ports(&reconciler), first);
+        steer(&|progress| progress.stopped(ingress.clone()));
+        assert!(served_ports(&reconciler).is_empty());
+
+        *oi.state
+            .registry
+            .read()
+            .get("first")
+            .unwrap()
+            .active_progress
+            .write() = None;
+        assert!(served_ports(&reconciler).is_empty());
+        resource("/apps/resource/unstop", "first");
+        assert_eq!(served_ports(&reconciler), first);
+    }
+
+    // spec: RCN#applying-absolute-state
+    #[test]
+    fn an_app_that_is_not_installed_is_not_served_while_a_shell_session_on_it_ends() {
+        use seedling_protocol::names::SessionId;
+
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "web",
+                "script": r#"
+                    let api = app.service("api");
+                    api.ingress("a.example.com", 2222);
+                    app.deployment("web").image("docker.io/library/nginx:1.29")
+                        .tcp(80, api.port(8080));
+                "#,
+            }),
+        )
+        .unwrap();
+        oi.install("web");
+        let reconciler = test_reconciler(&oi);
+        assert_eq!(served_ports(&reconciler).len(), 1);
+
+        {
+            let registry = oi.state.registry.read();
+            let entry = registry.get("web").unwrap();
+            *entry.phase.lock() = AppPhase::NotInstalled;
+            entry.sessions.open(SessionId::generate());
+        }
+        let (apps, _) = reconciler.snapshot_all_apps();
+        assert_eq!(apps.len(), 1, "the session is still reconciled");
+        assert!(served_ports(&reconciler).is_empty());
+
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let routes = phases::compute_routes(
+            &apps,
+            &HashMap::new(),
+            &reconciler.node_prefix,
+            &*reconciler.registry,
+            Some(&Default::default()),
+            &ResolveCtx {
+                nat64_active: false,
+                has_ipv6_egress: true,
+                resolver: &empty_lookup,
+            },
+        );
+        assert!(routes.routes.is_empty());
+
+        // Forwards to the app's service.
+        oi.state
+            .db
+            .call(|db| site_ingress_with_attachment(db, 8443));
+        let site = oi.state.db.call(site_proxy::load).unwrap();
+        let proxy = phases::compute_proxy_config(
+            &apps,
+            Coverage::Complete,
+            Some(&site),
+            &HashMap::new(),
+            &reconciler.node_prefix,
+            &*reconciler.registry,
+            None,
+            &std::collections::BTreeMap::new(),
+        );
+        let unresolved = proxy.unresolved_site_attachments.expect("decided");
+        assert!(
+            unresolved[0].reason.contains("is not installed"),
+            "{unresolved:?}"
+        );
+    }
+
+    // spec: LCY#routing-pool
+    // spec: SVC#routing
+    // spec: PRX#route-emission
+    #[test]
+    fn a_service_an_operation_stopped_has_no_backends() {
+        use seedling_protocol::names::{AppServiceName, ExternalServiceName, ServiceRef};
+
+        let oi = crate::oi::test_support::TestOi::new();
+        for (app, script) in [
+            (
+                "app",
+                r#"
+                let web = app.service("web");
+                web.http(80).ingress("a.example.com", 443).tls(Terminate.Https, Output.Http1);
+                let data = app.service("data");
+                app.deployment("api").image("docker.io/library/nginx:1.29")
+                    .http(3000, web.http(80))
+                    .tcp(9000, web.port(90))
+                    .udp(9001, web.port(91))
+                    .tcp(5432, data.port(5432))
+                    .mount(web.port(90));
+                "#,
+            ),
+            ("other", r#"app.external_service("remote");"#),
+        ] {
+            oi.call(
+                "/apps/create",
+                serde_json::json!({ "app": app, "script": script }),
+            )
+            .unwrap();
+            oi.install(app);
+        }
+        let reconciler = test_reconciler(&oi);
+        let mut external =
+            crate::runtime::external_service_mappings::ExternalServiceSnapshot::default();
+        external.mappings.insert(
+            (
+                AppName::new("other").unwrap(),
+                ExternalServiceName::new("remote").unwrap(),
+            ),
+            ServiceRef::App {
+                app: AppName::new("app").unwrap(),
+                service: AppServiceName::new("web").unwrap(),
+            },
+        );
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        // The service ports translated, how many mounts are, how many service
+        // routes have a backend, and the HTTP upstreams.
+        let build = || {
+            let (apps, _) = reconciler.snapshot_all_apps();
+            let app = apps.iter().find(|a| a.name.as_str() == "app").unwrap();
+            let pods = app
+                .app_def
+                .resources
+                .values()
+                .filter(|r| matches!(r, Resource::Deployment(_)))
+                .map(|resource| RunningPod {
+                    instance: crate::runtime::identity::ResourceInstance::new_scaled(
+                        app.name.clone(),
+                        ResourceKind::Deployment,
+                        "api",
+                    ),
+                    pod_prefix: "fd00:1:2:3::/64".parse().unwrap(),
+                    pod_ip: "fd00:1:2:3::2".parse().unwrap(),
+                    resource: resource.clone(),
+                    observed_healthy: true,
+                    stopped_services: Arc::new(app.desired.stopped_services()),
+                })
+                .collect();
+            let running = HashMap::from([(app.name.clone(), pods)]);
+            let routes = phases::compute_routes(
+                &apps,
+                &running,
+                &reconciler.node_prefix,
+                &*reconciler.registry,
+                Some(&external),
+                &resolve_ctx,
+            );
+            let proxy = phases::compute_proxy_config(
+                &apps,
+                Coverage::Complete,
+                None,
+                &running,
+                &reconciler.node_prefix,
+                &*reconciler.registry,
+                None,
+                &std::collections::BTreeMap::new(),
+            );
+            let nft = phases::compute_nftables_rules(
+                &apps,
+                &running,
+                std::net::Ipv6Addr::LOCALHOST,
+                std::net::Ipv4Addr::LOCALHOST,
+                &reconciler.node_prefix,
+                &*reconciler.registry,
+                Some(&external),
+                &resolve_ctx,
+                &proxy,
+            );
+            let mut translated: Vec<u16> = nft
+                .rules
+                .service_dnat
+                .iter()
+                .filter(|rule| !rule.backends.is_empty())
+                .map(|rule| rule.service_port)
+                .collect();
+            translated.sort();
+            let mounts = nft
+                .rules
+                .mounts
+                .iter()
+                .filter(|rule| !rule.backends.is_empty())
+                .count();
+            assert_eq!(routes.routes.len(), 3, "every service keeps its route");
+            let routed = routes
+                .routes
+                .iter()
+                .filter(|route| !route.backends.is_empty())
+                .count();
+            let (def, upstream) = proxy::collect(
+                &app.declarations,
+                &app.desired,
+                &reconciler.node_prefix,
+                &*reconciler.registry,
+                &app.name,
+                &running[&app.name],
+            )
+            .unwrap()
+            .ingresses
+            .pop()
+            .unwrap();
+            assert_eq!(def.hostname, "a.example.com");
+            let site_proxy::AppServe::Http(upstream) = upstream else {
+                panic!("an HTTPS ingress");
+            };
+            assert_eq!(upstream.routes.len(), 1, "the prefix is still served");
+            (
+                translated,
+                mounts,
+                routed,
+                upstream.routes[0].upstreams.len(),
+            )
+        };
+        assert_eq!(build(), (vec![80, 90, 91, 5432], 1, 3, 1));
+
+        let registry = oi.state.registry.read();
+        let entry = registry.get("app").unwrap();
+        let mut progress = crate::runtime::OperationProgress::new();
+        progress.definition = Some(entry.app.def.load_full());
+        let web = reconciler
+            .registry
+            .get_or_create_singleton(
+                &AppName::new("app").unwrap(),
+                ResourceKind::Service,
+                Some("web"),
+            )
+            .unwrap();
+        progress.stopped(web);
+        *entry.active_progress.write() = Some(progress);
+        drop(registry);
+        assert_eq!(build(), (vec![5432], 0, 1, 0));
     }
 
     // spec: SITE#unreadable-site-ingresses

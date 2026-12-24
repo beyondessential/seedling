@@ -145,13 +145,14 @@ Before sending a session's datagrams to a client's changed address, the proxy MU
 
 ## Route emission
 
-The runtime MUST emit routes for every HTTP-terminating [ingress](../language/ingress.md), whether declared by an app or attached as a [site ingress](site-resources.md#attachments), from the service the ingress fronts.
+The runtime MUST emit routes for every HTTP-terminating [ingress](../language/ingress.md) that is not [stopped](../language/ingress.md#stopped-ingresses), whether declared by an app or attached as a [site ingress](site-resources.md#attachments), from the service the ingress fronts.
 The routes MUST be the same whichever kind of ingress fronts the service.
 Each route's settings MUST be resolved against the app that declares the service.
 
 For each prefix that a [pod binding](../language/pod.md#port-bindings) on any pod of the declaring app binds to the service, the runtime MUST emit one proxied route at that prefix, however many pods bind it.
 Its upstreams MUST be the addresses of the running instances of every pod binding the prefix, each at the pod port of that pod's binding.
 A prefix none of whose binding pods has a running instance MUST still be emitted, with no upstreams.
+While the declaring app's [desired state](reconciliation.md#desired-state) holds the service `Unscheduled`, every proxied route at a bound prefix MUST have no upstreams.
 
 If no pod binds any prefix of the service, the runtime MUST emit a fallback route.
 Its single upstream MUST be the service's address, through the service's [routing pool](lifecycle.md#routing-pool), at the [Service Port](../language/service.md#service-ports) on which the service is viewed as an [HTTP service](../language/http-service.md#declaration).
