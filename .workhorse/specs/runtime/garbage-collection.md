@@ -50,6 +50,7 @@ The runtime MUST delete the instance record together with its observations, its 
 ## Unscheduled instances
 
 The runtime MUST retire each resource instance that has been `Unscheduled` for longer than the unscheduled instance retention, unless the instance is in its app's active desired state.
+The runtime MUST count that time from the instance's last transition to `Unscheduled`, whatever it has recorded of the instance since without a further transition.
 The runtime SHOULD look for such instances once per collection interval.
 
 An app's active desired state is the [desired state](reconciliation.md#desired-state) the runtime computed from the app's definition in [steady state](reconciliation.md#steady-state): each singleton instance, and each instance a scaled group keeps.
@@ -58,6 +59,14 @@ The active desired state of an app that is not installed, and has no lifecycle o
 
 The runtime MUST NOT retire an instance of an app whose active desired state it does not know.
 Such apps include an app with a lifecycle operation in progress, an app that is uninstalling, an app whose desired state could not be computed, and an app the runtime could not load.
+
+## Torn-down anonymous instances
+
+Once the runtime has torn down an [anonymous](identity.md#anonymous-instances) instance and [forgotten its dynamic resource record](operations.md#completion), it MUST retire the instance when the unscheduled instance retention has passed since it last recorded an observation of it, whatever the instance's lifecycle state.
+The runtime MUST NOT retire an anonymous instance under this section while it holds a dynamic resource record of the instance, or while the instance is one that [unscheduled instances](#unscheduled-instances) keeps for its app's desired state.
+
+> [!NOTE]
+> Nothing observes an anonymous instance after its lifecycle operation, shell session or gate check has torn it down, so its history can end before its removal was recorded, and its lifecycle state then never reaches `Unscheduled`.
 
 ## Demoted instances
 

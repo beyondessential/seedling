@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use seedling_protocol::names::AppName;
 use tokio::task::JoinHandle;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 use crate::runtime::db::{Db, DbHandle};
 use crate::runtime::identity::InstanceId;
+use crate::runtime::lifecycle::LifecycleState;
 
 /// Restart records kept per resource instance unless the operator says otherwise.
 // spec: GC#restart-records
@@ -82,7 +83,7 @@ fn run_gc_cycle(db: &Db, config: &GcConfig) {
 }
 
 fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::SystemTime;
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -153,10 +154,10 @@ pub(crate) const UNSCHEDULED_OBS_KINDS: &[&str] = &[
 /// started again.
 // spec: GC#instances-started-by-actions
 pub(crate) fn is_torn_down(
-    state: crate::runtime::lifecycle::LifecycleState,
+    state: LifecycleState,
     observations: &[crate::runtime::history::WorldObservation],
 ) -> bool {
-    state == crate::runtime::lifecycle::LifecycleState::Unscheduled
+    state == LifecycleState::Unscheduled
         || observations
             .last()
             .is_some_and(|o| UNSCHEDULED_OBS_KINDS.contains(&o.obs_kind.as_str()))
@@ -195,10 +196,11 @@ impl KnownDesiredState {
     }
 }
 
-/// Delete instances that have been Unscheduled for longer than `retain` and
-/// are not part of their app's active desired state, returning the ids
-/// retired.
+/// Delete instances that have been Unscheduled for longer than `retain`, and
+/// anonymous instances torn down that long ago, which are not part of their
+/// app's active desired state, returning the ids retired.
 // spec: GC#unscheduled-instances
+// spec: GC#torn-down-anonymous-instances
 pub fn gc_unscheduled_instances(
     db: &Db,
     retain: Duration,
@@ -206,54 +208,14 @@ pub fn gc_unscheduled_instances(
 ) -> rusqlite::Result<Vec<InstanceId>> {
     let cutoff = now_ms() - retain.as_millis() as i64;
 
-    // Find instances whose most recent observation is a terminal
-    // (Unscheduled) kind and was recorded before the cutoff.
-    let placeholders: String = UNSCHEDULED_OBS_KINDS
-        .iter()
-        .map(|_| "?")
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let query = format!(
-        "SELECT DISTINCT ri.id, ri.app
-         FROM resource_instances ri
-         INNER JOIN (
-             SELECT instance_id, obs_kind, recorded_at
-             FROM world_observations wo1
-             WHERE recorded_at = (
-                 SELECT MAX(wo2.recorded_at)
-                 FROM world_observations wo2
-                 WHERE wo2.instance_id = wo1.instance_id
-             )
-         ) latest ON latest.instance_id = ri.id
-         WHERE latest.obs_kind IN ({placeholders})
-           AND latest.recorded_at < ?{param}",
-        placeholders = placeholders,
-        param = UNSCHEDULED_OBS_KINDS.len() + 1,
-    );
-
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = UNSCHEDULED_OBS_KINDS
-        .iter()
-        .map(|k| Box::new(k.to_string()) as Box<dyn rusqlite::types::ToSql>)
-        .collect();
-    params.push(Box::new(cutoff));
-
-    let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| &**p).collect();
-
     // spec: GC#instance-retirement
     // One atomic section across the selection and every instance's deletion,
     // so a mid-sequence error can't leave one of an instance's records in a
-    // state the GC will never see again (observation history empty means the
-    // selecting query stops matching the instance).
+    // state the GC will never see again.
     db.atomically(|db| {
-        let candidates: Vec<(String, String)> = db
-            .conn
-            .prepare(&query)?
-            .query_map(param_refs.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-
         let mut retired = Vec::new();
-        for (hex, app) in candidates {
+        for candidate in retirement_candidates(db, cutoff)? {
+            let Candidate { hex, app, over } = candidate;
             // A row whose id does not parse cannot be matched against the
             // desired state, so it is not known to be outside it; one that does
             // not parse back to the same text cannot be deleted by its id.
@@ -263,11 +225,98 @@ pub fn gc_unscheduled_instances(
             if !known.sweepable(&app, id) {
                 continue;
             }
-            crate::runtime::history::delete_instance(db, id)?;
-            retired.push(id);
+            if over || unscheduled_since_before(db, id, cutoff) {
+                crate::runtime::history::delete_instance(db, id)?;
+                retired.push(id);
+            }
         }
         Ok(retired)
     })
+}
+
+/// An instance that may be due for retirement.
+struct Candidate {
+    hex: String,
+    app: String,
+    /// It is anonymous, its resource has been torn down, and nothing has been
+    /// observed of it since the cutoff, so it is due whatever its history says.
+    over: bool,
+}
+
+/// The instances with a removal on record from before `cutoff`, and the
+/// anonymous ones torn down and last observed before it.
+///
+/// A dynamic resource's record is written before the resource is started, and
+/// deleted only once it is torn down, so an anonymous instance without one is
+/// an instance that is over.
+fn retirement_candidates(db: &Db, cutoff: i64) -> rusqlite::Result<Vec<Candidate>> {
+    let removals = vec!["?"; UNSCHEDULED_OBS_KINDS.len()].join(", ");
+    let query = format!(
+        "SELECT id, app, over FROM (
+             SELECT ri.id, ri.app, ri.created_at,
+                 (ri.name IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dynamic_resources dr WHERE dr.instance_id = ri.id
+                  )
+                  AND COALESCE(
+                      (SELECT MAX(wo.recorded_at) FROM world_observations wo
+                       WHERE wo.instance_id = ri.id),
+                      ri.created_at
+                  ) < ?) AS over,
+                 EXISTS (
+                     SELECT 1 FROM world_observations wo
+                     WHERE wo.instance_id = ri.id
+                       AND wo.recorded_at < ?
+                       AND wo.obs_kind IN ({removals})
+                 ) AS removed
+             FROM resource_instances ri
+         )
+         WHERE over OR removed
+         ORDER BY created_at, id"
+    );
+    let mut params: Vec<&dyn rusqlite::types::ToSql> = vec![&cutoff, &cutoff];
+    params.extend(
+        UNSCHEDULED_OBS_KINDS
+            .iter()
+            .map(|kind| kind as &dyn rusqlite::types::ToSql),
+    );
+    db.conn
+        .prepare(&query)?
+        .query_map(params.as_slice(), |row| {
+            Ok(Candidate {
+                hex: row.get(0)?,
+                app: row.get(1)?,
+                over: row.get(2)?,
+            })
+        })?
+        .collect()
+}
+
+/// Whether the instance's lifecycle state is `Unscheduled`, and has been since
+/// before `cutoff`.
+///
+/// The state is derived from the whole history rather than read off its last
+/// observation, which for a Job is how its supervisor unit ended, recorded
+/// after its container was removed. An instance whose state cannot be told is
+/// left for a later pass, without holding up the others.
+// spec: GC#unscheduled-instances
+// spec: LCY#derivation
+fn unscheduled_since_before(db: &Db, id: InstanceId, cutoff: i64) -> bool {
+    let read = crate::runtime::history::find_instance(db, id).and_then(|instance| {
+        instance
+            .map(|instance| crate::runtime::history::read_lifecycle(db, &instance))
+            .transpose()
+    });
+    match read {
+        Ok(Some((LifecycleState::Unscheduled, Some(since)))) => since
+            .duration_since(UNIX_EPOCH)
+            .is_ok_and(|since| (since.as_millis() as i64) < cutoff),
+        Ok(_) => false,
+        Err(e) => {
+            warn!(instance_id = %id.to_hex(), error = %e, "gc: cannot read an instance's lifecycle state; not retiring it");
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -840,5 +889,154 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining, 1);
+    }
+
+    /// Record `kinds` against `instance` in order, the last of them
+    /// `last_seen_mins` minutes ago and each a second after the one before.
+    fn observed(db: &Db, instance: &ResourceInstance, last_seen_mins: i64, kinds: &[&str]) {
+        history::insert_instance(db, instance).unwrap();
+        for kind in kinds {
+            history::insert_observation(db, instance, kind, &serde_json::json!({})).unwrap();
+        }
+        db.conn
+            .execute(
+                "UPDATE world_observations SET recorded_at = ?1 + 1000 * (id - (
+                     SELECT MAX(id) FROM world_observations WHERE instance_id = ?2
+                 )) WHERE instance_id = ?2",
+                params![now_ms() - last_seen_mins * 60 * 1000, instance.id.to_hex()],
+            )
+            .unwrap();
+    }
+
+    fn anon_job() -> ResourceInstance {
+        ResourceInstance::new_anonymous(app_name("app"), ResourceKind::Job)
+    }
+
+    fn hold_dynamic_record(db: &Db, instance: &ResourceInstance) {
+        crate::runtime::desired::insert_dynamic_resource(
+            db,
+            instance,
+            "check-1",
+            crate::runtime::desired::DynamicCreator::GateCheck,
+            None,
+        )
+        .unwrap();
+    }
+
+    fn sweep(db: &Db, members: impl IntoIterator<Item = InstanceId>) -> Vec<InstanceId> {
+        gc_unscheduled_instances(db, Duration::from_secs(10 * 60), &known_app("app", members))
+            .unwrap()
+    }
+
+    /// What a Job that ran to its end leaves on record: how its unit ended is
+    /// recorded after its container's removal.
+    const FINISHED_JOB: &[&str] = &[
+        "container_removed",
+        "unit_inactive",
+        "container_running",
+        "health_check_pass",
+        "stop_sent",
+        "container_removed",
+        "unit_failed",
+        "unit_inactive",
+    ];
+
+    // spec: GC#unscheduled-instances
+    // The last observation of a finished Job is never its removal, so a sweep
+    // that asked for one kept every Job that had ever run.
+    #[test]
+    fn gc_unscheduled_instances_removes_a_job_whose_unit_result_followed_its_removal() {
+        ensure_faults_init();
+        let db = Db::open_in_memory().unwrap();
+        let named = ResourceInstance::new_singleton(app_name("app"), ResourceKind::Job, "migrate");
+        let recent = ResourceInstance::new_scaled(app_name("app"), ResourceKind::Deployment, "web");
+        observed(&db, &named, 20, FINISHED_JOB);
+        observed(&db, &recent, 1, FINISHED_JOB);
+
+        assert_eq!(sweep(&db, []), vec![named.id]);
+        assert!(instance_exists(&db, &recent));
+    }
+
+    // spec: GC#unscheduled-instances
+    // spec: LCY#transitions
+    #[test]
+    fn gc_unscheduled_instances_preserves_one_running_again_after_an_old_removal() {
+        let db = Db::open_in_memory().unwrap();
+        let running = dep("app", "web");
+        observed(
+            &db,
+            &running,
+            20,
+            &[
+                "container_removed",
+                "container_created",
+                "container_running",
+            ],
+        );
+
+        assert!(sweep(&db, []).is_empty());
+    }
+
+    // spec: GC#torn-down-anonymous-instances
+    #[test]
+    fn an_anonymous_instance_is_retired_once_torn_down_whatever_its_history_ends_with() {
+        ensure_faults_init();
+        let db = Db::open_in_memory().unwrap();
+        let (stopping, exited, unobserved) = (anon_job(), anon_job(), anon_job());
+        observed(&db, &stopping, 20, &["container_running", "stop_sent"]);
+        observed(&db, &exited, 20, &["container_running", "container_exited"]);
+        history::insert_instance(&db, &unobserved).unwrap();
+        db.conn
+            .execute(
+                "UPDATE resource_instances SET created_at = ?1 WHERE id = ?2",
+                params![now_ms() - 20 * 60 * 1000, unobserved.id.to_hex()],
+            )
+            .unwrap();
+
+        let retired: HashSet<InstanceId> = sweep(&db, []).into_iter().collect();
+        assert_eq!(
+            retired,
+            HashSet::from([stopping.id, exited.id, unobserved.id])
+        );
+    }
+
+    // spec: GC#torn-down-anonymous-instances
+    #[test]
+    fn an_anonymous_instance_not_known_to_be_over_is_kept() {
+        ensure_faults_init();
+        let db = Db::open_in_memory().unwrap();
+        let running = &["container_running"][..];
+        let (recorded, member, recent) = (anon_job(), anon_job(), anon_job());
+        observed(&db, &recorded, 20, running);
+        hold_dynamic_record(&db, &recorded);
+        observed(&db, &member, 20, running);
+        observed(&db, &recent, 1, running);
+        let named = dep("app", "web");
+        observed(&db, &named, 20, running);
+
+        assert!(sweep(&db, [member.id]).is_empty());
+
+        crate::runtime::desired::delete_dynamic_resource(&db, &recorded.id.to_hex()).unwrap();
+        assert_eq!(sweep(&db, [member.id]), vec![recorded.id]);
+    }
+
+    // spec: GC#unscheduled-instances
+    // spec: LCY#derivation
+    #[test]
+    fn an_instance_whose_history_cannot_be_read_is_kept_and_holds_up_no_other() {
+        ensure_faults_init();
+        let db = Db::open_in_memory().unwrap();
+        let (unreadable, finished) = (dep("app", "web"), anon_job());
+        observed(&db, &unreadable, 20, &["container_removed"]);
+        observed(&db, &finished, 20, FINISHED_JOB);
+        db.conn
+            .execute(
+                "UPDATE world_observations SET payload = 'not json' WHERE instance_id = ?1",
+                params![unreadable.id.to_hex()],
+            )
+            .unwrap();
+
+        assert_eq!(sweep(&db, []), vec![finished.id]);
+        assert!(instance_exists(&db, &unreadable));
     }
 }
