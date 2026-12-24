@@ -6,20 +6,22 @@ The assumptions below hold until those are answered.
 
 ## Assumptions awaiting R9
 
-- The held database's record and the mapping change commit together, and are undone together.
-- Nothing is created under the recorded names on a cluster while a hold there is unfinished.
-- Only a database the runtime recorded is held. Roles left without a database are dropped.
-- Held role names count as taken, and a held name is also free on the cluster.
-- An uninstall's hold is retried when the cluster accepts connections, as well as on its back-off.
-- A restore is rejected where the cluster has an object under a recorded name.
-- A restore stands where a declared extension awaits a restart.
-- A drop is recorded before it starts, and is finished after a restart.
-- Cluster deletion keeps its specified confirmation.
+- Cluster deletion keeps its specified confirmation, saying nothing of the held databases that go with the data.
 
 ## Answered by R9
 
 - A cluster that is not running can be deleted together with the mappings that name it (`unmap` on `/postgres/clusters/delete`). This card builds it, in the method, the CLI and the console. The criteria are on `workhorse/r9` from `fd98cfd1`, and reach this branch with its next update.
 - An uninstall holds every database of the app that the runtime has recorded on a cluster, whether or not the definition still declares it. TRD's teardown section says so from `37aa859b` on `workhorse/r9`.
+- Interrupted holds, restores and drops, from `37aa859b`:
+  - The held database's record and the mapping change commit together, and are undone together.
+  - Nothing is created under the recorded names on a cluster while a hold there is unfinished.
+  - Only a database the runtime recorded counts as existing. Roles left without a database are dropped by the hold.
+  - Held role names count as taken, and a held name is also free on its cluster.
+  - An uninstall's hold is retried when the cluster accepts connections, as well as on its back-off.
+  - A restore is rejected where the cluster has an object under a recorded name.
+  - A drop is recorded before it starts, rejects a restore from then on, and is finished after a restart.
+  - Dropping a held database during an upgrade is the upgrade card's to refuse, not this card's.
+- A declared extension the cluster cannot yet supply rejects neither a restore nor an adoption: the database stays not ready until the cluster can supply it. This changes adoption as D10 built it (`cannot_hold` in `readiness.rs` refuses a missing extension). The check splits, so an older major is still refused before anything is taken over, and a missing extension only leaves the database not ready.
 
 ## Design notes
 

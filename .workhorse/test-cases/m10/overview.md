@@ -2,7 +2,6 @@
 
 Most of these need a real PostgreSQL server, which `runtime/postgres/testing.rs` starts and `serve` in the mapping tests puts in a cluster's place.
 CI's runner image has PostgreSQL 18, so they run there.
-A case marked "(assumed)" rests on an answer R9 has yet to give, and changes with it.
 
 Three mapping tests assert that holding is unavailable, and give way to the cases here: `adopting_and_restoring_together_is_refused_and_restoring_names_holding`, `a_database_the_cluster_holds_cannot_be_unmapped_or_remapped_until_holding_exists` and `a_role_the_cluster_holds_without_the_database_is_not_unmapped_from_under_it`.
 
@@ -13,20 +12,20 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] The unmapping answers with the held database's id, and `PostgresDatabaseHeld` and `PostgresDatabaseUnmapped` are emitted and audited with the request's actor (verifies spec: PGM, EVT, PGDA)
 - [ ] Hold the same app's database twice: the two held databases have different names, and both are listed (verifies spec: PGDA)
 - [ ] Hold a database whose recorded name is at PostgreSQL's length limit: the held name fits the limit and is unique (verifies spec: PGDA)
-- [ ] Register an app whose names would match a held database's database or role name: it gets others (assumed for roles) (verifies spec: PGDA)
-- [ ] Unmap where the cluster already has an object under the held name first tried: another held name is used (assumed)
+- [ ] Register an app whose names would match a held database's database or role name: it gets others (verifies spec: PGDA)
+- [ ] Unmap where the cluster already has an object under the held name first tried: another held name is used (verifies spec: PGDA)
 - [ ] After an unmapping, map the database to the same cluster again: a new empty database is created under the unchanged recorded names, beside the held one (verifies spec: PGDA)
 - [ ] Unmap a database that was mapped but never created: the mapping goes, `held_database_id` is null and nothing is held (verifies spec: PGM)
-- [ ] Unmap where the cluster has an operator's database under the recorded name, never adopted: the mapping goes, that database is untouched and `held_database_id` is null (assumed)
-- [ ] Unmap where only the roles had been created: the roles are dropped and `held_database_id` is null (assumed)
+- [ ] Unmap where the cluster has an operator's database under the recorded name, never adopted: the mapping goes, that database is untouched and `held_database_id` is null (verifies spec: PGDA)
+- [ ] Unmap where only the roles had been created: the roles are dropped and `held_database_id` is null (verifies spec: PGDA)
 
 ## Holds that fail
 
 - [ ] Unmap while the cluster is not running: refused, the mapping stands and no held database is listed (verifies spec: PGDA)
 - [ ] Make one role's rename fail: every name is as it was, the roles can log in, no held database is recorded and the mapping stands (verifies spec: PGDA)
-- [ ] Stop the runtime after the record is committed and before the renaming, then start it: the renaming is finished and the database is held and unmapped (mapping part assumed) (verifies spec: PGDA)
+- [ ] Stop the runtime after the record is committed and before the renaming, then start it: the renaming is finished and the database is held and unmapped (verifies spec: PGDA)
 - [ ] Stop the runtime after the renaming and before it is recorded as finished, then start it: the hold is recorded as finished without renaming anything again (verifies spec: PGDA)
-- [ ] Start the runtime with a hold unfinished while the cluster is down: it is finished once the cluster runs, and nothing is created under the recorded names before then (assumed)
+- [ ] Start the runtime with a hold unfinished while the cluster is down: it is finished once the cluster runs, and nothing is created under the recorded names before then (verifies spec: PGDA)
 
 ## Uninstall
 
@@ -35,7 +34,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Uninstall an app with a recorded database its definition no longer declares: that database is held too, and a reinstall that declares it again gets a new empty database (verifies spec: TRD, PGDA)
 - [ ] Uninstall while the cluster is down: the app stays `uninstalling` and `postgres_hold_failed` is held with the database as its subject (verifies spec: TRD, FLT)
 - [ ] Keep the hold failing: retries come after one minute, then two, doubling to at most an hour (verifies spec: PGDA)
-- [ ] Bring the cluster back: the hold is retried without waiting for the back-off, the uninstall completes and the fault clears (retry assumed) (verifies spec: FLT, TRD)
+- [ ] Bring the cluster back: the hold is retried without waiting for the back-off, the uninstall completes and the fault clears (verifies spec: FLT, TRD, PGDA)
 - [ ] Uninstall an app with two databases on two clusters, one of them down: the first is held once, the app waits on the second alone, and the first is not held again on each retry (verifies spec: PGDA)
 - [ ] Restart the runtime while an uninstall waits on a hold: the uninstall goes on, and completes once the hold succeeds (verifies spec: TRD)
 
@@ -62,8 +61,9 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Restore naming an id that does not exist: `not_found`; one that is not a UUID: `requirements_invalid` (verifies spec: PGM)
 - [ ] Restore with `adopt` set: refused (verifies spec: PGM)
 - [ ] Restore where the cluster cannot sustain the connection minimum, or runs a major older than the database needs: refused, and it stays held (verifies spec: PGDA)
-- [ ] Restore where the cluster has another object under a recorded name: refused naming it, and it stays held (assumed)
-- [ ] Restore where the definition declares an extension the cluster does not run: it is mapped and not ready, naming the extension (assumed)
+- [ ] Restore where the cluster has another object under a recorded name: refused naming it, and it stays held (verifies spec: PGDA)
+- [ ] Restore where the definition declares an extension the cluster does not run: it is mapped and not ready, naming the extension (verifies spec: PGDA)
+- [ ] Adopt a placed database, by mapping or by remapping, where the definition declares an extension the cluster does not run: the adoption goes ahead and the database is not ready, naming the extension, where `an_adoption_the_cluster_cannot_hold_leaves_the_placed_database_alone` still refuses an older major (verifies spec: PGDA)
 - [ ] Make the restore fail part way: the held database is as it was, listed and with its roles unable to log in (verifies spec: PGM)
 - [ ] Stop the runtime part way through a restore, then start it: the database is either held or mapped, never both or neither (verifies spec: PGDA)
 
@@ -77,8 +77,8 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Drop one a session is connected to: the drop succeeds
 - [ ] Drop one while its cluster is down: `internal`, and it stays listed (verifies spec: PGM)
 - [ ] Drop one whose role owns an object in another database: `internal` naming the role, with the data still there (verifies spec: PGM)
-- [ ] Stop the runtime between dropping the database and its roles, then start it: the roles are dropped and the record is gone (assumed)
-- [ ] Restore a held database whose drop has begun: refused (assumed)
+- [ ] Stop the runtime between dropping the database and its roles, then start it: the roles are dropped and the record is gone (verifies spec: PGDA)
+- [ ] Restore a held database whose drop has begun: refused (verifies spec: PGDA)
 
 ## Deleting a cluster
 
