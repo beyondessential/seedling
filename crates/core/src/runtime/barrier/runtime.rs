@@ -859,7 +859,12 @@ impl RuntimeInstance {
                     app: self.app_name.clone(),
                     kind: ResourceKind::Job,
                     name: Some(job.name.to_string()),
-                    variant: InstanceVariant::Singleton,
+                    // The operation's instance is held beside the one steady
+                    // state holds of the same Job, not as it: the registry
+                    // keeps one instance a resource keeps, so recorded as
+                    // that one it was dropped wherever the Job already had
+                    // one, leaving its observations unheld.
+                    variant: InstanceVariant::Scaled,
                     display_name: format!(
                         "{}-{}-{}",
                         self.app_name,
