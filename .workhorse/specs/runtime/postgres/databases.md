@@ -164,5 +164,12 @@ An operator MAY restore a held database into a Postgres database of the same app
 The runtime MUST reject a restore, naming the object and changing nothing, while the cluster holds a database or role under one of the Postgres database's recorded names.
 On a restore, the runtime MUST rename the held database and every one of its roles to the Postgres database's recorded names, allocating a recorded name for a role that has none, adopt them as [adoption](#adoption-of-placed-databases) specifies, and discard the held database's record.
 
+The runtime MUST retry work on a recorded held database that it did not record as finished, a renaming, a restore and a drop alike, with a wait that starts at one minute, doubles with each consecutive failure and is capped at one hour, as soon as the cluster accepts connections.
+Where five consecutive attempts at that work fail, the runtime MUST file the [`postgres_held_database_stalled`](../faults.md#app-faults) fault for the held database, and MUST go on retrying at the capped wait.
+The runtime MUST NOT file it for a hold an uninstall waits on, which [`postgres_hold_failed`](../faults.md#app-faults) covers.
+
+> [!NOTE]
+> That fault is against the cluster's key rather than the held database's app, so it outlives the uninstall or deregistration that most often leaves a held database with work to finish, and an operator sees the stuck work whether or not the Postgres database is mapped again.
+
 > [!NOTE]
 > A held database keeps its data on its cluster, as a held volume keeps an app volume's, so an uninstall or a mistaken unmapping loses nothing until an operator confirms it.

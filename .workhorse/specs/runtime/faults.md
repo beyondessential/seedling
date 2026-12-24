@@ -156,6 +156,7 @@ The runtime MUST file and clear the faults below against the app, with an empty 
 | `schedule_unreadable` | the action | the runtime cannot read the [record](scheduled-actions.md#schedule-records) of a schedule of the action, or cannot parse its last fire time | the runtime reads the record and parses its last fire time, or the definition no longer schedules the action | condition |
 | `postgres_database_not_ready` | the Postgres database | a [live](postgres/databases.md#mappings) Postgres database is not [ready](postgres/databases.md#readiness), other than while its cluster is being upgraded; the description names why | the database is ready, is no longer live, or its cluster's upgrade begins | condition |
 | `postgres_hold_failed` | the Postgres database | holding the Postgres database's database for an uninstall [fails](postgres/databases.md#held-databases) | the hold succeeds, or the uninstall no longer needs it | condition |
+| `postgres_held_database_stalled` | the held database | filed against a cluster's key: work on a [held database](postgres/databases.md#held-databases) the runtime did not record as finished, a renaming, a restore or a drop, fails 5 consecutive times, other than a hold an uninstall waits on | the work finishes, or the held database's record is discarded | condition |
 | `postgres_upgrade_failed` | none | filed against a cluster's key: a [major upgrade](postgres/clusters.md#major-upgrades) of the cluster is rolled back | a later upgrade of the cluster succeeds, or an operator clears it | event |
 | `postgres_connections_unsustainable` | none | filed against a cluster's key: a change to the host's memory or processors, or a re-evaluation of an app's definition the runtime made of its own accord, leaves the cluster unable to sustain the sum of the connection minimums of the Postgres databases mapped to it, as [resource parts](postgres/clusters.md#resource-parts) specifies | the cluster can sustain that sum, or is deleted | condition |
 | `postgres_upgrade_rollback_failed` | none | filed against a cluster's key: the rollback of a failed [major upgrade](postgres/clusters.md#major-upgrades) of the cluster fails | the cluster runs again after an operator restarts it | condition |
@@ -164,6 +165,7 @@ The runtime MUST file and clear the faults below against the app, with an empty 
 | `breaker_state_unreadable` | the action, shell or gate whose closure the breaker is for, or none for the definition | the runtime cannot read whether the [breaker](engine-limits.md#breakers) is tripped | the runtime next reads it, or the definition no longer declares the closure | condition |
 
 An `operation_failed` fault MUST carry the failure, and so MUST a `gate_failed` fault.
+A `postgres_held_database_stalled` fault MUST name the held database's app, the Postgres database's name and which work is failing, and MUST carry the latest failure.
 A `disallowed_registry` fault MUST name each disallowed registry.
 An `evaluation_runaway` fault MUST identify the thing its breaker is for and the generation whose definition tripped it, and MUST give the likely cause.
 It MUST NOT carry the value of any input.
