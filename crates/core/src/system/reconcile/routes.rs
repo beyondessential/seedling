@@ -69,12 +69,6 @@ pub(super) fn build(
             .map(|pod| pod.pod_ip)
             .collect();
 
-        // Service exists → its IP is allocated (oracle "network_created").
-        observations.push((
-            svc_instance.clone(),
-            "network_created",
-            serde_json::json!({}),
-        ));
         // Always install a route, even with no backends — the data plane
         // converts an empty backends list to a blackhole /128 so that
         // connections fail fast (RST) rather than timing out.
@@ -82,6 +76,18 @@ pub(super) fn build(
             service_ip,
             backends: backends.clone(),
         });
+        // spec: OBS#recording
+        // A stopped service is recorded as removed, below, and recording it
+        // as set up too would have it forever coming back.
+        if desired.stops(&svc_instance) {
+            continue;
+        }
+        // Service exists → its IP is allocated (oracle "network_created").
+        observations.push((
+            svc_instance.clone(),
+            "network_created",
+            serde_json::json!({}),
+        ));
         // spec: LCY#services
         // Ready while every port's pool has a backend; a pool that empties
         // returns the service to Scheduled.

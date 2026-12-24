@@ -63,7 +63,8 @@ The runtime MUST NOT treat a fact as recorded unless recording it succeeded.
 Within one run, the runtime MUST NOT record a fact again for an instance while it is unchanged since it was last recorded.
 The runtime MUST record a fact again whenever it differs from the fact last recorded for the instance, including a healthcheck result that changes back to a value recorded earlier.
 
-When it builds a Service's routes, the runtime MUST record the Service's network as created.
+When it builds the routes of a Service whose desired state is not `Unscheduled`, the runtime MUST record the Service's network as created.
 It MUST also record whether each of the Service's [routing pools](lifecycle.md#routing-pool) holds at least one backend at that time.
-The runtime MUST record an ingress as configured and ready only after a proxy configuration that includes it has been [applied](reconciliation.md#applying-absolute-state) successfully.
+The runtime MUST record an ingress whose desired state is not `Unscheduled` as configured and ready only after a proxy configuration that includes it has been [applied](reconciliation.md#applying-absolute-state) successfully.
 For a resource whose desired state is `Unscheduled`, the runtime MUST record that it was sent the stop, and the removal and cleanup of its network or ingress.
+The setting up of a Service's network or of an ingress and its removal each differ from the fact last recorded when they follow one another, so the runtime MUST record each of them every time the instance goes from one to the other.
