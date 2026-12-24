@@ -36,6 +36,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Keep the hold failing: retries come after one minute, then two, doubling to at most an hour (verifies spec: PGDA)
 - [ ] Bring the cluster back: the hold is retried without waiting for the back-off, the uninstall completes and the fault clears (verifies spec: FLT, TRD, PGDA)
 - [ ] Uninstall an app with two databases on two clusters, one of them down: the first is held once, the app waits on the second alone, and the first is not held again on each retry (verifies spec: PGDA)
+- [ ] Make the clearing of the app's faults fail once its database is held: the app stays `uninstalling`, and the next attempt completes without holding anything again (verifies spec: TRD, PGDA)
 - [ ] Restart the runtime while an uninstall waits on a hold: the uninstall goes on, and completes once the hold succeeds (verifies spec: TRD)
 
 ## Remap

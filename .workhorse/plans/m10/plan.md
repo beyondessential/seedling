@@ -5,8 +5,8 @@ R9 owns those specs. The criteria they left open were put to R9, and its answers
 
 ## Answered by R9
 
-- A cluster that is not running can be deleted together with the mappings that name it (`unmap` on `/postgres/clusters/delete`). This card builds it, in the method, the CLI and the console. The criteria are on `workhorse/r9` from `fd98cfd1`, and reach this branch with its next update.
-- An uninstall holds every database of the app that the runtime has recorded on a cluster, whether or not the definition still declares it. TRD's teardown section says so from `37aa859b` on `workhorse/r9`.
+- A cluster that is not running can be deleted together with the mappings that name it (`unmap` on `/postgres/clusters/delete`). This card builds it, in the method, the CLI and the console. From `fd98cfd1`.
+- An uninstall holds every database of the app that the runtime has recorded on a cluster, whether or not the definition still declares it. From `37aa859b`, in TRD's teardown section.
 - Interrupted holds, restores and drops, from `37aa859b`:
   - The held database's record and the mapping change commit together, and are undone together.
   - Nothing is created under the recorded names on a cluster while a hold there is unfinished.
@@ -34,6 +34,8 @@ Checked against PostgreSQL 18.7:
 ### Uninstall
 
 - `holding::on_uninstall` is called inside a database closure and cannot reach a cluster. The holds move out of it, to run after every instance is `Unscheduled` and before the transition to `NotInstalled`.
+- Completion can still fail after the holds: H10 made it clear the app's faults before the transition, and try again next tick where it cannot. The retry must find nothing left to hold, so a finished hold forgets the database's recorded objects in the same commit.
+- That clearing covers `postgres_hold_failed` as the uninstall completes. A hold that succeeds while the uninstall waits on another still clears its own fault.
 - The back-off is per database and in memory. A restart starts it again at one minute.
 
 ### Remap
