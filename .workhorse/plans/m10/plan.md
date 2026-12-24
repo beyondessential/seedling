@@ -6,7 +6,6 @@ The assumptions below hold until those are answered.
 
 ## Assumptions awaiting R9
 
-- A hold needs its cluster running, with no way past a cluster that never runs again.
 - An uninstall holds every database of the app recorded on a cluster, declared or not.
 - The held database's record and the mapping change commit together, and are undone together.
 - Nothing is created under the recorded names on a cluster while a hold there is unfinished.
@@ -17,6 +16,10 @@ The assumptions below hold until those are answered.
 - A restore stands where a declared extension awaits a restart.
 - A drop is recorded before it starts, and is finished after a restart.
 - Cluster deletion keeps its specified confirmation.
+
+## Answered by R9
+
+- A cluster that is not running can be deleted together with the mappings that name it (`unmap` on `/postgres/clusters/delete`). This card builds it, in the method, the CLI and the console. The criteria are on `workhorse/r9` from `fd98cfd1`, and reach this branch with its next update.
 
 ## Design notes
 
