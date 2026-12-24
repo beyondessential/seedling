@@ -86,6 +86,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Delete a mapped cluster without `unmap`: refused, naming each database (verifies spec: PGM)
 - [ ] Delete a running cluster with `unmap`, and one whose state cannot be determined: both refused, with nothing changed (verifies spec: PGCL, PGM)
 - [ ] Delete a cluster that is not running with `unmap`: its mappings go, the answer lists them, each has a `PostgresDatabaseUnmapped` event with no held database, and the held volume's reason names them (verifies spec: PGCL, PGM, EVT)
+- [ ] Map another database to the cluster while that deletion is under way: the mapping is refused once the cluster is gone, and no mapping is left naming it (verifies spec: PGCL)
 - [ ] Do that where the data cannot be held: `internal`, and the cluster and its mappings are as they were (verifies spec: PGM)
 - [ ] Do that while an uninstall waits on a hold there: the uninstall completes and `postgres_hold_failed` clears (verifies spec: PGDA, FLT)
 
