@@ -7129,7 +7129,15 @@ mod tests {
             .find(|i| i.kind == ResourceKind::Ingress)
             .unwrap();
 
-        let definition = oi.state.registry.read().get("app").unwrap().app.def.load_full();
+        let definition = oi
+            .state
+            .registry
+            .read()
+            .get("app")
+            .unwrap()
+            .app
+            .def
+            .load_full();
         let hold = |stopped: bool| {
             let mut progress = crate::runtime::OperationProgress::new();
             progress.definition = Some(Arc::clone(&definition));
@@ -7191,9 +7199,17 @@ mod tests {
 
         for (stopped, service_state, ingress_state) in [
             (false, LifecycleState::Scheduled, LifecycleState::Ready),
-            (true, LifecycleState::Unscheduled, LifecycleState::Unscheduled),
+            (
+                true,
+                LifecycleState::Unscheduled,
+                LifecycleState::Unscheduled,
+            ),
             (false, LifecycleState::Scheduled, LifecycleState::Ready),
-            (true, LifecycleState::Unscheduled, LifecycleState::Unscheduled),
+            (
+                true,
+                LifecycleState::Unscheduled,
+                LifecycleState::Unscheduled,
+            ),
         ] {
             hold(stopped);
             tick(&mut reconciler);
