@@ -1,0 +1,37 @@
+# Lima template for a Seedling dev VM on the BES Linux image.
+# See docs/dev-vm.md.
+images:
+  - location: https://tools.ops.tamanu.io/linux-images/2026.12.10/ubuntu-26.04-bes-cloud-amd64-20261210.qcow2
+    arch: x86_64
+    digest: sha256:ea1808b6fe2c104e41a9e0c8cfcbbda86db8481650160350262bbed7a2381dd3
+  - location: https://tools.ops.tamanu.io/linux-images/2026.12.10/ubuntu-26.04-bes-cloud-arm64-20261210.qcow2
+    arch: aarch64
+    digest: sha256:36da059b21e71c55d670c98e66639d2bc9dce9bc0adcea9b8cb09b042dbad436
+cpus: 4
+memory: 8GiB
+disk: 60GiB
+# The image brings its own Podman, which Seedling drives.
+containerd:
+  system: false
+  user: false
+# Read-only. Clone the repository in the VM to build it.
+mounts:
+  - location: "~"
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      # The image lets only this group log in.
+      usermod -aG ssh-users "$LIMA_CIDATA_USER"
+      # Lima reaches its guest agent through a forwarded socket, and the image
+      # forbids forwarding. sshd keeps the first value it reads for a setting,
+      # so this file sorts before the image's own.
+      cat > /etc/ssh/sshd_config.d/05-lima.conf <<EOF
+      DisableForwarding no
+      AllowTcpForwarding local
+      AllowStreamLocalForwarding yes
+      AllowAgentForwarding no
+      X11Forwarding no
+      EOF
+      systemctl reload-or-restart ssh

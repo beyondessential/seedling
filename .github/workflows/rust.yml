@@ -43,6 +43,8 @@ jobs:
         run: etc/ci/check-defs-coercion.sh
       - name: No unscoped row overwrites
         run: etc/ci/check-insert-or-replace.sh
+      - name: One Linux image pinned for the VM rigs and dev VM
+        run: etc/ci/check-vm-image-pin.sh
 
   test:
     name: Test
