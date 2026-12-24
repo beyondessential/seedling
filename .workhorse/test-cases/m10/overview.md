@@ -42,6 +42,10 @@ Four mapping tests asserted that holding was unavailable, and gave way to the ca
 - [x] Restart the runtime while an uninstall waits on a hold: the uninstall goes on, and completes once the hold succeeds (verifies spec: TRD)
 - [x] Delete a cluster while an uninstall waits on a hold there: the reconciler goes on, and the deletion does not run into its five-minute limit
 
+- [x] Keep a held database's drop failing: after five attempts `postgres_held_database_stalled` is held against the cluster's key, naming the held database, its app and the last failure, and it clears once the drop finishes (verifies spec: PGDA, FLT)
+- [x] Discard that held database's record instead, as a cluster's deletion does: the fault clears (verifies spec: FLT)
+- [x] Keep an uninstall's hold failing: `postgres_hold_failed` is held and `postgres_held_database_stalled` is not (verifies spec: PGDA, FLT)
+
 ## Remap
 
 - [x] Remap to a cluster with a placed database under the recorded name: the target's is adopted, the previous one is held, and the answer and event carry the held database's id (verifies spec: PGDA, PGM, EVT)

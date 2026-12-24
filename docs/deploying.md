@@ -923,6 +923,8 @@ Holding needs the cluster running.
 An unmapping, a remapping or a removal of the app is refused where it cannot hold the database.
 An uninstall waits instead, with a `postgres_hold_failed` fault for the database: it tries again after a minute, then two, doubling to an hour, and at once when the cluster comes back.
 Where a restart or a lost connection interrupts a hold, a restore or a drop, Seedling finishes it once the cluster accepts connections, and makes nothing under the database's recorded names before then.
+It tries again after a minute, then two, doubling to an hour, and after five failures in a row holds the `postgres_held_database_stalled` fault against the cluster's key, naming the held database and the last failure, until the work finishes.
+That fault is on the cluster rather than the app, so it outlasts the uninstall or removal that most often leaves work to finish: `seedling-ctl faults --app _postgres/main` shows it.
 
 A cluster cannot be deleted while a database is mapped to it, except where it is known not to be running, with `postgres clusters delete <name> --unmap --yes`.
 That is the way out for a cluster that will not run again: its data is held whole, and its databases are unmapped without being held one by one.

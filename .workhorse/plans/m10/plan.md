@@ -17,6 +17,7 @@ R9 owns those specs. The criteria they left open were put to R9, and its answers
   - A drop is recorded before it starts, rejects a restore from then on, and is finished after a restart.
   - Dropping a held database during an upgrade is the upgrade card's to refuse, not this card's.
 - A declared extension the cluster cannot yet supply rejects neither a restore nor an adoption: the database stays not ready until the cluster can supply it. This changes adoption as D10 built it (`cannot_hold` in `readiness.rs` refuses a missing extension). The check splits, so an older major is still refused before anything is taken over, and a missing extension only leaves the database not ready.
+- Work on a held database that was not recorded as finished, and that keeps failing, holds `postgres_held_database_stalled` against the cluster's key after five failures in a row, naming the held database and carrying the last failure, until the work finishes or the record is discarded. A hold an uninstall waits on is left to `postgres_hold_failed`. From `f1b8d8c7`.
 - Where a cluster has held databases, the confirmation of its deletion states how many and that they can no longer be restored one by one, from the listing's `held_databases`. The CLI's `postgres clusters delete` reports the same without `--yes`. From `2521fb50`.
 
 ## Design notes
@@ -51,6 +52,8 @@ Checked against PostgreSQL 18.7:
 - `holding::on_uninstall` is called inside a database closure and cannot reach a cluster. The holds move out of it, to run after every instance is `Unscheduled` and before that closure.
 - Completion can still fail after the holds: H10 made it clear the app's faults before the transition, and try again next tick where it cannot. That retry finds nothing left to hold.
 - That clearing covers `postgres_hold_failed` as the uninstall completes. A hold that succeeds while the uninstall waits on another still clears its own fault.
+- The stalled fault is filed from the streak, which is in memory, and cleared from the records, which are not: a fault filed before a restart clears once its work finishes or its record goes, and the streak starting again only delays the next filing.
+- An uninstalling app's unfinished work is left to the uninstall's own pass, which retries it and files `postgres_hold_failed`, so neither path counts the other's failures.
 - The back-off is per database and in memory, on `retry::Backoff`. `RetryGate` does not fit: it forgets a streak after a gap as long as its cap, so at an hour's delay it would start again at a minute. A restart starts it again at one minute.
 - Each step of a hold is bounded in time, as the readiness pass is, since it runs in the reconcile loop.
 
@@ -111,6 +114,7 @@ Each section leaves the branch building, with its own tests from the [test cases
 - [x] Hold each database an uninstalling app has recorded on a cluster, before the teardown closure, and remove `on_uninstall` from it
 - [x] Retry on the back-off, and at once when a cluster that was not accepting connections comes to
 - [x] File `postgres_hold_failed` per database through `file_once`, and clear it when that database's hold succeeds or is no longer needed
+- [x] File `postgres_held_database_stalled` against the cluster's key after five consecutive failures of a held database's unfinished work, and clear it from the records once the work finishes or the record is gone
 - [x] Add the `PostgresDatabaseHeld` and `PostgresHeldDatabaseDropped` events to `crates/protocol/src/events.rs`, the first emitted without an actor from here
 
 ### Unmapping, remapping and deregistration

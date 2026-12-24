@@ -16,7 +16,7 @@ use crate::runtime::{
     faults::{self, FaultKey, FaultMeta, FaultScope},
     postgres::{
         clusters::{self, ClusterRecord},
-        held::{self, Cause, State},
+        held::{self, Cause, HeldDatabase, State},
         holding::{self, Pending, Place},
         probe::{self, Reach},
     },
@@ -26,6 +26,19 @@ use crate::runtime::{
 /// The fault held for a Postgres database an uninstall could not hold.
 // spec: FLT#app-faults
 pub(super) const HOLD_FAULT: &str = "postgres_hold_failed";
+
+/// The fault held against a cluster's key for a held database whose
+/// unfinished work keeps failing.
+// spec: FLT#app-faults
+pub(super) const STALLED_FAULT: &str = "postgres_held_database_stalled";
+
+/// How many consecutive failures of one held database's work are a stall.
+///
+/// With the back-off below, five of them is about half an hour of failing
+/// before an operator is told, as it is for an image's pulls and the
+/// catalog's fetches.
+// spec: PGDA#held-databases
+const STALL_THRESHOLD: u32 = 5;
 
 /// When work on a cluster that failed is tried again: after a delay that
 /// starts at one minute and doubles with each failure up to an hour, or as
@@ -37,6 +50,8 @@ struct Pace {
     due: Instant,
     /// Whether the cluster accepted connections when it was last looked at.
     accepting: bool,
+    /// How many attempts have failed in a row.
+    failures: u32,
 }
 
 impl Pace {
@@ -49,6 +64,7 @@ impl Pace {
             backoff: Backoff::new(Self::FIRST, Self::MAX),
             due: now,
             accepting: true,
+            failures: 0,
         }
     }
 
@@ -59,8 +75,11 @@ impl Pace {
         came_back || now >= self.due
     }
 
-    fn failed(&mut self, now: Instant) {
+    /// Record a failure, and say how many have failed in a row.
+    fn failed(&mut self, now: Instant) -> u32 {
         self.due = now + self.backoff.failed();
+        self.failures += 1;
+        self.failures
     }
 }
 
@@ -130,6 +149,16 @@ impl Reconciler {
     /// the cluster.
     // spec: PGDA#held-databases
     pub(super) async fn settle_held_databases(&mut self) {
+        // spec: PGDA#held-databases
+        // An uninstalling app's unfinished work is one its uninstall waits
+        // on, and `hold_databases_of` is what retries and reports it.
+        let uninstalling = match self.db.call(crate::runtime::apps::uninstalling_apps) {
+            Ok(apps) => apps,
+            Err(e) => {
+                error!("reading which apps are being uninstalled: {e}");
+                return;
+            }
+        };
         let waiting = match self.db.call(held::unfinished) {
             Ok(held) => held,
             Err(e) => {
@@ -141,6 +170,9 @@ impl Reconciler {
             .unfinished
             .retain(|id, _| waiting.iter().any(|held| held.id == *id));
         for seen in waiting {
+            if uninstalling.contains(&seen.app) {
+                continue;
+            }
             let Some(taken) = self.take(&seen.cluster, &seen.app, &seen.database).await else {
                 continue;
             };
@@ -171,11 +203,85 @@ impl Reconciler {
                 }
                 Err(e) => {
                     error!(%id, database = %held.who(), cluster = %held.cluster, "finishing interrupted work on a held database: {e}");
-                    if let Some(pace) = self.paces.unfinished.get_mut(&id) {
-                        pace.failed(Instant::now());
+                    let failures = self
+                        .paces
+                        .unfinished
+                        .get_mut(&id)
+                        .map_or(0, |pace| pace.failed(Instant::now()));
+                    // spec: PGDA#held-databases
+                    // A hold an uninstall waits on is left to `HOLD_FAULT`,
+                    // which that uninstall files from its first failure.
+                    if failures >= STALL_THRESHOLD && !uninstalling.contains(&held.app) {
+                        self.stalled(&taken.cluster, &held, failures, &e);
                     }
                 }
             }
+        }
+        self.clear_settled_stalls();
+    }
+
+    /// File [`STALLED_FAULT`] for `held`, whose work has failed `failures`
+    /// times in a row, `reason` being the latest.
+    ///
+    /// It is filed against the cluster's key rather than the held database's
+    /// app, which the uninstall or deregistration that left the work to
+    /// finish may have taken away.
+    // spec: FLT#app-faults
+    // spec: PGDA#held-databases
+    fn stalled(&self, cluster: &ClusterRecord, held: &HeldDatabase, failures: u32, reason: &str) {
+        let work = match held.state {
+            State::Holding => "holding",
+            State::Restoring => "restoring",
+            State::Dropping => "dropping",
+            State::Held => return,
+        };
+        let description = format!(
+            "{work} the database held as '{}' from Postgres database '{}' of app {}, which the \
+             runtime did not record as finished, has failed {failures} times in a row; it goes on \
+             trying every hour. Last failure: {reason}",
+            held.dbname, held.database, held.app
+        );
+        let key = FaultKey::new(&cluster.key(), STALLED_FAULT, held.id.to_string());
+        let filed = self.db.call(move |db| {
+            if !faults::file_once(db, &key, &FaultMeta::default(), &description)? {
+                faults::update_description(db, &key, &description)?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        });
+        if let Err(e) = filed {
+            error!(held = %held.id, "filing {STALLED_FAULT}: {e}");
+        }
+    }
+
+    /// Clear [`STALLED_FAULT`] for every held database whose work has since
+    /// finished, and for every record that is gone, such as one a drop or a
+    /// cluster's deletion discarded.
+    ///
+    /// Read from the records rather than from what this pass did, so that a
+    /// fault filed before a restart clears as well.
+    // spec: FLT#app-faults
+    fn clear_settled_stalls(&self) {
+        let unfinished = match self.db.call(held::unfinished) {
+            Ok(unfinished) => unfinished,
+            // What is unfinished is unknown, so no fault is known to be over.
+            Err(e) => {
+                error!("reading the held databases to clear {STALLED_FAULT}: {e}");
+                return;
+            }
+        };
+        let stalled: std::collections::BTreeSet<String> =
+            unfinished.iter().map(|held| held.id.to_string()).collect();
+        let scope = FaultScope::Kind(STALLED_FAULT.to_owned());
+        let cleared = self.db.call(move |db| {
+            for fault in faults::list_active_faults_in_scope(db, &scope)? {
+                if !stalled.contains(&fault.subject) {
+                    faults::clear_fault(db, &fault.id, &fault.app)?;
+                }
+            }
+            Ok::<_, rusqlite::Error>(())
+        });
+        if let Err(e) = cleared {
+            error!("clearing {STALLED_FAULT}: {e}");
         }
     }
 

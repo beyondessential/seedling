@@ -62,7 +62,7 @@ sudo sqlite3 -header -column /opt/seedling/seedling.db
 | `current_operation` | Singleton row for the in-flight operation (empty when idle) |
 | `autonomous_operations` | History of autonomous ops (health checks, restarts) |
 | `app_versions` | Script version history per app |
-| `postgres_held_databases` | Databases set aside on their clusters; a `state` other than `held` is unfinished work, which the reconciler finishes once the cluster accepts connections |
+| `postgres_held_databases` | Databases set aside on their clusters; a `state` other than `held` is unfinished work, which the reconciler finishes once the cluster accepts connections, holding `postgres_held_database_stalled` against the cluster's key after five failures |
 
 #### Useful queries
 

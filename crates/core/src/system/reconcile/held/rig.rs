@@ -144,6 +144,37 @@ impl Rig {
         self.oi.block_on(self.reconciler.settle_held_databases());
     }
 
+    /// One pass over them with the wait after an earlier failure passed over,
+    /// so that a test need not wait out the back-off.
+    pub fn settle_now(&mut self) {
+        for pace in self.reconciler.paces.unfinished.values_mut() {
+            pace.due = std::time::Instant::now();
+        }
+        self.settle();
+    }
+
+    /// One uninstall phase with the wait after an earlier failed hold passed
+    /// over.
+    pub fn uninstall_phase_now(&mut self) {
+        for pace in self.reconciler.paces.uninstalls.values_mut() {
+            pace.due = std::time::Instant::now();
+        }
+        self.uninstall_phase();
+    }
+
+    /// The active `postgres_held_database_stalled` faults: each one's app,
+    /// subject and description.
+    pub fn stalled_faults(&self) -> Vec<(String, String, String)> {
+        self.oi.state.db.call(|db| {
+            crate::runtime::faults::list_active_faults(db, None)
+                .unwrap()
+                .into_iter()
+                .filter(|fault| fault.kind == super::STALLED_FAULT)
+                .map(|fault| (fault.app.to_string(), fault.subject, fault.description))
+                .collect()
+        })
+    }
+
     /// One uninstall phase.
     pub fn uninstall_phase(&mut self) {
         let (apps, _) = self.reconciler.snapshot_all_apps();

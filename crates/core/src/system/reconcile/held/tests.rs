@@ -347,3 +347,154 @@ mod uninstall {
         assert!(rig.held().is_empty());
     }
 }
+
+#[cfg(unix)]
+mod stalled {
+    use serde_json::json;
+
+    use super::super::rig::Rig;
+    use crate::runtime::postgres::held::{self, State};
+
+    macro_rules! rig {
+        () => {
+            match Rig::start(&["main"]) {
+                Some(rig) => rig,
+                None => return,
+            }
+        };
+    }
+
+    /// A held database of `shop` on `main` whose drop has begun and cannot
+    /// finish, because one of its roles owns a database of its own.
+    fn dropping_and_stuck(rig: &Rig) -> held::HeldDatabase {
+        rig.shop_on("main");
+        rig.unmap().expect("unmaps");
+        let held = rig.records().remove(0);
+        let id = held.id;
+        rig.oi
+            .state
+            .db
+            .call(move |db| held::set_state(db, id, State::Held, State::Dropping).unwrap());
+        rig.sql(
+            "main",
+            "postgres",
+            "CREATE DATABASE elsewhere OWNER shop_orders_reporting_held_1",
+        );
+        held
+    }
+
+    // spec: PGDA#held-databases
+    // spec: FLT#app-faults
+    #[test]
+    fn work_that_keeps_failing_faults_the_cluster_and_clears_once_it_finishes() {
+        let mut rig = rig!();
+        let held = dropping_and_stuck(&rig);
+
+        for _ in 0..4 {
+            rig.settle_now();
+        }
+        assert!(
+            rig.stalled_faults().is_empty(),
+            "four failures are not yet a stall"
+        );
+
+        rig.settle_now();
+
+        let faults = rig.stalled_faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        let (app, subject, description) = &faults[0];
+        // Against the cluster's key, so it outlives the app it was held from.
+        assert_eq!(app, "_postgres/main");
+        assert_eq!(*subject, held.id.to_string());
+        for named in ["dropping", "shop_orders_held_1", "orders", "shop"] {
+            assert!(description.contains(named), "{named}: {description}");
+        }
+        assert!(
+            description.contains("shop_orders_reporting_held_1"),
+            "it carries the latest failure: {description}"
+        );
+
+        // It goes on trying, and one fault stands however many fail.
+        rig.settle_now();
+        assert_eq!(rig.stalled_faults().len(), 1);
+
+        rig.sql("main", "postgres", "DROP DATABASE elsewhere");
+        rig.settle_now();
+
+        assert!(rig.records().is_empty(), "the drop finishes");
+        assert!(rig.stalled_faults().is_empty());
+    }
+
+    // spec: PGDA#held-databases
+    #[test]
+    fn a_held_database_whose_record_is_discarded_leaves_no_fault_behind() {
+        let mut rig = rig!();
+        dropping_and_stuck(&rig);
+        for _ in 0..5 {
+            rig.settle_now();
+        }
+        assert_eq!(rig.stalled_faults().len(), 1);
+
+        // As a cluster's deletion discards the records of what it holds.
+        rig.oi.state.db.call(|db| {
+            held::discard_on_cluster(db, &"main".parse().unwrap()).unwrap();
+        });
+        rig.settle_now();
+
+        assert!(rig.stalled_faults().is_empty());
+    }
+
+    // spec: PGDA#held-databases
+    // spec: FLT#app-faults
+    #[test]
+    fn a_hold_an_uninstall_waits_on_is_left_to_its_own_fault() {
+        let mut rig = rig!();
+        rig.shop_on("main");
+        // A hold recorded and not finished, as a lost connection leaves one.
+        rig.oi.state.db.call(|db| {
+            let owned = held::owned(db, &"shop".parse().unwrap(), "orders")
+                .unwrap()
+                .expect("recorded");
+            let names = held::OnCluster {
+                databases: [owned.dbname.clone()].into_iter().collect(),
+                roles: owned
+                    .roles
+                    .iter()
+                    .map(|(_, name)| (name.clone(), true))
+                    .collect(),
+            };
+            held::record(db, &owned, &held::Cause::Uninstall, &names).unwrap();
+        });
+        rig.sql(
+            "main",
+            "shop_orders",
+            "BEGIN; CREATE TABLE pending (id int); PREPARE TRANSACTION 'pending'",
+        );
+        rig.uninstall();
+
+        for _ in 0..6 {
+            rig.settle_now();
+            rig.uninstall_phase_now();
+        }
+
+        assert!(rig.is_installed_or_uninstalling());
+        assert!(
+            rig.stalled_faults().is_empty(),
+            "the uninstall's own fault covers it: {:?}",
+            rig.stalled_faults()
+        );
+        assert_eq!(rig.hold_faults().len(), 1);
+        assert_eq!(rig.records().len(), 1, "still unfinished");
+
+        // Once the app is gone from the uninstall, it is this fault's again.
+        rig.sql("main", "shop_orders", "ROLLBACK PREPARED 'pending'");
+        rig.uninstall_phase_now();
+        assert!(!rig.is_installed_or_uninstalling());
+        assert!(rig.hold_faults().is_empty());
+        assert!(rig.records().iter().all(|held| held.state == State::Held));
+        assert_eq!(
+            rig.call("/postgres/held/list", json!({})).unwrap()[0]["reason"],
+            "App uninstalled"
+        );
+    }
+}
