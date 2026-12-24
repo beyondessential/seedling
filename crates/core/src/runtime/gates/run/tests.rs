@@ -961,6 +961,59 @@ fn a_check_whose_job_cannot_be_recorded_could_not_be_run() {
     );
 }
 
+// spec: LCY#runs
+// spec: GRUN#checks
+// The iteration that starts a check's Job observes it absent before
+// starting it and records what it saw after the start. Judging the check on
+// that history passed the gate before its Job had run, and tore the Job down
+// while it was still coming up.
+#[test]
+fn a_check_is_not_judged_on_the_absence_observed_before_its_job_was_started() {
+    let oi = TestOi::new();
+    installed(&oi, CHECKED);
+    let job = probe_job(&oi);
+    let state = Arc::clone(&oi.state.engine);
+    let outcome = oi.block_on(async move {
+        let runner = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { run_check(&state, &app_name(), &gate("ready"), job, None).await }
+        });
+        let started = Arc::new(parking_lot::Mutex::new(None));
+        feed_check(&state, {
+            let started = Arc::clone(&started);
+            move |db, instance| {
+                *started.lock() = Some(instance.clone());
+                for (kind, payload) in [
+                    ("container_removed", json!({})),
+                    ("unit_inactive", json!({})),
+                    ("start_issued", json!({})),
+                ] {
+                    insert_observation(db, instance, kind, &payload).unwrap();
+                }
+            }
+        })
+        .await;
+
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(
+            !runner.is_finished(),
+            "the check was judged before its Job had run"
+        );
+
+        let instance = started.lock().clone().expect("the check's instance");
+        state.db.call(move |db| {
+            for (kind, payload) in [
+                ("container_running", json!({})),
+                ("container_exited", json!({ "exit_code": 0 })),
+            ] {
+                insert_observation(db, &instance, kind, &payload).unwrap();
+            }
+        });
+        runner.await.unwrap()
+    });
+    assert_eq!(outcome, CheckOutcome::Passed);
+}
+
 // spec: GRUN#cancellation
 #[test]
 fn cancelling_while_a_check_runs_ends_it_at_once() {

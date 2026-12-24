@@ -949,3 +949,95 @@ fn db_oracle_termination_success_exit_code_unknown_falls_through() {
     let oracle = DbWorldOracle::new(DbHandle::from_db(db));
     assert_eq!(oracle.termination_success(&resource), Some(true));
 }
+
+// -----------------------------------------------------------------------
+// Runs
+// -----------------------------------------------------------------------
+
+/// A `container_exited` observation with a known exit code.
+fn exited(code: i64) -> WorldObservation {
+    WorldObservation {
+        payload: serde_json::json!({ "exit_code": code }),
+        ..obs("container_exited")
+    }
+}
+
+// spec: LCY#runs
+// The iteration that starts an instance observes it absent before starting
+// it and records what it saw after, so this is an instance being started,
+// not one that has run and gone.
+#[test]
+fn an_absence_recorded_before_a_start_leaves_the_instance_scheduled() {
+    let resource = dep("app", "job");
+    let observations = [
+        obs("container_removed"),
+        obs("unit_inactive"),
+        obs("start_issued"),
+    ];
+    assert_eq!(
+        derive_lifecycle_state(&resource, &observations),
+        LifecycleState::Scheduled
+    );
+    assert_eq!(container_run_succeeded(&observations), None);
+}
+
+// spec: LCY#runs
+#[test]
+fn an_instance_that_has_not_been_started_has_not_run() {
+    let observations = [obs("container_removed"), obs("unit_inactive")];
+    assert!(!container_run_begun(&observations));
+    assert_eq!(container_run_succeeded(&observations), None);
+}
+
+// spec: LCY#runs
+// spec: LINUX#exit-status
+// A Job whose container `--rm` removed before it could be inspected: the run
+// began with the start, and the supervisor's success ends it.
+#[test]
+fn a_run_begun_by_a_start_ends_as_its_supervisor_says() {
+    let succeeded = [
+        obs("start_issued"),
+        obs("container_removed"),
+        obs("unit_inactive"),
+    ];
+    assert!(container_run_begun(&succeeded));
+    assert_eq!(container_run_succeeded(&succeeded), Some(true));
+
+    let failed = [
+        obs("start_issued"),
+        obs("container_removed"),
+        obs("unit_failed"),
+    ];
+    assert_eq!(container_run_succeeded(&failed), Some(false));
+}
+
+// spec: LCY#runs
+// spec: LCY#transitions
+#[test]
+fn a_start_after_a_run_that_ended_begins_another() {
+    let resource = dep("app", "job");
+    let observations = [
+        obs("container_running"),
+        exited(1),
+        obs("container_removed"),
+        obs("start_issued"),
+    ];
+    assert_eq!(
+        derive_lifecycle_state(&resource, &observations),
+        LifecycleState::Scheduled
+    );
+    assert_eq!(container_run_succeeded(&observations), None);
+}
+
+// spec: LCY#runs
+// spec: RT#termination
+#[test]
+fn db_oracle_termination_success_none_before_the_instance_has_run() {
+    let db = Db::open_in_memory().expect("open");
+    let resource = dep("app", "job");
+    insert_observation(&db, &resource, "container_removed", &serde_json::json!({}))
+        .expect("insert");
+    insert_observation(&db, &resource, "unit_inactive", &serde_json::json!({})).expect("insert");
+    let oracle = DbWorldOracle::new(DbHandle::from_db(db));
+    assert_eq!(oracle.termination_success(&resource), None);
+}

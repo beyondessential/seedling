@@ -33,7 +33,7 @@ use crate::{
         autonomous_ops,
         barrier::{
             CancelToken, OperationId,
-            oracle::{container_run_succeeded, derive_lifecycle_state},
+            oracle::{container_run_begun, container_run_succeeded, derive_lifecycle_state},
         },
         db::{Db, DbHandle},
         desired::{DynamicCreator, OperationProgress, insert_dynamic_resource},
@@ -994,7 +994,18 @@ async fn wait_for_check(
         };
         match observed {
             Ok(observations) => {
-                let lifecycle = derive_lifecycle_state(instance, &observations);
+                // spec: LCY#runs
+                // Until the check's Job has been started, nothing on record
+                // is of its run: the removal recorded for an instance
+                // observed absent before its start is the absence that start
+                // answers, and judging the check on it passed the gate
+                // before the Job had run. The check waits for it as it does
+                // for an instance nothing has been recorded of at all.
+                let lifecycle = if container_run_begun(&observations) {
+                    derive_lifecycle_state(instance, &observations)
+                } else {
+                    LifecycleState::Pending
+                };
                 if lifecycle.has_reached(LifecycleState::Running) {
                     running_since.get_or_insert_with(Instant::now);
                 }

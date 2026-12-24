@@ -234,7 +234,7 @@ A `Termination` is an opaque value standing for how the instances of a `Started`
 
 `termination.ensure_success()` returns no value, and MUST throw unless every instance the `Termination` covers succeeded.
 
-A deployment or job instance succeeded if its most recent run exited with status 0.
+A deployment or job instance succeeded if its [most recent run](../runtime/lifecycle.md#runs) exited with status 0.
 If the runtime did not observe that run's exit status, the run succeeded only if the host's process supervisor reported it as succeeded.
 An instance of any other resource succeeded once it reached Terminated or Unscheduled.
 An instance whose outcome the runtime cannot determine MUST count as not having succeeded.

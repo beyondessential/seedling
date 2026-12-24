@@ -264,6 +264,10 @@ const OBS_KINDS: &[&str] = &[
     "unit_start_limit_hit",
     "volume_backend_mismatch",
     "image_pull_started",
+    // Recorded when the host accepts a start rather than observed, and
+    // interned so the seed reads what a start recorded before this run means
+    // for the facts recorded before it.
+    "start_issued",
     "stop_sent",
     "unit_failed",
     "unit_inactive",
@@ -9578,6 +9582,94 @@ mod tests {
             count("health_check_pass"),
             2,
             "it flipped back, so it is news again"
+        );
+    }
+
+    // spec: OBS#recording
+    // spec: LCY#runs
+    // A start is an action and not a state, so every one is recorded, and it
+    // leaves the absence that prompted it no longer the fact last recorded.
+    #[test]
+    fn every_start_is_recorded_and_puts_the_absence_before_it_back_in_play() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let mut reconciler = test_reconciler(&oi);
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            AppName::new("demo").unwrap(),
+            crate::defs::resource::ResourceKind::Job,
+            "migrate",
+        );
+        let kinds = || {
+            let instance = instance.clone();
+            oi.state.db.call(move |db| {
+                crate::runtime::history::query_observations(db, &instance)
+                    .unwrap()
+                    .iter()
+                    .map(|o| o.obs_kind.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mut observe = |kind: &'static str| {
+            reconciler.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
+        };
+
+        for kind in ["container_removed", "unit_inactive", "start_issued"] {
+            observe(kind);
+        }
+        for kind in ["container_removed", "unit_inactive", "start_issued"] {
+            observe(kind);
+        }
+
+        assert_eq!(
+            kinds(),
+            [
+                "container_removed",
+                "unit_inactive",
+                "start_issued",
+                "container_removed",
+                "unit_inactive",
+                "start_issued",
+            ],
+            "the second start, and the absence it answered, are news again"
+        );
+    }
+
+    // spec: OBS#recording
+    // spec: LCY#runs
+    #[test]
+    fn a_start_recorded_before_a_restart_puts_the_absence_before_it_back_in_play() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            AppName::new("demo").unwrap(),
+            crate::defs::resource::ResourceKind::Job,
+            "migrate",
+        );
+        let mut first = test_reconciler(&oi);
+        for kind in ["container_removed", "unit_inactive", "start_issued"] {
+            first.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
+        }
+
+        let mut restarted = test_reconciler(&oi);
+        for kind in ["container_removed", "unit_inactive"] {
+            restarted.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
+        }
+
+        let kinds = oi.state.db.call(move |db| {
+            crate::runtime::history::query_observations(db, &instance)
+                .unwrap()
+                .iter()
+                .map(|o| o.obs_kind.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            kinds,
+            [
+                "container_removed",
+                "unit_inactive",
+                "start_issued",
+                "container_removed",
+                "unit_inactive",
+            ],
+            "the start is what was last recorded, so the instance being gone is news"
         );
     }
 

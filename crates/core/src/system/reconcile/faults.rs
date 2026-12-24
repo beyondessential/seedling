@@ -1451,7 +1451,11 @@ fn current_run_started_at(
     let mut since = None;
     for obs in observations {
         match obs.obs_kind.as_str() {
-            "container_created"
+            // spec: LCY#runs
+            // A start ends whatever run was on record: what is running after
+            // it is the run it began.
+            "start_issued"
+            | "container_created"
             | "container_exited"
             | "container_removed"
             | "unit_failed"

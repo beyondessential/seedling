@@ -337,20 +337,42 @@ fn drive_observations_with(
 // Lifecycle derivation — public API
 // ---------------------------------------------------------------------------
 
+/// Where a container's latest run begins in `observations`: the latest of the
+/// start the runtime recorded for the instance, an observation of its
+/// container running, and one of it having exited. `None` where none of them
+/// is on record, so the instance has not run.
+// spec: LCY#runs
+fn run_start(observations: &[WorldObservation]) -> Option<usize> {
+    observations.iter().rposition(|obs| {
+        matches!(
+            obs.obs_kind.as_str(),
+            "start_issued" | "container_running" | "container_exited"
+        )
+    })
+}
+
+/// Whether a run of the instance's container has begun.
+///
+/// An instance that has not run has no outcome: the removal on record for one
+/// the runtime has not started yet is the absence that start answers, not the
+/// end of anything.
+// spec: LCY#runs
+pub fn container_run_begun(observations: &[WorldObservation]) -> bool {
+    run_start(observations).is_some()
+}
+
 /// How a container's latest run ended: `Some(true)` when it succeeded,
-/// `Some(false)` when it failed, and `None` while it has not ended.
+/// `Some(false)` when it failed, and `None` while it has not ended or has not
+/// begun.
 // spec: RT#termination
+// spec: LCY#runs
 pub fn container_run_succeeded(observations: &[WorldObservation]) -> Option<bool> {
     // Find the terminal marker for the current run: the most
-    // recent container_exited or container_removed. Anything
-    // after the most recent container_running is what we care
-    // about — an earlier failed run followed by a successful
-    // retry must report success.
-    let last_run_start = observations
-        .iter()
-        .rposition(|obs| obs.obs_kind == "container_running")
-        .unwrap_or(0);
-    let tail = &observations[last_run_start..];
+    // recent container_exited or container_removed. Only what was
+    // recorded from the latest run's start counts — an earlier failed run
+    // followed by a successful retry must report success, and the absence
+    // observed before a start is not that start's run ending.
+    let tail = &observations[run_start(observations)?..];
 
     // Primary signal: if we captured container_exited with a
     // known exit code, trust it.
@@ -476,6 +498,11 @@ fn derive_container_lifecycle(observations: &[WorldObservation]) -> (LifecycleSt
         }
 
         let next = match obs.obs_kind.as_str() {
+            // spec: LCY#containers
+            // The runtime has started the instance and the host has accepted
+            // it, so the unit exists even though nothing has been observed of
+            // its container yet.
+            "start_issued" => LifecycleState::Scheduled,
             "container_created" | "image_pull_started" => LifecycleState::Scheduled,
             "container_running" => LifecycleState::Running,
             "health_check_pass" => LifecycleState::Ready,

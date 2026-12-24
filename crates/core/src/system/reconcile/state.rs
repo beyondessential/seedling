@@ -587,6 +587,11 @@ impl Reconciler {
             "unit_failed" | "unit_start_limit_hit" | "unit_inactive" => {
                 &["unit_failed", "unit_start_limit_hit", "unit_inactive"]
             }
+            // spec: OBS#recording
+            // An instance the runtime has just started is neither gone nor
+            // inactive, whatever was last recorded of it, so the next
+            // iteration records what it finds afresh.
+            "start_issued" => &["container_removed", "unit_inactive"],
             // A volume is present (created and ready), missing (cleaned up)
             // or on the wrong backend, one at a time.
             "volume_created" | "volume_ready" => &["volume_cleaned_up", "volume_backend_mismatch"],
@@ -611,7 +616,12 @@ impl Reconciler {
         let mut recorded = HashSet::new();
         for (instance, kind, payload) in batch {
             let id = instance.id;
-            if !self.written_obs.insert((id, kind)) {
+            // spec: OBS#recording
+            // A start is an action the runtime took, not a state of the
+            // instance that could be unchanged since it was last recorded:
+            // every one begins a run of its own and is written.
+            let repeatable = kind == "start_issued";
+            if !self.written_obs.insert((id, kind)) && !repeatable {
                 tracing::trace!(
                     instance = %instance.display_name,
                     obs = kind,
