@@ -1,0 +1,48 @@
+# Hold Postgres databases
+
+Builds PGDA's held databases, with the parts of TRD, PGM, FLT, EVT, CLI and UI that serve them.
+R9 owns those specs, and the criteria they leave open are filed on R9 as Questions.
+The assumptions below hold until those are answered.
+
+## Assumptions awaiting R9
+
+- A hold needs its cluster running, with no way past a cluster that never runs again.
+- An uninstall holds every database of the app recorded on a cluster, declared or not.
+- The held database's record and the mapping change commit together, and are undone together.
+- Nothing is created under the recorded names on a cluster while a hold there is unfinished.
+- Only a database the runtime recorded is held. Roles left without a database are dropped.
+- Held role names count as taken, and a held name is also free on the cluster.
+- An uninstall's hold is retried when the cluster accepts connections, as well as on its back-off.
+- A restore is rejected where the cluster has an object under a recorded name.
+- A restore stands where a declared extension awaits a restart.
+- A drop is recorded before it starts, and is finished after a restart.
+- Cluster deletion keeps its specified confirmation.
+
+## Design notes
+
+### Renaming
+
+Checked against PostgreSQL 18.7:
+
+- `ALTER DATABASE ... RENAME` and `ALTER ROLE ... RENAME` run in one transaction, and a failure part way leaves every name as it was. After a crash the names are therefore all old or all new, and looking for the database under either name says which.
+- Renaming a database fails while a session is connected to it, after a wait of up to five seconds. A hold first commits `NOLOGIN` on the roles, then ends the sessions, then renames.
+- A role's SCRAM verifier survives a rename.
+- `DROP DATABASE` cannot run in a transaction, so a drop has intermediate states that a rename does not.
+- `DROP ROLE` fails while the role owns an object in another database. A drop checks for that before it drops the database, so that it fails with the data still there.
+
+### Uninstall
+
+- `holding::on_uninstall` is called inside a database closure and cannot reach a cluster. The holds move out of it, to run after every instance is `Unscheduled` and before the transition to `NotInstalled`.
+- The back-off is per database and in memory. A restart starts it again at one minute.
+
+### Remap
+
+- The previous cluster's database is held before the target's is adopted. A hold can be renamed back, while an adoption that has begun cannot be undone.
+
+### Console
+
+- The mockup "Held databases: list, restore and drop" covers the held list, the map dialog and the drop confirmation.
+- The held list shows the reason, which R9's mockup leaves out, because it tells apart several holds of one database.
+- The map dialog replaces the adopt checkbox with one choice between restoring, creating and adopting, since a request takes only one of them.
+- The dialog opens on the cluster that holds the most recent matching held database, where there is one.
+- Assumed until answered: where the chosen cluster holds a match, nothing is selected and Map stays disabled until the operator chooses.
