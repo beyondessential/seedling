@@ -2399,10 +2399,9 @@ fn a_shell_that_shares_an_actions_name_runs_the_shells_closure() {
 fn a_start_after_a_stop_waits_for_the_service_and_ingress_to_be_set_up_again() {
     let (engine, mut scope, app, ast) = setup_with_script(
         r#"
-        app.service("web").ingress("a.example.com", 2222);
+        let web = app.service("web");
+        let ingress = web.ingress("a.example.com", 2222);
         app.on_action("start", |rt, _param| {
-            let web = app.service("web");
-            let ingress = web.ingress("a.example.com", 2222);
             rt.stop([web, ingress]);
             rt.start([web, ingress]).ready();
         });
