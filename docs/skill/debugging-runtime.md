@@ -145,6 +145,10 @@ exactly what happened:
   `stop_sent` → `network_removed` → `network_cleaned_up`.
 - **Ingress**: `ingress_configured` → `ingress_ready` → (ready). Teardown:
   `stop_sent` → `ingress_removed` → `ingress_cleaned_up`.
+
+  A service or ingress keeps its instance across a stop, so its history
+  holds one set-up and teardown sequence per stop and start. While it is
+  torn down, `scheduled()`, `running()` and `ready()` barriers wait on it.
 - **Volumes**: `volume_created` → `volume_ready` → (ready). Teardown:
   `stop_sent` → `volume_removed` → `volume_cleaned_up`.
   A named tmpfs volume is also kept in line with its declared writes. Its
