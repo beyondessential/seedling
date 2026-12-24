@@ -245,7 +245,7 @@ Once an operator restarts the cluster and it runs, the runtime MUST start again 
 
 After a successful upgrade, the runtime MUST hold the snapshot as a [held volume](../actuation.md#held-volumes), with the app name that is its cluster key and the volume name `pre-upgrade-` followed by the previous major version, and MUST emit a `PostgresClusterUpgraded` event.
 
-While an upgrade of a cluster is in progress or awaits an operator after a failed rollback, the runtime MUST reject another upgrade of it, its deletion, a restart other than the one after a failed rollback, a change to its base image, budget weight or settings, a run of its backup source, a new database shell on it, and every [mapping](databases.md#mappings) change that names it.
+While an upgrade of a cluster is in progress or awaits an operator after a failed rollback, the runtime MUST reject another upgrade of it, its deletion, a restart other than the one after a failed rollback, a change to its base image, budget weight or settings, a run of its backup source, a new database shell on it, every [mapping](databases.md#mappings) change that names it, and dropping a [held database](databases.md#held-databases) on it.
 A hold that an uninstall needs on the cluster MUST wait until the upgrade ends.
 
 > [!NOTE]

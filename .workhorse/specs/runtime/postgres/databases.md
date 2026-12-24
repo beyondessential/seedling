@@ -38,7 +38,7 @@ The runtime MUST discard them when it [deregisters](../app-teardown.md#deregistr
 
 A recorded name MUST be built from the app's name, the Postgres database's name and, for an additional role, the role's name, lowercased, with each character other than a lowercase ASCII letter, ASCII digit or `_` replaced by `_`, and shortened to fit PostgreSQL's identifier limit.
 Where the name so built is taken, the runtime MUST add a suffix that makes it free.
-A database name is taken when it is a recorded database name, held databases' included, or one proposed earlier in the same evaluation, and a role name when it is a recorded role name or one proposed earlier in the same evaluation.
+A database name is taken when it is a recorded database name, held databases' included, or one proposed earlier in the same evaluation, and a role name when it is a recorded role name, held databases' included, or one proposed earlier in the same evaluation.
 The runtime MUST NOT allocate a [reserved](../identity.md#reserved-names) Postgres role or database name.
 
 A role's password MUST hold at least 128 bits drawn from a cryptographically secure random number generator, in characters that need no encoding in a connection URI.
@@ -104,6 +104,7 @@ A role of an app's Postgres database MUST NOT be able to create roles or databas
 
 The runtime MUST reject the removal or the change of a mapping while any instance of a pod that mounts the Postgres database is running.
 Removing a mapping MUST hold the database, where one exists on the cluster.
+Only a database the runtime has recorded as the Postgres database's counts as existing: one placed under its recorded name and never adopted is left as it is.
 The runtime MUST determine whether one exists before it removes the mapping, and MUST reject the removal while it cannot.
 
 ### Remapping
@@ -129,6 +130,11 @@ On adoption, the runtime MUST:
 - set each role's password to its recorded password;
 - create each declared extension.
 
+A declared extension the cluster cannot yet supply MUST NOT reject an adoption or a [restore](#held-databases): the database stays not ready, as [readiness](#readiness) specifies, until the cluster can supply it.
+
+> [!NOTE]
+> A cluster gains an extension only once a database declaring it is mapped to it, so refusing the mapping for want of the extension would leave no way forward.
+
 > [!NOTE]
 > A database placed from another host can hold objects owned by roles of that host, and a placed role can carry privileges an app's role never has, so adoption takes them over on the same terms as a database the runtime created.
 
@@ -138,18 +144,24 @@ The runtime MUST hold a Postgres database's database on its cluster when its app
 The runtime MUST NOT hold it when the app's definition merely stops declaring it, but MUST stop each of its roles from logging in until the definition declares it again.
 
 To hold a database, the runtime MUST first record the held database durably, with the app, the Postgres database's name, the cluster it is on, each of its roles with the declared name it had, the names allocated for the held database and its roles, why it is held and when, and only then stop each of its roles from logging in, end the sessions connected to it, and rename the database and each role to the held database's names.
+The names allocated for a held database and its roles MUST be free among recorded names and on its cluster.
+Where a hold is for an unmapping or a remapping, the runtime MUST record the held database and the removal or change of the mapping in one commit, and where the renaming fails MUST undo both in one commit.
+While a hold has not finished, the runtime MUST create nothing on that cluster under the Postgres database's recorded names.
+Where the cluster holds the Postgres database's roles but not its database, a hold MUST drop those roles rather than hold them.
 A hold MUST fail while the cluster is not running.
 Where the renaming fails, the runtime MUST rename back what it renamed, let the roles log in again, remove the held database's record, and fail the operation that needed the hold, leaving it as it was.
 When the runtime starts and finds a held database recorded whose renaming it did not record as finished, it MUST finish the renaming.
 
 A failed hold fails an unmapping, a remapping or a deregistration, which the runtime MUST reject or leave undone.
-An uninstall MUST NOT complete while a hold it needs has not succeeded: the runtime MUST retry the hold, with a wait that starts at one minute, doubles with each consecutive failure and is capped at one hour, and MUST hold the [`postgres_hold_failed`](../faults.md#app-faults) fault for the Postgres database until it succeeds.
+An uninstall MUST NOT complete while a hold it needs has not succeeded: the runtime MUST retry the hold, with a wait that starts at one minute, doubles with each consecutive failure and is capped at one hour, as soon as the cluster accepts connections again, and MUST hold the [`postgres_hold_failed`](../faults.md#app-faults) fault for the Postgres database until it succeeds.
 An uninstall no longer needs a hold once the Postgres database's mapping is removed with its cluster's [deletion](clusters.md#cluster-deletion).
 The next time the Postgres database is live on a cluster other than by a restore, the runtime creates a new database for it under its unchanged recorded names.
 The runtime MUST NOT drop a held database until an operator confirms it.
 Dropping a held database MUST drop its roles with it, and discard its record.
+The runtime MUST record that a drop has begun before it starts it, MUST reject a restore of that held database from then on, and MUST finish the drop when it next can, after a restart included.
 
 An operator MAY restore a held database into a Postgres database of the same app and name that is not mapped, by mapping that Postgres database to the held database's cluster with the held database named.
+The runtime MUST reject a restore, naming the object and changing nothing, while the cluster holds a database or role under one of the Postgres database's recorded names.
 On a restore, the runtime MUST rename the held database and every one of its roles to the Postgres database's recorded names, allocating a recorded name for a role that has none, adopt them as [adoption](#adoption-of-placed-databases) specifies, and discard the held database's record.
 
 > [!NOTE]

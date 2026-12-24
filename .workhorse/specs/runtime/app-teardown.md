@@ -40,7 +40,7 @@ If an operator clears that fault, the runtime MUST complete the teardown, leave 
 An uninstall MUST bring every resource instance recorded for the app to [`Unscheduled`](lifecycle.md#lifecycle-states).
 The runtime MUST identify each instance it tears down by its recorded identity, as [uninstall scope](#uninstall-scope) specifies.
 
-An uninstall MUST also hold each of the app's live Postgres databases on its cluster, as [held databases](postgres/databases.md#held-databases) specifies.
+An uninstall MUST also hold each of the app's Postgres databases that the runtime has recorded on a cluster, whether or not the app's definition still declares it, as [held databases](postgres/databases.md#held-databases) specifies.
 
 Teardown completes when every resource instance recorded for the app is `Unscheduled` and every hold the uninstall needs has succeeded.
 When teardown completes, the runtime MUST move the app to `NotInstalled`, emit an `AppPhaseChanged` [event](../interface/events.md#app-events), and forget the app's recorded instances.
