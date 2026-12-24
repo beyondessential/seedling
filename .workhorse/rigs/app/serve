@@ -2,7 +2,7 @@
 # Start the daemon on in-memory backend stubs (no podman, systemd, nftables,
 # Caddy or NAT64, so no root), install the demo apps through the CLI, then run
 # the web server in the foreground on RIG_PORT with authentication off.
-. "$RIG_RECIPE_DIR/lib.sh"
+. "$RIG_SHARED_DIR/shared/lib.sh"
 
 work="$RIG_DATA_DIR/leases/$RIG_LEASE"
 data="$work/daemon"
