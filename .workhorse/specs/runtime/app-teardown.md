@@ -44,6 +44,8 @@ An uninstall MUST also hold each of the app's live Postgres databases on its clu
 
 Teardown completes when every resource instance recorded for the app is `Unscheduled` and every hold the uninstall needs has succeeded.
 When teardown completes, the runtime MUST move the app to `NotInstalled`, emit an `AppPhaseChanged` [event](../interface/events.md#app-events), and forget the app's recorded instances.
+It MUST also clear the app's faults, other than those that outlast the uninstall, as [faults at the end of an uninstall](faults.md#faults-at-the-end-of-an-uninstall) specifies.
+If it cannot clear them, the runtime MUST NOT move the app to `NotInstalled`, and MUST try again.
 
 ## Uninstall admission
 

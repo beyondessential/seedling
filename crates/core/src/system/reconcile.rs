@@ -2286,17 +2286,7 @@ impl Reconciler {
                         // resource granularity so each affected app sees
                         // the degradation in `DescribeApp` / `GetStatus`,
                         // not just `ListFaults` for `_system`.
-                        let app_ingresses: Vec<(AppName, String)> = apps
-                            .iter()
-                            .flat_map(|a| {
-                                a.app_def.resources.values().filter_map(|r| match r {
-                                    crate::defs::resource::Resource::Ingress(ing) => {
-                                        Some((a.name.clone(), ing.name.as_str().to_owned()))
-                                    }
-                                    _ => None,
-                                })
-                            })
-                            .collect();
+                        let app_ingresses = served_app_ingresses(&apps);
                         // The proxy config is applied only with the site
                         // ingresses read, so the snapshot is here.
                         let site_ingress_names: Vec<String> = site_ingress_snapshot
@@ -3626,6 +3616,31 @@ impl Reconciler {
                             );
                             return false;
                         }
+                        // spec: FLT#faults-at-the-end-of-an-uninstall
+                        // Cleared ahead of the transition, as nothing comes
+                        // back to an app that is not installed: a failure
+                        // here, or a crash after it, is tried again.
+                        let cleared = crate::runtime::faults::clear_faults_ended_by_uninstall(
+                            db,
+                            &app_name_owned,
+                        )
+                        .and_then(|()| {
+                            if awaiting {
+                                crate::runtime::faults::clear_faults_by_kind(
+                                    db,
+                                    &app_name_owned,
+                                    "script_error",
+                                )?;
+                            }
+                            Ok(())
+                        });
+                        if let Err(e) = cleared {
+                            error!(
+                                app = %app_name_owned,
+                                "uninstall: could not clear the app's faults; trying again next tick: {e}"
+                            );
+                            return false;
+                        }
                         if let Err(e) = transition_phase(
                             &phase_handle,
                             AppPhase::NotInstalled,
@@ -3637,28 +3652,6 @@ impl Reconciler {
                                 "uninstall: could not record that teardown finished; trying again next tick: {e}"
                             );
                             return false;
-                        }
-                        // The other half of `uninstall_unidentifiable_units`:
-                        // teardown finishing is the only thing that resolves
-                        // it, and it must not outlive the app it describes.
-                        for kind in [
-                            "uninstall_unidentifiable_units",
-                            "teardown_identities_unreadable",
-                        ] {
-                            let _ = crate::runtime::faults::clear_faults_by_kind(
-                                db,
-                                &app_name_owned,
-                                kind,
-                            );
-                        }
-                        if awaiting
-                            && let Err(e) = crate::runtime::faults::clear_faults_by_kind(
-                                db,
-                                &app_name_owned,
-                                "script_error",
-                            )
-                        {
-                            error!(app = %app_name_owned, "uninstall: could not clear the script error of an app awaiting a parameter: {e}");
                         }
                         true
                     });
@@ -3776,6 +3769,24 @@ fn deployment_standing(
         ) && instance_health.contains(&false)
             && healthy < usize::from(target),
     }
+}
+
+/// The ingresses declared by the apps that contribute theirs to the proxy
+/// configuration, each with its app. An app being uninstalled, or one that
+/// finished being so this tick, contributes none.
+// spec: FLT#ingress-and-service-faults
+fn served_app_ingresses(apps: &[AppSnapshot]) -> Vec<(AppName, String)> {
+    apps.iter()
+        .filter(|app| app.phase == AppPhase::Installed)
+        .flat_map(|app| {
+            app.app_def.resources.values().filter_map(|r| match r {
+                crate::defs::resource::Resource::Ingress(ing) => {
+                    Some((app.name.clone(), ing.name.as_str().to_owned()))
+                }
+                _ => None,
+            })
+        })
+        .collect()
 }
 
 /// Apply this tick's proxy config, or `None` when the build did not cover
@@ -6279,6 +6290,134 @@ mod tests {
             .call(move |db| crate::runtime::history::instances_for_app(db, &app))
             .unwrap();
         assert!(remaining.is_empty(), "the recorded instances are forgotten");
+    }
+
+    fn file(oi: &crate::oi::test_support::TestOi, app: &str, kind: &'static str, subject: &str) {
+        let key = crate::runtime::faults::FaultKey::new(&AppName::new(app).unwrap(), kind, subject);
+        oi.state.db.call(move |db| {
+            crate::runtime::faults::file_once(
+                db,
+                &key,
+                &crate::runtime::faults::FaultMeta::default(),
+                "test",
+            )
+            .unwrap();
+        });
+    }
+
+    // spec: FLT#faults-at-the-end-of-an-uninstall
+    // spec: TRD#teardown
+    // The clearing conditions of these can no longer come about once the app
+    // is uninstalled, so they stayed active against it for good.
+    #[test]
+    fn a_completed_uninstall_leaves_only_the_faults_that_outlast_it() {
+        use crate::defs::resource::ResourceKind::Deployment;
+
+        let oi = crate::oi::test_support::TestOi::new();
+        let recorded = uninstalling(
+            &oi,
+            "app",
+            crate::oi::test_support::MINIMAL_SCRIPT,
+            &[(Deployment, "web")],
+        );
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "app-db",
+                "script": crate::oi::test_support::MINIMAL_SCRIPT,
+            }),
+        )
+        .unwrap();
+        let web = recorded[0].id.to_hex();
+        for (kind, subject) in [
+            ("crash_loop", web.as_str()),
+            ("container_start_failed", web.as_str()),
+            ("image_pull_failed", "docker.io/library/nginx:1.29"),
+            ("health_check_replace_failed", "web"),
+            ("gate_check_unavailable", "migrated"),
+            ("gate_failed", "migrated"),
+            ("operation_failed", ""),
+            ("schedule_params_invalid", "nightly"),
+            ("proxy_apply_failed", "clinic.example.com:443"),
+        ] {
+            file(&oi, "app", kind, subject);
+        }
+        for kind in crate::runtime::faults::OUTLASTING_UNINSTALL_KINDS {
+            file(&oi, "app", kind, "");
+        }
+        file(&oi, "app-db", "crash_loop", "other");
+        let mut reconciler = test_reconciler(&oi);
+
+        tear_down(&oi, &mut reconciler, "app");
+
+        assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
+        let mut left: Vec<String> = active_kinds(&oi, "app")
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        left.sort();
+        let mut outlasting = crate::runtime::faults::OUTLASTING_UNINSTALL_KINDS.to_vec();
+        outlasting.sort();
+        assert_eq!(left, outlasting);
+        assert_eq!(
+            active_kinds(&oi, "app-db"),
+            [("crash_loop".to_owned(), "other".to_owned())],
+            "another app's faults are left alone"
+        );
+    }
+
+    // spec: TRD#teardown
+    #[test]
+    fn an_uninstall_that_cannot_clear_the_apps_faults_does_not_complete_until_it_can() {
+        let oi = crate::oi::test_support::TestOi::new();
+        uninstalling(&oi, "app", crate::oi::test_support::MINIMAL_SCRIPT, &[]);
+        file(&oi, "app", "crash_loop", "web");
+        let run = |sql: &'static str| {
+            oi.state
+                .db
+                .call(move |db| db.conn.execute_batch(sql).unwrap());
+        };
+        run("CREATE TRIGGER refuse BEFORE UPDATE OF cleared_at ON faults
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+        let mut reconciler = test_reconciler(&oi);
+
+        uninstall_phase(&oi, &mut reconciler);
+        assert_eq!(phase_of(&oi, "app"), AppPhase::Uninstalling);
+
+        run("DROP TRIGGER refuse;");
+        uninstall_phase(&oi, &mut reconciler);
+        assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
+        assert!(active_kinds(&oi, "app").is_empty());
+    }
+
+    // spec: FLT#ingress-and-service-faults
+    // The apps of the tick that completes an uninstall still hold the app, so
+    // a failed proxy apply filed against its ingresses after its faults were
+    // cleared.
+    #[test]
+    fn a_failed_proxy_apply_is_not_filed_against_an_app_being_uninstalled() {
+        let script = |host: &str| {
+            format!(
+                r#"app.service("web").http(80).ingress("{host}", 443)
+                       .tls(Terminate.Https, Output.Http1);"#
+            )
+        };
+        let oi = crate::oi::test_support::TestOi::new();
+        uninstalling(&oi, "gone", &script("gone.example.com"), &[]);
+        uninstalling(&oi, "kept", &script("kept.example.com"), &[]);
+        *oi.state.registry.read().get("kept").unwrap().phase.lock() = AppPhase::Installed;
+        let reconciler = test_reconciler(&oi);
+
+        let (apps, _) = reconciler.snapshot_all_apps();
+
+        assert_eq!(apps.len(), 2);
+        assert_eq!(
+            served_app_ingresses(&apps),
+            [(
+                AppName::new("kept").unwrap(),
+                "kept.example.com:443".to_owned()
+            )]
+        );
     }
 
     // spec: TRD#teardown
