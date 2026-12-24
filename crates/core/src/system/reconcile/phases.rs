@@ -35,6 +35,7 @@ pub(super) async fn run_pods_phase(
     started_jobs: &HashSet<InstanceId>,
     completed_jobs: &HashSet<InstanceId>,
     crash_looped: &HashSet<InstanceId>,
+    may_start: bool,
 ) -> Vec<(AppName, pods::PodActuationUpdate)> {
     let futures: Vec<_> = apps
         .iter()
@@ -52,6 +53,7 @@ pub(super) async fn run_pods_phase(
                 started_jobs,
                 completed_jobs,
                 crash_looped,
+                may_start,
             )
             .await;
             (app.name.clone(), update)
@@ -109,7 +111,7 @@ pub(super) fn compute_routes(
     let mut all_obs = Vec::new();
     let mut dropped = 0usize;
     for app in apps {
-        if app.phase == AppPhase::Uninstalling {
+        if !app.is_served() {
             continue;
         }
         let running = running_pods_by_app
@@ -239,7 +241,7 @@ pub(super) fn compute_nftables_rules(
     let mut degraded_by_app: HashMap<AppName, std::collections::BTreeSet<String>> = HashMap::new();
     let mut dropped = 0usize;
     for app in apps {
-        if app.phase == AppPhase::Uninstalling {
+        if !app.is_served() {
             continue;
         }
         let running = running_pods_by_app
@@ -341,7 +343,7 @@ pub(super) fn warm_cert_targets(
 ) -> Vec<(crate::runtime::identity::ResourceInstance, String)> {
     let mut out = Vec::new();
     for app in apps {
-        if app.phase == AppPhase::Uninstalling {
+        if !app.is_served() {
             continue;
         }
         for ing_name in &app.warm_cert_hostnames {
@@ -419,7 +421,7 @@ pub(super) fn compute_proxy_config(
     let mut all_warm: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut dropped = 0usize;
     for app in apps {
-        if app.phase == AppPhase::Uninstalling {
+        if !app.is_served() {
             continue;
         }
         let empty: Vec<RunningPod> = Vec::new();

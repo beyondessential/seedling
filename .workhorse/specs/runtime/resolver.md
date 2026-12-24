@@ -41,6 +41,10 @@ The runtime SHOULD restart a running resolver only after its health check has fa
 The runtime MUST stop the resolver when no app is installed.
 
 On an iteration that fails to bring the resolver up, or does not finish doing so, the runtime MUST file a [`resolver_failed`](faults.md#host-faults) fault, and MUST clear it as that fault's row specifies.
+On such an iteration the runtime MUST NOT start a workload container, and MUST carry on with the rest of the iteration, including stopping workloads, creating and removing volumes, tearing down uninstalling apps, and applying the proxy and network rules.
+
+> [!NOTE]
+> Only starting a workload needs DNS, so a resolver that cannot start must not also stop an operator from removing an app or fixing the host.
 
 ## Upstreams
 

@@ -94,7 +94,10 @@ pub(super) fn collect_service_backends(running_pods: &[RunningPod]) -> ServiceBa
             _ => continue,
         };
 
-        for b in &http {
+        for b in http
+            .iter()
+            .filter(|b| pod.serves(b.route.http.service.name.as_str()))
+        {
             let svc_name = b.route.http.service.name.as_str().to_owned();
             let svc_port = b.route.http.port.get();
             tagged
@@ -103,7 +106,10 @@ pub(super) fn collect_service_backends(running_pods: &[RunningPod]) -> ServiceBa
                 .push(((pod.pod_ip, b.pod_port.get()), pod.observed_healthy));
         }
 
-        for b in &tcp {
+        for b in tcp
+            .iter()
+            .filter(|b| pod.serves(b.service_port.service.name().as_str()))
+        {
             let svc_name = b.service_port.service.name().as_str().to_owned();
             let svc_port = b.service_port.port.get();
             tagged
@@ -112,7 +118,10 @@ pub(super) fn collect_service_backends(running_pods: &[RunningPod]) -> ServiceBa
                 .push(((pod.pod_ip, b.pod_port.get()), pod.observed_healthy));
         }
 
-        for b in &udp {
+        for b in udp
+            .iter()
+            .filter(|b| pod.serves(b.service_port.service.name().as_str()))
+        {
             let svc_name = b.service_port.service.name().as_str().to_owned();
             let svc_port = b.service_port.port.get();
             tagged
@@ -642,6 +651,7 @@ mod tests {
             pod_ip: ipv6("fd00:1:2:3::2"),
             resource: web,
             observed_healthy: true,
+            stopped_services: Default::default(),
         };
 
         let site = SiteServiceName::new("postgres-prod").unwrap();
@@ -1045,6 +1055,7 @@ mod tests {
             pod_ip: ipv6("fd00:1:2:3::2"),
             resource: web,
             observed_healthy: true,
+            stopped_services: Default::default(),
         };
         let cluster = PostgresClusterName::new("main").unwrap();
         let server = ipv6("fd00:9:9:9::2");
@@ -1087,6 +1098,7 @@ mod tests {
                 .map(|(_, r)| r.clone())
                 .unwrap(),
             observed_healthy: true,
+            stopped_services: Default::default(),
         };
         assert!(
             build_mount_rules(&[pod2], &app, &unmapped).is_empty(),

@@ -13,9 +13,7 @@ use ipnet::Ipv6Net;
 use podman_rest_client::{
     Config, PodmanRestClient,
     v5::{
-        models::{
-            Namespace, NetworkCreateLibpod, SpecGenerator, StoreInfo, Subnet, VolumeCreateOptions,
-        },
+        models::{NetworkCreateLibpod, StoreInfo, Subnet, VolumeCreateOptions},
         params::{
             ContainerDeleteLibpod, ContainerListLibpod, ImageDeleteLibpod, ImagePullLibpod,
             NetworkDeleteLibpod, VolumeDeleteLibpod,
@@ -654,40 +652,63 @@ impl PodmanRuntime {
         // probe to remove.
         let _probing = self.probe_lock.lock().await;
         self.remove_leftover_probes().await;
-        let created = self
-            .client
-            .v5()
-            .containers()
-            .container_create_libpod(SpecGenerator {
-                image: Some(reference.to_owned()),
-                labels: Some(HashMap::from([(
-                    IMAGE_PROBE_LABEL.to_owned(),
-                    "users".to_owned(),
-                )])),
-                // Never run, but an image with no command of its own cannot
-                // be created without one.
-                command: Some(vec!["true".to_owned()]),
-                image_volume_mode: Some("ignore".to_owned()),
-                netns: Some(Namespace {
-                    nsmode: Some("none".to_owned()),
-                    value: None,
-                }),
-                ..Default::default()
-            })
-            .await
-            .map_err(map_api_err)?;
-        let read = self.read_user_databases(&created.id).await;
+        // The CLI creates it: the REST client cannot decode the create
+        // response where Podman reports no warnings as `null`.
+        let created_output = podman_output(
+            &[
+                "create".to_owned(),
+                "--quiet".to_owned(),
+                "--label".to_owned(),
+                format!("{IMAGE_PROBE_LABEL}=users"),
+                "--network".to_owned(),
+                "none".to_owned(),
+                "--image-volume".to_owned(),
+                "ignore".to_owned(),
+                reference.to_owned(),
+                "true".to_owned(),
+            ],
+            "create",
+        )
+        .await
+        .map_err(|e| {
+            ProtocolSnafu {
+                message: e.to_string(),
+            }
+            .build()
+        })?;
+        if created_output.exit_code != 0 {
+            return ProtocolSnafu {
+                message: format!(
+                    "podman create failed: {}",
+                    String::from_utf8_lossy(&created_output.stderr).trim()
+                ),
+            }
+            .fail();
+        }
+        let created_id = String::from_utf8_lossy(&created_output.stdout)
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if created_id.is_empty() {
+            return ProtocolSnafu {
+                message: "podman create printed no container id",
+            }
+            .fail();
+        }
+        let read = self.read_user_databases(&created_id).await;
         if let Err(e) = self
             .client
             .v5()
             .containers()
-            .container_unmount_libpod(&created.id)
+            .container_unmount_libpod(&created_id)
             .await
         {
-            tracing::warn!(container = %created.id, "could not unmount an image probe container: {e}");
+            tracing::warn!(container = %created_id, "could not unmount an image probe container: {e}");
         }
-        if let Err(e) = self.remove_container_impl(&created.id, true).await {
-            tracing::warn!(container = %created.id, "could not remove an image probe container; the next probe removes it: {e}");
+        if let Err(e) = self.remove_container_impl(&created_id, true).await {
+            tracing::warn!(container = %created_id, "could not remove an image probe container; the next probe removes it: {e}");
         }
         let (passwd, group) = read?;
         Ok(ImageUserFiles {
@@ -899,6 +920,11 @@ impl PodmanRuntime {
         argv.insert(3, "-t".to_string());
         argv.insert(3, "-i".to_string());
         // argv = ["podman", "run", "--rm", "-i", "-t", "--name", …]
+        // spec: LINUX#supervised-units
+        let global = crate::overlay_mount::podman_global_args()
+            .await
+            .map_err(|message| ProtocolSnafu { message }.build())?;
+        let mut argv = crate::overlay_mount::with_global_args(&argv, &global);
 
         let program = argv.remove(0);
         let mut cmd = Command::new(program);
@@ -1468,7 +1494,12 @@ impl ContainerRuntime for PodmanRuntime {
     ) -> BoxFuture<'a, Result<ExecOutput, BoxError>> {
         // podman_args gives the whole command line, program first, and
         // podman_output runs podman itself, so the program is dropped here.
-        Box::pin(async move { podman_output(&podman_args(&spec)[1..], "run").await })
+        Box::pin(async move {
+            // spec: LINUX#supervised-units
+            let global = crate::overlay_mount::podman_global_args().await?;
+            let argv = crate::overlay_mount::with_global_args(&podman_args(&spec), &global);
+            podman_output(&argv[1..], "run").await
+        })
     }
 }
 

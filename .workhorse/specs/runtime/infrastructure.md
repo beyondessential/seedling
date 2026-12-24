@@ -183,7 +183,7 @@ The ingress ports and their protocols are:
 | a [site ingress attachment](site-resources.md#attachments) | the attachment's port | UDP for a `udp` attachment; otherwise TCP, and UDP as well for an `http` or `http2` attachment on a site ingress that terminates TLS |
 
 The runtime MUST redirect a port for a protocol only where the proxy serves a [claim](proxy.md#shared-ports) on that port and protocol.
-An ingress, redirect or site ingress attachment that is left out of the proxy configuration, whether for a [conflict](../language/ingress.md#claims-across-apps) or because the attachment's target cannot be resolved, MUST NOT cause its port to be redirected.
+An ingress, redirect or site ingress attachment that is left out of the proxy configuration, whether for a [conflict](../language/ingress.md#claims-across-apps), because the ingress is [stopped](../language/ingress.md#stopped-ingresses) or because the attachment's target cannot be resolved, MUST NOT cause its port to be redirected.
 
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
 The runtime MUST redirect IPv4 traffic to the proxy's IPv4 address.

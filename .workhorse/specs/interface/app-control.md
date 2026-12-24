@@ -119,6 +119,7 @@ The server MUST refuse the request with `not_found` if the app is not registered
 
 The runtime MUST bring a stopped deployment's running instances to zero without changing its declared bounds or its stored scaling decision.
 The runtime MUST unschedule a stopped job or ingress without removing its declaration.
+The runtime MUST NOT serve a stopped ingress, as [stopped ingresses](../language/ingress.md#stopped-ingresses) specifies.
 A stopped resource's desired [lifecycle state](../overview.md#lifecycle-state) is `Unscheduled`.
 
 The runtime MUST store the stop durably.

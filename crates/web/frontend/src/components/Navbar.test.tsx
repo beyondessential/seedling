@@ -78,6 +78,7 @@ describe("Navbar", () => {
       "Authorised OI keys": "/keys",
       "Container registry allowlist": "/registries",
       Backups: "/backups",
+      "Postgres clusters": "/postgres",
       "Canopy enrolment and reporting": "/canopy",
       "Container images": "/images",
       Services: "/services",

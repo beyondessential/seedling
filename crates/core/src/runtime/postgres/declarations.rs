@@ -120,14 +120,37 @@ pub fn declared_on_cluster(
     cluster: &PostgresClusterName,
 ) -> rusqlite::Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
-    for mapping in mappings::to_cluster(db, cluster)? {
-        if let Some(d) = recorded_one(db, &mapping.app, &mapping.database)?
-            && d.declared
-        {
+    for (_, _, d) in on_cluster(db, cluster)? {
+        if d.declared {
             out.extend(d.extensions);
         }
     }
     Ok(out)
+}
+
+/// What is recorded for each database mapped to `cluster`, by the app and the
+/// database's name in its definition, read in one query. A mapping whose
+/// declaration is not recorded is left out.
+// spec: PGDA#declarations
+pub fn on_cluster(
+    db: &Db,
+    cluster: &PostgresClusterName,
+) -> rusqlite::Result<Vec<(AppName, String, Declared)>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT m.app AS mapped_app, d.database, d.declared, d.min_major, d.port, \
+                d.connections_min, d.connections_max, d.extensions, d.roles \
+         FROM postgres_database_mappings m \
+         JOIN postgres_database_declarations d \
+           ON d.app = m.app AND d.database = m.database \
+         WHERE m.cluster = ?1 \
+         ORDER BY m.app, m.database",
+    )?;
+    stmt.query_map([cluster], |row| {
+        let app: AppName = row.get("mapped_app")?;
+        let (database, declared) = read_row(row)?;
+        Ok((app, database, declared))
+    })?
+    .collect()
 }
 
 /// What is recorded for the database `app` calls `database`.

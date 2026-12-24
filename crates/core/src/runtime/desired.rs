@@ -52,11 +52,46 @@ pub struct DesiredState {
     // spec: RCN#desired-state
     // spec: TRD#teardown
     pub undeclared: Vec<ResourceInstance>,
+    /// While an operation is steering the app, the resources an operator had
+    /// stopped. One the operation has not named is outside the desired state
+    /// and left as it was, which is stopped.
+    // spec: RCN#desired-state
+    pub left_stopped: StoppedSet,
 }
 
 impl DesiredState {
     pub fn is_empty(&self) -> bool {
         self.resources.is_empty() && self.undeclared.is_empty()
+    }
+
+    /// Whether the declared resource `instance` is stopped: held at
+    /// `Unscheduled`, or left stopped by an operation that has not named it.
+    pub fn stops(&self, instance: &ResourceInstance) -> bool {
+        match self
+            .resources
+            .iter()
+            .find(|resource| resource.instance.id == instance.id)
+        {
+            Some(resource) => resource.desired == LifecycleState::Unscheduled,
+            None => instance
+                .name
+                .as_ref()
+                .is_some_and(|name| self.left_stopped.contains(&(instance.kind, name.clone()))),
+        }
+    }
+
+    /// The names of the services held stopped, none of whose routing pools has
+    /// a backend.
+    // spec: LCY#routing-pool
+    pub fn stopped_services(&self) -> BTreeSet<String> {
+        self.resources
+            .iter()
+            .filter(|resource| resource.desired == LifecycleState::Unscheduled)
+            .filter_map(|resource| match &resource.definition {
+                Resource::Service(service) => Some(service.name.to_string()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// `current`, the app's current definition, with each declared resource
@@ -305,7 +340,10 @@ pub fn compute(
             overlay(&mut state, compute_during_operation(progress));
             Ok(state)
         }
-        Some(progress) => Ok(compute_during_operation(progress)),
+        Some(progress) => Ok(DesiredState {
+            left_stopped: stopped.clone(),
+            ..compute_during_operation(progress)
+        }),
     }
 }
 
@@ -462,7 +500,7 @@ fn compute_steady(
 
     Ok(DesiredState {
         resources,
-        undeclared: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -486,7 +524,7 @@ fn compute_during_operation(progress: &OperationProgress) -> DesiredState {
         .collect();
     DesiredState {
         resources,
-        undeclared: Vec::new(),
+        ..Default::default()
     }
 }
 

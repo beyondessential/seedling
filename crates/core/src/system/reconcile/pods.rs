@@ -1,6 +1,9 @@
-use std::{collections::HashMap, collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use serde_json::json;
 use tracing::{debug, error};
 
@@ -20,6 +23,15 @@ use crate::{
 };
 
 use super::RunningPod;
+
+/// How many instances of one app a tick observes, or actuates, at once.
+///
+/// Each takes connections to the container runtime, so an app with thousands
+/// of instances recorded, as an app that runs many Jobs has, would otherwise
+/// open them all together and use up the process's file descriptors, which
+/// every other part of the runtime then fails for.
+// spec: RCN#reconciliation-loop
+const CONCURRENT_INSTANCES: usize = 16;
 
 #[derive(Default)]
 pub(super) struct PodActuationUpdate {
@@ -509,6 +521,7 @@ async fn observe_one_pod<'a>(
                             pod_ip,
                             resource: dr.definition.clone(),
                             observed_healthy: observed_healthy && !observed_unhealthy,
+                            stopped_services: Default::default(),
                         });
                     } else {
                         tracing::warn!(
@@ -568,6 +581,7 @@ async fn actuate_one_pod(
     started_jobs: &HashSet<InstanceId>,
     completed_jobs: &HashSet<InstanceId>,
     crash_looped: &HashSet<InstanceId>,
+    may_start: bool,
 ) -> Option<PodInstanceResult> {
     let dr = obs.dr;
     let result = &mut obs.result;
@@ -888,6 +902,12 @@ async fn actuate_one_pod(
                         return Some(obs.result);
                     }
                 }
+            }
+            // spec: DNS#resolver-lifecycle
+            // No workload is started while the resolver is not healthy; what
+            // is already running, and every stop, carry on.
+            if !may_start {
+                return Some(obs.result);
             }
             // spec: AUTO#recovery-restart
             // spec: LCY#derivation
@@ -1287,6 +1307,7 @@ pub(super) async fn observe_and_actuate(
     started_jobs: &HashSet<InstanceId>,
     completed_jobs: &HashSet<InstanceId>,
     crash_looped: &HashSet<InstanceId>,
+    may_start: bool,
 ) -> PodActuationUpdate {
     // spec: TRD#teardown
     // An undeclared pod instance is held Unscheduled like any other, and
@@ -1328,7 +1349,11 @@ pub(super) async fn observe_and_actuate(
     // rather than being told the instance is gone.
     let mut observed: Vec<ObservedInstance<'_>> = Vec::with_capacity(pod_resources.len());
     let mut failed_results: Vec<PodInstanceResult> = Vec::new();
-    for observation in join_all(observe_futures).await {
+    let observations: Vec<_> = stream::iter(observe_futures)
+        .buffered(CONCURRENT_INSTANCES)
+        .collect()
+        .await;
+    for observation in observations {
         match observation {
             PodObservation::Observed(obs) => observed.push(*obs),
             PodObservation::Failed { dr, result } => {
@@ -1412,10 +1437,14 @@ pub(super) async fn observe_and_actuate(
             started_jobs,
             completed_jobs,
             crash_looped,
+            may_start,
         ));
     }
 
-    let results = join_all(actuate_futures).await;
+    let results: Vec<_> = stream::iter(actuate_futures)
+        .buffered(CONCURRENT_INSTANCES)
+        .collect()
+        .await;
     let results: Vec<PodInstanceResult> = results
         .into_iter()
         .flatten()
@@ -1449,8 +1478,12 @@ pub(super) async fn observe_and_actuate(
         completed_job_instances: Vec::new(),
     };
 
+    // spec: LCY#routing-pool
+    let stopped_services = Arc::new(desired.stopped_services());
+
     for result in results {
-        if let Some(rp) = result.running {
+        if let Some(mut rp) = result.running {
+            rp.stopped_services = Arc::clone(&stopped_services);
             update.running.push(rp);
         }
         update.observations.extend(result.observations);
@@ -1810,6 +1843,7 @@ mod update_tests {
                     &none,
                     &none,
                     &none,
+                    true,
                 )
                 .await
             })
@@ -1907,6 +1941,7 @@ mod update_tests {
                     &none,
                     &none,
                     &none,
+                    true,
                 )
                 .await
             })
