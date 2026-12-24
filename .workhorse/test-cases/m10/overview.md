@@ -32,7 +32,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 
 - [ ] Uninstall an app with a mapped database: the database is held only after every instance is `Unscheduled`, and the app then becomes `NotInstalled` with its mapping kept (verifies spec: TRD, PGDA)
 - [ ] Reinstall that app: it gets a new empty database under the unchanged recorded names (verifies spec: PGDA)
-- [ ] Uninstall an app with a recorded database its definition no longer declares: that database is held too (assumed)
+- [ ] Uninstall an app with a recorded database its definition no longer declares: that database is held too, and a reinstall that declares it again gets a new empty database (verifies spec: TRD, PGDA)
 - [ ] Uninstall while the cluster is down: the app stays `uninstalling` and `postgres_hold_failed` is held with the database as its subject (verifies spec: TRD, FLT)
 - [ ] Keep the hold failing: retries come after one minute, then two, doubling to at most an hour (verifies spec: PGDA)
 - [ ] Bring the cluster back: the hold is retried without waiting for the back-off, the uninstall completes and the fault clears (retry assumed) (verifies spec: FLT, TRD)

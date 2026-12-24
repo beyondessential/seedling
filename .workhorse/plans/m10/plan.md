@@ -6,7 +6,6 @@ The assumptions below hold until those are answered.
 
 ## Assumptions awaiting R9
 
-- An uninstall holds every database of the app recorded on a cluster, declared or not.
 - The held database's record and the mapping change commit together, and are undone together.
 - Nothing is created under the recorded names on a cluster while a hold there is unfinished.
 - Only a database the runtime recorded is held. Roles left without a database are dropped.
@@ -20,6 +19,7 @@ The assumptions below hold until those are answered.
 ## Answered by R9
 
 - A cluster that is not running can be deleted together with the mappings that name it (`unmap` on `/postgres/clusters/delete`). This card builds it, in the method, the CLI and the console. The criteria are on `workhorse/r9` from `fd98cfd1`, and reach this branch with its next update.
+- An uninstall holds every database of the app that the runtime has recorded on a cluster, whether or not the definition still declares it. TRD's teardown section says so from `37aa859b` on `workhorse/r9`.
 
 ## Design notes
 
