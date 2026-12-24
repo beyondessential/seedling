@@ -319,6 +319,21 @@ pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
     }
 }
 
+fn map_params(
+    app: &AppName,
+    database: &str,
+    cluster: &PostgresClusterName,
+    adopt: bool,
+    held_database_id: Option<HeldDatabaseId>,
+) -> Value {
+    let mut params = json!({ "app": app, "database": database, "cluster": cluster });
+    if adopt {
+        params["adopt"] = json!(true);
+    }
+    set(&mut params, "held_database_id", held_database_id);
+    params
+}
+
 async fn databases(client: &OiClient, command: DatabasesCommand) {
     match command {
         DatabasesCommand::List => {
@@ -331,11 +346,7 @@ async fn databases(client: &OiClient, command: DatabasesCommand) {
             adopt,
             held_database_id,
         } => {
-            let mut params = json!({ "app": app, "database": database, "cluster": cluster });
-            if adopt {
-                params["adopt"] = json!(true);
-            }
-            set(&mut params, "held_database_id", held_database_id);
+            let params = map_params(&app, &database, &cluster, adopt, held_database_id);
             print_result(client.request("/postgres/databases/map", params).await);
         }
         DatabasesCommand::Remap {
@@ -361,20 +372,20 @@ async fn databases(client: &OiClient, command: DatabasesCommand) {
 }
 
 async fn held(client: &OiClient, command: HeldCommand) {
+    match held_request(&command) {
+        Some((method, params)) => print_result(client.request(method, params).await),
+        None => refuse(DROP_NOTICE, "drop the held database"),
+    }
+}
+
+/// The request `command` sends, or `None` where it drops a held database
+/// without `--yes` and so sends none.
+// spec: CLI#postgres
+fn held_request(command: &HeldCommand) -> Option<(&'static str, Value)> {
     match command {
-        HeldCommand::List => {
-            print_result(client.request("/postgres/held/list", json!({})).await);
-        }
-        HeldCommand::Drop { id, yes } => {
-            if !yes {
-                refuse(DROP_NOTICE, "drop the held database");
-            }
-            print_result(
-                client
-                    .request("/postgres/held/drop", json!({ "id": id }))
-                    .await,
-            );
-        }
+        HeldCommand::List => Some(("/postgres/held/list", json!({}))),
+        HeldCommand::Drop { id, yes: true } => Some(("/postgres/held/drop", json!({ "id": id }))),
+        HeldCommand::Drop { yes: false, .. } => None,
     }
 }
 
@@ -515,6 +526,38 @@ mod tests {
 
     fn main() -> PostgresClusterName {
         PostgresClusterName::new("main").expect("a valid cluster name")
+    }
+
+    // spec: CLI#postgres
+    #[test]
+    fn a_held_database_is_dropped_only_once_told_to() {
+        let id = HeldDatabaseId::generate();
+        assert_eq!(held_request(&HeldCommand::Drop { id, yes: false }), None);
+        assert!(DROP_NOTICE.contains("removed permanently"));
+        assert_eq!(
+            held_request(&HeldCommand::Drop { id, yes: true }),
+            Some(("/postgres/held/drop", json!({ "id": id.to_string() })))
+        );
+        assert_eq!(
+            held_request(&HeldCommand::List),
+            Some(("/postgres/held/list", json!({})))
+        );
+    }
+
+    // spec: CLI#postgres
+    #[test]
+    fn a_mapping_names_the_held_database_it_restores() {
+        let id = HeldDatabaseId::generate();
+        let app = AppName::new("shop").expect("a valid app name");
+        assert_eq!(
+            map_params(&app, "orders", &main(), false, Some(id)),
+            json!({
+                "app": "shop",
+                "database": "orders",
+                "cluster": "main",
+                "held_database_id": id.to_string(),
+            })
+        );
     }
 
     // spec: CLI#postgres

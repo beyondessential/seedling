@@ -36,6 +36,8 @@ fn work_is_due_as_soon_as_its_cluster_accepts_connections_again() {
 
 #[cfg(unix)]
 mod uninstall {
+    use std::time::Duration;
+
     use serde_json::json;
 
     use super::super::rig::{Rig, SCRIPT};
@@ -104,21 +106,22 @@ mod uninstall {
             )
             .unwrap()
         });
-        let unit = format!("seedling-{}.service", instance.display_name);
-        rig.oi
-            .block_on(rig.oi.state.driver.process.start_unit(&unit))
-            .unwrap();
+        let observe = |rig: &Rig, kind: &'static str| {
+            let instance = instance.clone();
+            rig.oi.state.db.call(move |db| {
+                crate::runtime::history::insert_observation(db, &instance, kind, &json!({}))
+                    .unwrap();
+            });
+        };
+        observe(&rig, "container_running");
         rig.uninstall();
 
         rig.uninstall_phase();
-        assert_eq!(
-            rig.databases("main"),
-            ["shop_orders"],
-            "its unit was loaded"
-        );
+        assert_eq!(rig.databases("main"), ["shop_orders"], "its pod runs");
         assert!(rig.is_installed_or_uninstalling());
 
-        rig.uninstall_phase();
+        observe(&rig, "container_exited");
+        observe(&rig, "container_removed");
         rig.uninstall_phase();
         assert_eq!(rig.databases("main"), ["shop_orders_held_1"]);
         assert!(!rig.is_installed_or_uninstalling());
@@ -286,5 +289,61 @@ mod uninstall {
         rig.uninstall_phase();
         assert!(!rig.is_installed_or_uninstalling());
         assert!(rig.held().is_empty(), "nothing needs holding any more");
+    }
+
+    // spec: PGCL#cluster-deletion
+    // spec: PGDA#held-databases
+    // spec: FLT#app-faults
+    #[test]
+    fn deleting_a_cluster_that_is_down_with_its_mappings_lets_a_waiting_uninstall_end() {
+        let mut rig = rig!();
+        rig.call(
+            "/postgres/clusters/create",
+            json!({
+                "name": "down",
+                "base_image": "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie",
+            }),
+        )
+        .unwrap();
+        rig.app("shop", SCRIPT);
+        rig.map("shop", "down", json!({})).unwrap();
+        rig.oi.state.db.call(|db| {
+            crate::runtime::postgres::mappings::record_objects(
+                db,
+                &"shop".parse().unwrap(),
+                "orders",
+                &[None],
+            )
+            .unwrap();
+        });
+        rig.uninstall();
+        rig.uninstall_phase();
+        assert_eq!(rig.hold_faults().len(), 1);
+
+        // The reconcile loop is what stops the cluster the deletion waits on,
+        // with the uninstall it is also busy with waiting on that cluster.
+        let Rig { oi, reconciler, .. } = &mut rig;
+        let started = std::time::Instant::now();
+        let deleted = std::thread::scope(|scope| {
+            let oi = &*oi;
+            let deleting = scope.spawn(move || {
+                oi.call(
+                    "/postgres/clusters/delete",
+                    json!({ "name": "down", "unmap": true }),
+                )
+            });
+            while !deleting.is_finished() && started.elapsed() < Duration::from_secs(60) {
+                oi.block_on(reconciler.tick());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(deleting.is_finished(), "neither waits on the other");
+            deleting.join().unwrap()
+        });
+        assert_eq!(deleted.unwrap()["unmapped"][0]["app"], "shop");
+
+        rig.uninstall_phase();
+        assert!(!rig.is_installed_or_uninstalling());
+        assert!(rig.hold_faults().is_empty());
+        assert!(rig.held().is_empty());
     }
 }

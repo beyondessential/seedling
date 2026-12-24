@@ -47,6 +47,9 @@ const label = (d: { app: string; database: string }) => `${d.app} / ${d.database
 
 const monoSx = { fontFamily: "monospace" };
 
+/** An option whose label runs past one line keeps its radio beside the first. */
+const optionSx = { alignItems: "flex-start", "& .MuiFormControlLabel-label": { py: 0.875 } };
+
 /** The database the mapping starts from: a new one, the one an operator placed
  *  on the cluster, or a held one, by its id. */
 const CREATE = "create";
@@ -129,6 +132,7 @@ export function MapDatabaseDialog({
               key={h.id}
               value={h.id}
               control={<Radio size="small" />}
+              sx={optionSx}
               label={
                 <>
                   Restore{" "}
@@ -146,11 +150,13 @@ export function MapDatabaseDialog({
           <FormControlLabel
             value={CREATE}
             control={<Radio size="small" />}
+            sx={optionSx}
             label="Create an empty database"
           />
           <FormControlLabel
             value={ADOPT}
             control={<Radio size="small" />}
+            sx={optionSx}
             label={
               <>
                 Adopt the database the cluster already holds as{" "}

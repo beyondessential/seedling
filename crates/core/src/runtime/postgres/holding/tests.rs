@@ -389,3 +389,74 @@ fn a_remapping_interrupted_before_its_adoption_is_adopted_by_the_readiness_pass(
     ));
     assert_eq!(owner.as_deref(), Some("shop_orders"));
 }
+
+/// Unmap `shop`'s database, ending the runtime's session while the server
+/// waits to commit the renaming, with the cluster out of reach from then on
+/// where `then_down` says so.
+fn unmap_losing_the_connection(rig: &Rig, then_down: bool) -> (String, String) {
+    // Conflicts with the renaming's own lock, and with nothing before it.
+    let blocker = rig.session("main", "postgres");
+    rig.oi
+        .block_on(blocker.run_for_tests(
+            "block the renaming",
+            "BEGIN; COMMENT ON DATABASE shop_orders IS 'busy'",
+        ))
+        .unwrap();
+    let watcher = rig.session("main", "postgres");
+    let waiting = "SELECT pid::text FROM pg_stat_activity \
+                   WHERE query LIKE $1 AND wait_event_type = 'Lock'";
+    std::thread::scope(|scope| {
+        let unmapping = scope.spawn(|| {
+            rig.oi.call(
+                "/postgres/databases/unmap",
+                json!({ "app": "shop", "database": "orders" }),
+            )
+        });
+        let pid = loop {
+            assert!(!unmapping.is_finished(), "the renaming waits for the lock");
+            if let Some(pid) = rig
+                .oi
+                .block_on(watcher.query_text(waiting, "ALTER DATABASE%"))
+            {
+                break pid;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if then_down {
+            rig.stop("main");
+        }
+        rig.oi
+            .block_on(watcher.run_for_tests(
+                "end the session",
+                &format!("SELECT pg_terminate_backend({pid})"),
+            ))
+            .unwrap();
+        unmapping.join().unwrap().unwrap_err()
+    })
+}
+
+// spec: PGDA#held-databases
+// spec: PGM#unmapping-a-database
+#[test]
+fn a_connection_lost_during_the_renaming_is_looked_into_before_it_is_answered_for() {
+    let mut rig = rig!("main");
+    rig.shop_on("main");
+
+    // The cluster can still be asked, and says that nothing was renamed.
+    let refused = unmap_losing_the_connection(&rig, false);
+    assert_eq!(refused.0, "internal");
+    assert!(refused.1.contains("nothing has changed"), "{}", refused.1);
+    assert!(rig.records().is_empty());
+    assert_eq!(rig.mapped_to().as_deref(), Some("main"));
+    assert!(rig.roles("main").iter().all(|(_, login)| *login));
+
+    // It cannot, so neither answer is given, and the hold is finished later.
+    let refused = unmap_losing_the_connection(&rig, true);
+    assert_eq!(refused.0, "internal");
+    assert!(refused.1.contains("will finish it"), "{}", refused.1);
+    assert_eq!(rig.records()[0].state, State::Holding);
+    rig.run("main");
+    rig.settle();
+    assert_eq!(rig.records()[0].state, State::Held);
+    assert_eq!(rig.databases("main"), ["shop_orders_held_1"]);
+}
