@@ -323,6 +323,8 @@ Before the console restarts, upgrades or deletes a cluster, unmaps or remaps a P
 | remapping a Postgres database | its database on the previous cluster is held, and its app uses the one placed on the target |
 | dropping a held database | its data is removed permanently |
 
+Where the cluster has [held databases](../runtime/postgres/databases.md#held-databases), the confirmation of its deletion MUST also state how many, and that they can no longer be restored one by one.
+
 ## Connected clients
 
 The console MUST show the open web sessions, shell sessions and port forwards, and the recently active actors, that [`/connected-clients/list`](serving.md#connected-clients) reports.
