@@ -41,9 +41,9 @@ provides:
       how: sign in to the web UI with the password seedling-rig
   fixtures:
     - "the daemon and web interface installed from the commit's package, as systemd services"
-    - "demo apps registered, installed and running: hello-world, http-tour, workloads-tour, actions-and-gates, paired-provider, paired-consumer"
+    - "demo apps registered, installed and running: hello-world, http-tour, actions-and-gates, paired-provider, paired-consumer"
     - params-tour registered and not installed, missing its required parameter
-    - "rig-ctl in the guest: seedling-ctl pointed at the daemon and authorised"
+    - "in the guest, rig-ctl: seedling-ctl pointed at the daemon and authorised; and rig-curl: curl for an app's hostname"
 ---
 
 # VM rig on the BES Linux image
@@ -55,14 +55,21 @@ Drive it with `rig exec`, which runs a command in the guest as `ubuntu`, who has
 - `workhorse-local rig exec <lease> -- rig-ctl apps show hello-world` runs the CLI.
 - `workhorse-local rig exec <lease> -- sudo journalctl -u seedling -n 100` reads the daemon's log. `seedling-web` is the web interface's unit.
 - `workhorse-local rig exec <lease> -- sudo podman ps` lists what the daemon runs. Podman, systemd and nftables in the guest are the lease's own, so change them freely: `rig reset` puts the machine back as it was seeded.
-- `workhorse-local rig exec <lease> -- curl -k --resolve 'hello-world.demo.internal:443:[::1]' https://hello-world.demo.internal/` reaches a demo app. Use the IPv6 loopback address: the daemon does not redirect the host's own IPv4 traffic to its proxy.
+- `workhorse-local rig exec <lease> -- rig-curl https://hello-world.demo.internal/` reaches a demo app through the proxy, as an outside client would.
 
 The rig's port reaches the web UI's HTTP port and nothing else in the guest, because a machine rig forwards one TCP port. Live events use a UDP port, so the web UI here does not update by itself, and the demo apps cannot be opened in a browser on the host.
 
-What differs from a deployed host, all of it in `/etc/systemd/system/*.service.d/rig.conf` and `web.toml`:
+What the seed changes beyond installing the package, all in `rigs/shared/vm/guest-seed`:
 
 - The guest is not logged in to Tailscale, so the daemon listens on loopback alone, and the web UI signs in by password and listens on every address of the guest.
-- The binaries are a debug build, so timings say nothing about a release.
+- `podman.socket` is enabled, the firewall lets Seedling's proxy and resolver containers reach the daemon, and `net.ipv6.ip_nonlocal_bind` is on. Each makes up for something the image, the package or the daemon does not do, so a problem in one of those areas may be hidden here.
+
+The binaries are a debug build, so timings say nothing about a release.
+
+Two faults of the system under test show here:
+
+- AppArmor denies signals between processes in the containers the daemon starts, which hangs PostgreSQL among others. `docs/dev-vm.md` has the remedy.
+- `workloads-tour` is left out of the demo apps, because installing it takes every other app offline.
 
 A build takes several minutes. The compiler cache is kept between builds in `~/.cache/seedling/`, and the image (about 3.4 GB) is downloaded once per machine.
 

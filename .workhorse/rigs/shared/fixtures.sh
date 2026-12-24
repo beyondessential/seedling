@@ -1,10 +1,12 @@
 #!/bin/sh
-# Register and install demo apps so the screens have something to show.
-# Usage: fixtures.sh <ctl> <demos-dir>
+# Register and install demo apps so there is something to look at.
+# Usage: fixtures.sh <ctl> <demos-dir> <demo>...
+# params-tour is always registered too, and left uninstalled.
 set -eu
 ctl="$1"
 demos="$2"
-for demo in hello-world http-tour workloads-tour actions-and-gates paired-provider paired-consumer; do
+shift 2
+for demo in "$@"; do
     "$ctl" apps create "$demo" "$demos/$demo/"
     "$ctl" apps install "$demo"
 done

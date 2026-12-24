@@ -3,4 +3,4 @@
 # proxy serves a demo app again. Runs on the host.
 set -eu
 curl -fsS --max-time 5 -o /dev/null "http://$RIG_HOST:$RIG_PORT/healthz"
-ssh -F "$RIG_SSH_CONFIG" rig 'curl -fsSk --max-time 5 -o /dev/null --resolve "hello-world.demo.internal:443:[::1]" https://hello-world.demo.internal/'
+ssh -F "$RIG_SSH_CONFIG" rig rig-curl -fsS --max-time 5 -o /dev/null https://hello-world.demo.internal/

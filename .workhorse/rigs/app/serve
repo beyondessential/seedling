@@ -65,7 +65,9 @@ exec "$BIN/seedling-ctl" --endpoint "127.0.0.1:$oi_port" --trust-any --key-file 
 CTL
 chmod +x "$ctl"
 
-"$RIG_SHARED_DIR/shared/fixtures.sh" "$ctl" "$RIG_SOURCE/demos" > "$work/fixtures.log" 2>&1 || {
+"$RIG_SHARED_DIR/shared/fixtures.sh" "$ctl" "$RIG_SOURCE/demos" \
+    hello-world http-tour workloads-tour actions-and-gates paired-provider paired-consumer \
+    > "$work/fixtures.log" 2>&1 || {
     echo "fixtures failed:" >&2
     cat "$work/fixtures.log" >&2
     exit 1
