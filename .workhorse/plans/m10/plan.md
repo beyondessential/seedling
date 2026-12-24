@@ -31,12 +31,27 @@ Checked against PostgreSQL 18.7:
 - `DROP DATABASE` cannot run in a transaction, so a drop has intermediate states that a rename does not.
 - `DROP ROLE` fails while the role owns an object in another database. A drop checks for that before it drops the database, so that it fails with the data still there.
 
+### Who owns the objects on a cluster
+
+- `postgres_database_objects` says which database and roles on a cluster are a Postgres database's. Recording a hold moves them to the held database's record in the same commit, and undoing it moves them back, so exactly one record owns them at any moment. A retried uninstall, a reinstall and a second unmapping then each find nothing left to hold without a check of their own.
+- A held database's record has a state: `holding`, `held`, `restoring` or `dropping`. Every state but `held` is unfinished work that only goes forward after a restart. Undoing is for the request or the uninstall attempt still running, which has in memory what it needs to undo.
+- An unfinished record keeps the names it renames from, so it can be finished after the app is gone from the registry.
+- A record stays `holding` until the whole operation is done: past the adoption for a remapping, and past the last of the holds for a deregistration. A crash part way through undoing then ends as a finished hold, which loses nothing.
+- Where the connection drops while the renaming commits, the runtime looks on the cluster for either name. Where it cannot tell, it neither undoes nor finishes: the record stays `holding`, the request answers `internal` saying so, and the reconciler settles it.
+
+### Locks
+
+- The reconciler has to hold a cluster against the operator methods, so the per-cluster locks move from `OiState` to `running::Databases` on the driver, as `tokio` mutexes like the per-database guards already there.
+- The order is always the cluster, or clusters by name, then the database, then the tuning hold.
+- The reconciler only tries a cluster's lock and comes back next tick. `delete_cluster` holds it for up to five minutes while it waits for the reconciler to tear the cluster down, so waiting on it would stop both.
+
 ### Uninstall
 
-- `holding::on_uninstall` is called inside a database closure and cannot reach a cluster. The holds move out of it, to run after every instance is `Unscheduled` and before the transition to `NotInstalled`.
-- Completion can still fail after the holds: H10 made it clear the app's faults before the transition, and try again next tick where it cannot. The retry must find nothing left to hold, so a finished hold forgets the database's recorded objects in the same commit.
+- `holding::on_uninstall` is called inside a database closure and cannot reach a cluster. The holds move out of it, to run after every instance is `Unscheduled` and before that closure.
+- Completion can still fail after the holds: H10 made it clear the app's faults before the transition, and try again next tick where it cannot. That retry finds nothing left to hold.
 - That clearing covers `postgres_hold_failed` as the uninstall completes. A hold that succeeds while the uninstall waits on another still clears its own fault.
-- The back-off is per database and in memory. A restart starts it again at one minute.
+- The back-off is per database and in memory, on `retry::Backoff`. `RetryGate` does not fit: it forgets a streak after a gap as long as its cap, so at an hour's delay it would start again at a minute. A restart starts it again at one minute.
+- Each hold is bounded in time, as the readiness pass is, since it runs in the reconcile loop.
 
 ### Remap
 
@@ -49,3 +64,88 @@ Checked against PostgreSQL 18.7:
 - The map dialog replaces the adopt checkbox with one choice between restoring, creating and adopting, since a request takes only one of them.
 - The dialog opens on the cluster that holds the most recent matching held database, where there is one.
 - Where the chosen cluster holds a match, nothing is selected and Map stays disabled until the operator chooses, so that neither old nor empty data is used by accident. Where it holds none, creating an empty database is selected.
+- Where the held listing cannot be read, the map dialog says so and selects nothing, rather than reading as none held.
+- The cluster row keeps one Delete control. While the cluster is starting, stopped or failed and has databases mapped, it opens the confirmation for deleting it with its mappings and sends `unmap`. In any other state it is as it is now.
+
+### Left to other cards
+
+- The configuration backup gains held databases with "Back up Postgres clusters through Canopy". It holds nothing of Postgres yet.
+- Refusing a drop during an upgrade is the upgrade card's.
+
+## Checklist
+
+Each section leaves the branch building, with its own tests from the [test cases](../../test-cases/m10/overview.md).
+
+### Records and names
+
+- [ ] Add a migration, at the next free number after the latest on the branch, with `postgres_held_databases` (id, app, database, cluster, held name, name renamed from, cause, state, time held) and `postgres_held_database_roles` (declared name, held name, name renamed from), the held names unique
+- [ ] Add `HeldDatabaseId` beside `HeldVolumeId` in `crates/protocol/src/names.rs`, and use it for the optional held ids the mapping events already carry
+- [ ] Add `runtime/postgres/held.rs`: read, list, count per cluster, record a hold, undo one, change state, discard. Recording and undoing move the objects and the mapping in one commit
+- [ ] Count held names in `databases::taken_databases` and `taken_roles`, and check them in `databases::record` in the same transaction, so that a proposal and a hold cannot take one name
+- [ ] Allocate held names as `<app>_<database>_held_<n>`, and the same with the role's name for a role, free among recorded names and those the caller read from the cluster, within PostgreSQL's length limit
+- [ ] Make `discard_app_state` delete the app's mappings and recorded objects. Nothing deletes them today, since deregistration refuses while any exist
+
+### Statements on a cluster
+
+- [ ] Add to `admin::Session`: end a database's sessions, list role names, rename a database with its roles in one transaction, drop a database, drop roles in one transaction, and list what a role owns or is granted outside one database
+- [ ] Test each against `testing::Server`, with a rename that fails part way, by giving it a held role name that already exists
+
+### Holding
+
+- [ ] Replace the stub in `holding.rs` with the hold as separate steps, so that a test can stop between any two: look at what the cluster holds, record, stop logins, end sessions, rename, finish
+- [ ] Undo a hold whose renaming failed: roles log in again unless retired, then the record is undone. Leave one whose outcome is unknown as `holding`
+- [ ] Drop roles left without a database, after checking that they own nothing elsewhere
+- [ ] Move the cluster locks to `running::Databases`, and change their callers in `postgres.rs`, `databases.rs` and `tuning.rs` and their test
+- [ ] Have `readiness::pass` leave a database not ready, naming why, while its cluster has an unfinished record of it
+
+### In the reconciler
+
+- [ ] Add `reconcile/held.rs`: before the readiness pass, settle each unfinished record whose cluster's lock is free and which accepts connections, with a back-off, logging what fails
+- [ ] Hold each database an uninstalling app has recorded on a cluster, before the teardown closure, and remove `on_uninstall` from it
+- [ ] Retry on the back-off, and at once when a cluster that was not accepting connections comes to
+- [ ] File `postgres_hold_failed` per database through `file_once`, and clear it when that database's hold succeeds or is no longer needed
+- [ ] Add the `PostgresDatabaseHeld` and `PostgresHeldDatabaseDropped` events to `crates/protocol/src/events.rs`, the first emitted without an actor from here
+
+### Unmapping, remapping and deregistration
+
+- [ ] Unmap through the hold in place of `refuse_while_held`, answering with the held id, or null where no recorded database is there
+- [ ] Remap by holding on the previous cluster, then adopting on the target. Rename back and undo where the adoption took nothing over
+- [ ] Deregister by finishing the app's unfinished records and holding what it still has, under each cluster's lock in name order, then discarding. Where a hold fails, undo the earlier ones and leave the app registered
+- [ ] Remove `HOLDING_UNAVAILABLE`, and replace the four tests the test cases name
+
+### Restoring
+
+- [ ] Split `readiness::cannot_hold`, so that `adopt` refuses only an older major before it takes anything over, and a missing extension leaves the database not ready
+- [ ] Take `held_database_id` in `map_database`: a UUID of a `held` record of this app, database and cluster, with nothing on the cluster under a recorded name
+- [ ] Allocate recorded names for held roles that have none, in the commit that records the mapping and marks the record `restoring`
+- [ ] Rename to the recorded names, adopt, then discard the record. Undo to `held` and unmapped where the renaming fails. Settling a `restoring` record after a restart runs the same steps
+- [ ] Refuse `adopt` while the cluster has an unfinished record of the database, which could otherwise adopt the one being held
+
+### Listing, dropping and deleting
+
+- [ ] Add `handler/postgres/held.rs` with `/postgres/held/list` and `/postgres/held/drop`, registered in `handler.rs`
+- [ ] Drop by checking the roles own nothing elsewhere, marking the record `dropping`, dropping the database with its sessions, then its roles, then the record. Settling one after a restart goes on from whatever is left
+- [ ] Fill `held_databases` in `list_clusters`
+- [ ] Take `unmap` in `delete_cluster`: refuse unless `observe` finds the cluster starting, stopped or failed. Remove the mappings, objects and held records in the commit that deletes the cluster, and answer with and emit what it removed
+- [ ] Name each held and each unmapped database, with its app, in the held volume's reason
+
+### CLI and docs
+
+- [ ] Add `postgres held list` and `postgres held drop <id> --yes`, and `--unmap` on `clusters delete`
+- [ ] Have `clusters delete` without `--yes` read the listing and add how many held databases go with it, or say that it could not tell
+- [ ] Update "Postgres databases" and "Postgres clusters" in `docs/deploying.md`, which say that holding is not available, and the uninstall part of `docs/skill/debugging-runtime.md`
+
+### Console
+
+- [ ] Add the held type to `types.ts`, a fixture, and the `/postgres/held/list` query to `Postgres.tsx`, passing null on where it could not be read
+- [ ] Fill `ClusterHeldDatabases` in `ClusterSection.tsx` with the table and the drop confirmation from the mockup
+- [ ] Replace the adopt checkbox in `MapDatabaseDialog` with the one choice from the mockup, opening on the cluster with the latest matching held database, and dropping the choice when the cluster changes
+- [ ] Add the held databases sentence and the delete-with-mappings confirmation to `ClusterActions` in `ClusterTable.tsx`
+- [ ] Extend `Postgres.test.tsx`, its event list and the number of reads it expects included
+- [ ] Compare the built view with the mockup in a browser
+
+### Before review
+
+- [ ] Go through `docs/failure-modes.md` against the change, section 7's four questions for each state of a held record above all
+- [ ] Run `cargo clippy`, `cargo fmt`, the `etc/ci/` checks, and the frontend's lint, type check and tests
+- [ ] Tick each test case an automated test covers

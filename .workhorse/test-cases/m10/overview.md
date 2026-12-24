@@ -3,7 +3,7 @@
 Most of these need a real PostgreSQL server, which `runtime/postgres/testing.rs` starts and `serve` in the mapping tests puts in a cluster's place.
 CI's runner image has PostgreSQL 18, so they run there.
 
-Three mapping tests assert that holding is unavailable, and give way to the cases here: `adopting_and_restoring_together_is_refused_and_restoring_names_holding`, `a_database_the_cluster_holds_cannot_be_unmapped_or_remapped_until_holding_exists` and `a_role_the_cluster_holds_without_the_database_is_not_unmapped_from_under_it`.
+Four mapping tests assert that holding is unavailable, and give way to the cases here: `adopting_and_restoring_together_is_refused_and_restoring_names_holding`, `a_database_the_cluster_holds_cannot_be_unmapped_or_remapped_until_holding_exists`, `a_role_the_cluster_holds_without_the_database_is_not_unmapped_from_under_it` and the deregistration half of `a_cluster_and_an_app_with_a_mapping_cannot_be_removed`.
 
 ## Holding
 
@@ -26,6 +26,8 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Stop the runtime after the record is committed and before the renaming, then start it: the renaming is finished and the database is held and unmapped (verifies spec: PGDA)
 - [ ] Stop the runtime after the renaming and before it is recorded as finished, then start it: the hold is recorded as finished without renaming anything again (verifies spec: PGDA)
 - [ ] Start the runtime with a hold unfinished while the cluster is down: it is finished once the cluster runs, and nothing is created under the recorded names before then (verifies spec: PGDA)
+- [ ] Lose the connection while the renaming commits, with the cluster then unreachable: the request answers `internal`, the hold stays unfinished, and it is settled once the cluster is reachable (verifies spec: PGDA)
+- [ ] Map with `adopt` to a cluster with an unfinished hold of that database: refused, and the database being held is not adopted
 
 ## Uninstall
 
@@ -38,6 +40,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Uninstall an app with two databases on two clusters, one of them down: the first is held once, the app waits on the second alone, and the first is not held again on each retry (verifies spec: PGDA)
 - [ ] Make the clearing of the app's faults fail once its database is held: the app stays `uninstalling`, and the next attempt completes without holding anything again (verifies spec: TRD, PGDA)
 - [ ] Restart the runtime while an uninstall waits on a hold: the uninstall goes on, and completes once the hold succeeds (verifies spec: TRD)
+- [ ] Delete a cluster while an uninstall waits on a hold there: the reconciler goes on, and the deletion does not run into its five-minute limit
 
 ## Remap
 
@@ -49,6 +52,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 
 - [ ] Deregister an uninstalled app whose database was adopted since: the database is held, then the app's mappings, names and passwords are discarded (verifies spec: TRD)
 - [ ] Deregister where a hold fails: the app stays registered with its state as it was (verifies spec: TRD)
+- [ ] Deregister an app with databases on two clusters where the second hold fails: the first database is back under its recorded names with its mapping, and the app stays registered (verifies spec: TRD, PGDA)
 - [ ] Deregister an app that has held databases: they stay listed with its name (verifies spec: PGDA)
 - [ ] Register an app of the same name again and restore one: it comes back under the new recorded names, and its roles log in with the new passwords (verifies spec: PGDA)
 
@@ -108,6 +112,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Open it where the cluster has none: creating an empty database is selected and Map is enabled
 - [ ] Change the cluster after choosing a held database: the choice is dropped, and the options are those of the new cluster
 - [ ] Open it where only the second cluster has a matching held database: it opens on that cluster
+- [ ] Open it where the held listing could not be read: it says so, and nothing is selected
 - [ ] Held databases of another app or another database name are not offered (verifies spec: PGDA)
 - [ ] Each choice sends its own request: `held_database_id` alone, `adopt` alone, or neither (verifies spec: PGM)
 - [ ] A restore the server refuses shows the reason in the dialog and keeps it open
