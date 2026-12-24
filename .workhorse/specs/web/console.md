@@ -309,12 +309,15 @@ The console MUST let the operator create, update, back up, restart, upgrade and 
 Creating and updating a cluster, backing one up, setting or clearing the Postgres budget, setting an override, adding a catalog entry and mapping a Postgres database MUST require the `write` [safety mode](#guarded-controls); restarting, upgrading and deleting a cluster, removing an override or a catalog entry, remapping and unmapping a Postgres database and dropping a held database MUST require the `dangerous` mode.
 It MUST let the operator open a [database shell](../interface/shells.md#database-shells) on a cluster, as for an app's [shells](#shells), requiring the `dangerous` mode for a `psql` session as a superuser and the `write` mode for any other.
 
+While a cluster is not running and Postgres databases are mapped to it, the console MUST let the operator delete it with its mappings.
+
 Before the console restarts, upgrades or deletes a cluster, unmaps or remaps a Postgres database, or drops a held database, it MUST ask the operator to confirm, stating the consequence:
 
 | action | consequence |
 | --- | --- |
 | restarting a cluster | every app with a database on the cluster loses its connections while it restarts |
 | deleting a cluster | the cluster stops, and its data is held, awaiting the operator's confirmation |
+| deleting a cluster with its mappings | its data is held, and its Postgres databases are unmapped without being held, so their apps' workloads using them cannot start |
 | upgrading a cluster | every workload using a database on the cluster stops until the upgrade ends |
 | unmapping a Postgres database | its database is held on the cluster, and its app's workloads using it cannot start |
 | remapping a Postgres database | its database on the previous cluster is held, and its app uses the one placed on the target |

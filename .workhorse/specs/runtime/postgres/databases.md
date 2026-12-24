@@ -144,6 +144,7 @@ When the runtime starts and finds a held database recorded whose renaming it did
 
 A failed hold fails an unmapping, a remapping or a deregistration, which the runtime MUST reject or leave undone.
 An uninstall MUST NOT complete while a hold it needs has not succeeded: the runtime MUST retry the hold, with a wait that starts at one minute, doubles with each consecutive failure and is capped at one hour, and MUST hold the [`postgres_hold_failed`](../faults.md#app-faults) fault for the Postgres database until it succeeds.
+An uninstall no longer needs a hold once the Postgres database's mapping is removed with its cluster's [deletion](clusters.md#cluster-deletion).
 The next time the Postgres database is live on a cluster other than by a restore, the runtime creates a new database for it under its unchanged recorded names.
 The runtime MUST NOT drop a held database until an operator confirms it.
 Dropping a held database MUST drop its roles with it, and discard its record.

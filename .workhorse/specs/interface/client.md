@@ -391,7 +391,7 @@ The CLI MUST offer a command for each [Postgres method](postgres.md), taking eac
 | `postgres clusters restart <name>` | `/postgres/clusters/restart` |
 | `postgres clusters upgrade <name> <major>` | `/postgres/clusters/upgrade` |
 | `postgres clusters backup <name>` | `/postgres/clusters/backup` |
-| `postgres clusters delete <name>` | `/postgres/clusters/delete` |
+| `postgres clusters delete <name>` | `/postgres/clusters/delete`, taking `--unmap` |
 | `postgres budget get` | `/postgres/budget/get` |
 | `postgres budget set` | `/postgres/budget/set`, taking `--memory` and `--processors`, each a value or `default` |
 | `postgres catalog list`, `add`, `remove` | `/postgres/catalog/list`, `/add`, `/remove` |

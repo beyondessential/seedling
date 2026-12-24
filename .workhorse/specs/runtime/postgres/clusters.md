@@ -98,11 +98,18 @@ The runtime MUST keep that directory beneath directories only the runtime can tr
 
 ### Cluster deletion
 
-The runtime MUST reject the deletion of a cluster while any [mapping](databases.md#mappings) names it, whether or not its Postgres database is live.
-Checking that no mapping names the cluster and deleting it MUST be one indivisible step.
+The runtime MUST reject the deletion of a cluster while any [mapping](databases.md#mappings) names it, whether or not its Postgres database is live, unless the operator asks for the cluster to be deleted with its mappings.
+The runtime MUST reject a deletion with its mappings unless it has determined that the cluster is not running.
+On a deletion with its mappings, the runtime MUST remove every mapping that names the cluster without [holding](databases.md#held-databases) its database, and MUST emit a `PostgresDatabaseUnmapped` event with no held database for each.
+Checking the mappings that name the cluster, removing them and deleting the cluster MUST be one indivisible step.
 When it deletes a cluster, the runtime MUST stop it and [hold](../actuation.md#held-volumes) its data as a held volume, with the app name that is its cluster key and the volume name `data`.
 When it deletes a cluster, the runtime MUST clear every fault filed against the cluster's key and the `backup_failed` fault of its backup source, and MUST stop reporting it to Canopy.
 The cluster's [held databases](databases.md#held-databases) go with that data: the held volume's reason MUST name each of them, with its app and Postgres database, and the runtime MUST then discard their records.
+On a deletion with its mappings, the held volume's reason MUST also name each Postgres database whose mapping was removed, with its app.
+
+> [!NOTE]
+> A cluster that never runs again cannot have a database held on it, so without this its mappings could not be removed and its apps' uninstalls would wait on it forever.
+> Its data is held whole, so a restored cluster can take its databases back by [adoption](databases.md#adoption-of-placed-databases).
 
 ## Images
 

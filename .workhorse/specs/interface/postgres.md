@@ -143,10 +143,12 @@ The result is `{ "run_id": <string> }`, once the run has started, and the server
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | the cluster's name |
+| `unmap` | boolean | no, default `false` | when `true`, the cluster is deleted with the mappings that name it |
 
-The server MUST reject the request with `requirements_invalid` while a Postgres database is mapped to the cluster, and its `message` MUST name each such database's app and name.
+Without `unmap`, the server MUST reject the request with `requirements_invalid` while a Postgres database is mapped to the cluster, and its `message` MUST name each such database's app and name.
+With `unmap`, the server MUST reject the request with `requirements_invalid` unless the runtime has determined that the cluster is not running.
 If the cluster's data cannot be held, the server MUST answer with `internal`.
-On success the result is `{ "deleted": true, "held_id": <string> }`, giving the held volume holding the cluster's data, and the server MUST emit a `PostgresClusterDeleted` event.
+On success the result is `{ "deleted": true, "held_id": <string>, "unmapped": [{ "app": <string>, "database": <string> }] }`, giving the held volume holding the cluster's data and each Postgres database whose mapping was removed, and the server MUST emit a `PostgresClusterDeleted` event.
 
 ## Postgres budget
 
