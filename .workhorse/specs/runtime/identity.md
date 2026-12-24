@@ -11,7 +11,6 @@ Applies to how the [runtime](../overview.md#runtime) identifies resource instanc
 | term | meaning |
 | --- | --- |
 | UUID | A 128-bit universally unique identifier, [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562). |
-| nil UUID | The UUID with all 128 bits set to zero, [RFC 9562 §5.9](https://www.rfc-editor.org/rfc/rfc9562#section-5.9). |
 
 ## Terminology
 
@@ -59,12 +58,13 @@ The instance ID of a Job instance depends on where the Job is declared:
 
 | Job | instance ID |
 | --- | --- |
-| declared at the top level of a definition (static) | the nil UUID, so a static Job has at most one instance and its display name ends in `00000000` |
+| declared at the top level of a definition (static) | a random UUID chosen when the instance is created |
 | declared inside an action closure (dynamic) | the name-based UUID, version 5 per [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), with the [lifecycle operation](../overview.md#lifecycle-operation)'s ID as namespace and `job:<name>` as name |
 | the target of a shell `attach()` | a random UUID chosen when `attach()` is called |
 
 > [!NOTE]
-> A dynamic Job instance therefore keeps its identity within one lifecycle operation, including across replay passes, while separate operations, and separate shell sessions, get distinct instances of the same Job.
+> A static Job's instance ID is recorded with its identity, so the Job keeps the one instance across iterations and restarts, and no two Jobs on a host share an ID.
+> A dynamic Job instance keeps its identity within one lifecycle operation, including across replay passes, while separate operations, and separate shell sessions, get distinct instances of the same Job.
 
 ## Reserved names
 

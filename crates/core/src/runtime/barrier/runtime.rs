@@ -872,7 +872,7 @@ impl RuntimeInstance {
                 return Ok(vec![(instance, Some(Resource::Job(job)))]);
             }
             // Stub / steady-state context: fall back to registry which
-            // returns the nil-UUID singleton for Jobs.
+            // returns the static Job's own instance.
             return Ok(vec![(
                 self.registry.get_or_create_singleton(
                     &self.app_name,

@@ -489,6 +489,47 @@ fn get_or_create_singleton_returns_same_id_on_second_call() {
 }
 
 // spec: IDN#instance-identity
+// spec: IDN#job-instances
+// Every static Job had the nil id, which is the registry's primary key, so
+// the second one on a host was never recorded and could not be resolved.
+#[test]
+fn every_static_job_on_a_host_is_recorded_with_an_id_it_keeps() {
+    let db = Db::open_in_memory().unwrap();
+    let resolve = |app: &str, name: &str| {
+        get_or_create_singleton(&db, &app_name(app), ResourceKind::Job, Some(name)).unwrap()
+    };
+    let jobs = [("one", "migrate"), ("two", "migrate"), ("two", "seed")];
+    let created = jobs.map(|(app, name)| resolve(app, name));
+
+    let ids: std::collections::HashSet<_> = created.iter().map(|job| job.id).collect();
+    assert_eq!(ids.len(), jobs.len());
+    assert_eq!(jobs.map(|(app, name)| resolve(app, name)), created);
+}
+
+// spec: IDN#instance-identity
+// A static Job recorded before static Jobs had ids of their own holds the nil
+// id, and an instance's id and display name never change.
+#[test]
+fn a_static_job_already_recorded_keeps_its_id_beside_new_ones() {
+    let db = Db::open_in_memory().unwrap();
+    let recorded = ResourceInstance {
+        id: InstanceId(uuid::Uuid::nil()),
+        app: app_name("one"),
+        kind: ResourceKind::Job,
+        name: Some("migrate".to_owned()),
+        variant: InstanceVariant::Singleton,
+        display_name: "one-migrate-00000000".to_owned(),
+    };
+    insert_instance(&db, &recorded).unwrap();
+
+    let resolve = |app: &str| {
+        get_or_create_singleton(&db, &app_name(app), ResourceKind::Job, Some("migrate")).unwrap()
+    };
+    assert_eq!(resolve("one"), recorded);
+    assert_ne!(resolve("two").id, recorded.id);
+}
+
+// spec: IDN#instance-identity
 #[test]
 fn find_instances_for_group_returns_all_scaled() {
     let db = Db::open_in_memory().unwrap();
