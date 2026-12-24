@@ -45,4 +45,4 @@ Checked against PostgreSQL 18.7:
 - The held list shows the reason, which R9's mockup leaves out, because it tells apart several holds of one database.
 - The map dialog replaces the adopt checkbox with one choice between restoring, creating and adopting, since a request takes only one of them.
 - The dialog opens on the cluster that holds the most recent matching held database, where there is one.
-- Assumed until answered: where the chosen cluster holds a match, nothing is selected and Map stays disabled until the operator chooses.
+- Where the chosen cluster holds a match, nothing is selected and Map stays disabled until the operator chooses, so that neither old nor empty data is used by accident. Where it holds none, creating an empty database is selected.
