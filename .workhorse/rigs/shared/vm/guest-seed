@@ -1,0 +1,59 @@
+#!/bin/bash
+# Runs in the guest, from the home directory, as the image's login account.
+set -euo pipefail
+
+# Neither the image nor the package enables the socket the daemon drives
+# Podman through.
+sudo systemctl enable --now podman.socket
+
+# The packaged units listen on the tailnet interface, which has no address in a
+# guest that is not logged in to Tailscale, and sign operators in by their
+# tailnet identity. Written before the package goes in, so that its first start
+# is already the one the rig needs.
+dropin() {
+    sudo install -d "/etc/systemd/system/$1.d"
+    printf '[Service]\nExecStartPre=\nExecStart=\nExecStart=%s\n' "$2" | sudo tee "/etc/systemd/system/$1.d/rig.conf" > /dev/null
+}
+dropin seedling.service "/usr/bin/seedling --data-dir /var/lib/seedling --audit-log /var/log/seedling/audit.log --interface lo"
+dropin seedling-web.service "/usr/bin/seedling-web --config /etc/seedling/web.toml --daemon-fingerprint-file /var/lib/seedling/oi.fingerprint --key-file /var/lib/seedling/web.key --listen 0.0.0.0:7894 --wt-interface lo"
+
+# apt reads the package as its own user, which cannot enter this home.
+sudo install -m 644 seedling.deb /var/cache/seedling.deb
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /var/cache/seedling.deb argon2 > apt.log 2>&1 || { cat apt.log >&2; exit 1; }
+sudo rm /var/cache/seedling.deb
+
+hash="$(printf %s seedling-rig | argon2 "$(head -c 16 /dev/urandom | base64)" -id -e)"
+sudo sed -i "s|^# password_hash = .*|password_hash = '$hash'|" /etc/seedling/web.toml
+sudo grep -q '^password_hash = ' /etc/seedling/web.toml || { echo "web.toml has no password_hash line to set" >&2; exit 1; }
+sudo ufw allow 7894/tcp > /dev/null
+sudo systemctl restart seedling-web
+
+# The identity the package makes for bestool, which the daemon already trusts.
+sudo tee /usr/local/bin/rig-ctl > /dev/null <<'CTL'
+#!/bin/sh
+exec sudo sh -c 'exec seedling-ctl --endpoint "[::1]:7891" --key-file /etc/bestool/seedling.key --fingerprint "$(cat /var/lib/seedling/oi.fingerprint)" "$@"' rig-ctl "$@"
+CTL
+sudo chmod 755 /usr/local/bin/rig-ctl
+
+wait_for() {
+    local what="$1" i
+    shift
+    for i in $(seq 120); do
+        "$@" > /dev/null 2>&1 && return
+        sleep 2
+    done
+    echo "$what did not come up in $((i * 2)) seconds" >&2
+    sudo journalctl -u seedling --no-pager -n 50 >&2
+    rig-ctl faults >&2 || true
+    exit 1
+}
+serves() { curl -fsSk --max-time 5 --resolve "$1:443:[::1]" "https://$1/"; }
+
+wait_for "the daemon" rig-ctl status
+wait_for "the web interface" curl -fsS http://127.0.0.1:7894/healthz
+
+cd seedling
+.workhorse/rigs/shared/fixtures.sh rig-ctl demos
+for app in hello-world http-tour actions-and-gates; do
+    wait_for "$app" serves "$app.demo.internal"
+done
