@@ -237,3 +237,130 @@ async fn every_object_in_a_placed_database_is_taken_over_by_the_owner() {
         "nothing is left to the old owner: {foreign:?}"
     );
 }
+
+/// A server with the database `one`, its owner role `one` and a second role
+/// `two`, and a session to work on them.
+async fn with_roles(server: &Server) -> Session {
+    let admin = Session::connect(&server.sockets(), "postgres")
+        .await
+        .expect("connects");
+    for role in ["one", "two"] {
+        admin
+            .create_role(role, RoleAttributes::APP, "pw")
+            .await
+            .expect("creates");
+    }
+    admin.create_database("one", "one").await.expect("creates");
+    admin
+}
+
+fn pair(from: &str, to: &str) -> (String, String) {
+    (from.to_owned(), to.to_owned())
+}
+
+// spec: PGDA#held-databases
+#[tokio::test]
+async fn a_renaming_that_fails_part_way_changes_no_name() {
+    let Some(server) = Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let admin = with_roles(&server).await;
+    admin
+        .create_role("taken", RoleAttributes::APP, "pw")
+        .await
+        .unwrap();
+
+    let refused = admin
+        .rename(&Rename {
+            database: pair("one", "one_held"),
+            roles: vec![pair("one", "one_held"), pair("two", "taken")],
+        })
+        .await;
+    assert!(matches!(refused, Err(Failure::Refused(_))), "{refused:?}");
+    assert!(admin.database_exists("one").await.unwrap());
+    assert!(admin.role_exists("one").await.unwrap());
+
+    // The session is of use after the failure.
+    admin
+        .rename(&Rename {
+            database: pair("one", "one_held"),
+            roles: vec![pair("one", "one_held"), pair("two", "two_held")],
+        })
+        .await
+        .expect("renames");
+    assert!(admin.database_exists("one_held").await.unwrap());
+    assert!(admin.role_exists("two_held").await.unwrap());
+    assert!(!admin.role_exists("two").await.unwrap());
+    assert_eq!(
+        admin.password_is("two_held", "pw").await,
+        Ok(Some(true)),
+        "a password outlasts a renaming"
+    );
+}
+
+// spec: PGDA#held-databases
+#[tokio::test]
+async fn a_session_that_is_ended_is_told_from_one_that_answered() {
+    let Some(server) = Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let admin = with_roles(&server).await;
+    let other = Session::connect(&server.sockets(), "one").await.unwrap();
+    let pid = other.backend_pid().await.unwrap();
+    assert!(admin.has_sessions("one").await.unwrap());
+
+    assert!(admin.end_session(pid).await.unwrap());
+    assert!(!admin.has_sessions("one").await.unwrap());
+    let lost = other
+        .rename(&Rename {
+            database: pair("postgres", "x"),
+            roles: Vec::new(),
+        })
+        .await;
+    assert!(matches!(lost, Err(Failure::Lost(_))), "{lost:?}");
+    assert!(
+        admin.end_session(pid).await.unwrap(),
+        "a session that is gone stays gone"
+    );
+}
+
+// spec: PGDA#held-databases
+#[tokio::test]
+async fn what_keeps_a_role_from_being_dropped_with_its_database_is_named() {
+    let Some(server) = Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let admin = with_roles(&server).await;
+    admin.grant_connect("one", "two").await.unwrap();
+    Session::connect(&server.sockets(), "one")
+        .await
+        .unwrap()
+        .run_for_tests("own", "CREATE TABLE t (id int); ALTER TABLE t OWNER TO two")
+        .await
+        .unwrap();
+    assert_eq!(
+        admin.dependents_outside("two", "one").await,
+        Ok(Vec::new()),
+        "what goes with the database is in nobody's way"
+    );
+
+    admin.create_database("two_own", "two").await.unwrap();
+    admin.grant_connect("postgres", "two").await.unwrap();
+    Session::connect(&server.sockets(), "postgres")
+        .await
+        .unwrap()
+        .run_for_tests("own", "CREATE TABLE t (id int); ALTER TABLE t OWNER TO two")
+        .await
+        .unwrap();
+    assert_eq!(
+        admin.dependents_outside("two", "one").await.unwrap(),
+        [
+            "database postgres",
+            "database two_own",
+            "objects in database postgres"
+        ]
+    );
+}

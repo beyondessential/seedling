@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use clap::Subcommand;
 use seedling_protocol::{
     client::OiClient,
-    names::{AppName, PostgresClusterName},
+    names::{AppName, HeldDatabaseId, PostgresClusterName},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -23,6 +23,11 @@ pub(super) enum PostgresCommand {
     Databases {
         #[command(subcommand)]
         command: DatabasesCommand,
+    },
+    /// Databases set aside on their clusters after their apps stopped using them
+    Held {
+        #[command(subcommand)]
+        command: HeldCommand,
     },
     /// The host catalog of Postgres images
     Catalog {
@@ -50,7 +55,7 @@ pub(super) enum DatabasesCommand {
         adopt: bool,
         /// Restore a held database on the cluster
         #[arg(long)]
-        held_database_id: Option<String>,
+        held_database_id: Option<HeldDatabaseId>,
     },
     /// Move a database's mapping to another cluster, by adopting the database placed there
     Remap {
@@ -66,6 +71,20 @@ pub(super) enum DatabasesCommand {
         app: AppName,
         database: String,
         /// Unmap; without it, nothing is sent
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum HeldCommand {
+    /// List the held databases
+    List,
+    /// Drop a held database and its roles for good
+    Drop {
+        /// The held database's identifier, as `postgres held list` gives it
+        id: HeldDatabaseId,
+        /// Drop; without it, nothing is sent
         #[arg(long)]
         yes: bool,
     },
@@ -209,7 +228,10 @@ pub(super) enum ClustersCommand {
     /// Delete a cluster, holding its data
     Delete {
         name: PostgresClusterName,
-        /// Delete; without it, nothing is sent
+        /// Delete a cluster that is not running with the mappings that name it
+        #[arg(long)]
+        unmap: bool,
+        /// Delete; without it, nothing is changed
         #[arg(long)]
         yes: bool,
     },
@@ -222,11 +244,57 @@ const RESTART_NOTICE: &str =
 const DELETE_NOTICE: &str =
     "The cluster stops, and its data is held, awaiting the operator's confirmation.";
 // spec: UI#postgres
+const DELETE_WITH_MAPPINGS_NOTICE: &str = "The cluster's data is held, and its Postgres databases \
+     are unmapped without being held, so their apps' workloads using them cannot start.";
+// spec: UI#postgres
+const DROP_NOTICE: &str = "The held database's data is removed permanently.";
+// spec: UI#postgres
 const UNMAP_NOTICE: &str =
     "The database is held on the cluster, and the app's workloads using it cannot start.";
 // spec: UI#postgres
 const REMAP_NOTICE: &str =
     "The database on the previous cluster is held, and the app uses the one placed on the target.";
+
+/// What deleting the cluster `name` comes to, given the clusters' listing.
+///
+/// The databases held on the cluster are named by their number, and a listing
+/// that does not say how many there are is said to be so rather than passed
+/// over.
+// spec: CLI#postgres
+// spec: UI#postgres
+fn delete_notice(name: &PostgresClusterName, unmap: bool, clusters: Option<&Value>) -> String {
+    let notice = if unmap {
+        DELETE_WITH_MAPPINGS_NOTICE
+    } else {
+        DELETE_NOTICE
+    };
+    let held = clusters
+        .and_then(Value::as_array)
+        .and_then(|clusters| clusters.iter().find(|c| c["name"] == name.as_str()))
+        .and_then(|cluster| cluster["held_databases"].as_u64());
+    match held {
+        Some(0) => notice.to_owned(),
+        Some(1) => format!(
+            "{notice} The cluster has 1 held database, which can no longer be restored on its own."
+        ),
+        Some(held) => format!(
+            "{notice} The cluster has {held} held databases, which can no longer be restored one \
+             by one."
+        ),
+        None => format!(
+            "{notice} How many held databases it has could not be read; any it has can no longer \
+             be restored one by one."
+        ),
+    }
+}
+
+fn delete_params(name: &PostgresClusterName, unmap: bool) -> Value {
+    let mut params = json!({ "name": name });
+    if unmap {
+        params["unmap"] = json!(true);
+    }
+    params
+}
 
 fn refuse(notice: &str, doing: &str) -> ! {
     eprintln!("{notice} Run again with --yes to {doing}.");
@@ -245,6 +313,7 @@ pub(super) async fn dispatch(client: &OiClient, cmd: PostgresCommand) {
     match cmd {
         PostgresCommand::Clusters { command } => clusters(client, command).await,
         PostgresCommand::Databases { command } => databases(client, command).await,
+        PostgresCommand::Held { command } => held(client, command).await,
         PostgresCommand::Catalog { command } => catalog(client, command).await,
         PostgresCommand::Budget { command } => budget(client, command).await,
     }
@@ -287,6 +356,24 @@ async fn databases(client: &OiClient, command: DatabasesCommand) {
             }
             let params = json!({ "app": app, "database": database });
             print_result(client.request("/postgres/databases/unmap", params).await);
+        }
+    }
+}
+
+async fn held(client: &OiClient, command: HeldCommand) {
+    match command {
+        HeldCommand::List => {
+            print_result(client.request("/postgres/held/list", json!({})).await);
+        }
+        HeldCommand::Drop { id, yes } => {
+            if !yes {
+                refuse(DROP_NOTICE, "drop the held database");
+            }
+            print_result(
+                client
+                    .request("/postgres/held/drop", json!({ "id": id }))
+                    .await,
+            );
         }
     }
 }
@@ -402,15 +489,71 @@ async fn clusters(client: &OiClient, command: ClustersCommand) {
             });
             super::logs::stream_logs(client, params, json, follow).await;
         }
-        ClustersCommand::Delete { name, yes } => {
+        ClustersCommand::Delete { name, unmap, yes } => {
             if !yes {
-                refuse(DELETE_NOTICE, "delete the cluster");
+                let clusters = client
+                    .request("/postgres/clusters/list", json!({}))
+                    .await
+                    .ok();
+                refuse(
+                    &delete_notice(&name, unmap, clusters.as_ref()),
+                    "delete the cluster",
+                );
             }
             print_result(
                 client
-                    .request("/postgres/clusters/delete", json!({ "name": name }))
+                    .request("/postgres/clusters/delete", delete_params(&name, unmap))
                     .await,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn main() -> PostgresClusterName {
+        PostgresClusterName::new("main").expect("a valid cluster name")
+    }
+
+    // spec: CLI#postgres
+    // spec: UI#postgres
+    #[test]
+    fn a_deletion_says_how_many_held_databases_go_with_the_cluster() {
+        let holding = |held: Value| {
+            json!([{ "name": "other", "held_databases": 9 },
+                                           { "name": "main", "held_databases": held }])
+        };
+
+        let several = delete_notice(&main(), false, Some(&holding(json!(3))));
+        assert!(several.starts_with(DELETE_NOTICE), "{several}");
+        assert!(
+            several.contains("3 held databases") && several.contains("one by one"),
+            "{several}"
+        );
+        let one = delete_notice(&main(), false, Some(&holding(json!(1))));
+        assert!(one.contains("1 held database,"), "{one}");
+        assert_eq!(
+            delete_notice(&main(), false, Some(&holding(json!(0)))),
+            DELETE_NOTICE
+        );
+        for unread in [None, Some(json!([])), Some(holding(Value::Null))] {
+            let notice = delete_notice(&main(), false, unread.as_ref());
+            assert!(notice.contains("could not be read"), "{notice}");
+        }
+    }
+
+    // spec: CLI#postgres
+    #[test]
+    fn a_deletion_with_mappings_says_so_and_asks_for_it() {
+        let none = json!([{ "name": "main", "held_databases": 0 }]);
+        let notice = delete_notice(&main(), true, Some(&none));
+        assert!(notice.contains("unmapped without being held"), "{notice}");
+        assert_eq!(
+            delete_params(&main(), true),
+            json!({ "name": "main", "unmap": true })
+        );
+        assert_eq!(delete_params(&main(), false), json!({ "name": "main" }));
     }
 }

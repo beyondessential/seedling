@@ -266,41 +266,51 @@ fn with_roles(db: &Db, held: &mut HeldDatabase) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The held database `id`, whatever its state.
-pub fn get(db: &Db, id: HeldDatabaseId) -> rusqlite::Result<Option<HeldDatabase>> {
-    let found = db
-        .conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM postgres_held_databases WHERE id = ?1"),
-            [id.to_string()],
-            from_row,
-        )
-        .optional()?;
-    match found {
-        Some(mut held) => {
-            with_roles(db, &mut held)?;
-            Ok(Some(held))
-        }
-        None => Ok(None),
-    }
-}
-
-/// Every held database, whatever its state, by cluster, app, database and id.
+/// The held databases `condition` picks, with their roles, by cluster, app,
+/// database and id.
 ///
 /// One record that cannot be read fails the whole reading, so that none is
 /// left out unsaid.
 // spec: PGM#held-databases
-pub fn list(db: &Db) -> rusqlite::Result<Vec<HeldDatabase>> {
+fn select(
+    db: &Db,
+    condition: &str,
+    values: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<HeldDatabase>> {
     let mut stmt = db.conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM postgres_held_databases ORDER BY cluster, app, database, id"
+        "SELECT {COLUMNS} FROM postgres_held_databases WHERE {condition} \
+         ORDER BY cluster, app, database, id"
     ))?;
     let mut held = stmt
-        .query_map([], from_row)?
+        .query_map(values, from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for one in &mut held {
         with_roles(db, one)?;
     }
     Ok(held)
+}
+
+/// The held database `id`, whatever its state.
+pub fn get(db: &Db, id: HeldDatabaseId) -> rusqlite::Result<Option<HeldDatabase>> {
+    Ok(select(db, "id = ?1", [id.to_string()])?.pop())
+}
+
+/// Every held database, whatever its state, by cluster, app, database and id.
+// spec: PGM#held-databases
+pub fn list(db: &Db) -> rusqlite::Result<Vec<HeldDatabase>> {
+    select(db, "TRUE", [])
+}
+
+/// The held databases with unfinished work.
+// spec: PGDA#held-databases
+pub fn unfinished(db: &Db) -> rusqlite::Result<Vec<HeldDatabase>> {
+    select(db, "state <> 'held'", [])
+}
+
+/// The held databases on `cluster`, whatever their state.
+// spec: PGCL#cluster-deletion
+pub fn on(db: &Db, cluster: &PostgresClusterName) -> rusqlite::Result<Vec<HeldDatabase>> {
+    select(db, "cluster = ?1", [cluster])
 }
 
 /// Whether a held database's record is one an operator is told of: a
@@ -320,12 +330,12 @@ pub fn unfinished_of(
     database: &str,
     cluster: &PostgresClusterName,
 ) -> rusqlite::Result<Option<HeldDatabase>> {
-    Ok(list(db)?.into_iter().find(|held| {
-        held.app == *app
-            && held.database == database
-            && held.cluster == *cluster
-            && matches!(held.state, State::Holding | State::Restoring)
-    }))
+    let found = select(
+        db,
+        "app = ?1 AND database = ?2 AND cluster = ?3 AND state IN ('holding', 'restoring')",
+        params![app, database, cluster],
+    )?;
+    Ok(found.into_iter().next())
 }
 
 /// Which of the names a proposal gives a database and a role a held database
@@ -525,7 +535,7 @@ pub fn discard(db: &Db, id: HeldDatabaseId) -> rusqlite::Result<()> {
 /// transaction.
 // spec: PGCL#cluster-deletion
 pub fn discard_on_cluster(db: &Db, cluster: &PostgresClusterName) -> rusqlite::Result<()> {
-    for held in list(db)?.iter().filter(|held| held.cluster == *cluster) {
+    for held in on(db, cluster)? {
         discard(db, held.id)?;
     }
     Ok(())

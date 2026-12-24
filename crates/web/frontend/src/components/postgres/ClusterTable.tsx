@@ -12,7 +12,14 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
-import { awaitingRestart, behind, connectionsText, versionText } from "../../lib/postgres";
+import {
+  awaitingRestart,
+  behind,
+  connectionsText,
+  deletesWithMappings,
+  heldLostWith,
+  versionText,
+} from "../../lib/postgres";
 import { formatRelative } from "../../lib/relative";
 import type { PostgresCluster, PostgresClusterState } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
@@ -105,10 +112,11 @@ function ClusterActions({
     close();
     onChanged();
   };
-  const run = (method: string) => async () => {
-    if ((await execute(method, { name: cluster.name })) === null) return;
+  const run = (method: string, extra: Record<string, unknown> = {}) => async () => {
+    if ((await execute(method, { name: cluster.name, ...extra })) === null) return;
     done();
   };
+  const withMappings = deletesWithMappings(cluster);
 
   return (
     <Box sx={{ display: "flex", gap: 0.5, justifyContent: "flex-end" }}>
@@ -138,13 +146,24 @@ function ClusterActions({
       )}
       {dialog === "delete" && (
         <ConfirmDialog
-          title={`Delete ${cluster.name}?`}
-          consequence="The cluster stops, and its data is held, awaiting the operator's confirmation."
+          title={
+            withMappings
+              ? `Delete ${cluster.name} with its mappings?`
+              : `Delete ${cluster.name}?`
+          }
+          consequence={[
+            withMappings
+              ? "Its data is held, and its Postgres databases are unmapped without being held, so their apps' workloads using them cannot start."
+              : "The cluster stops, and its data is held, awaiting the operator's confirmation.",
+            heldLostWith(cluster),
+          ]
+            .filter((sentence) => sentence !== null)
+            .join(" ")}
           confirmLabel="Delete"
           safety="dangerous"
           loading={loading}
           error={error}
-          onConfirm={run("/postgres/clusters/delete")}
+          onConfirm={run("/postgres/clusters/delete", withMappings ? { unmap: true } : {})}
           onClose={close}
         />
       )}

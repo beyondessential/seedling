@@ -51,6 +51,9 @@ use crate::{
 
 pub use restarts::gc as gc_restart_records;
 
+#[cfg(all(test, unix))]
+pub(crate) use held::rig;
+
 mod databases;
 mod faults;
 mod held;

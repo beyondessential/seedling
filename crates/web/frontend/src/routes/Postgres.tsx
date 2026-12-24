@@ -14,6 +14,7 @@ import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import {
   clusterDatabases,
+  clusterHeld,
   isPostgresEvent,
   unmappedDatabases,
   unsettledSignature,
@@ -23,6 +24,7 @@ import type {
   PostgresCatalog,
   PostgresCluster,
   PostgresDatabase,
+  PostgresHeldDatabase,
 } from "../lib/types";
 
 /** How long the view waits before reading the listings again while a cluster
@@ -40,19 +42,22 @@ export default function Postgres() {
   const clusters = useOiQuery<PostgresCluster[]>("/postgres/clusters/list", {});
   const budget = useOiQuery<Budget>("/postgres/budget/get", {});
   const databases = useOiQuery<PostgresDatabase[]>("/postgres/databases/list", {});
+  const held = useOiQuery<PostgresHeldDatabase[]>("/postgres/held/list", {});
   const catalog = useOiQuery<PostgresCatalog>("/postgres/catalog/list", {});
   const [creating, setCreating] = useState(false);
 
   const refetchClusters = clusters.refetch;
   const refetchBudget = budget.refetch;
   const refetchDatabases = databases.refetch;
+  const refetchHeld = held.refetch;
   const refetchCatalog = catalog.refetch;
   const reload = useCallback(() => {
     refetchClusters();
     refetchBudget();
     refetchDatabases();
+    refetchHeld();
     refetchCatalog();
-  }, [refetchClusters, refetchBudget, refetchDatabases, refetchCatalog]);
+  }, [refetchClusters, refetchBudget, refetchDatabases, refetchHeld, refetchCatalog]);
 
   useEventRefresh(reload, isPostgresEvent);
 
@@ -92,14 +97,20 @@ export default function Postgres() {
     };
   }, [unsettled, refetchClusters, refetchDatabases]);
 
-  const loading = clusters.loading || budget.loading || databases.loading || catalog.loading;
-  const errors = [clusters.error, budget.error, databases.error, catalog.error].filter(
-    (e) => e !== null,
-  );
+  const loading =
+    clusters.loading || budget.loading || databases.loading || held.loading || catalog.loading;
+  const errors = [
+    clusters.error,
+    budget.error,
+    databases.error,
+    held.error,
+    catalog.error,
+  ].filter((e) => e !== null);
   const clusterList = clusters.data ?? [];
   // A read that failed stays null rather than becoming an empty list, so a
   // failure never reads as nothing being there.
   const databaseList = databases.data;
+  const heldList = held.data;
 
   return (
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
@@ -151,6 +162,7 @@ export default function Postgres() {
             key={c.name}
             cluster={c}
             databases={databaseList === null ? null : clusterDatabases(databaseList, c.name)}
+            held={heldList === null ? null : clusterHeld(heldList, c.name)}
             clusters={clusterList}
             onChanged={reload}
           />
@@ -159,6 +171,7 @@ export default function Postgres() {
         {databaseList !== null && clusters.data && (
           <UnmappedDatabases
             databases={unmappedDatabases(databaseList)}
+            held={heldList}
             clusters={clusterList}
             onChanged={reload}
           />

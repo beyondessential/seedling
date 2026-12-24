@@ -327,15 +327,19 @@ async fn rename(place: &Place<'_>, held: &HeldDatabase, to: Naming) -> Renamed {
     }
 }
 
-/// Stop `held`'s roles from logging in, whichever of their names they have.
+/// Stop `held`'s roles from logging in, under whichever names they have.
 async fn stop_logins(place: &Place<'_>, held: &HeldDatabase) -> Result<(), String> {
     within("stopping the roles from logging in", async {
         let admin = connect(place).await?;
         let names = names_on(&admin).await?;
+        let naming = named(&names, held);
         let roles: Vec<String> = held
             .roles
             .iter()
-            .flat_map(|role| [&role.recorded_name, &role.name])
+            .map(|role| match naming {
+                Some(Naming::Held) => &role.name,
+                Some(Naming::Recorded) | None => &role.recorded_name,
+            })
             .filter(|name| names.roles.get(*name) == Some(&true))
             .cloned()
             .collect();
@@ -737,8 +741,8 @@ pub struct Pending {
 // spec: TRD#deregistration
 pub fn pending(db: &Db, app: &AppName) -> rusqlite::Result<BTreeSet<Pending>> {
     let mut pending = BTreeSet::new();
-    for held in held::list(db)? {
-        if held.app == *app && matches!(held.state, State::Holding | State::Restoring) {
+    for held in held::unfinished(db)? {
+        if held.app == *app && held.state != State::Dropping {
             pending.insert(Pending {
                 cluster: held.cluster,
                 database: held.database,

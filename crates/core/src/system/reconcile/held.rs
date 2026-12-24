@@ -16,7 +16,7 @@ use crate::runtime::{
     faults::{self, FaultKey, FaultMeta, FaultScope},
     postgres::{
         clusters::{self, ClusterRecord},
-        held::{self, Cause, HeldDatabase, State},
+        held::{self, Cause, State},
         holding::{self, Pending, Place},
         probe::{self, Reach},
     },
@@ -130,15 +130,13 @@ impl Reconciler {
     /// the cluster.
     // spec: PGDA#held-databases
     pub(super) async fn settle_held_databases(&mut self) {
-        let unfinished = |held: &HeldDatabase| held.state != State::Held;
-        let mut waiting = match self.db.call(held::list) {
+        let waiting = match self.db.call(held::unfinished) {
             Ok(held) => held,
             Err(e) => {
                 error!("reading the held databases to finish what is unfinished: {e}");
                 return;
             }
         };
-        waiting.retain(unfinished);
         self.paces
             .unfinished
             .retain(|id, _| waiting.iter().any(|held| held.id == *id));
@@ -149,7 +147,7 @@ impl Reconciler {
             let id = seen.id;
             // Read again now that nobody else is working on it.
             let held = match self.db.call(move |db| held::get(db, id)) {
-                Ok(Some(held)) if unfinished(&held) => held,
+                Ok(Some(held)) if held.state != State::Held => held,
                 Ok(_) => continue,
                 Err(e) => {
                     error!(%id, "reading a held database's record: {e}");
@@ -302,5 +300,7 @@ impl Reconciler {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) mod rig;
 #[cfg(test)]
 mod tests;

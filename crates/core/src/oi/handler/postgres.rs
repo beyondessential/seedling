@@ -1499,9 +1499,10 @@ pub(crate) fn delete_cluster(
     let (mapped, held_databases) = state
         .db
         .call(move |db| -> rusqlite::Result<_> {
-            let mut held = runtime_held::list(db)?;
-            held.retain(|held| held.cluster == lookup);
-            Ok((mappings::to_cluster(db, &lookup)?, held))
+            Ok((
+                mappings::to_cluster(db, &lookup)?,
+                runtime_held::on(db, &lookup)?,
+            ))
         })
         .map_err(|e| OiError::internal(format!("reading the databases on the cluster: {e}")))?;
     if params.unmap {
