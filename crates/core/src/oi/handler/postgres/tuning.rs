@@ -294,8 +294,7 @@ pub(crate) fn change_settings(
         }
     }
 
-    let cluster = state.postgres_cluster_lock(&name);
-    let _cluster = cluster.lock();
+    let _cluster = super::hold_cluster(state, &name);
     let _changes = state.driver.postgres_tuner.hold_changes();
     let record = existing(state, &name)?;
 

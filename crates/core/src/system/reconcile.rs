@@ -53,6 +53,7 @@ pub use restarts::gc as gc_restart_records;
 
 mod databases;
 mod faults;
+mod held;
 mod images;
 mod phases;
 mod restarts;
@@ -642,6 +643,10 @@ pub struct Reconciler {
     /// than clearing it and filing it again.
     // spec: TRD#uninstall-scope
     teardown_identities_read: HashSet<AppName>,
+    /// When the work on held databases that failed is tried again. In memory:
+    /// what is left to do is recorded, and a restart tries it at once.
+    // spec: PGDA#held-databases
+    paces: held::Paces,
 }
 
 /// Workload units that could belong to `app`, as candidates only: judged by
@@ -954,6 +959,7 @@ impl Reconciler {
             observe_failure_streaks: HashMap::new(),
             unidentifiable_units_filed: HashSet::new(),
             teardown_identities_read: HashSet::new(),
+            paces: Default::default(),
         }
     }
 
@@ -1793,6 +1799,10 @@ impl Reconciler {
         let app_coverage = Coverage::of(dropped_apps);
 
         self.reconcile_groups(&apps, dropped_apps).await;
+        // spec: PGDA#held-databases
+        // Before the readiness pass, which makes nothing under a database's
+        // recorded names while a hold or a restore of it is unfinished.
+        self.settle_held_databases().await;
         // spec: PGDA#readiness
         // Before any pod is actuated, so a database that becomes ready starts
         // the pods that wait on it in this iteration.
@@ -3562,6 +3572,12 @@ impl Reconciler {
                     if !gate_state_deleted {
                         continue;
                     }
+                    // spec: TRD#teardown
+                    // Every instance is `Unscheduled` by now, so none is
+                    // connected to a database as it is held.
+                    if !self.hold_databases_of(&app.name).await {
+                        continue;
+                    }
                     let app_name_owned = app.name.clone();
                     let phase_handle = Arc::clone(&app.phase_handle);
                     // spec: PARAM#awaiting-a-parameter
@@ -3603,16 +3619,6 @@ impl Reconciler {
                             error!(
                                 app = %app_name_owned,
                                 "uninstall: could not discard the pods' check reports; trying again next tick: {e}"
-                            );
-                            return false;
-                        }
-                        // spec: TRD#teardown
-                        if let Err(e) =
-                            crate::runtime::postgres::holding::on_uninstall(db, &app_name_owned)
-                        {
-                            error!(
-                                app = %app_name_owned,
-                                "uninstall: could not deal with the app's Postgres databases; trying again next tick: {e}"
                             );
                             return false;
                         }

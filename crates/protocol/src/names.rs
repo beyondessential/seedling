@@ -392,7 +392,7 @@ bsl_name_newtype! {
 }
 
 // ---------------------------------------------------------------------------
-// SessionId, ForwardId, HeldVolumeId — UUID-backed ephemeral identifiers
+// SessionId, ForwardId, HeldVolumeId, HeldDatabaseId — UUID-backed identifiers
 // ---------------------------------------------------------------------------
 
 macro_rules! uuid_newtype {
@@ -470,6 +470,12 @@ uuid_newtype! {
     /// `held-volumes` store and the stem of the sidecar `{id}.meta.json`
     /// file, so the wire/on-disk form is the plain UUID string.
     HeldVolumeId
+}
+
+uuid_newtype! {
+    /// Identifier for a Postgres database set aside on its cluster, after its
+    /// app stopped using it, until an operator restores or drops it.
+    HeldDatabaseId
 }
 
 // ---------------------------------------------------------------------------

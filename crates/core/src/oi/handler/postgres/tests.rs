@@ -948,38 +948,13 @@ fn a_probe_that_does_not_finish_in_time_is_internal_and_its_container_removed() 
 
 // spec: PGCL#cluster-deletion
 #[test]
-fn the_cluster_locks_kept_are_those_in_use() {
+fn a_request_for_a_missing_cluster_is_refused_before_a_lock_is_made_for_it() {
     let oi = TestOi::new();
-    // A request for a cluster that does not exist is refused before any lock
-    // is taken for it.
-    for name in ["gone-one", "gone-two", "gone-three"] {
-        let (code, _) = oi
-            .call("/postgres/clusters/restart", json!({ "name": name }))
-            .unwrap_err();
-        assert_eq!(code, "not_found");
-    }
-    assert!(oi.state.postgres_clusters.lock().is_empty());
-
-    for name in ["gone-one", "gone-two", "gone-three"] {
-        drop(
-            oi.state
-                .postgres_cluster_lock(&PostgresClusterName::new(name).unwrap()),
-        );
-    }
-    // Only the lock last taken is left, and it goes with the next.
-    assert_eq!(oi.state.postgres_clusters.lock().len(), 1);
-
-    // A lock somebody holds is kept, and is the one the next caller meets.
-    let main = PostgresClusterName::new("main").unwrap();
-    let held = oi.state.postgres_cluster_lock(&main);
-    let _held = held.lock();
-    let other = oi
-        .state
-        .postgres_cluster_lock(&PostgresClusterName::new("other").unwrap());
-    assert_eq!(oi.state.postgres_clusters.lock().len(), 2);
-    drop(other);
-    assert!(Arc::ptr_eq(&held, &oi.state.postgres_cluster_lock(&main)));
-    assert!(held.try_lock().is_none());
+    let (code, _) = oi
+        .call("/postgres/clusters/restart", json!({ "name": "gone" }))
+        .unwrap_err();
+    assert_eq!(code, "not_found");
+    assert_eq!(oi.state.driver.postgres_databases.cluster_locks(), 0);
 }
 
 fn settings(oi: &TestOi, params: Value) -> Result<Value, (String, String)> {

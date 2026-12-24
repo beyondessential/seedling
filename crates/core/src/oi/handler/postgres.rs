@@ -14,6 +14,7 @@ use seedling_protocol::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::sync::OwnedMutexGuard;
 
 use super::definition::block_on;
 use crate::{
@@ -30,9 +31,9 @@ use crate::{
         postgres::{
             catalog as runtime_catalog,
             clusters::{self, ClusterRecord, RunningImage},
-            definition, image, mappings, paths,
+            definition, held as runtime_held, image, mappings, paths,
             probe::{self, Reach},
-            state::{self as cluster_state, Observed},
+            state::{self as cluster_state, ClusterState, Observed},
             tuner::Inputs,
         },
         priority::{self, AppPriority},
@@ -47,6 +48,7 @@ use crate::{
 pub(crate) mod catalog;
 pub(crate) mod databases;
 pub(crate) mod extensions;
+pub(crate) mod held;
 pub(crate) mod tuning;
 
 /// The major version below which a cluster is refused.
@@ -116,6 +118,13 @@ fn existing(state: &OiState, name: &PostgresClusterName) -> Result<ClusterRecord
         .call(move |db| clusters::get(db, &lookup))
         .map_err(|e| OiError::internal(format!("reading the cluster's record: {e}")))?
         .ok_or_else(|| OiError::not_found(format!("no cluster named {name}")))
+}
+
+/// Hold the cluster `name` against every other change to it until the guard
+/// drops.
+// spec: PGCL#cluster-deletion
+fn hold_cluster(state: &OiState, name: &PostgresClusterName) -> OwnedMutexGuard<()> {
+    block_on(state.driver.postgres_databases.hold_cluster(name))
 }
 
 fn budget_weight(weight: f64) -> Result<f64, OiError> {
@@ -260,7 +269,7 @@ fn reach_all(
 
 // spec: PGM#listing-clusters
 pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
-    let (records, priorities, tuning_inputs, mapped) = state
+    let (records, priorities, tuning_inputs, mapped, held) = state
         .db
         .call(|db| {
             Ok::<_, rusqlite::Error>((
@@ -268,9 +277,15 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
                 priority::load_all_app_priorities(db)?,
                 Inputs::read(db)?,
                 mappings::list(db)?,
+                runtime_held::list(db)?,
             ))
         })
         .map_err(|e| OiError::internal(format!("reading the clusters' records: {e}")))?;
+    let held_on = |cluster: &PostgresClusterName| {
+        held.iter()
+            .filter(|held| held.cluster == *cluster && runtime_held::is_shown(held))
+            .count()
+    };
     let mut mapped_counts: BTreeMap<PostgresClusterName, usize> = BTreeMap::new();
     for mapping in &mapped {
         *mapped_counts.entry(mapping.cluster.clone()).or_default() += 1;
@@ -342,7 +357,7 @@ pub(crate) fn list_clusters(state: &OiState) -> HandlerResult {
                 .map(|image| image.name.as_str())
                 .collect::<Vec<_>>(),
             "databases": mapped_counts.get(&record.name).copied().unwrap_or(0),
-            "held_databases": 0,
+            "held_databases": held_on(&record.name),
             "backup": {
                 "running": Value::Null,
                 "last_run": Value::Null,
@@ -662,8 +677,7 @@ pub(crate) fn create_cluster(
     // Held from the check that decides the name is free to the commit that
     // takes it, and no longer: pulling the image and running the probe would
     // otherwise block this cluster's every other change.
-    let cluster = state.postgres_cluster_lock(&name);
-    let _cluster = cluster.lock();
+    let _cluster = hold_cluster(state, &name);
     if taken_name(state, &name)? {
         return Err(invalid(format!("a cluster named {name} already exists")));
     }
@@ -965,8 +979,7 @@ pub(crate) fn update_cluster(
         }
     };
 
-    let cluster = state.postgres_cluster_lock(&name);
-    let _cluster = cluster.lock();
+    let _cluster = hold_cluster(state, &name);
     let _changes = state.driver.postgres_tuner.hold_changes();
     let record = existing(state, &name)?;
     // spec: PGM#changing-a-cluster
@@ -1279,8 +1292,7 @@ pub(crate) fn restart_cluster(
     let images = extensions::plan_images(state, &planned)?;
 
     let (record, key, generation) = {
-        let cluster = state.postgres_cluster_lock(&name);
-        let _cluster = cluster.lock();
+        let _cluster = hold_cluster(state, &name);
         let record = existing(state, &name)?;
         let key = record.key();
         if !running(&record) {
@@ -1433,11 +1445,45 @@ fn reinstall(state: &OiState, key: &AppName, phase: &Arc<Mutex<AppPhase>>) {
     state.tick_notify.notify_one();
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteParams {
+    name: String,
+    #[serde(default)]
+    unmap: bool,
+}
+
+/// Why a cluster's data is held: its deletion, with the databases held on it
+/// and those that were mapped to it, since nothing else says from then on
+/// that the data has them.
+// spec: PGCL#cluster-deletion
+fn deletion_reason(
+    name: &PostgresClusterName,
+    held: &[runtime_held::HeldDatabase],
+    unmapped: &[mappings::Mapping],
+) -> String {
+    let mut reason = format!("Postgres cluster {name} deleted");
+    if !held.is_empty() {
+        let named: Vec<String> = held
+            .iter()
+            .map(|held| format!("{} as {}", held.who(), held.dbname))
+            .collect();
+        reason.push_str(&format!("; held databases on it: {}", named.join(", ")));
+    }
+    if !unmapped.is_empty() {
+        reason.push_str(&format!(
+            "; databases mapped to it: {}",
+            mappings::describe(unmapped)
+        ));
+    }
+    reason
+}
+
 // spec: PGM#deleting-a-cluster
 // spec: PGCL#cluster-deletion
 pub(crate) fn delete_cluster(
     state: &OiState,
-    params: NameParams,
+    params: DeleteParams,
     ctx: &RequestCtx,
 ) -> HandlerResult {
     let name = cluster_name(&params.name)?;
@@ -1446,16 +1492,34 @@ pub(crate) fn delete_cluster(
     // record being gone, so no mapping can arrive in between. It is this
     // cluster's alone, so the wait for its containers to stop, up to five
     // minutes, holds up nothing else.
-    let cluster = state.postgres_cluster_lock(&name);
-    let _cluster = cluster.lock();
+    let _cluster = hold_cluster(state, &name);
     let record = existing(state, &name)?;
     // spec: PGCL#cluster-deletion
     let lookup = name.clone();
-    let mapped = state
+    let (mapped, held_databases) = state
         .db
-        .call(move |db| mappings::to_cluster(db, &lookup))
-        .map_err(|e| OiError::internal(format!("reading the cluster's mappings: {e}")))?;
-    if !mapped.is_empty() {
+        .call(move |db| -> rusqlite::Result<_> {
+            let mut held = runtime_held::list(db)?;
+            held.retain(|held| held.cluster == lookup);
+            Ok((mappings::to_cluster(db, &lookup)?, held))
+        })
+        .map_err(|e| OiError::internal(format!("reading the databases on the cluster: {e}")))?;
+    if params.unmap {
+        // spec: PGM#deleting-a-cluster
+        // The databases of a cluster that runs can be held on it, so only one
+        // known not to be running is deleted from under them.
+        let observed = observe(state, &record, &crash_looping_apps(state)).state;
+        if !matches!(
+            observed,
+            ClusterState::Starting | ClusterState::Stopped | ClusterState::Failed
+        ) {
+            return Err(invalid(format!(
+                "cluster {name} is {}, and is deleted with its mappings only while it is known \
+                 not to be running; unmap its databases first",
+                observed.as_str()
+            )));
+        }
+    } else if !mapped.is_empty() {
         return Err(invalid(format!(
             "cluster {name} has Postgres databases mapped to it: {}",
             mappings::describe(&mapped)
@@ -1489,7 +1553,7 @@ pub(crate) fn delete_cluster(
     }
 
     // spec: ACTU#held-volumes
-    let reason = format!("Postgres cluster {name} deleted");
+    let reason = deletion_reason(&name, &held_databases, &mapped);
     let held = match block_on(state.driver.volume_store.hold_as(
         &paths::data_volume(&name),
         paths::DATA_VOLUME,
@@ -1527,6 +1591,12 @@ pub(crate) fn delete_cluster(
         .db
         .call(move |db| {
             db.atomically(|db| {
+                // The databases go with the cluster's data, so nothing of
+                // them is held.
+                for mapping in mappings::to_cluster(db, &name_owned)? {
+                    mappings::remove(db, &mapping.app, &mapping.database)?;
+                }
+                runtime_held::discard_on_cluster(db, &name_owned)?;
                 clusters::delete(db, &name_owned)?;
                 super::apps::discard_app_state(db, &key_owned)
             })
@@ -1542,7 +1612,17 @@ pub(crate) fn delete_cluster(
     tracing::info!(cluster = %name, ?held_id, "deleted Postgres cluster");
     // spec: PGCL#clusters
     ctx.events.postgres_cluster_deleted(&name, held_id);
-    Ok(json!({ "deleted": true, "held_id": held_id }))
+    for mapping in &mapped {
+        ctx.events
+            .postgres_database_unmapped(&mapping.app, &mapping.database, &name, None);
+    }
+    // An uninstall can be waiting to hold a database that went with it.
+    state.tick_notify.notify_one();
+    let unmapped: Vec<Value> = mapped
+        .iter()
+        .map(|mapping| json!({ "app": mapping.app, "database": mapping.database }))
+        .collect();
+    Ok(json!({ "deleted": true, "held_id": held_id, "unmapped": unmapped }))
 }
 
 #[cfg(test)]
