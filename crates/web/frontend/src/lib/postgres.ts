@@ -3,6 +3,7 @@ import type {
   PostgresAwaitingRestart,
   PostgresCluster,
   PostgresDatabase,
+  PostgresHeldDatabase,
   SeedlingEvent,
 } from "./types";
 
@@ -21,6 +22,40 @@ export function clusterDatabases(
   cluster: string,
 ): PostgresDatabase[] {
   return databases.filter((d) => d.cluster === cluster);
+}
+
+/** The databases held on `cluster`, in listed order. */
+export function clusterHeld(held: PostgresHeldDatabase[], cluster: string): PostgresHeldDatabase[] {
+  return held.filter((h) => h.cluster === cluster);
+}
+
+/** The held databases that restore into `database`, those held latest first.
+ *  A database restores only into one of its own app and name. */
+export function restorable(
+  held: PostgresHeldDatabase[],
+  database: PostgresDatabase,
+): PostgresHeldDatabase[] {
+  return held
+    .filter((h) => h.app === database.app && h.database === database.database)
+    .sort((a, b) => Date.parse(b.held_at) - Date.parse(a.held_at));
+}
+
+/** What deleting a cluster does to the databases held on it, as a sentence to
+ *  follow the deletion's own consequence, or null where it holds none. */
+// spec: UI#postgres
+export function heldLostWith(cluster: PostgresCluster): string | null {
+  const n = cluster.held_databases;
+  if (n === 0) return null;
+  if (n === 1) return "It has 1 held database, which can no longer be restored on its own.";
+  return `It has ${n} held databases, which can no longer be restored one by one.`;
+}
+
+/** Whether deleting `cluster` takes its mappings with it: databases are mapped
+ *  to it, and it is known not to be running, so they cannot be unmapped
+ *  first. */
+// spec: UI#postgres
+export function deletesWithMappings(cluster: PostgresCluster): boolean {
+  return cluster.databases > 0 && ["starting", "stopped", "failed"].includes(cluster.state);
 }
 
 /** The databases mapped to no cluster. */

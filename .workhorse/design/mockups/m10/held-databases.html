@@ -1,0 +1,84 @@
+<!-- spec: web/console.md -->
+<!DOCTYPE html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Held databases: list, restore and drop</title>
+<style>
+:root{
+  --primary:#2e7d32;--success:#2e7d32;--info:#0288d1;--warning:#ed6c02;--error:#d32f2f;
+  --warning-light:#ff9800;--error-light:#ef5350;
+  --text:rgba(0,0,0,0.87);--text2:rgba(0,0,0,0.6);--text3:rgba(0,0,0,0.38);
+  --divider:rgba(0,0,0,0.12);--rule:#e0e0e0;--paper:#fff;--chip:rgba(0,0,0,0.08);
+}
+*{box-sizing:border-box;}
+html{-webkit-font-smoothing:antialiased;}
+body{margin:0;font-family:Roboto,Helvetica,Arial,sans-serif;color:var(--text);background:#fff;font-size:14px;line-height:1.43;letter-spacing:0.01071em;}
+.mono{font-family:monospace;}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:4px;font-family:inherit;font-weight:500;text-transform:uppercase;letter-spacing:0.02857em;cursor:pointer;background:transparent;}
+.btn.small{font-size:13px;line-height:22px;padding:4px 10px;}
+.btn.medium{font-size:14px;line-height:24.5px;padding:6px 16px;}
+.btn.contained{color:#fff;box-shadow:0 3px 1px -2px rgba(0,0,0,.2),0 2px 2px 0 rgba(0,0,0,.14),0 1px 5px 0 rgba(0,0,0,.12);}
+.btn.outlined.small{padding:3px 9px;border:1px solid;}
+.btn.text.medium{padding:6px 8px;}
+.c-primary.contained{background:var(--primary);} .c-warning.contained{background:var(--warning);} .c-error.contained{background:var(--error);}
+.c-primary.outlined{color:var(--primary);border-color:rgba(46,125,50,.5);} .c-warning.outlined{color:var(--warning);border-color:rgba(237,108,2,.5);} .c-error.outlined{color:var(--error);border-color:rgba(211,47,47,.5);}
+.c-primary.text{color:var(--primary);}
+.btn.plain-disabled{color:rgba(0,0,0,.26);background:rgba(0,0,0,.12);box-shadow:none;cursor:default;}
+.backdrop{background:rgba(0,0,0,.5);padding:48px 0;display:flex;justify-content:center;border-radius:4px;}
+.dialog{background:#fff;border-radius:4px;box-shadow:0 11px 15px -7px rgba(0,0,0,.2),0 24px 38px 3px rgba(0,0,0,.14),0 9px 46px 8px rgba(0,0,0,.12);width:100%;}
+.dialog.xs{max-width:444px;} .dialog.sm{max-width:600px;}
+.d-title{font-size:20px;font-weight:500;line-height:1.6;letter-spacing:0.0075em;padding:16px 24px;margin:0;}
+.d-content{padding:0 24px 20px;font-size:16px;line-height:1.5;}
+.d-actions{display:flex;justify-content:flex-end;gap:8px;padding:8px;}
+.field{display:flex;flex-direction:column;gap:4px;margin-top:8px;}
+.field label{font-size:12px;color:var(--text2);}
+.field input{font:inherit;font-family:monospace;font-size:16px;padding:16.5px 14px;border:1px solid rgba(0,0,0,.23);border-radius:4px;}
+.stack{display:flex;flex-direction:column;gap:16px;}
+.frames{max-width:900px;margin:0 auto;padding:32px;display:flex;flex-direction:column;gap:32px;}
+.state{font-size:12px;line-height:20px;letter-spacing:0.03333em;color:var(--text2);margin:0 0 4px;}
+.select{position:relative;border:1px solid rgba(0,0,0,.23);border-radius:4px;padding:8.5px 32px 8.5px 14px;font-size:16px;line-height:23px;margin-top:8px;}
+.select>span{position:absolute;top:-9px;left:10px;padding:0 4px;background:#fff;font-size:12px;line-height:17px;color:var(--text2);}
+.select::after{content:"";position:absolute;right:13px;top:18px;border:5px solid transparent;border-top-color:rgba(0,0,0,.54);}
+.group{font-size:16px;line-height:23px;color:var(--text2);margin-bottom:4px;}
+.opt{display:flex;align-items:flex-start;gap:9px;padding:6px 0;}
+.opt i{flex:none;width:18px;height:18px;margin:3px 0;border:2px solid rgba(0,0,0,.6);border-radius:50%;}
+.opt.on i{border-color:var(--primary);background:radial-gradient(circle,var(--primary) 0 4.5px,#fff 5px);}
+.opt small{display:block;font-size:12px;line-height:20px;letter-spacing:0.03333em;color:var(--text2);}
+table{border-collapse:collapse;width:100%;}
+.paper{border:1px solid var(--divider);border-radius:4px;overflow:hidden;}
+th,td{text-align:left;font-size:14px;line-height:20px;padding:6px 16px;border-bottom:1px solid var(--rule);}
+th{font-weight:500;line-height:24px;} tr:last-child td{border-bottom:0;} td:last-child{text-align:right;}
+td a{color:var(--primary);}
+.sub{font-size:14px;font-weight:500;line-height:22px;margin:0 0 4px;}
+</style>
+</head>
+<body><div class="frames">
+<section><p class="state">On a cluster's section, below its databases</p>
+<h3 class="sub">Held databases</h3><div class="paper"><table><thead><tr><th>App</th><th>Database</th><th>Name on cluster</th><th>Held</th><th>Reason</th><th></th></tr></thead><tbody><tr><td><a href="#">clinic-central</a></td><td>main</td><td class="mono">clinic_central_main_held_2</td><td>3d ago</td><td>App uninstalled</td><td><button class="btn small outlined c-error">Drop</button></td></tr><tr><td><a href="#">clinic-central</a></td><td>main</td><td class="mono">clinic_central_main_held_1</td><td>62d ago</td><td>Unmapped</td><td><button class="btn small outlined c-error">Drop</button></td></tr><tr><td><a href="#">clinic-reports</a></td><td>main</td><td class="mono">clinic_reports_main_held_1</td><td>8d ago</td><td>Remapped to analytics</td><td><button class="btn small outlined c-error">Drop</button></td></tr></tbody></table></div></section>
+<section><p class="state">Map, where the cluster holds databases of this app and name</p>
+<div class="backdrop"><div class="dialog sm">
+  <h2 class="d-title">Map clinic-central / main</h2>
+  <div class="d-content"><div class="stack">
+    <div class="select"><span>Cluster</span>main</div>
+    <div><div class="group">Database</div><div class="opt"><i></i><div>Restore <span class="mono">clinic_central_main_held_2</span><small>Held 3d ago: app uninstalled</small></div></div><div class="opt"><i></i><div>Restore <span class="mono">clinic_central_main_held_1</span><small>Held 62d ago: unmapped</small></div></div><div class="opt"><i></i><div>Create an empty database</div></div><div class="opt"><i></i><div>Adopt the database the cluster already holds as <span class="mono">clinic_central_main</span></div></div></div>
+  </div></div>
+  <div class="d-actions"><button class="btn medium text c-primary">Cancel</button><button class="btn medium contained plain-disabled">Map</button></div>
+</div></div></section>
+<section><p class="state">Map, where it holds none</p>
+<div class="backdrop"><div class="dialog sm">
+  <h2 class="d-title">Map clinic-central / main</h2>
+  <div class="d-content"><div class="stack">
+    <div class="select"><span>Cluster</span>analytics</div>
+    <div><div class="group">Database</div><div class="opt on"><i></i><div>Create an empty database</div></div><div class="opt"><i></i><div>Adopt the database the cluster already holds as <span class="mono">clinic_central_main</span></div></div></div>
+  </div></div>
+  <div class="d-actions"><button class="btn medium text c-primary">Cancel</button><button class="btn medium contained c-warning">Map</button></div>
+</div></div></section>
+<section><p class="state">Drop</p><div class="backdrop"><div class="dialog sm">
+  <h2 class="d-title">Drop clinic-central / main?</h2>
+  <div class="d-content"><span class="mono">clinic_central_main_held_1</span>, held 62d ago. Its data is removed permanently.</div>
+  <div class="d-actions"><button class="btn medium text c-primary">Cancel</button><button class="btn medium contained c-error">Drop</button></div>
+</div></div></section>
+</div></body>
+</html>

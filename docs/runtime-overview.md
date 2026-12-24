@@ -213,6 +213,10 @@ A cluster reads its settings from a configuration file the runtime writes into a
 Each reconcile pass works out every cluster's tuning together, since each cluster's part rests on the others, rewrites a file that changed and reloads that cluster, and passes each cluster's memory reservation to its app slice as `MemoryLow` and `MemoryHigh`.
 The reclaim threshold never drops below the shared buffers a running cluster holds, and where those cannot be read the last threshold stands.
 
+An app's database is never dropped when the app stops using it, but held: renamed aside on its cluster with its roles unable to log in.
+The hold, the restore and the drop of one are each recorded before the cluster is touched, in `postgres_held_databases`, and the reconciler finishes any it finds unfinished ahead of its readiness pass.
+Every change to a cluster takes that cluster's lock; the reconciler only tries it, since a cluster's deletion holds it while waiting for the reconciler to stop the cluster.
+
 The host catalog of Postgres images is the published CloudNativePG catalog, fetched daily by a loop of its own and stored whole on each success, with the operator's entries stored apart and laid over it when it is read.
 Unlike for an app, the runtime pulls nothing for a cluster from a registry off the allowlist: the actuator checks before each pull for a cluster's key.
 

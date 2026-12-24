@@ -62,6 +62,7 @@ sudo sqlite3 -header -column /opt/seedling/seedling.db
 | `current_operation` | Singleton row for the in-flight operation (empty when idle) |
 | `autonomous_operations` | History of autonomous ops (health checks, restarts) |
 | `app_versions` | Script version history per app |
+| `postgres_held_databases` | Databases set aside on their clusters; a `state` other than `held` is unfinished work, which the reconciler finishes once the cluster accepts connections, holding `postgres_held_database_stalled` against the cluster's key after five failures |
 
 #### Useful queries
 
@@ -192,6 +193,12 @@ it. The logic lives in `src/runtime/desired.rs`:
   under the app's name prefix that exactly matches no other app's recorded
   identity holds it with `uninstall_unidentifiable_units`, which an operator
   clears to complete the teardown and leave those units untouched.
+  Once every instance is `Unscheduled`, each Postgres database the runtime
+  recorded on a cluster (table `postgres_database_objects`) is held there,
+  and the uninstall waits for all of them. One that cannot be held keeps a
+  `postgres_hold_failed` fault, tried again with a back-off and as soon as
+  its cluster accepts connections. An iteration that finds the cluster locked
+  by a request, such as its deletion, passes over it.
   Completing the uninstall clears the app's faults, other than those about
   what it leaves in place, such as the definition
   (`OUTLASTING_UNINSTALL_KINDS` in `runtime/faults.rs`).

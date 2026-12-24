@@ -8,8 +8,8 @@ use crate::{
     actor::Actor,
     names::{
         ActionName, AppName, AppServiceName, ExternalServiceName, ExternalVolumeName, ForwardId,
-        GateName, HeldVolumeId, ParamName, PostgresClusterName, ServiceRef, SessionId, ShellName,
-        SiteIngressName, TemplateName, VolumeRef,
+        GateName, HeldDatabaseId, HeldVolumeId, ParamName, PostgresClusterName, ServiceRef,
+        SessionId, ShellName, SiteIngressName, TemplateName, VolumeRef,
     },
 };
 
@@ -510,7 +510,7 @@ pub enum OiEvent {
         adopted: bool,
         /// The held database the mapping restored, where it did.
         #[serde(skip_serializing_if = "Option::is_none")]
-        restored: Option<String>,
+        restored: Option<HeldDatabaseId>,
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
@@ -523,7 +523,7 @@ pub enum OiEvent {
         previous_cluster: PostgresClusterName,
         /// The held database left on the previous cluster.
         #[serde(skip_serializing_if = "Option::is_none")]
-        held_database_id: Option<String>,
+        held_database_id: Option<HeldDatabaseId>,
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
@@ -534,7 +534,28 @@ pub enum OiEvent {
         database: String,
         cluster: PostgresClusterName,
         #[serde(skip_serializing_if = "Option::is_none")]
-        held_database_id: Option<String>,
+        held_database_id: Option<HeldDatabaseId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresDatabaseHeld {
+        timestamp: Timestamp,
+        held_database_id: HeldDatabaseId,
+        app: AppName,
+        database: String,
+        cluster: PostgresClusterName,
+        /// Why it was held, for a person to read.
+        description: String,
+        /// Absent where the runtime held it of its own accord, as an
+        /// uninstall's teardown does.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        actor: Option<Arc<Actor>>,
+    },
+    // spec: EVT#postgres-events
+    PostgresHeldDatabaseDropped {
+        timestamp: Timestamp,
+        held_database_id: HeldDatabaseId,
         #[serde(skip_serializing_if = "Option::is_none")]
         actor: Option<Arc<Actor>>,
     },
@@ -1401,7 +1422,7 @@ impl EventSender {
         database: &str,
         cluster: &PostgresClusterName,
         adopted: bool,
-        restored: Option<String>,
+        restored: Option<HeldDatabaseId>,
         actor: Option<Arc<Actor>>,
     ) {
         self.emit(OiEvent::PostgresDatabaseMapped {
@@ -1422,7 +1443,7 @@ impl EventSender {
         database: &str,
         cluster: &PostgresClusterName,
         previous_cluster: &PostgresClusterName,
-        held_database_id: Option<String>,
+        held_database_id: Option<HeldDatabaseId>,
         actor: Option<Arc<Actor>>,
     ) {
         self.emit(OiEvent::PostgresDatabaseRemapped {
@@ -1442,7 +1463,7 @@ impl EventSender {
         app: &AppName,
         database: &str,
         cluster: &PostgresClusterName,
-        held_database_id: Option<String>,
+        held_database_id: Option<HeldDatabaseId>,
         actor: Option<Arc<Actor>>,
     ) {
         self.emit(OiEvent::PostgresDatabaseUnmapped {
@@ -1450,6 +1471,40 @@ impl EventSender {
             app: app.clone(),
             database: database.to_owned(),
             cluster: cluster.clone(),
+            held_database_id,
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_held(
+        &self,
+        held_database_id: HeldDatabaseId,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        description: &str,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresDatabaseHeld {
+            timestamp: now(),
+            held_database_id,
+            app: app.clone(),
+            database: database.to_owned(),
+            cluster: cluster.clone(),
+            description: description.to_owned(),
+            actor,
+        });
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_held_database_dropped(
+        &self,
+        held_database_id: HeldDatabaseId,
+        actor: Option<Arc<Actor>>,
+    ) {
+        self.emit(OiEvent::PostgresHeldDatabaseDropped {
+            timestamp: now(),
             held_database_id,
             actor,
         });
@@ -2234,7 +2289,7 @@ impl EventSenderWithActor {
         database: &str,
         cluster: &PostgresClusterName,
         adopted: bool,
-        restored: Option<String>,
+        restored: Option<HeldDatabaseId>,
     ) {
         self.inner.postgres_database_mapped(
             app,
@@ -2253,7 +2308,7 @@ impl EventSenderWithActor {
         database: &str,
         cluster: &PostgresClusterName,
         previous_cluster: &PostgresClusterName,
-        held_database_id: Option<String>,
+        held_database_id: Option<HeldDatabaseId>,
     ) {
         self.inner.postgres_database_remapped(
             app,
@@ -2271,7 +2326,7 @@ impl EventSenderWithActor {
         app: &AppName,
         database: &str,
         cluster: &PostgresClusterName,
-        held_database_id: Option<String>,
+        held_database_id: Option<HeldDatabaseId>,
     ) {
         self.inner.postgres_database_unmapped(
             app,
@@ -2280,6 +2335,31 @@ impl EventSenderWithActor {
             held_database_id,
             Some(Arc::clone(&self.actor)),
         );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_database_held(
+        &self,
+        held_database_id: HeldDatabaseId,
+        app: &AppName,
+        database: &str,
+        cluster: &PostgresClusterName,
+        description: &str,
+    ) {
+        self.inner.postgres_database_held(
+            held_database_id,
+            app,
+            database,
+            cluster,
+            description,
+            Some(Arc::clone(&self.actor)),
+        );
+    }
+
+    // spec: EVT#postgres-events
+    pub fn postgres_held_database_dropped(&self, held_database_id: HeldDatabaseId) {
+        self.inner
+            .postgres_held_database_dropped(held_database_id, Some(Arc::clone(&self.actor)));
     }
 
     // spec: ACTU#held-volumes

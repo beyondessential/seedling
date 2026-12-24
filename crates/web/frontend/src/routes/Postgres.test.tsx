@@ -7,9 +7,10 @@ import type {
   PostgresBudget,
   PostgresCatalog,
   PostgresDatabase,
+  PostgresHeldDatabase,
   SeedlingEvent,
 } from "../lib/types";
-import { cluster, database } from "../test/postgresFixtures";
+import { cluster, database, held } from "../test/postgresFixtures";
 import { makeFakeClient, renderWithSession, type Fixture } from "../test/harness";
 import Postgres from "./Postgres";
 
@@ -103,6 +104,7 @@ function fixtures(extra: Record<string, Fixture> = {}): Record<string, Fixture> 
     "/postgres/clusters/list": [main, analytics],
     "/postgres/budget/get": budget,
     "/postgres/databases/list": databases,
+    "/postgres/held/list": [],
     "/postgres/catalog/list": catalog,
     ...extra,
   };
@@ -235,6 +237,150 @@ describe("Postgres view", () => {
     expect(screen.queryByText("No databases are mapped to this cluster.")).toBeNull();
     expect(screen.queryByText("Unmapped databases")).toBeNull();
   });
+});
+
+describe("Postgres view held databases", () => {
+  const onAnalytics = held({
+    id: "h7",
+    cluster: "analytics",
+    app: "clinic-reports",
+    dbname: "clinic_reports_main_held_1",
+    reason: "Remapped to main",
+  });
+  const heldTable = (name: string) =>
+    within(section(name).getByRole("table", { name: "Held databases" }));
+
+  // spec: UI#postgres
+  it("lists each cluster's own held databases with why and when each was held", async () => {
+    renderWithSession(<Postgres />, {
+      fixtures: fixtures({
+        "/postgres/held/list": [held({ app: "clinic-central" }), onAnalytics],
+      }),
+    });
+    await loaded();
+    await screen.findByText("clinic_reports_main_held_1");
+    const cells = (name: string) =>
+      heldTable(name)
+        .getAllByRole("row")
+        .slice(1)
+        .map((r) =>
+          within(r)
+            .getAllByRole("cell")
+            .slice(0, 5)
+            .map((c) => c.textContent),
+        );
+    expect(cells("main")).toEqual([
+      ["clinic-central", "main", "clinic_main_held_1", "62d ago", "Unmapped"],
+    ]);
+    expect(cells("analytics")).toEqual([
+      ["clinic-reports", "main", "clinic_reports_main_held_1", "62d ago", "Remapped to main"],
+    ]);
+  });
+
+  // spec: UI#postgres
+  it("shows a held listing that failed as unread, not as nothing held", async () => {
+    renderWithSession(<Postgres />, {
+      fixtures: fixtures({
+        "/postgres/held/list": {
+          ok: false,
+          error: { code: "internal", message: "cannot read what is held" },
+        },
+      }),
+    });
+    await loaded();
+    expect(await screen.findByText(/cannot read what is held/)).toBeTruthy();
+    expect(section("main").getByText("The held databases could not be read.")).toBeTruthy();
+  });
+
+  // spec: UI#postgres
+  // spec: UI#guarded-controls
+  it("offers dropping only in the dangerous mode", async () => {
+    renderWithSession(<Postgres />, {
+      fixtures: fixtures({ "/postgres/held/list": [onAnalytics] }),
+      safetyMode: "write",
+    });
+    await loaded();
+    await screen.findByText("clinic_reports_main_held_1");
+    expect(button(heldTable("analytics"), "Drop").disabled).toBe(true);
+  });
+
+  // spec: UI#postgres
+  it("asks before it drops, stating that the data is removed permanently", async () => {
+    const { request } = renderWithSession(<Postgres />, {
+      fixtures: fixtures({
+        "/postgres/held/list": [onAnalytics],
+        "/postgres/held/drop": { dropped: true },
+      }),
+      safetyMode: "dangerous",
+    });
+    await loaded();
+    await screen.findByText("clinic_reports_main_held_1");
+    fireEvent.click(button(heldTable("analytics"), "Drop"));
+    expect(dialog().getByText(/Its data is removed permanently/)).toBeTruthy();
+    expect(calls(request, "/postgres/held/drop")).toHaveLength(0);
+    fireEvent.click(button(dialog(), "Drop"));
+    await waitFor(() =>
+      expect(request.mock.calls).toContainEqual(["/postgres/held/drop", { id: "h7" }]),
+    );
+  });
+
+  // spec: UI#postgres
+  it.each([
+    { held_databases: 0, text: null },
+    { held_databases: 1, text: /It has 1 held database, which can no longer be restored on its own/ },
+    { held_databases: 3, text: /It has 3 held databases, which can no longer be restored one by one/ },
+  ])("says what deleting a cluster does to its $held_databases held databases", async (c) => {
+    renderWithSession(<Postgres />, {
+      fixtures: fixtures({
+        "/postgres/clusters/list": [
+          { ...main, held_databases: c.held_databases },
+          { ...analytics, state: "failed", held_databases: c.held_databases },
+        ],
+      }),
+      safetyMode: "dangerous",
+    });
+    await loaded();
+    for (const name of ["main", "analytics"]) {
+      fireEvent.click(button(row(name), "Delete"));
+      if (c.text === null) expect(dialog().queryByText(/can no longer be restored/)).toBeNull();
+      else expect(dialog().getByText(c.text)).toBeTruthy();
+      fireEvent.click(button(dialog(), "Cancel"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+  });
+
+  // spec: UI#postgres
+  it.each([
+    { state: "starting", databases: 1, unmap: true },
+    { state: "stopped", databases: 1, unmap: true },
+    { state: "failed", databases: 1, unmap: true },
+    { state: "running", databases: 1, unmap: false },
+    { state: "unknown", databases: 1, unmap: false },
+    { state: "failed", databases: 0, unmap: false },
+  ] as const)(
+    "deletes a $state cluster with $databases databases mapped, with its mappings: $unmap",
+    async (c) => {
+      const { request } = renderWithSession(<Postgres />, {
+        fixtures: fixtures({
+          "/postgres/clusters/list": [{ ...analytics, state: c.state, databases: c.databases }],
+          "/postgres/clusters/delete": { deleted: true, held_id: "v", unmapped: [] },
+        }),
+        safetyMode: "dangerous",
+      });
+      await loaded();
+      fireEvent.click(button(row("analytics"), "Delete"));
+      const consequence = c.unmap
+        ? /its Postgres databases are unmapped without being held, so their apps' workloads using them cannot start/
+        : /The cluster stops, and its data is held/;
+      expect(dialog().getByText(consequence)).toBeTruthy();
+      fireEvent.click(button(dialog(), "Delete"));
+      await waitFor(() =>
+        expect(calls(request, "/postgres/clusters/delete").map(([, params]) => params)).toEqual([
+          { name: "analytics", ...(c.unmap ? { unmap: true } : {}) },
+        ]),
+      );
+    },
+  );
 });
 
 describe("Postgres view controls", () => {
@@ -482,6 +628,135 @@ describe("Postgres view controls", () => {
     );
   });
 
+  const days = (n: number) => new Date(Date.now() - n * 24 * 3600 * 1000).toISOString();
+  const heldOnMain: PostgresHeldDatabase[] = [
+    held({ id: "h1", app: "sync-hub", dbname: "sync_hub_main_held_1", held_at: days(62) }),
+    held({
+      id: "h2",
+      app: "sync-hub",
+      dbname: "sync_hub_main_held_2",
+      reason: "App uninstalled",
+      held_at: days(3),
+    }),
+    held({ id: "h3", app: "clinic-central", dbname: "clinic_central_main_held_1" }),
+    held({ id: "h4", app: "sync-hub", database: "other", dbname: "sync_hub_other_held_1" }),
+  ];
+
+  /** Open the dialog that maps sync-hub's database, with `list` answering the
+   *  held listing. */
+  async function openMap(list: Fixture, extra: Record<string, Fixture> = {}) {
+    const { request } = renderWithSession(<Postgres />, {
+      fixtures: fixtures({
+        "/postgres/held/list": list,
+        "/postgres/databases/map": { mapped: true },
+        ...extra,
+      }),
+      safetyMode: "write",
+    });
+    await loaded();
+    await act(async () => {});
+    const unmapped = within(screen.getByText("Unmapped databases").parentElement!);
+    fireEvent.click(button(unmapped, "Map"));
+    return request;
+  }
+  const options = () =>
+    dialog()
+      .getAllByRole("radio")
+      .map((radio) => (radio as HTMLInputElement).closest("label")!.textContent);
+  const chosen = () =>
+    (dialog().getAllByRole("radio") as HTMLInputElement[]).filter((radio) => radio.checked).length;
+  const mapped = (request: { mock: { calls: unknown[][] } }) =>
+    calls(request, "/postgres/databases/map").map(([, params]) => params);
+
+  // spec: UI#postgres
+  // spec: PGDA#held-databases
+  it("offers the held databases of the same app and name, latest first, choosing none", async () => {
+    const request = await openMap(heldOnMain);
+    expect(options()).toEqual([
+      "Restore sync_hub_main_held_2Held 3d ago: app uninstalled",
+      "Restore sync_hub_main_held_1Held 62d ago: unmapped",
+      "Create an empty database",
+      "Adopt the database the cluster already holds as sync_hub_main",
+    ]);
+    expect(chosen()).toBe(0);
+    expect(button(dialog(), "Map").disabled).toBe(true);
+
+    fireEvent.click(dialog().getByLabelText(/sync_hub_main_held_1/));
+    fireEvent.click(button(dialog(), "Map"));
+    await waitFor(() =>
+      expect(mapped(request)).toEqual([
+        { app: "sync-hub", database: "main", cluster: "main", held_database_id: "h1" },
+      ]),
+    );
+  });
+
+  // spec: UI#postgres
+  it("creates an empty database without being asked twice where the cluster holds none", async () => {
+    const request = await openMap([]);
+    expect(options()).toHaveLength(2);
+    expect((dialog().getByLabelText("Create an empty database") as HTMLInputElement).checked).toBe(
+      true,
+    );
+    fireEvent.click(button(dialog(), "Map"));
+    await waitFor(() =>
+      expect(mapped(request)).toEqual([{ app: "sync-hub", database: "main", cluster: "main" }]),
+    );
+  });
+
+  // spec: UI#postgres
+  it("opens on the cluster that holds the database, and drops the choice with the cluster", async () => {
+    await openMap([
+      held({
+        id: "h9",
+        app: "sync-hub",
+        cluster: "analytics",
+        dbname: "sync_hub_main_held_1",
+      }),
+    ]);
+    expect(dialog().getByLabelText("Cluster").textContent).toBe("analytics");
+    expect(chosen()).toBe(0);
+    fireEvent.click(dialog().getByLabelText(/sync_hub_main_held_1/));
+    expect(button(dialog(), "Map").disabled).toBe(false);
+
+    const choose = (name: string) => {
+      fireEvent.mouseDown(dialog().getByLabelText("Cluster"));
+      fireEvent.click(within(screen.getByRole("listbox")).getByText(name));
+    };
+    choose("main");
+    expect(options()).toHaveLength(2);
+    expect((dialog().getByLabelText("Create an empty database") as HTMLInputElement).checked).toBe(
+      true,
+    );
+    choose("analytics");
+    expect(options()).toHaveLength(3);
+    expect(chosen()).toBe(0);
+    expect(button(dialog(), "Map").disabled).toBe(true);
+  });
+
+  // spec: UI#postgres
+  it("says that the held databases could not be read, and chooses nothing for the operator", async () => {
+    await openMap({ ok: false, error: { code: "internal", message: "cannot read what is held" } });
+    expect(dialog().getByText("The held databases could not be read.")).toBeTruthy();
+    expect(chosen()).toBe(0);
+    expect(button(dialog(), "Map").disabled).toBe(true);
+    fireEvent.click(dialog().getByLabelText("Create an empty database"));
+    expect(button(dialog(), "Map").disabled).toBe(false);
+  });
+
+  // spec: UI#postgres
+  it("shows why a restore was refused and keeps the dialog open", async () => {
+    await openMap(heldOnMain, {
+      "/postgres/databases/map": {
+        ok: false,
+        error: { code: "requirements_invalid", message: "cluster main already has a role" },
+      },
+    });
+    fireEvent.click(dialog().getByLabelText(/sync_hub_main_held_2/));
+    fireEvent.click(button(dialog(), "Map"));
+    expect(await dialog().findByText(/already has a role/)).toBeTruthy();
+    expect(button(dialog(), "Map").disabled).toBe(false);
+  });
+
   // spec: UI#postgres
   it("adds and removes catalog entries", async () => {
     const { request } = renderWithSession(<Postgres />, {
@@ -684,6 +959,8 @@ describe("Postgres view freshness", () => {
     "PostgresDatabaseMapped",
     "PostgresDatabaseRemapped",
     "PostgresDatabaseUnmapped",
+    "PostgresDatabaseHeld",
+    "PostgresHeldDatabaseDropped",
   ])("reads every listing again on %s, and not on another event", async (type) => {
     const { view, ui, request } = mount([], fixtures());
     await loaded();
@@ -694,11 +971,12 @@ describe("Postgres view freshness", () => {
     expect(request.mock.calls.length).toBe(before);
 
     view.rerender(ui([ev(type, "e1"), ev("AppUpdated", "e0")]));
-    await waitFor(() => expect(request.mock.calls.length).toBe(before + 4));
+    await waitFor(() => expect(request.mock.calls.length).toBe(before + 5));
     for (const method of [
       "/postgres/clusters/list",
       "/postgres/budget/get",
       "/postgres/databases/list",
+      "/postgres/held/list",
       "/postgres/catalog/list",
     ]) {
       expect(calls(request, method).length).toBeGreaterThanOrEqual(2);

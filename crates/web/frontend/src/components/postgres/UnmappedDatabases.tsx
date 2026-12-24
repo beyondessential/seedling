@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import type { PostgresCluster, PostgresDatabase } from "../../lib/types";
+import type { PostgresCluster, PostgresDatabase, PostgresHeldDatabase } from "../../lib/types";
 import { OutlinedActionButton } from "../ActionButton";
 import { MapDatabaseDialog } from "./DatabaseDialogs";
 
@@ -21,10 +21,13 @@ import { MapDatabaseDialog } from "./DatabaseDialogs";
 // spec: UI#postgres
 export function UnmappedDatabases({
   databases,
+  held,
   clusters,
   onChanged,
 }: {
   databases: PostgresDatabase[];
+  /** Null where the held databases could not be read. */
+  held: PostgresHeldDatabase[] | null;
   clusters: PostgresCluster[];
   onChanged: () => void;
 }) {
@@ -91,6 +94,7 @@ export function UnmappedDatabases({
       {mapping && (
         <MapDatabaseDialog
           database={mapping}
+          held={held}
           clusters={clusters}
           onDone={() => {
             setMapping(null);

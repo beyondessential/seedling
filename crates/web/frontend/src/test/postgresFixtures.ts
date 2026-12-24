@@ -1,4 +1,4 @@
-import type { PostgresCluster, PostgresDatabase } from "../lib/types";
+import type { PostgresCluster, PostgresDatabase, PostgresHeldDatabase } from "../lib/types";
 
 export const cluster = (extra: Partial<PostgresCluster> = {}): PostgresCluster => ({
   name: "main",
@@ -33,5 +33,16 @@ export const database = (extra: Partial<PostgresDatabase> = {}): PostgresDatabas
   min_major: 18,
   ready: true,
   not_ready: null,
+  ...extra,
+});
+
+export const held = (extra: Partial<PostgresHeldDatabase> = {}): PostgresHeldDatabase => ({
+  id: "6f0d8e4a-1c2b-4f6e-9a3d-000000000001",
+  cluster: "main",
+  app: "clinic",
+  database: "main",
+  dbname: "clinic_main_held_1",
+  reason: "Unmapped",
+  held_at: new Date(Date.now() - 62 * 24 * 3600 * 1000).toISOString(),
   ...extra,
 });

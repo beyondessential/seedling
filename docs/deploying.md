@@ -726,6 +726,7 @@ It does not appear among the apps.
 A cluster's data is a volume in Seedling's volume store, a BTRFS subvolume where the data directory is on BTRFS.
 Its socket is in `/run/seedling/postgres/<name>`, which only Seedling and the cluster can reach: Seedling connects as the `postgres` superuser over it, and every other connection is refused.
 Deleting a cluster stops it and holds its data as a held volume under its key, named `data`, to delete or restore like any other held volume.
+A cluster with databases mapped to it, or [held on it](#held-databases), is a case of its own.
 
 ### Tuning
 
@@ -899,10 +900,35 @@ A database or role that the cluster already holds under a recorded name, which S
 
 `--adopt` takes over a database an operator placed on the cluster under the recorded database name, as a restored backup would be: its roles are brought in line (no superuser, no database or role creation, no memberships), its objects are given to the owner role, and each role gets its recorded password.
 `remap` changes the mapping to a cluster that holds the database placed there by adoption, and `unmap` removes the mapping; each is refused while an instance of a pod that mounts the database is running.
-Holding the database on the cluster afterwards is not available yet, so a mapping change is refused where the cluster still holds the database, and so is deregistering an app that has a mapping.
-Uninstalling an app leaves its databases on their clusters under their recorded names, and a reinstall carries on with them.
+A declared extension the cluster does not run yet stops neither: the database is mapped and stays not ready until the cluster runs it.
 
-A cluster cannot be deleted while a database is mapped to it.
+#### Held databases
+
+Seedling never drops a database because its app stopped using it.
+Uninstalling the app, unmapping or remapping the database, and removing the app each hold it instead: it stays on its cluster under a name of its own, such as `shop_orders_held_1`, with its data, and its roles cannot log in.
+A definition that merely stops declaring a database does not hold it.
+
+```bash
+seedling-ctl postgres held list
+seedling-ctl postgres databases map shop orders main --held-database-id <id>
+seedling-ctl postgres held drop <id> --yes
+```
+
+`held list` says why and when each was held.
+Mapping the database again without `--held-database-id` creates a new, empty one beside it.
+With it, the held database comes back under the recorded names with its roles' recorded passwords; it restores only into an unmapped database of the same app and name, on the cluster that holds it, and an app removed and registered again counts as the same.
+`held drop` removes the database and its roles permanently, and is refused while one of the roles owns something elsewhere on the cluster.
+
+Holding needs the cluster running.
+An unmapping, a remapping or a removal of the app is refused where it cannot hold the database.
+An uninstall waits instead, with a `postgres_hold_failed` fault for the database: it tries again after a minute, then two, doubling to an hour, and at once when the cluster comes back.
+Where a restart or a lost connection interrupts a hold, a restore or a drop, Seedling finishes it once the cluster accepts connections, and makes nothing under the database's recorded names before then.
+It tries again after a minute, then two, doubling to an hour, and after five failures in a row holds the `postgres_held_database_stalled` fault against the cluster's key, naming the held database and the last failure, until the work finishes.
+That fault is on the cluster rather than the app, so it outlasts the uninstall or removal that most often leaves work to finish: `seedling-ctl faults --app _postgres/main` shows it.
+
+A cluster cannot be deleted while a database is mapped to it, except where it is known not to be running, with `postgres clusters delete <name> --unmap --yes`.
+That is the way out for a cluster that will not run again: its data is held whole, and its databases are unmapped without being held one by one.
+Held databases go with their cluster's data when it is deleted, and can no longer be restored one by one; the held volume's reason names them.
 
 #### Extensions
 

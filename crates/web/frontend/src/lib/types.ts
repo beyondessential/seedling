@@ -1538,6 +1538,18 @@ export interface PostgresDatabase {
   not_ready: string | null;
 }
 
+/** One record of `/postgres/held/list`. */
+export interface PostgresHeldDatabase {
+  id: string;
+  cluster: string;
+  app: string;
+  database: string;
+  dbname: string;
+  /** Why it was held, for a person to read. */
+  reason: string;
+  held_at: string;
+}
+
 export type PostgresCatalogKind = "base" | "extension";
 
 export interface PostgresCatalogEntry {

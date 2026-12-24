@@ -346,6 +346,10 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         "/postgres/databases/unmap" => {
             postgres::databases::unmap_database(state, params.parse()?, ctx)
         }
+        // spec: PGM#held-databases
+        "/postgres/held/list" => postgres::held::list_held(state),
+        // spec: PGM#held-databases
+        "/postgres/held/drop" => postgres::held::drop_held(state, params.parse()?, ctx),
         // spec: PGM#host-catalog
         "/postgres/catalog/list" => postgres::catalog::list_catalog(state),
         // spec: PGM#host-catalog

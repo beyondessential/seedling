@@ -1,13 +1,10 @@
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::Instant,
 };
 
 use parking_lot::RwLock;
-
-use seedling_protocol::names::PostgresClusterName;
 
 use crate::runtime::apps::AppRegistry;
 
@@ -16,18 +13,6 @@ use super::forwards::ForwardRegistry;
 /// Shared state for all OI request handlers.
 pub struct OiState {
     pub registry: Arc<RwLock<AppRegistry>>,
-    /// One lock per cluster, taken across every change to that cluster, so a
-    /// check against it and the change the check permits are one step.
-    ///
-    /// Per cluster rather than host-wide, because a deletion holds its
-    /// cluster's lock while it waits up to five minutes for the containers to
-    /// stop, and no other cluster waits on that. Whoever waits on a name's
-    /// lock must meet whoever holds it, which a lock replaced in the meantime
-    /// would not, so a lock is only dropped from the map while nobody holds or
-    /// waits on it; see [`Self::postgres_cluster_lock`].
-    // spec: PGCL#cluster-deletion
-    pub postgres_clusters:
-        parking_lot::Mutex<BTreeMap<PostgresClusterName, Arc<parking_lot::Mutex<()>>>>,
     /// Set once by the server after key generation; never changes after that.
     pub spki_fingerprint: OnceLock<String>,
     pub start_time: Instant,
@@ -147,24 +132,6 @@ impl crate::runtime::tls::env::Environment for OiEnvironment {
 }
 
 impl OiState {
-    /// The lock for changes to the cluster `name`, made on first use.
-    ///
-    /// Every lock in the map that nobody else has a clone of is dropped first,
-    /// so the map holds the names in use rather than every name ever asked
-    /// about. Whoever holds a lock or waits on one keeps the clone this gave
-    /// them meanwhile, and clones are only made here, under the map's lock, so
-    /// a lock with no other clone has no holder and no waiter, and none can
-    /// appear before it is dropped.
-    // spec: PGCL#cluster-deletion
-    pub(crate) fn postgres_cluster_lock(
-        &self,
-        name: &PostgresClusterName,
-    ) -> Arc<parking_lot::Mutex<()>> {
-        let mut clusters = self.postgres_clusters.lock();
-        clusters.retain(|_, lock| Arc::strong_count(lock) > 1);
-        Arc::clone(clusters.entry(name.clone()).or_default())
-    }
-
     // spec: FWD#forward-lifetime
     // spec: SHL#session-end
     /// Ends every forward and shell session of `app`, as when it leaves
