@@ -95,6 +95,7 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] `postgres held list` prints the held databases (verifies spec: CLI)
 - [ ] `postgres held drop` without `--yes` sends nothing that changes anything and states that the data is removed permanently; with it, the database is dropped (verifies spec: CLI)
 - [ ] `postgres databases map` restores the held database it is given (verifies spec: CLI)
+- [ ] `postgres clusters delete` without `--yes` on a cluster with held databases states how many there are and that they can no longer be restored one by one, and says nothing of them on a cluster with none (verifies spec: CLI)
 - [ ] `postgres clusters delete --unmap` without `--yes` states that the databases are unmapped without being held; with it, the request carries `unmap` (verifies spec: CLI)
 
 ## Console
@@ -110,4 +111,5 @@ Three mapping tests assert that holding is unavailable, and give way to the case
 - [ ] Each choice sends its own request: `held_database_id` alone, `adopt` alone, or neither (verifies spec: PGM)
 - [ ] A restore the server refuses shows the reason in the dialog and keeps it open
 - [ ] The held list refreshes after an uninstall, an unmapping, a remapping, a restore and a drop, without a reload
+- [ ] The confirmation of a cluster's deletion, with or without its mappings, states how many held databases it has and that they can no longer be restored one by one, and says nothing of them where it has none (verifies spec: UI)
 - [ ] Deleting a cluster with its mappings is offered only while it is not running and has databases mapped, in the `dangerous` mode, with its own confirmation (verifies spec: UI)

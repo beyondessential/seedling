@@ -1,12 +1,7 @@
 # Hold Postgres databases
 
 Builds PGDA's held databases, with the parts of TRD, PGM, FLT, EVT, CLI and UI that serve them.
-R9 owns those specs, and the criteria they leave open are filed on R9 as Questions.
-The assumptions below hold until those are answered.
-
-## Assumptions awaiting R9
-
-- Cluster deletion keeps its specified confirmation, saying nothing of the held databases that go with the data.
+R9 owns those specs. The criteria they left open were put to R9, and its answers are below.
 
 ## Answered by R9
 
@@ -22,6 +17,7 @@ The assumptions below hold until those are answered.
   - A drop is recorded before it starts, rejects a restore from then on, and is finished after a restart.
   - Dropping a held database during an upgrade is the upgrade card's to refuse, not this card's.
 - A declared extension the cluster cannot yet supply rejects neither a restore nor an adoption: the database stays not ready until the cluster can supply it. This changes adoption as D10 built it (`cannot_hold` in `readiness.rs` refuses a missing extension). The check splits, so an older major is still refused before anything is taken over, and a missing extension only leaves the database not ready.
+- Where a cluster has held databases, the confirmation of its deletion states how many and that they can no longer be restored one by one, from the listing's `held_databases`. The CLI's `postgres clusters delete` reports the same without `--yes`. From `2521fb50`.
 
 ## Design notes
 
