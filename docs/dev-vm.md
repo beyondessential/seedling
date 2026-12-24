@@ -33,7 +33,7 @@ and rustup's installer needs a directory it can run from:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libsystemd-dev libtss2-dev
+sudo apt-get install -y git build-essential pkg-config libsystemd-dev libtss2-dev
 mkdir -p ~/tmp
 curl --proto '=https' -fsSL https://sh.rustup.rs -o rustup.sh
 TMPDIR=~/tmp sh rustup.sh -y --profile minimal

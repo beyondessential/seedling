@@ -23,7 +23,7 @@ provision:
       #!/bin/sh
       set -eu
       # The image lets only this group log in.
-      usermod -aG ssh-users "$LIMA_CIDATA_USER"
+      usermod -aG ssh-users "{{.User}}"
       # Lima reaches its guest agent through a forwarded socket, and the image
       # forbids forwarding. sshd keeps the first value it reads for a setting,
       # so this file sorts before the image's own.
