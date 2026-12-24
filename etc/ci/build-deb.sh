@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Assemble the Debian package from binaries that are already built.
+#
+#   build-deb.sh <target-triple> <version> <binaries-dir>
+#
+# Writes seedling-<target-triple>-<version>.deb to the current directory. The
+# release workflow and the VM rigs both call this, so a package tested in a rig
+# is assembled the way a released one is.
+#
+# spec: DEB
+
+set -euo pipefail
+
+usage="usage: build-deb.sh <target-triple> <version> <binaries-dir>"
+target="${1:?$usage}"
+version="${2:?$usage}"
+d="$(cd "${3:?$usage}" && pwd)"
+out="$PWD"
+
+case "$target" in
+  x86_64-unknown-linux-gnu)  arch=amd64 ;;
+  aarch64-unknown-linux-gnu) arch=arm64 ;;
+  *) echo "unexpected deb target $target" >&2; exit 1 ;;
+esac
+
+# dpkg-deb refuses a control directory that is not world-readable, which is
+# what a hardened host's umask makes.
+umask 022
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+deb_dir="$work/root"
+mkdir -p "$deb_dir/DEBIAN"
+
+install -Dm755 "$d/seedling"     "$deb_dir/usr/bin/seedling"
+install -Dm755 "$d/seedling-ctl" "$deb_dir/usr/bin/seedling-ctl"
+install -Dm755 "$d/seedling-web" "$deb_dir/usr/bin/seedling-web"
+
+install -Dm644 services/seedling.service     "$deb_dir/usr/lib/systemd/system/seedling.service"
+install -Dm644 services/seedling-web.service "$deb_dir/usr/lib/systemd/system/seedling-web.service"
+install -Dm644 services/seedling-web-tailscale-serve.service "$deb_dir/usr/lib/systemd/system/seedling-web-tailscale-serve.service"
+# spec: DEB#bestools-daemon
+install -Dm644 services/bestool-alertd-seedling.conf "$deb_dir/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf"
+install -Dm644 etc/logrotate.d/seedling      "$deb_dir/etc/logrotate.d/seedling"
+install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
+install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
+
+# State directories, created empty and owned by root.
+install -dm750 "$deb_dir/var/lib/seedling"
+install -dm750 "$deb_dir/var/log/seedling"
+
+# Files under /etc are conffiles: operator edits survive upgrades.
+cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
+/etc/seedling/web.toml
+/etc/logrotate.d/seedling
+EOF
+
+cat > "$deb_dir/DEBIAN/postinst" << 'EOF'
+#!/bin/sh
+set -e
+
+DATA_DIR=/var/lib/seedling
+LOG_DIR=/var/log/seedling
+BESTOOL_KEY=/etc/bestool/seedling.key
+
+mkdir -p "$DATA_DIR" "$LOG_DIR"
+chmod 750 "$DATA_DIR" "$LOG_DIR"
+
+# Add a fingerprint to the daemon's bootstrap authorized keys file,
+# which it imports on start. Never writes an entry twice.
+authorize() {
+  touch "$DATA_DIR/authorized_keys"
+  if ! grep -q "^$1 " "$DATA_DIR/authorized_keys" 2>/dev/null; then
+    echo "$1 $2" >> "$DATA_DIR/authorized_keys"
+  fi
+  chmod 600 "$DATA_DIR/authorized_keys"
+}
+
+# Ensure there is a client key at $1 authorized under the label $2, so
+# the client it belongs to needs no manual fingerprint exchange.
+# seedling-ctl generates a missing key and prints the fingerprint of
+# whichever key is then there, keeping the key's format and its
+# owner-only mode in one place; authorize is idempotent. So this
+# re-authorizes a surviving key whose entry went with a wiped or
+# restored data directory, rather than leaving its client locked out.
+# Idempotent throughout, and a failure here is never fatal to the
+# install.
+bootstrap_identity() {
+  mkdir -p "$(dirname "$1")"
+  fp="$(seedling-ctl --key-file "$1" client fingerprint 2>/dev/null)" || return 0
+  if [ -n "$fp" ]; then
+    authorize "$fp" "$2"
+  fi
+}
+
+if [ "$1" = configure ]; then
+  # The web interface, so enabling its unit later needs no exchange.
+  bootstrap_identity "$DATA_DIR/web.key" seedling-web
+
+  # bestool, which drives Tamanu on a Seedling host through the
+  # daemon rather than through the host service manager. The key is
+  # root-only, so it grants no authority root does not already have
+  # over this data directory, and `sudo bestool tamanu ...` works on
+  # a freshly provisioned host with no operator step. bestool is only
+  # recommended, so the key is made whether or not it is installed,
+  # ready for when it is.
+  # spec: DEB#bestool-identity
+  bootstrap_identity "$BESTOOL_KEY" bestool
+fi
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+  # spec: DEB#bestools-daemon
+  # The drop-in now refuses new starts of bestool's daemon, but one
+  # already running would carry on until it next stopped. Its
+  # enablement is the operator's, so it is left as it is.
+  # A stop that fails (a wedged unit timing out, say) leaves the two
+  # daemons running together, which is the whole thing the drop-in
+  # prevents, so say so rather than install silently over it. It is
+  # still not fatal: the package is installed either way, and the
+  # operator deals with the unit the message names.
+  if [ "$1" = configure ] && systemctl is-active --quiet bestool-alertd.service; then
+    systemctl stop bestool-alertd.service \
+      || echo "WARNING: bestool-alertd.service is running and could not be stopped; stop it before using Seedling" >&2
+  fi
+  if [ "$1" = configure ] && [ -z "$2" ]; then
+    # First install: start the daemon and the web interface. The web
+    # interface authenticates via Tailscale headers and binds loopback,
+    # so it is inert until the operator enables the tailscale-serve unit
+    # (or configures a password + reverse proxy).
+    systemctl enable --now seedling.service || true
+    systemctl enable --now seedling-web.service || true
+  else
+    # Upgrade: pick up the new binaries. Workloads keep running, so a
+    # restart is non-disruptive.
+    systemctl try-restart seedling.service || true
+    systemctl try-restart seedling-web.service || true
+  fi
+fi
+
+exit 0
+EOF
+chmod 755 "$deb_dir/DEBIAN/postinst"
+
+cat > "$deb_dir/DEBIAN/prerm" << 'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+  if [ -d /run/systemd/system ]; then
+    systemctl --no-reload disable --now seedling-web-tailscale-serve.service || true
+    systemctl --no-reload disable --now seedling-web.service || true
+    systemctl --no-reload disable --now seedling.service || true
+  fi
+fi
+exit 0
+EOF
+chmod 755 "$deb_dir/DEBIAN/prerm"
+
+cat > "$deb_dir/DEBIAN/postrm" << 'EOF'
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi
+if [ "$1" = purge ]; then
+  rm -rf /var/lib/seedling /var/log/seedling
+  rmdir /etc/seedling 2>/dev/null || true
+  # The identity we generated for bestool; /etc/bestool itself
+  # belongs to the bestool package, so it stays.
+  rm -f /etc/bestool/seedling.key
+fi
+exit 0
+EOF
+chmod 755 "$deb_dir/DEBIAN/postrm"
+
+cat > "$deb_dir/DEBIAN/control" << EOF
+Package: seedling
+Version: $version
+Section: admin
+Priority: optional
+Architecture: $arch
+Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, libnss-systemd, systemd-userdbd
+Recommends: btrfs-progs, bestool, kopia
+Conflicts: bestool-alertd
+Suggests: tailscale
+Maintainer: BES Developers <support@bes.au>
+Description: Lightweight high-level container app management
+ Seedling manages container apps on a single host using podman, systemd,
+ and nftables. This package ships the daemon (seedling), the web
+ interface (seedling-web), and the operator CLI (seedling-ctl).
+Homepage: https://github.com/beyondessential/seedling
+EOF
+
+dpkg-deb --build --root-owner-group "$deb_dir" "$out/seedling-${target}-${version}.deb"
