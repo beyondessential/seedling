@@ -69,6 +69,25 @@ When a resource instance is removed, the runtime MUST clear every fault whose su
 
 A fault on one resource MUST NOT prevent the runtime from managing other resources.
 
+### Faults at the end of an uninstall
+
+Before it moves an app to `NotInstalled` at the end of a [teardown](app-teardown.md#teardown), the runtime MUST clear every fault filed against the app, whatever the fault's clearing condition, other than a fault that outlasts the uninstall.
+
+A fault that outlasts the uninstall is one about something the uninstall leaves in place:
+
+| what is left in place | kinds |
+| --- | --- |
+| the app's definition | `script_error`, `disallowed_registry`, `definition_unsupported`, `definition_source_moved`, `definition_recheck_failed`, `canopy_not_enrolled`, `evaluation_runaway`, `breaker_state_unreadable` |
+| the records of the app's schedules | `schedule_unreadable` |
+| the dynamic resources of an ended operation, shell session or gate check | `operation_cleanup_stalled` |
+
+The uninstall MUST leave such a fault as it is, to clear on its own clearing condition.
+The runtime MUST nonetheless clear the `script_error` of an app whose definition awaits a parameter, as [app faults](#app-faults) specifies for an app that is `NotInstalled`.
+
+> [!NOTE]
+> Most clearing conditions wait on something the uninstall ends, such as an instance that stays running or a gate check that runs, so a fault left to its own condition would stay active until an operator cleared it.
+> A definition that fails to evaluate still fails once the app is uninstalled, and an operator needs to know before installing it again.
+
 ## Workload faults
 
 The runtime MUST file and clear the faults below against the app the instance belongs to.

@@ -375,6 +375,42 @@ pub fn clear_all_faults_for_app(
     Ok(())
 }
 
+/// The kinds of fault that outlast an uninstall of their app, being about
+/// something it leaves in place: the app's definition, the records of its
+/// schedules, or the dynamic resources of something that ended.
+// spec: FLT#faults-at-the-end-of-an-uninstall
+pub const OUTLASTING_UNINSTALL_KINDS: [&str; 10] = [
+    "script_error",
+    "disallowed_registry",
+    "definition_unsupported",
+    "definition_source_moved",
+    "definition_recheck_failed",
+    "canopy_not_enrolled",
+    "evaluation_runaway",
+    "breaker_state_unreadable",
+    "schedule_unreadable",
+    OPERATION_CLEANUP_STALLED,
+];
+
+/// Clear the faults of an app whose teardown is completing, other than those
+/// of [`OUTLASTING_UNINSTALL_KINDS`].
+///
+/// What is kept is named, rather than what is cleared, so that a new kind is
+/// cleared unless it is said to outlast the uninstall: most clearing
+/// conditions can no longer come about once the app is gone.
+// spec: FLT#faults-at-the-end-of-an-uninstall
+pub fn clear_faults_ended_by_uninstall(
+    db: &crate::runtime::db::Db,
+    app: &AppName,
+) -> rusqlite::Result<()> {
+    for f in list_active_faults(db, Some(app))? {
+        if !OUTLASTING_UNINSTALL_KINDS.contains(&f.kind.as_str()) {
+            clear_fault(db, &f.id, app)?;
+        }
+    }
+    Ok(())
+}
+
 /// Clear every active fault tied to a specific instance_id. Called when the
 /// instance is being torn down — either because the operation that created
 /// an ephemeral dynamic resource has finished, or because the resource is
