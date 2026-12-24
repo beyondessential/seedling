@@ -12,7 +12,16 @@ use seedling_protocol::names::AppName;
 use tokio::sync::Notify;
 
 use crate::{
-    runtime::{db::DbHandle, desired::OperationProgress, dynamic_teardown::STALL_AFTER, faults},
+    runtime::{
+        LifecycleState, ResourceInstance,
+        autonomous_ops::start_unobserved_since,
+        barrier::oracle::derive_lifecycle_state,
+        db::{Db, DbHandle},
+        desired::OperationProgress,
+        dynamic_teardown::STALL_AFTER,
+        faults,
+        history::query_observations,
+    },
     system::System,
 };
 
@@ -91,6 +100,16 @@ impl CleanupPace<'_> {
     }
 }
 
+/// An instance's lifecycle state, and whether a start of it is in flight.
+fn standing(db: &Db, instance: &ResourceInstance) -> rusqlite::Result<(LifecycleState, bool)> {
+    let observations = query_observations(db, instance)?;
+    let seen = observations.last().map_or(i64::MIN, |o| o.recorded_at);
+    Ok((
+        derive_lifecycle_state(instance, &observations),
+        start_unobserved_since(db, instance, seen)?,
+    ))
+}
+
 /// Tear down the dynamic resources recorded against `owner_id`, the id of an
 /// operation, shell session or gate check that has ended, and forget their
 /// records once they are gone.
@@ -111,10 +130,8 @@ pub async fn cleanup_dynamic_resources(
     tick_notify: &Notify,
 ) {
     use crate::defs::resource::ResourceKind;
-    use crate::runtime::LifecycleState;
     use crate::runtime::desired::{delete_dynamic_resource, list_dynamic_resources_for_operation};
-    use crate::runtime::history::read_lifecycle;
-    use crate::runtime::identity::{InstanceId, InstanceVariant, ResourceInstance};
+    use crate::runtime::identity::{InstanceId, InstanceVariant};
 
     let pace = CleanupPace {
         db,
@@ -195,9 +212,16 @@ pub async fn cleanup_dynamic_resources(
             for inst in &cleanup_instances {
                 let lifecycle = {
                     let inst = inst.clone();
-                    db.call(move |db| read_lifecycle(db, &inst))
+                    db.call(move |db| standing(db, &inst))
                 };
                 match lifecycle {
+                    // spec: LCY#runs
+                    // A start made since the host was last seen has yet to
+                    // show what it set up, so the end on record is not its.
+                    Ok((_, true)) => {
+                        waiting_on = Some(format!("{} is being started", inst.display_name));
+                        break;
+                    }
                     Ok((s, _)) if s.has_reached(LifecycleState::Terminated) => {}
                     Ok((s, _)) => {
                         waiting_on = Some(format!("{} is {s:?}", inst.display_name));

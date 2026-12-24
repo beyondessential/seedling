@@ -12,6 +12,12 @@ fn instance() -> ResourceInstance {
     ResourceInstance::new_singleton(app(), ResourceKind::Deployment, "web")
 }
 
+/// One replica of a deployment the host holds several of, each recorded under
+/// its own identity.
+fn replica() -> ResourceInstance {
+    ResourceInstance::new_scaled(app(), ResourceKind::Deployment, "web")
+}
+
 fn active(db: &Db) -> Vec<faults::FaultRecord> {
     faults::list_active_faults(db, Some(&app()))
         .expect("list")
@@ -196,8 +202,8 @@ fn a_persisting_crash_loop_is_not_filed_twice() {
 #[test]
 fn clearing_is_scoped_to_the_instance_that_recovered() {
     let db = Db::open_in_memory().expect("open");
-    let one = instance();
-    let two = instance();
+    let one = replica();
+    let two = replica();
 
     apply_crash_loop_faults(&db, &app(), &[rate_loop(&one, 5), rate_loop(&two, 5)], &[]);
     assert_eq!(active(&db).len(), 2);

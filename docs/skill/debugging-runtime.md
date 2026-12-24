@@ -138,9 +138,12 @@ The lifecycle state is *derived* from the observation history (see
 instance ID shown in `apps show` output. The observation sequence tells you
 exactly what happened:
 
-- **Deployments**: `container_created` → `container_running` →
-  `health_check_pass` → (ready). Teardown: `stop_sent` →
-  `container_exited` → `container_removed` → (unscheduled).
+- **Deployments** and **Jobs**: `start_issued` → `container_created` →
+  `container_running` → `health_check_pass` → (ready). Teardown:
+  `stop_sent` → `container_exited` → `container_removed` → (unscheduled).
+  A `container_removed` before the first `start_issued` is the instance not
+  having been started yet, and one straight after it is the container still
+  being set up. Neither is the end of a run.
 - **Services**: `network_created` → `backend_healthy` → (ready). Teardown:
   `stop_sent` → `network_removed` → `network_cleaned_up`.
 - **Ingress**: `ingress_configured` → `ingress_ready` → (ready). Teardown:

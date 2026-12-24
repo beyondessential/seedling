@@ -208,6 +208,8 @@ A `Started` returned by a Collection method MUST keep the barriers of the `Start
 | `ready_eventually()` | Ready | none | the `Started` |
 | `terminated_eventually()` | Terminated | none | a `Termination` |
 
+A deployment or job instance that has not [run](../runtime/lifecycle.md#runs) MUST NOT satisfy a barrier on the ground that its container is missing.
+
 The runtime sets the value of each default deadline.
 A short default deadline MUST be on the order of tens of seconds.
 A long default deadline MUST be on the order of hours.
@@ -234,7 +236,7 @@ A `Termination` is an opaque value standing for how the instances of a `Started`
 
 `termination.ensure_success()` returns no value, and MUST throw unless every instance the `Termination` covers succeeded.
 
-A deployment or job instance succeeded if its most recent run exited with status 0.
+A deployment or job instance succeeded if its [most recent run](../runtime/lifecycle.md#runs) exited with status 0.
 If the runtime did not observe that run's exit status, the run succeeded only if the host's process supervisor reported it as succeeded.
 An instance of any other resource succeeded once it reached Terminated or Unscheduled.
 An instance whose outcome the runtime cannot determine MUST count as not having succeeded.

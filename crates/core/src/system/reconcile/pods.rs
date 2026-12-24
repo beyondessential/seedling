@@ -933,6 +933,15 @@ async fn actuate_one_pod(
                         result.image_pull_success = Some((dr.instance.clone(), img));
                     }
                     result.started_instance = Some(dr.instance.clone());
+                    // spec: OBS#recording
+                    // spec: LCY#runs
+                    // The run this start begins. It goes in after the facts
+                    // this iteration observed of the instance, which are the
+                    // host before the start: an instance observed absent and
+                    // then started has not run and gone.
+                    result
+                        .observations
+                        .push((dr.instance.clone(), "start_issued", json!({})));
                     // spec: AUTO#recovery-restart
                     // A start that replaces a run which ended in failure
                     // brings the instance back after it exited unexpectedly,
@@ -1788,6 +1797,82 @@ mod update_tests {
         assert!(!spec_stale(Some("h"), Some("h"), None, None, true));
         assert!(!spec_stale(Some("h"), Some("h"), Some(589824), RANGE, true));
         assert!(!spec_stale(Some("h"), Some("h"), RANGE, None, true));
+    }
+
+    // spec: OBS#recording
+    // spec: LCY#runs
+    // The facts this iteration observed are the host before the start, so
+    // the start is recorded after them. Recorded the other way round, the
+    // absence that prompted the start read as the end of the run it began,
+    // and a gate check passed before its Job had run.
+    #[test]
+    fn a_start_is_recorded_after_the_absence_that_prompted_it() {
+        use crate::system::reconcile::tests::test_reconciler;
+
+        const IMAGE: &str = "docker.io/library/nginx:1.29";
+        let oi = crate::oi::test_support::TestOi::new();
+        let reconciler = test_reconciler(&oi);
+        let job = crate::defs::job::Job {
+            name: std::sync::Arc::new("migrate".to_owned()),
+            def: Default::default(),
+            frozen: false,
+            anon_id: None,
+        };
+        job.def.lock().pod.lock().container.lock().image = Some(IMAGE.to_owned());
+        let dr = DesiredResource {
+            instance: ResourceInstance::new_singleton(
+                seedling_protocol::names::AppName::new("demo").unwrap(),
+                ResourceKind::Job,
+                "migrate",
+            ),
+            desired: LifecycleState::Ready,
+            definition: Resource::Job(job),
+            declared_by: None,
+            demoted: false,
+        };
+        let mut absent = observed(&dr, false, false);
+        for kind in ["container_removed", "unit_inactive"] {
+            absent
+                .result
+                .observations
+                .push((dr.instance.clone(), kind, serde_json::json!({})));
+        }
+
+        let result = oi
+            .block_on(async {
+                oi.state.container_runtime.pull_image(IMAGE).await.unwrap();
+                let none = HashSet::new();
+                actuate_one_pod(
+                    &reconciler.actuator,
+                    &reconciler.db,
+                    AppPriority::default(),
+                    absent,
+                    false,
+                    false,
+                    false,
+                    &HashSet::new(),
+                    &none,
+                    &none,
+                    &none,
+                    true,
+                )
+                .await
+            })
+            .expect("the instance is acted on");
+
+        assert_eq!(
+            result.started_instance.as_ref().map(|i| i.id),
+            Some(dr.instance.id),
+            "an instance in the desired state and not running is started"
+        );
+        assert_eq!(
+            result
+                .observations
+                .iter()
+                .map(|(_, kind, _)| *kind)
+                .collect::<Vec<_>>(),
+            ["container_removed", "unit_inactive", "start_issued"],
+        );
     }
 
     // spec: UPD#jobs

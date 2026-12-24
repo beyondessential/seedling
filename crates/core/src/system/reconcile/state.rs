@@ -514,14 +514,15 @@ impl Reconciler {
         }
     }
 
-    /// Delete instances that have sat Unscheduled past the retention period
-    /// and are outside their app's active desired state, at most once per
-    /// sweep interval.
+    /// Delete instances that have sat Unscheduled, or anonymous ones that have
+    /// been torn down, past the retention period and that are outside their
+    /// app's active desired state, at most once per sweep interval.
     ///
     /// Only apps whose desired state this tick computed from the definition
     /// (and which are still steady now), plus apps that are not installed,
     /// contribute; every other app's instances are left alone.
     // spec: GC#unscheduled-instances
+    // spec: GC#torn-down-anonymous-instances
     pub(super) fn sweep_unscheduled_instances(&mut self, apps: &[AppSnapshot]) {
         let now = std::time::Instant::now();
         if self
@@ -539,7 +540,10 @@ impl Reconciler {
             .call(move |db| gc_unscheduled_instances(db, retain, &known))
         {
             Ok(retired) if !retired.is_empty() => {
+                let retired: HashSet<InstanceId> = retired.into_iter().collect();
                 self.written_obs.retain(|(id, _)| !retired.contains(id));
+                self.started_jobs.retain(|id| !retired.contains(id));
+                self.completed_jobs.retain(|id| !retired.contains(id));
                 tracing::debug!(
                     instances = retired.len(),
                     "gc: pruned unscheduled instances"
@@ -622,6 +626,13 @@ impl Reconciler {
             {
                 Ok(()) => {
                     recorded.insert((id, kind));
+                    // spec: OBS#recording
+                    // Every fact recorded before a start is of the host
+                    // before it, so whatever is next observed is news, as is
+                    // the next start.
+                    if kind == "start_issued" {
+                        self.written_obs.retain(|(other, _)| *other != id);
+                    }
                     // spec: OBS#recording
                     for other in Self::contradicting_kinds(kind) {
                         if *other != kind {

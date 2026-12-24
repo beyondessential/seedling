@@ -2391,3 +2391,96 @@ fn a_shell_that_shares_an_actions_name_runs_the_shells_closure() {
     assert!(thrown(run(true)).contains("the shell ran"));
     assert!(thrown(run(false)).contains("the action ran"));
 }
+
+// spec: RT#barriers
+// spec: RT#termination
+// spec: LCY#runs
+// The iterations before a job runs find it missing: while its start is held,
+// as by an image still being pulled, and while its container is being set up.
+// Each absence passed every barrier on the job, so an operation went on as if
+// the job had run.
+#[test]
+fn a_barrier_on_a_job_waits_for_its_run_and_not_for_the_absence_before_it() {
+    use crate::runtime::{barrier::oracle::DbWorldOracle, db::DbHandle};
+
+    for script in [
+        r#"
+        app.job("migrate").image("docker.io/library/busybox:1.37");
+        app.on_action("start", |rt, _param| {
+            rt.start(app.job("migrate")).terminated().ensure_success();
+        });
+        "#,
+        r#"
+        app.job("migrate").image("docker.io/library/busybox:1.37");
+        app.on_action("start", |rt, _param| {
+            rt.start(app.job("migrate")).ready();
+        });
+        "#,
+    ] {
+        let (engine, mut scope, app, ast) = setup_with_script(script);
+        let db = DbHandle::open_in_memory().expect("open");
+        let log = InMemoryActionLog::new();
+        let op = OperationId::new();
+        let reg = registry();
+        let mut pass = || {
+            run_operation(
+                OperationContext {
+                    engine: &engine,
+                    script_ast: &ast,
+                    operation_id: op.clone(),
+                    app: &app,
+                    subject: Subject::Action("start"),
+                    log: &log,
+                    world: Arc::new(DbWorldOracle::new(db.clone())),
+                    registry: Arc::clone(&reg),
+                    active_progress: None,
+                    tick_notify: None,
+                    params: crate::runtime::param_map::ParamMap::default(),
+                    db: None,
+                    cipher: None,
+                    operation_volume_bindings: std::collections::HashMap::new(),
+                    cancel_token: Arc::new(crate::runtime::barrier::CancelToken::new()),
+                    container_signaler: None,
+                    volume_writer: None,
+                    executor: None,
+                    exclusions: Default::default(),
+                    operation_seed: crate::runtime::seeds::Seed::for_tests(),
+                    sensitive: crate::runtime::redact::Scope::empty(),
+                },
+                &mut scope,
+            )
+        };
+
+        let OperationResult::Suspended(waiting) = pass() else {
+            panic!("the job has not been observed at all");
+        };
+        let job = waiting.resources[0].clone();
+        let observe = |kinds: &'static [&'static str]| {
+            let job = job.clone();
+            db.call(move |db| {
+                for kind in kinds {
+                    crate::runtime::history::insert_observation(
+                        db,
+                        &job,
+                        kind,
+                        &serde_json::json!({}),
+                    )
+                    .unwrap();
+                }
+            });
+        };
+
+        observe(&["container_removed", "unit_inactive"]);
+        assert!(
+            matches!(pass(), OperationResult::Suspended(_)),
+            "its start is held"
+        );
+        observe(&["start_issued", "container_removed"]);
+        assert!(
+            matches!(pass(), OperationResult::Suspended(_)),
+            "its container is being set up"
+        );
+        observe(&["container_running", "container_removed", "unit_inactive"]);
+        assert!(matches!(pass(), OperationResult::Completed), "it has run");
+    }
+}

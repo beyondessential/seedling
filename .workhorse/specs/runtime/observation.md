@@ -67,3 +67,10 @@ When it builds a Service's routes, the runtime MUST record the Service's network
 It MUST also record whether each of the Service's [routing pools](lifecycle.md#routing-pool) holds at least one backend at that time.
 The runtime MUST record an ingress as configured and ready only after a proxy configuration that includes it has been [applied](reconciliation.md#applying-absolute-state) successfully.
 For a resource whose desired state is `Unscheduled`, the runtime MUST record that it was sent the stop, and the removal and cleanup of its network or ingress.
+
+When the host accepts the start of a Deployment or Job instance, the runtime MUST record the start against the instance, and MUST record it after the facts it observed of that instance in the same iteration.
+The runtime MUST record every such start, and MUST record afresh whatever it next observes of the instance, whether or not it differs from what was recorded before the start.
+
+> [!NOTE]
+> The facts observed in that iteration describe the host before the start.
+> Recorded after it, they would read as the end of the [run](lifecycle.md#runs) it began.

@@ -859,7 +859,12 @@ impl RuntimeInstance {
                     app: self.app_name.clone(),
                     kind: ResourceKind::Job,
                     name: Some(job.name.to_string()),
-                    variant: InstanceVariant::Singleton,
+                    // The operation's instance is held beside the one steady
+                    // state holds of the same Job, not as it: the registry
+                    // keeps one instance a resource keeps, so recorded as
+                    // that one it was dropped wherever the Job already had
+                    // one, leaving its observations unheld.
+                    variant: InstanceVariant::Scaled,
                     display_name: format!(
                         "{}-{}-{}",
                         self.app_name,
@@ -872,7 +877,7 @@ impl RuntimeInstance {
                 return Ok(vec![(instance, Some(Resource::Job(job)))]);
             }
             // Stub / steady-state context: fall back to registry which
-            // returns the nil-UUID singleton for Jobs.
+            // returns the static Job's own instance.
             return Ok(vec![(
                 self.registry.get_or_create_singleton(
                     &self.app_name,
@@ -2776,7 +2781,7 @@ impl Started {
             _ => self
                 .resources
                 .iter()
-                .fold(true, |all, r| match g.world.lifecycle_state(r) {
+                .fold(true, |all, r| match g.world.run_state(r) {
                     Ok(state) => all && state.has_reached(required),
                     Err(_) => {
                         undetermined = true;

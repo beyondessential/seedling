@@ -33,7 +33,7 @@ use crate::{
         autonomous_ops,
         barrier::{
             CancelToken, OperationId,
-            oracle::{container_run_succeeded, derive_lifecycle_state},
+            oracle::{container_run_succeeded, derive_lifecycle_state, derive_run_state},
         },
         db::{Db, DbHandle},
         desired::{DynamicCreator, OperationProgress, insert_dynamic_resource},
@@ -994,7 +994,10 @@ async fn wait_for_check(
         };
         match observed {
             Ok(observations) => {
-                let lifecycle = derive_lifecycle_state(instance, &observations);
+                // spec: GRUN#checks
+                // The state its own run has reached: the absence observed
+                // before its Job was started is not the end of a run.
+                let lifecycle = derive_run_state(instance, &observations);
                 if lifecycle.has_reached(LifecycleState::Running) {
                     running_since.get_or_insert_with(Instant::now);
                 }
