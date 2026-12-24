@@ -2391,3 +2391,72 @@ fn a_shell_that_shares_an_actions_name_runs_the_shells_closure() {
     assert!(thrown(run(true)).contains("the shell ran"));
     assert!(thrown(run(false)).contains("the action ran"));
 }
+
+// spec: RT#barriers
+// A service and an ingress keep their instance across a stop, so the history
+// a start finds is the one the stop left.
+#[test]
+fn a_start_after_a_stop_waits_for_the_service_and_ingress_to_be_set_up_again() {
+    let (engine, mut scope, app, ast) = setup_with_script(
+        r#"
+        let web = app.service("web");
+        let ingress = web.ingress("a.example.com", 2222);
+        app.on_action("start", |rt, _param| {
+            rt.stop([web, ingress]);
+            rt.start([web, ingress]).ready();
+        });
+    "#,
+    );
+    let service = ResourceInstance::new_singleton(
+        seedling_protocol::names::AppName::new("test-app").unwrap(),
+        ResourceKind::Service,
+        "web",
+    );
+    let ingress = ing("a.example.com:2222");
+    let oracle = Arc::new(TestWorldOracle::new());
+    let log = InMemoryActionLog::new();
+    let op = OperationId::new();
+    let reg = registry();
+    let mut pass = || {
+        run_operation(
+            OperationContext {
+                engine: &engine,
+                script_ast: &ast,
+                operation_id: op.clone(),
+                app: &app,
+                subject: Subject::Action("start"),
+                log: &log,
+                world: Arc::clone(&oracle),
+                registry: Arc::clone(&reg),
+                active_progress: None,
+                tick_notify: None,
+                params: crate::runtime::param_map::ParamMap::default(),
+                db: None,
+                cipher: None,
+                operation_volume_bindings: std::collections::HashMap::new(),
+                cancel_token: Arc::new(crate::runtime::barrier::CancelToken::new()),
+                container_signaler: None,
+                volume_writer: None,
+                executor: None,
+                exclusions: Default::default(),
+                operation_seed: crate::runtime::seeds::Seed::for_tests(),
+                sensitive: crate::runtime::redact::Scope::empty(),
+            },
+            &mut scope,
+        )
+    };
+    let set = |state| {
+        oracle.set(service.clone(), state);
+        oracle.set(ingress.clone(), state);
+    };
+    let waiting_for = |r: OperationResult| match r {
+        OperationResult::Suspended(condition) => condition.required_state,
+        other => panic!("expected a suspension, got {other:?}"),
+    };
+
+    set(LifecycleState::Unscheduled);
+    assert_eq!(waiting_for(pass()), LifecycleState::Ready);
+
+    set(LifecycleState::Ready);
+    assert!(matches!(pass(), OperationResult::Completed));
+}

@@ -7093,6 +7093,138 @@ mod tests {
         assert_eq!(routed(&running.declarations), ["a.example.com"]);
     }
 
+    // spec: OBS#recording
+    // spec: LCY#transitions
+    #[test]
+    fn a_service_and_ingress_are_recorded_afresh_each_time_they_are_stopped_and_started() {
+        use crate::runtime::LifecycleState;
+
+        let oi = crate::oi::test_support::TestOi::new();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "app",
+                "script": r#"app.service("web").ingress("a.example.com", 2222);"#,
+            }),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let snapshot = |reconciler: &Reconciler| {
+            let (apps, _) = reconciler.snapshot_all_apps();
+            apps.into_iter().find(|a| a.name.as_str() == "app").unwrap()
+        };
+        let instances: Vec<_> = snapshot(&reconciler)
+            .desired
+            .resources
+            .iter()
+            .map(|r| r.instance.clone())
+            .collect();
+        let service = instances
+            .iter()
+            .find(|i| i.kind == ResourceKind::Service)
+            .unwrap();
+        let ingress = instances
+            .iter()
+            .find(|i| i.kind == ResourceKind::Ingress)
+            .unwrap();
+
+        let definition = oi
+            .state
+            .registry
+            .read()
+            .get("app")
+            .unwrap()
+            .app
+            .def
+            .load_full();
+        let hold = |stopped: bool| {
+            let mut progress = crate::runtime::OperationProgress::new();
+            progress.definition = Some(Arc::clone(&definition));
+            for instance in &instances {
+                if stopped {
+                    progress.stopped(instance.clone());
+                } else {
+                    progress.started(instance.clone());
+                }
+            }
+            let registry = oi.state.registry.read();
+            *registry.get("app").unwrap().active_progress.write() = Some(progress);
+        };
+        let empty_lookup = crate::runtime::site_services::resolve::EmptyLookup;
+        let resolve_ctx = ResolveCtx {
+            nat64_active: false,
+            has_ipv6_egress: true,
+            resolver: &empty_lookup,
+        };
+        let tick = |reconciler: &mut Reconciler| {
+            let app = snapshot(reconciler);
+            let (_, route_obs) = routes::build(
+                &app.desired,
+                &app.app_def,
+                &reconciler.node_prefix,
+                &*reconciler.registry,
+                &[],
+                &app.name,
+                &HashMap::new(),
+                None,
+                &resolve_ctx,
+            )
+            .unwrap();
+            let proxy = proxy::collect(
+                &app.declarations,
+                &app.desired,
+                &reconciler.node_prefix,
+                &*reconciler.registry,
+                &app.name,
+                &[],
+            )
+            .unwrap();
+            reconciler.persist_obs(route_obs);
+            reconciler.persist_obs(proxy.observations);
+            reconciler.persist_obs(proxy.ready_observations);
+        };
+        let history = |instance: &crate::runtime::identity::ResourceInstance| {
+            let instance = instance.clone();
+            oi.state.db.call(move |db| {
+                let state = crate::runtime::history::read_lifecycle(db, &instance)
+                    .unwrap()
+                    .0;
+                let len = crate::runtime::history::query_observations(db, &instance)
+                    .unwrap()
+                    .len();
+                (state, len)
+            })
+        };
+
+        for (stopped, service_state, ingress_state) in [
+            (false, LifecycleState::Scheduled, LifecycleState::Ready),
+            (
+                true,
+                LifecycleState::Unscheduled,
+                LifecycleState::Unscheduled,
+            ),
+            (false, LifecycleState::Scheduled, LifecycleState::Ready),
+            (
+                true,
+                LifecycleState::Unscheduled,
+                LifecycleState::Unscheduled,
+            ),
+        ] {
+            hold(stopped);
+            tick(&mut reconciler);
+            let after_one = (history(service), history(ingress));
+            assert_eq!(after_one.0.0, service_state, "stopped: {stopped}");
+            assert_eq!(after_one.1.0, ingress_state, "stopped: {stopped}");
+            tick(&mut reconciler);
+            assert_eq!(
+                (history(service), history(ingress)),
+                after_one,
+                "an unchanged tick records nothing (stopped: {stopped})"
+            );
+        }
+    }
+
     // spec: GRUN#uninstall
     // The records of the app's gates, their holds and the record that it is
     // set up go with the uninstall, so that installing again runs every gate

@@ -59,6 +59,13 @@ impl DesiredState {
         self.resources.is_empty() && self.undeclared.is_empty()
     }
 
+    /// Whether `instance` is held stopped, at `Unscheduled`.
+    pub fn stops(&self, instance: &ResourceInstance) -> bool {
+        self.resources.iter().any(|resource| {
+            resource.desired == LifecycleState::Unscheduled && resource.instance.id == instance.id
+        })
+    }
+
     /// `current`, the app's current definition, with each declared resource
     /// this desired state resolved against an operation's definition as that
     /// definition declares it.

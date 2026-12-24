@@ -82,6 +82,18 @@ pub(super) fn collect(
             Some(ingress.name.as_str()),
         )?;
 
+        // spec: OBS#recording
+        // A stopped ingress is recorded as removed, below, and recording it
+        // as set up too would have it forever coming back.
+        if !desired.stops(&ingress_instance) {
+            observations.push((
+                ingress_instance.clone(),
+                "ingress_configured",
+                serde_json::json!({}),
+            ));
+            ready_observations.push((ingress_instance, "ingress_ready", serde_json::json!({})));
+        }
+
         if def.http_terminate.is_none() {
             if def.tls || def.dtls {
                 certificate_hostnames.push(def.hostname.clone());
@@ -114,23 +126,8 @@ pub(super) fn collect(
             };
             ingresses.push((def, serve));
 
-            observations.push((
-                ingress_instance.clone(),
-                "ingress_configured",
-                serde_json::json!({}),
-            ));
-            ready_observations.push((ingress_instance, "ingress_ready", serde_json::json!({})));
-
             continue;
         }
-
-        observations.push((
-            ingress_instance.clone(),
-            "ingress_configured",
-            serde_json::json!({}),
-        ));
-
-        ready_observations.push((ingress_instance, "ingress_ready", serde_json::json!({})));
 
         // One scan and one clone per distinct service rather than per
         // ingress: several ingresses commonly hang off one service (the

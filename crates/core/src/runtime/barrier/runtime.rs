@@ -2776,7 +2776,7 @@ impl Started {
                 .resources
                 .iter()
                 .fold(true, |all, r| match g.world.lifecycle_state(r) {
-                    Ok(state) => all && state.has_reached(required),
+                    Ok(state) => all && state.satisfies_barrier(r.kind, required),
                     Err(_) => {
                         undetermined = true;
                         false

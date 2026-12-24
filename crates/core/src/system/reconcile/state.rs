@@ -566,6 +566,14 @@ impl Reconciler {
                 "health_check_starting",
             ],
             "backend_healthy" | "backend_lost" => &["backend_healthy", "backend_lost"],
+            // A service's network and an ingress are set up or torn down, one
+            // at a time.
+            "network_created" => &["stop_sent", "network_removed", "network_cleaned_up"],
+            "network_removed" | "network_cleaned_up" => {
+                &["network_created", "backend_healthy", "backend_lost"]
+            }
+            "ingress_configured" => &["stop_sent", "ingress_removed", "ingress_cleaned_up"],
+            "ingress_removed" | "ingress_cleaned_up" => &["ingress_configured", "ingress_ready"],
             "cert_valid" | "cert_not_valid" => &["cert_valid", "cert_not_valid"],
             "cert_status_blocked"
             | "cert_status_expired"
