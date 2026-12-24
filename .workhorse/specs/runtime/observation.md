@@ -67,4 +67,5 @@ When it builds the routes of a Service whose desired state is not `Unscheduled`,
 It MUST also record whether each of the Service's [routing pools](lifecycle.md#routing-pool) holds at least one backend at that time.
 The runtime MUST record an ingress whose desired state is not `Unscheduled` as configured and ready only after a proxy configuration that includes it has been [applied](reconciliation.md#applying-absolute-state) successfully.
 For a resource whose desired state is `Unscheduled`, the runtime MUST record that it was sent the stop, and the removal and cleanup of its network or ingress.
+The runtime MUST record these of an ingress only after a proxy configuration that leaves it out has been applied successfully.
 The setting up of a Service's network or of an ingress and its removal each differ from the fact last recorded when they follow one another, so the runtime MUST record each of them every time the instance goes from one to the other.

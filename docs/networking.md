@@ -173,6 +173,11 @@ An `ip -6 route replace` installs a host route for each service:
 | 1        | `<svc_ip>/128 via <pod_ip> proto static`                        |
 | N        | `<svc_ip>/128 nexthop via <pod1> nexthop via <pod2> ...`        |
 
+A service an action has stopped with `rt.stop` has no backends until it is
+started again or the action ends, whatever pods bind it: its route is the
+blackhole, it has no DNAT rule, mounts of it are refused, and its proxied
+HTTP routes answer 503.
+
 These routes provide IP-level reachability and ECMP load balancing at
 the address layer. Before adding new routes each tick, all existing
 seedling-managed routes (static /128s in `fd5e::/16`) are deleted.
@@ -496,6 +501,12 @@ port and transport, and each claim's hostname:
 - an app ingress's HTTP redirect and a conflicting claim of a site ingress
   attachment on the redirect's port: the redirect and the attachment are
   left out, and the ingress itself is still served.
+
+A stopped ingress (`/apps/resource/stop`, or `rt.stop` in an action) makes
+no claim, so another app's ingress takes its port. It is left out of the
+proxy configuration with its HTTP redirect, and its ports are no longer
+redirected to Caddy, but its certificate is still kept current so that it
+serves as soon as it is unstopped.
 
 An ingress that loses is left out whole, not per transport. A conflict on
 one port never affects other ports on the same hostname, nor claims on

@@ -11,7 +11,7 @@ use crate::{
         resource::{Resource, ResourceKind},
     },
     runtime::{
-        InstanceRegistry,
+        AppPhase, InstanceRegistry,
         site_ingress_attachments::{
             self, AttachmentProtocol, AttachmentTarget, SiteIngressAttachment,
         },
@@ -289,7 +289,7 @@ fn resolve_forward_upstream(
 ) -> Result<ServiceUpstream, String> {
     let snapshot = apps
         .iter()
-        .find(|a| &a.name == target_app)
+        .find(|a| &a.name == target_app && a.phase != AppPhase::NotInstalled)
         .ok_or_else(|| format!("target app {target_app:?} is not installed"))?;
 
     let svc_name_str = target_service.as_str();
