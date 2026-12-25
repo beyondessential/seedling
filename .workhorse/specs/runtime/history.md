@@ -106,7 +106,7 @@ The action execution log MUST hold enough to [replay](suspension.md#replay) an i
 
 ## Published events
 
-The runtime MUST record in the event history every event it publishes on the [event feed](../interface/events.md#event-types), other than an `EventsDropped` event written to one subscriber, and keep it for the [event retention](garbage-collection.md#collection).
+The runtime MUST record in the event history every event it publishes on the [event feed](../interface/events.md#event-types), other than an `EventsDropped` event written to one subscriber, and keep it until [garbage collection](garbage-collection.md#retention) deletes it.
 Each event MUST be recorded as the event feed carries it, masked as [responses and events](secrets.md#responses-and-events) requires.
 An event whose app's [sensitive values](secrets.md#sensitive-value) cannot be read is an event the runtime cannot record.
 Deregistering an app MUST NOT remove its events from the event history.

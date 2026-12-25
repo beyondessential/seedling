@@ -10,7 +10,7 @@ Notes from the design conversation. The mockups in `.workhorse/design/mockups/h1
 - Canopy marks the current section in `secondary.main`. Seedling's design system leaves `secondary` unused, so the section takes `text.primary` and the page `primary.main`.
 - The sidebar's grey background goes against the design system's "Don't tint chrome", which needs amending, along with its app bar and events sidebar entries.
 - Metrics keeps the path `/host`, since Canopy links to it as the host's `metricsUrl`. Auth keeps `/keys`.
-- The narrow-screen layout is specified on the assumption that it is in scope.
+- The narrow-screen layout is in scope.
 - `docs/deploying.md` mentions the console's host page twice.
 - The sidebar does not collapse. With the events sidebar gone, a page beside an open shell keeps more room than it had with both sidebars open.
 
@@ -25,7 +25,7 @@ Notes from the design conversation. The mockups in `.workhorse/design/mockups/h1
 - `/events/list` pages by `event_id`, a new integer on every event. The client also uses it to join the history to the live feed without duplicates. Taking the larger of the last stored id plus one and the current time in microseconds keeps it increasing across restarts, even after a failed write, and within what JSON numbers hold exactly.
 - `/events/filters` gives the apps and actors to filter by, so deregistered apps stay selectable.
 - A failed write leaves an `EventsDropped` marker in the history and files `event_history_unavailable`.
-- Stored events are bounded by age only. An app that changes state constantly could make the table large.
+- Stored events are bounded by age and by number. 500,000 is an estimate, about 200 MB at an assumed 400 bytes an event; check it against real events during the build.
 - CLI: `events` alone keeps following the feed; `events list` and `events filters` are new.
 
 ## Infrastructure
