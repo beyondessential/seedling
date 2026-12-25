@@ -48,3 +48,4 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [ ] A second distrust entry against a node the host already distrusts waits for its own confirmation, as MTRU reads
 - [ ] The Mesh page shows what is wrong while the mesh process is unreachable or unreadable, and offers to discard what can't be read. "New invite" shows the announced addresses and takes more
 - [ ] A host in a mesh of one sends no beacons, though MCON has every node send them when it starts
+- [ ] A node that left while no peer was connected stays in the other hosts' lists as unreachable. Félix ruled out distrusting it, and R10 is asked whether a departure can be carried by hand or stated by another host signer
