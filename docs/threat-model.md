@@ -335,8 +335,13 @@ Recording the network gives them no node's identity. A node's certificate
 travels under keys drawn from the key exchange, which a recording cannot
 reproduce, and nothing outside that encryption carries a node ID or a mesh ID.
 Learning one therefore takes an active connection: they have to call a node,
-or have one follow their answer to its beacon. From a recording alone, a
-holder of the secret learns which traffic is the mesh's and no more.
+or have one follow their answer to its beacon. The first packet of a
+connection does carry a tag made from the node ID it is meant for, because the
+identities of a host share a port. A tag does not give up a node ID, but
+someone who holds the secret and already knows a node ID can test a recording
+for connections opened to that node
+([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)). Beyond that, a
+recording tells a holder of the secret only which traffic is the mesh's.
 
 The one thing carried under the stealth secret rather than inside a connection
 is a [beacon](../.workhorse/specs/mesh/connections.md#beacons) on a local network. Its

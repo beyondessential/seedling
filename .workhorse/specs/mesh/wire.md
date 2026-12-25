@@ -185,6 +185,7 @@ A node MUST derive these values from a stealth secret with HKDF-SHA256, with an 
 | datagram key | the ASCII text `grove datagram` | 32 |
 | initial connection ID | the ASCII text `grove initial`, then the connection ID the opener chose for the acceptor | 20 |
 | secret ID | the ASCII text `grove secret id` | 16 |
+| node tag | the ASCII text `grove node`, then a [node ID](identity.md#node-id), then 8 bytes that the opener draws at random | 12 |
 
 ## Datagram disguise
 
@@ -232,11 +233,21 @@ A connection under any other stealth secret MUST stay under it.
 
 A node MUST protect initial packets as [RFC 9001 section 5.2](https://www.rfc-editor.org/rfc/rfc9001#section-5.2) specifies for QUIC version 1, with the [initial connection ID](#keys-derived-from-a-stealth-secret) in place of the connection ID that the opener chose for the acceptor.
 
+An opener that means to reach a given node MUST choose, as the connection ID for the acceptor, 8 bytes drawn at random and then the [node tag](#keys-derived-from-a-stealth-secret) for that node and those bytes.
+An opener with no given node in mind MUST choose 20 bytes drawn at random.
+
 An acceptor MUST take a packet to open a connection only when all of these hold, and MUST otherwise drop it without answering:
 
 - it is an initial packet, in a datagram of at least 1,200 bytes;
 - the connection ID it names is at least 8 bytes long;
 - it is protected under the stealth secret that recovered the datagram.
+
+An acceptor with [several identities](identity.md#several-identities) MUST answer as the one that the node tag in the connection ID is for, and as its primary identity where the tag is for none of them.
+
+> [!NOTE]
+> The identities of a host share one port, and the acceptor shows its certificate before the opener has said anything else.
+> A node tag looks random to anyone who does not hold the stealth secret.
+> Someone who holds it and already knows a node ID can tell which recorded connections were opened to that node, but cannot work out a node ID from a tag.
 
 ### Unsent packets
 
@@ -285,6 +296,7 @@ In the TLS handshake:
 - both ends MUST offer the ALPN identifier `bes.grove/1`, and MUST abort the handshake if the other does not;
 - both ends MUST present a [node certificate](#node-certificates), with no other certificate beside it;
 - both ends MUST name, as the signature schemes they accept, exactly the algorithms their mesh key statement accepts for mesh keys;
+- the acceptor MUST present a node certificate of the identity it [answers as](#first-packets), and the opener one of its primary identity;
 - each end MUST present the node certificate for its mesh key of the strongest algorithm that the other accepts;
 - the opener MUST NOT send a server name;
 - neither end MUST resume an earlier session, nor send or accept early data.
@@ -335,6 +347,7 @@ Every stream a node opens MUST begin with the kind of the stream, a CBOR unsigne
 | --- | --- | --- |
 | 1 | unidirectional | a [counter refusal](#counter-refusals) |
 | 2 | unidirectional | [statements](#statement-streams) |
+| 3 | unidirectional | [retired secrets](#retired-secrets) |
 
 A node MUST refuse a stream of a kind it does not know, and MUST NOT close the connection for it.
 
@@ -350,6 +363,18 @@ A node MUST refuse the rest of a stream that it cannot decode, or on which one a
 > [!NOTE]
 > A public identity key is about 2 KB and many statements can share a signer, so it is sent once.
 > The receiver has no need to trust whoever sent the key, since only the right one has the node ID in the statement.
+
+### Retired secrets
+
+A signer MUST tell a member which of the mesh's former stealth secrets it has [stopped accepting](connections.md#rotation), as soon as it connects to that member and again each time it stops accepting another.
+After the stream's kind, it MUST send a CBOR array in deterministic encoding of the [secret IDs](#secret-id) of all of them, and nothing more.
+
+A member MUST stop accepting each former secret that is listed.
+A node MUST disregard a list that comes from a node it does not trust as a signer, and MUST disregard in any list the ID of the current secret or of one it does not hold.
+A node MUST disregard a list longer than 65,536 bytes.
+
+> [!NOTE]
+> A member keeps no record of most other members, so it cannot work out for itself that every node has a later secret.
 
 ### Counter refusals
 
