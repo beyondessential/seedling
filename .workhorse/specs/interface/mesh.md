@@ -167,7 +167,7 @@ The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and 
 | `also_distrust` | array of string | no | the nodes, from `let_in`, to distrust as well |
 
 `undo`, `approve` and `also_distrust` are the operator's choices, and the result MUST show what would follow with those choices made.
-The server MUST refuse with `requirements_invalid` a choice that names what the result would not hold, one that gives a node in both `approve` and `also_distrust`, and one that undoes an entry which an entry being confirmed keeps in force.
+The server MUST refuse with `requirements_invalid` a choice that names what the result would not hold, one that gives a node in both `approve` and `also_distrust`, and one that undoes an entry which another entry, whether one the host applies or the one being confirmed, keeps in force.
 
 The result is an object with these members:
 
@@ -189,10 +189,12 @@ The result is an object with these members:
 | `statement_id` | string | the entry's statement ID |
 | `node` | object | a node summary of the node it is against |
 | `signer` | object | a node summary of the node that signed it |
-| `in_force_after` | boolean | whether it would stay in force |
+| `in_force_now` | boolean | whether the host applies it now |
+| `in_force_after` | boolean | whether the host would apply it afterwards |
 
 > [!NOTE]
 > Approving one node again, or distrusting another, can change whether the nodes it let in are still trusted, so a client asks again as the operator chooses.
+> A second entry against a node the host already distrusts awaits an operator only where it would [bring back into force](../mesh/trust.md#distrust-entries) an entry that is not in force now, and those are the ones to look at.
 
 ## Distrusting a node
 
