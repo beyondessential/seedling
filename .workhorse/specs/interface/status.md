@@ -35,15 +35,51 @@ A member the server cannot determine MUST be `null`, and MUST NOT be reported as
 
 ## Infrastructure status
 
-`/infra/status` takes no parameters and returns an object with these members.
+`/infra/status` takes no parameters and returns an object with a member for each component of the host's infrastructure.
+
+| member | component |
+| --- | --- |
+| `proxy` | the host's [reverse proxy](../runtime/proxy.md) |
+| `resolver` | the host's [resolver](../runtime/resolver.md) |
+| `nat64` | the [NAT64](../runtime/nat64.md) translator |
+| `daemon` | the daemon |
+| `web` | the [web interface](../overview.md#web-interface) |
+
+Each component is an object with these members.
 
 | member | type | meaning |
 | --- | --- | --- |
-| `proxy` | string or null | `"running"` if at least one instance of the host's [reverse proxy](../runtime/proxy.md) is running, otherwise `"stopped"` |
-| `resolver` | string or null | `"running"` if at least one instance of the host's [resolver](../runtime/resolver.md) is running, otherwise `"stopped"` |
-| `nat64` | string or null | `"inactive"` if [NAT64](../runtime/nat64.md#active-nat64) is not active, otherwise `"running"` if the translator is [set up](../runtime/nat64.md#set-up-translator), otherwise `"stopped"` |
+| `state` | string or null | the component's state, as below |
+| `software` | string | the name of the software the component runs |
+| `version` | string or null | the version of that software the runtime runs the component from |
+| `image` | string or null | the reference of the image the runtime runs the component from, `null` for `daemon` and `web` |
+| `instances` | array or null | the component's running instances, empty where it has none |
 
-A member whose state the server cannot determine MUST be `null`, and MUST NOT be reported as `"stopped"`.
+| `state` | meaning |
+| --- | --- |
+| `"running"` | an instance of the component is running, and for `nat64`, the translator is [set up](../runtime/nat64.md#set-up-translator) |
+| `"upgrading"` | a [proxy upgrade](../runtime/proxy.md#proxy-upgrades) has started a replacement and not yet stopped the proxy it replaces |
+| `"stopped"` | no instance of the component is running, or for `nat64`, the translator is not set up |
+| `"inactive"` | for `nat64` only, NAT64 is not [active](../runtime/nat64.md#active-nat64) |
+| `"disconnected"` | for `web` only, no web interface is connected to the server |
+
+Each instance is an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `name` | string or null | what tells the instance from another of its component, `null` for a component that never has two |
+| `serving` | boolean or null | whether the component's traffic goes to the instance: false for a replacement proxy the runtime has not yet directed traffic to |
+| `version` | string or null | the version of the software the instance runs |
+| `image` | string or null | the reference of the image the instance runs, `null` for `daemon` and `web` |
+| `started_at` | string or null | when the instance started, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
+
+`web` MUST have one instance for each connected web interface, described as that web interface [reports itself](#web-interface-listeners).
+
+A member the server cannot determine MUST be `null`.
+A state that cannot be determined MUST NOT be reported as `"stopped"`, nor instances that cannot be determined as an empty array.
+
+> [!NOTE]
+> An image referenced by digest alone names no version, so `version` is `null` for a component run from one unless the image states its version.
 
 ## Host checks
 
@@ -63,8 +99,15 @@ The server MUST answer from the results the runtime holds, and MUST NOT run a ch
 
 ## Web interface listeners
 
-`/server/web-listeners` takes `addresses`, an array of the socket addresses the [web interface](../overview.md#web-interface)'s HTTP listener binds, each as a string, and returns `{}`.
-The server MUST hold the addresses for as long as the connection that carried them stays open, replacing any it carried before, and MUST drop them when it closes.
+`/server/web-listeners` takes these parameters and returns `{}`.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `addresses` | array of string | yes | the socket addresses the [web interface](../overview.md#web-interface)'s HTTP listener binds |
+| `version` | string | yes | the web interface's Seedling version |
+| `started_at` | string | yes | when the web interface started, as an RFC 3339 timestamp |
+
+The server MUST hold what it is given for as long as the connection that carried it stays open, replacing any that connection carried before, and MUST drop it when the connection closes.
 The server MUST refuse the method from a client whose actor `kind` is not `web`, and MUST refuse an `addresses` member holding a value that is not a socket address.
 
 > [!NOTE]

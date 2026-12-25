@@ -9,6 +9,9 @@ Notes from the design conversation. The mockups in `.workhorse/design/mockups/h1
 - Page headings take the sidebar's names, in sentence case.
 - Canopy marks the current section in `secondary.main`. Seedling's design system leaves `secondary` unused, so the section takes `text.primary` and the page `primary.main`.
 - The sidebar's grey background goes against the design system's "Don't tint chrome", which needs amending, along with its app bar and events sidebar entries.
+- Metrics keeps the path `/host`, since Canopy links to it as the host's `metricsUrl`. Auth keeps `/keys`.
+- The narrow-screen layout is specified on the assumption that it is in scope.
+- `docs/deploying.md` mentions the console's host page twice.
 - The sidebar does not collapse. With the events sidebar gone, a page beside an open shell keeps more room than it had with both sidebars open.
 
 ## Event history
@@ -19,11 +22,17 @@ Notes from the design conversation. The mockups in `.workhorse/design/mockups/h1
 - Stored events are masked as the event feed's and audit log's are.
 - Web session events come from the web interface and never reach the daemon, so they show live and are missing from history.
 - Web session events made up most of the feed in the snapshots, so the Sessions filter starts off.
-- The Operator Interface method needs a CLI command.
+- `/events/list` pages by `event_id`, a new integer on every event. The client also uses it to join the history to the live feed without duplicates. Taking the larger of the last stored id plus one and the current time in microseconds keeps it increasing across restarts, even after a failed write, and within what JSON numbers hold exactly.
+- `/events/filters` gives the apps and actors to filter by, so deregistered apps stay selectable.
+- A failed write leaves an `EventsDropped` marker in the history and files `event_history_unavailable`.
+- Stored events are bounded by age only. An app that changes state constantly could make the table large.
+- CLI: `events` alone keeps following the feed; `events list` and `events filters` are new.
 
 ## Infrastructure
 
 - `/infra/status` reports only whether each component is running. Software, version, instance and start time are new, and need to reach the CLI too.
+- `/infra/status` changes shape: each member becomes an object with its instances, so the CLI and console change with it.
+- The daemon knows of the web interface only through `/server/web-listeners`, which gains the web interface's version and start time.
 - Only the proxy runs two instances at once, during an upgrade. The resolver stops the old instance before starting the new one.
 - The NAT64 translator's image is pinned by digest, so it has no version to show unless the image or the pin supplies one.
 - The proxy and DNS graphs move here from the Metrics page. Their metrics are already sampled.

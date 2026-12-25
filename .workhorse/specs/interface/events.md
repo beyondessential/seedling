@@ -4,7 +4,7 @@ id: EVT
 
 # Event feed
 
-Applies to the event feed, through which the [Operator Interface](../overview.md#operator-interface) pushes a [host](../overview.md#host)'s changes to subscribed clients.
+Applies to the event feed, through which the [Operator Interface](../overview.md#operator-interface) pushes a [host](../overview.md#host)'s changes to subscribed clients, and to the methods that read past events.
 
 ## Subscription
 
@@ -20,6 +20,9 @@ Every event MUST carry these members:
 | --- | --- | --- |
 | `type` | string | the event's type, from the [event types](#event-types) |
 | `timestamp` | string | when the event occurred, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
+| `event_id` | integer | the event's identifier; greater than that of every event the host published before it, across restarts of the daemon, and at most 9,007,199,254,740,991 |
+
+An `EventsDropped` event the server writes to a subscriber's stream MUST NOT carry `event_id`.
 
 When a request on the Operator Interface causes an event, the event MUST carry an `actor` member holding the [actor](wire.md#actor-attribution) resolved from that request.
 
@@ -225,3 +228,50 @@ When a subscriber falls far enough behind that the server skips events rather th
 `skipped` MUST give the number of events skipped where the server knows it.
 The server MUST write `EventsDropped` only to the subscriber that fell behind.
 A subscriber that receives `EventsDropped` MUST treat any state it keeps current from the feed as stale and read that state afresh.
+
+## Event history
+
+`/events/list` lists events from the [event history](../runtime/history.md#event-history), most recent first.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `limit` | integer | no, default `100` | the most events to return |
+| `before` | integer | no | return only events whose `event_id` is less than this |
+| `from` | string | no | return only events that occurred at or after this time, an RFC 3339 timestamp |
+| `to` | string | no | return only events that occurred before this time, an RFC 3339 timestamp |
+| `types` | array of string | no | return only events whose `type` is one of these |
+| `app` | string | no | return only events whose `app` is this |
+| `actor` | object | no | return only events whose actor has this `kind` and `id` |
+| `text` | string | no | return only events that contain this text |
+
+The server MUST return only events that meet every condition given.
+An `EventsDropped` event in the event history, which marks where events went [unrecorded](../runtime/history.md#published-events), meets every condition on type, app, actor and text.
+The server MUST treat a `limit` below 1 as 1, and a `limit` above 500 as 500.
+The server MUST refuse, with `requirements_invalid`, a `from` or `to` that is not a timestamp, and an `actor` without both `kind` and `id`.
+The server MUST accept an `app` that names no registered app, and a type it does not recognise.
+
+An event contains a text when one of its string values, at any depth, holds the text, ignoring case.
+The server MUST compare the text with the event as the response would carry it, after [masking](../runtime/secrets.md#responses-and-events).
+
+> [!NOTE]
+> The events a gap stands for could have met any of those conditions, so a narrowed list shows the gap too.
+>
+> Matching against the unmasked event would let a client confirm a sensitive value by searching for it.
+
+The result is an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `events` | array of object | the [event objects](#event-objects), as the event feed carries them |
+| `more` | boolean | whether older events meet the conditions |
+
+A client joins the history to the feed by subscribing first and then listing, and leaves out each event whose `event_id` it already holds.
+
+### Event filters
+
+`/events/filters` takes no parameters and returns what the event history can be narrowed by.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `apps` | array of string | each distinct `app` the event history's events carry, in ascending order |
+| `actors` | array of object | each distinct actor the event history's events carry, with its `kind`, its `id`, and the `display` of the most recent event that gave one |

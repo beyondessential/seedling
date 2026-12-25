@@ -70,6 +70,13 @@ After a successful connection, the next wait MUST start again at one second.
 If no connection succeeds within five minutes of the stream being lost, the CLI MUST exit with a non-zero status.
 If the server refuses the subscription, the CLI MUST exit with a non-zero status without retrying.
 
+## Event history
+
+`events list` MUST show events from the [event history](events.md#event-history), with each one's time, type, app and actor, and its other members.
+It MUST take a condition on each member `/events/list` takes other than `before`, and MUST take the time range as [`metrics query`](#metrics) does, except that a range is not required.
+When the server has more events meeting the conditions than the CLI has shown, the CLI MUST say so.
+`events filters` MUST list the apps and actors the event history [can be narrowed by](events.md#event-filters).
+
 ## Log display
 
 `apps logs` MUST print one line per log entry, holding the entry's timestamp, its most specific source name, and its message.
@@ -321,6 +328,11 @@ While `AVAILABLE_MEMORY` is undetermined, the evaluation MUST fail where the scr
 ## Host checks
 
 `host` MUST show the [host facts and checks](status.md#host-checks), with when the checks last ran, each check's result, and each instance's key and result for a check graded across instances.
+
+## Infrastructure status
+
+`infra status` MUST show each component of the [infrastructure status](status.md#infrastructure-status) with its state, software, version and image, and each of its instances with its name, version, image, when it started and whether it is serving.
+It MUST show what the server could not determine as undetermined.
 
 ## Reported checks
 

@@ -288,6 +288,7 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 | `logs_culled` | journal log entries are lost before a backup holds them: disk pressure [removes staged entries](backups.md#staging-retention) no successful run's snapshot holds, or the journal [no longer holds](backups.md#journal-log-files) entries not yet staged | an operator clears it | event |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
 | `audit_log_unavailable` | the runtime cannot open the [audit log](audit-log.md#write-failures), or cannot write an entry to it | the runtime next writes an entry | condition |
+| `event_history_unavailable` | the runtime cannot record an event in the [event history](history.md#published-events) | the runtime next records an event | condition |
 
 The runtime MUST file `canopy_report_failed` with the subject `seedling` for the Seedling report, `host` for the host report, and `source/` followed by the source for a [source report](canopy-reporting.md#source-reports).
 A `canopy_report_failed` fault MUST carry the latest failure.
@@ -299,3 +300,4 @@ An `audit_lag` fault MUST state how many events were dropped.
 A `log_staging_failed` fault MUST carry the latest failure.
 A `logs_culled` fault MUST state, for each loss while it was active, the timestamps of the oldest and newest entries removed, or of the entries either side of a gap in the journal.
 An `audit_log_unavailable` fault MUST state how many events went unwritten while it was active.
+An `event_history_unavailable` fault MUST state how many events went unrecorded while it was active.
