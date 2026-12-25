@@ -1,0 +1,117 @@
+//! The decoders that take what another node sends, for the fuzzer to call.
+//!
+//! None may panic, whatever it is given. Where something has to hold for all
+//! that a decoder takes, it is asserted here.
+
+use std::sync::LazyLock;
+
+use crate::{
+    cbor, certificate,
+    key::{Algorithm, IdentityKey, MeshKey},
+    node::{Signers, decode_retired},
+    statement::{Statement, sign_body},
+    transport::inspect_first_packet,
+};
+
+static IDENTITY: LazyLock<IdentityKey> = LazyLock::new(|| IdentityKey::from_seed(&[1; 32]));
+static MESH_KEY: LazyLock<MeshKey> = LazyLock::new(|| MeshKey::generate(Algorithm::EcdsaP384));
+
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime with no input or output")
+    });
+    RUNTIME.block_on(future)
+}
+
+pub fn cbor(data: &[u8]) {
+    let deterministic = cbor::is_deterministic(data);
+    let mut stream = data;
+    let read = block_on(cbor::read_item(&mut stream, data.len()));
+    if deterministic {
+        assert_eq!(
+            read.unwrap().unwrap(),
+            data,
+            "a stream gives the whole item"
+        );
+        let mut decoder = minicbor::Decoder::new(data);
+        decoder.skip().unwrap();
+        assert_eq!(decoder.position(), data.len());
+    }
+    let _ = decode_retired(data);
+}
+
+/// A signed statement with the fields that every statement has, followed by what
+/// the fuzzer made up. It could never find a signature, or the ID of the signer.
+fn signed(data: &[u8]) -> Option<Vec<u8>> {
+    let [kind, more, fields @ ..] = data else {
+        return None;
+    };
+    let body = cbor::encode(|out| {
+        out.map(3 + u64::from(*more))?
+            .u8(1)?
+            .u8(*kind)?
+            .u8(2)?
+            .bytes(&[5; 16])?
+            .u8(3)?
+            .bytes(IDENTITY.node_id().as_bytes())?;
+        out.writer_mut().extend_from_slice(fields);
+        Ok(())
+    });
+    Some(sign_body(&IDENTITY, &body))
+}
+
+pub fn statement(data: &[u8]) {
+    let _ = Statement::verify(data, IDENTITY.public());
+    let _ = Statement::verify(&sign_body(&IDENTITY, data), IDENTITY.public());
+    let Some(signed) = signed(data) else {
+        return;
+    };
+    if let Ok(statement) = Statement::verify(&signed, IDENTITY.public()) {
+        assert_eq!(statement.encoded(), signed);
+        assert_eq!(statement.signer(), IDENTITY.node_id());
+        if statement.understood().is_some() {
+            let content = statement.unlimited().clone();
+            let again = Statement::sign(&IDENTITY, statement.mesh(), content.clone());
+            assert_eq!(*again.unlimited(), content);
+            let read = Statement::verify(again.encoded(), IDENTITY.public()).unwrap();
+            assert_eq!(*read.unlimited(), content, "what is written reads the same");
+        }
+    }
+}
+
+pub fn certificate(data: &[u8]) {
+    let _ = certificate::read(data);
+}
+
+pub fn certificate_extension(data: &[u8]) {
+    let read = |extension| {
+        let certificate = certificate::holding(&MESH_KEY, extension);
+        let _ = certificate::read(&certificate);
+    };
+    read(data.to_vec());
+    if let Some(signed) = signed(data) {
+        read(cbor::encode(|out| {
+            out.array(2)?.bytes(IDENTITY.public().encoded())?;
+            out.writer_mut().extend_from_slice(&signed);
+            Ok(())
+        }));
+    }
+}
+
+pub fn statement_stream(data: &[u8]) {
+    let mut stream = data;
+    let mut signers = Signers::default();
+    while let Ok(Some(passed)) = block_on(cbor::read_item(&mut stream, data.len())) {
+        if signers.read(&passed).is_err() {
+            break;
+        }
+    }
+}
+
+pub fn first_packet(data: &[u8]) {
+    let mut datagram = data.to_vec();
+    datagram.resize(data.len().max(1200), 0);
+    inspect_first_packet(&datagram);
+}

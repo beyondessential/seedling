@@ -1,7 +1,8 @@
 name: Fuzz
 
-# Coverage-guided fuzzing of the protocol wire decoders. A short smoke run on
-# every PR/push guards against decode panics; the nightly run fuzzes longer.
+# Coverage-guided fuzzing of the wire decoders of the operator interface and of
+# the mesh. A short smoke run on every PR/push guards against decode panics; the
+# nightly run fuzzes longer.
 
 on:
   pull_request:
@@ -12,8 +13,16 @@ on:
 
 jobs:
   wire-decode:
-    name: Fuzz wire decoders
+    name: Fuzz wire decoders / ${{ matrix.crate }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: protocol
+            target: wire_decode
+          - crate: grove
+            target: decode
     # cargo-fuzz needs nightly, and rust-toolchain.toml pins the repo to stable;
     # RUSTUP_TOOLCHAIN outranks the toolchain file for every cargo call here.
     env:
@@ -29,12 +38,12 @@ jobs:
         # The fuzz crate's own lockfile is not committed, so without this it
         # resolves afresh, and the registry's minimum publish age can then
         # refuse a version the workspace already requires.
-        run: cp Cargo.lock crates/protocol/fuzz/Cargo.lock
+        run: cp Cargo.lock crates/${{ matrix.crate }}/fuzz/Cargo.lock
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/protocol/fuzz
+          workspaces: crates/${{ matrix.crate }}/fuzz
       - name: Fuzz
-        working-directory: crates/protocol/fuzz
+        working-directory: crates/${{ matrix.crate }}/fuzz
         # 60s per run on PRs/pushes; 600s on the nightly schedule.
         #
         # --target is pinned to the gnu host: when install-action falls back to
@@ -48,12 +57,12 @@ jobs:
           else
             secs=60
           fi
-          cargo fuzz run wire_decode --target x86_64-unknown-linux-gnu -- -max_total_time=$secs
+          cargo fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=$secs
       - name: Upload crash corpus
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-artifacts
-          path: crates/protocol/fuzz/artifacts
+          name: fuzz-artifacts-${{ matrix.crate }}
+          path: crates/${{ matrix.crate }}/fuzz/artifacts
           if-no-files-found: ignore
           retention-days: 7

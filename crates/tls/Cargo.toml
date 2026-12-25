@@ -1,0 +1,13 @@
+[package]
+name = "seedling-tls"
+version.workspace = true
+edition.workspace = true
+description = "The crypto provider that Seedling's connections use for TLS"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/beyondessential/seedling"
+# Published because seedling-protocol is, and depends on it.
+publish = true
+
+[dependencies]
+rustls.workspace = true
+rustls-pki-types.workspace = true

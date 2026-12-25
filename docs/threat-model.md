@@ -135,6 +135,43 @@ endpoint defined in
 - The cert-serving endpoint must restrict access by binding to a
   non-routable bridge address and requiring a per-installation token.
 
+### T10. Discovery, eavesdropping and tampering on the mesh
+
+Two kinds of attacker are in scope on the [mesh](../.workhorse/specs/mesh/overview.md).
+
+A **stranger on the network**, such as someone scanning a site's address
+range or recording its traffic, must not be able to find a node by probing for
+it, nor learn from a recording which mesh or node it belongs to. A node
+answers nothing that is not protected under a stealth secret it accepts,
+including a packet naming a QUIC version it does not know and a malformed one
+([MCON#hiding](../.workhorse/specs/mesh/connections.md#hiding),
+[MWIR#unsent-packets](../.workhorse/specs/mesh/wire.md#unsent-packets)). The first packets
+of a connection, which QUIC otherwise lets anyone read, are under keys that
+need the stealth secret as well
+([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)).
+
+That two hosts are talking is not hidden, nor is the port, that the traffic is
+QUIC, or the size and timing of datagrams. The port is fixed and published, so
+someone recording the network can work out that the traffic is a mesh's
+([MWIR#packets](../.workhorse/specs/mesh/wire.md#packets)). Someone who recorded the
+first packet of a connection can also send it again and be answered, which
+shows that the node is still there; a later packet sent again after its
+connection has ended gets no answer.
+
+A **network attacker between two nodes** must not be able to read or change
+what they send, now or once they have a quantum computer. Both ends prove a
+post-quantum identity key, exchange keys with X25519MLKEM768 or refuse the
+connection, and carry nothing of the application outside that encryption
+([MCON#transport-security](../.workhorse/specs/mesh/connections.md#transport-security),
+[MIDN#identity-keys](../.workhorse/specs/mesh/identity.md#identity-keys),
+[MESH#confidentiality](../.workhorse/specs/mesh/overview.md#confidentiality)). An address is
+only a hint, and reaching one is never evidence of which node answered
+([MCON#finding-peers](../.workhorse/specs/mesh/connections.md#finding-peers)).
+
+Which nodes a node then trusts, and what they may ask of each other, are not
+yet described here: they arrive with the work on membership, relaying and
+services.
+
 ## What we do not defend against
 
 These threats are explicitly out of scope. A request to "harden against X"
@@ -270,6 +307,58 @@ are off. The threat is "the registered BSL alone can compromise the host";
 it is not "the file the operator received from a third party is safe to
 open".
 
+### N11. A stranger who holds the stealth secret
+
+The stealth secret keeps a node from answering strangers, and is not a
+credential. Every node of a mesh holds it, a clinician's phone as much as a
+server, so it is expected to leak in time, and rotation is what answers a leak
+([MCON#stealth-secrets](../.workhorse/specs/mesh/connections.md#stealth-secrets),
+[MCON#rotation](../.workhorse/specs/mesh/connections.md#rotation)). Someone who holds it,
+and is not a node of the mesh, can:
+
+- tell which mesh a connection belongs to from its first packets, and read what
+  they hold, which names neither a node nor the mesh;
+- learn a node's node ID and mesh ID, and see its mesh key and public
+  identity key, by connecting to it, because the node that is called shows its
+  certificate first ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));
+- learn the same of a node on their local network that is looking for peers,
+  by answering its beacon and letting it connect. A node calling a particular
+  peer checks who answered before it shows its own certificate, so answering
+  in that peer's place gives them nothing;
+- recognise that node from then on, at whatever address it is found, since
+  its node ID never changes.
+
+They cannot read or change traffic, be trusted by any node, or get anything
+further out of a node, which sends nothing more to one it does not trust
+([MWIR#connection-checks](../.workhorse/specs/mesh/wire.md#connection-checks)). A node ID is
+a hash and a mesh ID is random, so neither says whose they are. Having the node
+that is called wait for the caller to prove itself would hide its IDs, at the
+cost of a round trip and a protocol of our own between the handshake and the
+first use of a connection, against someone who already holds the secret.
+
+Recording the network gives them no node's identity. A node's certificate
+travels under keys drawn from the key exchange, which a recording cannot
+reproduce, and nothing outside that encryption carries a node ID or a mesh ID.
+Learning one therefore takes an active connection: they have to call a node,
+or have one follow their answer to its beacon. The first packet of a
+connection does carry a tag made from the node ID it is meant for, because the
+identities of a host share a port. A tag does not give up a node ID, but
+someone who holds the secret and already knows a node ID can test a recording
+for connections opened to that node
+([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)). Beyond that, a
+recording tells a holder of the secret only which connections are the mesh's.
+
+Apart from the first packets of a connection, the one thing sent under the
+stealth secret alone is a
+[beacon](../.workhorse/specs/mesh/connections.md#beacons) on a local network. A beacon
+that named its node would let a holder of the secret gather node IDs by
+listening, without connecting to anyone, so neither a beacon nor its answer
+carries anything that identifies the node or the mesh.
+
+Nor is the size or timing of mesh traffic hidden. An onlooker who knows the
+mesh is there can tell a busy node from an idle one, and when a transfer
+starts and stops.
+
 ## Mitigations in place
 
 ### Authentication and transport
@@ -373,6 +462,62 @@ builders enumerated in the [language specs](../.workhorse/specs/language/).
   not see the host's `/etc/resolv.conf`
   ([DNS#resolver-lifecycle](../.workhorse/specs/runtime/resolver.md#resolver-lifecycle),
   [NAT64#mode](../.workhorse/specs/runtime/nat64.md#mode)).
+
+### Mesh identity and connections
+
+This covers how a node proves which node it is and how two nodes that
+already trust each other connect. Admission, trust lists, relaying and the
+services carried over the mesh are separate work and are not described here
+yet.
+
+- **Two keys, not one.** A long-lived post-quantum identity key (ML-DSA-65)
+  signs short-lived mesh keys, and never takes part in TLS itself. A node ID
+  is the SHA-256 of the public identity key, so no node can claim to be
+  another, and a node given a new key is a new node
+  ([MIDN#identity-keys](../.workhorse/specs/mesh/identity.md#identity-keys),
+  [MWIR#keys-and-identifiers](../.workhorse/specs/mesh/wire.md#keys-and-identifiers)).
+- **Sealed where there is a TPM.** The identity key is sealed to the host's
+  hardware key store on the same terms as the secret key, so a copied disk
+  joins nothing elsewhere ([MIDN#identity-keys](../.workhorse/specs/mesh/identity.md#identity-keys),
+  [SEC#sealing](../.workhorse/specs/runtime/secrets.md#sealing)). The limits in N5 apply here
+  too: a stolen host still unseals its own identity.
+- **Mesh keys rotate on their own**, each time a node starts and every 7 to
+  45 days, with no operator involved. Old statements are ordered by a
+  counter rather than a clock, so two machines never have to agree on the
+  time, and a node restored from a snapshot recovers by signing a higher one
+  ([MIDN#mesh-keys](../.workhorse/specs/mesh/identity.md#mesh-keys),
+  [MIDN#counters](../.workhorse/specs/mesh/identity.md#counters)).
+- **A cloned machine is noticed.** Counters are raised by a random amount,
+  so two machines sharing an identity overtake each other and both file a
+  fault, rather than sitting at the same counter unnoticed. Seedling does
+  not choose which of them keeps the identity
+  ([MIDN#shared-identities](../.workhorse/specs/mesh/identity.md#shared-identities),
+  [MWIR#mesh-key-statements](../.workhorse/specs/mesh/wire.md#mesh-key-statements)).
+- **The strongest algorithm both ends accept**, chosen per connection from
+  what each says it accepts, with no mesh-wide setting an operator can get
+  wrong and no one node able to make the others refuse each other
+  ([MIDN#algorithm-changes](../.workhorse/specs/mesh/identity.md#algorithm-changes),
+  [MWIR#algorithms](../.workhorse/specs/mesh/wire.md#algorithms)).
+- **No certificate authority.** A node's certificate is signed by its own
+  mesh key and is only an envelope for the statement that its identity key
+  signed. Nothing else in it is relied on
+  ([MWIR#node-certificates](../.workhorse/specs/mesh/wire.md#node-certificates)).
+- **Identity is proven within the handshake.** Each end checks the other's
+  statement before the handshake can finish, so no connection is open to a
+  node that has not proven which one it is. Whether it is trusted is checked
+  before anything else is sent or acted on
+  ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks),
+  [MWIR#connection-checks](../.workhorse/specs/mesh/wire.md#connection-checks)).
+- **Statements stand on their own signature**, whoever passed them on and
+  however old they are, so nothing in the mesh needs a node to be reachable
+  or a clock to be right ([MWIR#signed-statements](../.workhorse/specs/mesh/wire.md#signed-statements)).
+- **Nothing is answered unprompted.** A node sends no version negotiation,
+  no retry and no stateless reset, each of which would answer someone who
+  has proven nothing ([MWIR#unsent-packets](../.workhorse/specs/mesh/wire.md#unsent-packets)).
+- **One port, reserved.** UDP 6374 is held against any app's ingress
+  claiming it, and TCP 6374 is reserved with nothing listening
+  ([MCON#port-reservation](../.workhorse/specs/mesh/connections.md#port-reservation),
+  [PRX#shared-ports](../.workhorse/specs/runtime/proxy.md#shared-ports)).
 
 ### Metadata endpoint and identity tokens
 
@@ -577,6 +722,8 @@ When reviewing a feature, walk it against the boundaries:
    recoverable hold? (T7)
 6. Does it move TLS key material into a place the proxy or its config
    cache can read? (T9)
+7. Does it put anything outside the mesh's encryption that identifies a
+   node, a mesh, or mesh traffic as such? (T10)
 
 If a change relaxes a boundary on purpose (e.g. exposing a new capability
 to BSL), call it out and update this document so the new posture is the

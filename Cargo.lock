@@ -2575,6 +2575,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "grove"
+version = "0.24.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "hex",
+ "minicbor",
+ "noq",
+ "noq-proto",
+ "rand 0.10.4",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "seedling-tls",
+ "snafu",
+ "tokio",
+ "tracing",
+ "winnow",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3736,6 +3759,12 @@ dependencies = [
  "mime",
  "unicase",
 ]
+
+[[package]]
+name = "minicbor"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7244eafd1e09e7c4e33043881997aa6ab6dffff3ed2cee3395a278980481d6e"
 
 [[package]]
 name = "minimal-lexical"
@@ -5329,9 +5358,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.47"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ac0e747c10d93d873fd4c50b26ef47ad92d1bfb48f6922003bb514070f6e88c"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -5782,6 +5811,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-pki-types",
+ "seedling-tls",
  "serde",
  "serde_json",
  "sha2",
@@ -5790,6 +5820,14 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "seedling-tls"
+version = "0.24.0"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
 ]
 
 [[package]]

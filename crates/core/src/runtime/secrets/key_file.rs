@@ -1,20 +1,22 @@
-//! Where the secret key is kept: plain in a key file, or sealed to the host's
-//! hardware key store, and the change between the two when the host's
-//! configuration calls for the other.
+//! Where a key is kept: plain in a key file, or sealed to the host's hardware
+//! key store, and the change between the two when the host's configuration calls
+//! for the other. The secret key is one, and a mesh identity key is kept under
+//! the same rules.
 
 use std::path::{Path, PathBuf};
 
 use orion::aead;
-use secrecy::{ExposeSecret, SecretSlice};
+use secrecy::{ExposeSecret, SecretBox, SecretSlice};
 
 use super::{Cipher, Error, protected_values_exist};
 use crate::runtime::{db::Db, private_files};
 
-/// The file holding the key unsealed.
+/// The file holding the secret key unsealed. Sealed, it is in the same name with
+/// `.sealed` after it.
 pub const PLAIN_KEY_FILE: &str = "seedling.db.key";
 
-/// The file holding the key sealed to the host's hardware key store.
-pub const SEALED_KEY_FILE: &str = "seedling.db.key.sealed";
+/// A key as it is kept, whatever it is for.
+pub type Key = SecretBox<[u8; 32]>;
 
 pub type KeyStoreError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -44,7 +46,7 @@ pub trait KeyStoreProvider {
     fn probe(&self) -> KeyStoreProbe;
 }
 
-/// The form the secret key is kept in.
+/// The form a key is kept in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyForm {
     Sealed,
@@ -92,8 +94,63 @@ impl Cipher {
         opted_out: bool,
         db: &Db,
     ) -> Result<(Self, KeyForm), Error> {
-        let plain = data_dir.join(PLAIN_KEY_FILE);
-        let sealed = data_dir.join(SEALED_KEY_FILE);
+        let files = KeyFiles::new(data_dir, PLAIN_KEY_FILE);
+        let (key, form) = files.load_or_else(provider, opted_out, || {
+            if protected_values_exist(db)? {
+                return Err(Error::MissingKey {
+                    plain: files.plain.clone(),
+                    sealed: files.sealed.clone(),
+                });
+            }
+            let generated = aead::SecretKey::generate()?;
+            key_from(generated.unprotected_as_ref()).ok_or(Error::BadEncoding)
+        })?;
+        let key = aead::SecretKey::try_from(&key.expose_secret()[..])?;
+        Ok((Self::from_key(key)?, form))
+    }
+}
+
+/// The two files a key can be in, one for each form.
+pub struct KeyFiles {
+    plain: PathBuf,
+    sealed: PathBuf,
+}
+
+impl KeyFiles {
+    /// The files of the key that is called `name` when plain.
+    pub fn new(dir: &Path, name: &str) -> Self {
+        Self {
+            plain: dir.join(name),
+            sealed: dir.join(format!("{name}.sealed")),
+        }
+    }
+
+    /// Load a key that is to be there already, keeping it in the form the host
+    /// calls for. One that is missing or can't be read is an error, and is left
+    /// for whoever asked to decide about.
+    // spec: MIDN#identity-keys
+    pub fn load(
+        &self,
+        provider: &dyn KeyStoreProvider,
+        opted_out: bool,
+    ) -> Result<(Key, KeyForm), Error> {
+        self.load_or_else(provider, opted_out, || {
+            Err(Error::NoKey {
+                plain: self.plain.clone(),
+                sealed: self.sealed.clone(),
+            })
+        })
+    }
+
+    /// Load a key, keeping it in the form the host calls for, or take the one
+    /// that `missing` gives where neither file exists.
+    pub fn load_or_else(
+        &self,
+        provider: &dyn KeyStoreProvider,
+        opted_out: bool,
+        missing: impl FnOnce() -> Result<Key, Error>,
+    ) -> Result<(Key, KeyForm), Error> {
+        let Self { plain, sealed } = self;
         let mut store = Store {
             provider,
             probe: None,
@@ -115,11 +172,11 @@ impl Cipher {
             }
         };
         let (wanted, other) = match form {
-            KeyForm::Sealed => (&sealed, &plain),
-            KeyForm::Unsealed | KeyForm::OptedOut => (&plain, &sealed),
+            KeyForm::Sealed => (sealed, plain),
+            KeyForm::Unsealed | KeyForm::OptedOut => (plain, sealed),
         };
 
-        for path in [&plain, &sealed] {
+        for path in [plain, sealed] {
             let temporary = private_files::temporary_path(path);
             if exists(&temporary)? {
                 private_files::remove_durably(&temporary).map_err(|source| Error::KeyFile {
@@ -129,7 +186,7 @@ impl Cipher {
             }
         }
 
-        let key = match (exists(&plain)?, exists(&sealed)?) {
+        let key = match (exists(plain)?, exists(sealed)?) {
             // spec: SEC#changing-form
             (true, true) => {
                 let conflict = |reason: String| Error::KeyFilesConflict {
@@ -137,22 +194,17 @@ impl Cipher {
                     sealed: sealed.clone(),
                     reason,
                 };
-                let plain_key = read_plain(&plain).map_err(|e| conflict(e.to_string()))?;
+                let plain_key = read_plain(plain).map_err(|e| conflict(e.to_string()))?;
                 let sealed_key =
-                    read_sealed(&sealed, &mut store).map_err(|e| conflict(e.to_string()))?;
-                if plain_key != sealed_key {
+                    read_sealed(sealed, &mut store).map_err(|e| conflict(e.to_string()))?;
+                if plain_key.expose_secret() != sealed_key.expose_secret() {
                     return Err(conflict("they hold different keys".into()));
                 }
                 plain_key
             }
-            (true, false) => read_plain(&plain)?,
-            (false, true) => read_sealed(&sealed, &mut store)?,
-            (false, false) => {
-                if protected_values_exist(db)? {
-                    return Err(Error::MissingKey { plain, sealed });
-                }
-                aead::SecretKey::generate()?
-            }
+            (true, false) => read_plain(plain)?,
+            (false, true) => read_sealed(sealed, &mut store)?,
+            (false, false) => missing()?,
         };
 
         // spec: SEC#changing-form
@@ -163,13 +215,13 @@ impl Cipher {
                         unreachable!("sealing is called for only where a store is");
                     };
                     key_store
-                        .seal(key.unprotected_as_ref())
+                        .seal(key.expose_secret())
                         .map_err(|e| Error::SealFailed {
                             reason: e.to_string(),
                             opt_out: provider.opt_out(),
                         })?
                 }
-                KeyForm::Unsealed | KeyForm::OptedOut => key.unprotected_as_ref().to_vec(),
+                KeyForm::Unsealed | KeyForm::OptedOut => key.expose_secret().to_vec(),
             };
             // spec: INFRA#file-permissions
             private_files::write_private_file_durably(wanted, &contents).map_err(|source| {
@@ -186,8 +238,12 @@ impl Cipher {
             })?;
         }
 
-        Ok((Self::from_key(key)?, form))
+        Ok((key, form))
     }
+}
+
+fn key_from(bytes: &[u8]) -> Option<Key> {
+    (bytes.len() == 32).then(|| Key::init_with_mut(|key: &mut [u8; 32]| key.copy_from_slice(bytes)))
 }
 
 /// Whether anything is at `path`, a link included, so that a link planted
@@ -219,15 +275,15 @@ fn read_private(path: &Path) -> Result<Vec<u8>, Error> {
     std::fs::read(path).map_err(io)
 }
 
-fn read_plain(path: &Path) -> Result<aead::SecretKey, Error> {
+fn read_plain(path: &Path) -> Result<Key, Error> {
     let bytes = read_private(path)?;
-    aead::SecretKey::try_from(bytes.as_slice()).map_err(|_| Error::InvalidKeyFile {
+    key_from(&bytes).ok_or_else(|| Error::InvalidKeyFile {
         path: path.to_owned(),
     })
 }
 
 // spec: SEC#sealing
-fn read_sealed(path: &Path, store: &mut Store<'_>) -> Result<aead::SecretKey, Error> {
+fn read_sealed(path: &Path, store: &mut Store<'_>) -> Result<Key, Error> {
     let bytes = read_private(path)?;
     let failed = |reason: String| Error::UnsealFailed {
         path: path.to_owned(),
@@ -244,8 +300,7 @@ fn read_sealed(path: &Path, store: &mut Store<'_>) -> Result<aead::SecretKey, Er
             )));
         }
     };
-    aead::SecretKey::try_from(key.expose_secret())
-        .map_err(|_| failed("what it holds is not a key".into()))
+    key_from(key.expose_secret()).ok_or_else(|| failed("what it holds is not a key".into()))
 }
 
 #[cfg(test)]
@@ -256,6 +311,7 @@ mod tests {
 
     use super::*;
 
+    const SEALED_KEY_FILE: &str = "seedling.db.key.sealed";
     const OPT_OUT: &str = "--without-test-store";
 
     /// A key store that "seals" by prefixing a tag naming itself, so a key
@@ -699,5 +755,51 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    // spec: MIDN#identity-keys
+    #[test]
+    fn a_key_that_must_not_be_made_anew_is_reported_missing_or_unreadable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = KeyFiles::new(dir.path(), "identity.key");
+        let load = |found| files.load(&FakeProvider::new(found), false);
+        assert!(matches!(load(Found::Store(1)), Err(Error::NoKey { .. })));
+        assert!(!files.plain.exists() && !files.sealed.exists());
+
+        files
+            .load_or_else(&FakeProvider::new(Found::Store(1)), false, || {
+                Ok(key_from(&[9; 32]).unwrap())
+            })
+            .expect("keeps the key given");
+        assert!(matches!(
+            load(Found::Store(2)),
+            Err(Error::UnsealFailed { .. })
+        ));
+        assert!(files.sealed.exists(), "the sealed key is kept");
+        assert!(!files.plain.exists());
+    }
+
+    // spec: MIDN#identity-keys
+    #[test]
+    fn any_key_keeps_its_bytes_through_each_change_of_form() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = KeyFiles::new(dir.path(), "identity.key");
+        let given = || Ok(key_from(&[9; 32]).unwrap());
+        for (found, opted_out, expected) in [
+            (Found::Absent, false, KeyForm::Unsealed),
+            (Found::Store(1), false, KeyForm::Sealed),
+            (Found::Store(1), true, KeyForm::OptedOut),
+            (Found::Store(2), false, KeyForm::Sealed),
+        ] {
+            let provider = FakeProvider::new(found);
+            let (key, form) = files.load_or_else(&provider, opted_out, given).unwrap();
+            assert_eq!((key.expose_secret(), form), (&[9; 32], expected));
+            let (again, _) = files.load(&provider, opted_out).unwrap();
+            assert_eq!(again.expose_secret(), &[9; 32]);
+            assert_eq!(files.sealed.exists(), form == KeyForm::Sealed);
+            assert_ne!(files.plain.exists(), files.sealed.exists());
+        }
+        // The secret key beside it is another key altogether.
+        assert!(!dir.path().join(PLAIN_KEY_FILE).exists());
     }
 }

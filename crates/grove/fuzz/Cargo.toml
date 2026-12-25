@@ -1,0 +1,25 @@
+[package]
+name = "grove-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+
+[dependencies.grove]
+path = ".."
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+# Detach from the parent workspace: a libfuzzer-sys binary only links under
+# `cargo fuzz`, so it must not be pulled into `cargo build --workspace`.
+[workspace]

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/bundle", "crates/core", "crates/linux", "crates/daemon", "crates/ctl", "crates/web"]
+members = ["crates/tls", "crates/grove", "crates/protocol", "crates/bundle", "crates/core", "crates/linux", "crates/daemon", "crates/ctl", "crates/web"]
 # cargo-fuzz crate: its own workspace, built only via `cargo fuzz` (nightly +
 # sanitizer linkage), never part of `cargo build --workspace`.
-exclude = ["crates/protocol/fuzz"]
+exclude = ["crates/protocol/fuzz", "crates/grove/fuzz"]
 
 [workspace.package]
 version = "0.24.0"
@@ -40,8 +40,12 @@ rand = "0.10.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 rfc2047-decoder = "1.1.2"
-rustls = "0.23.46"
+rustls = "0.23.49"
 rustls-pki-types = "1.16.0"
+# With a version as well as a path because seedling-protocol is published, and a
+# published crate names its dependencies by version. The release workflow raises
+# it along with the workspace's own.
+seedling-tls = { version = "0.24.0", path = "crates/tls" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11.1"

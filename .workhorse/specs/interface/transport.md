@@ -51,7 +51,7 @@ The server SHOULD keep an idle connection open for as long as its client remains
 The server MUST support X25519MLKEM768 and X25519.
 A client MUST support X25519, and SHOULD support X25519MLKEM768.
 A client that supports X25519MLKEM768 MUST list it ahead of every other key exchange group it offers.
-The server MUST use the first group the client lists that the server supports.
+The server MUST use X25519MLKEM768 with a client that lists it, wherever in the list it is, and X25519 with any other client.
 
 > [!NOTE]
 > Two ends that both support X25519MLKEM768 therefore always use it, and traffic recorded today stays unreadable to an attacker who later obtains a quantum computer.

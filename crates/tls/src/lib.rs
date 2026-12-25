@@ -1,4 +1,7 @@
-//! The cryptography both ends of the operator interface use for TLS.
+//! The cryptography Seedling's connections use for TLS.
+//!
+//! It is a crate of its own so that the mesh, which also runs in programs that
+//! never speak the operator interface, shares it without that client.
 
 use std::sync::{Arc, LazyLock};
 
@@ -24,12 +27,29 @@ static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     })
 });
 
+static SERVER_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
+    Arc::new(CryptoProvider {
+        // spec: TRN#key-exchange
+        // `rustls` ranks the groups that both ends have by a preference of its
+        // own, in which P-384 comes before X25519. With only these two it can
+        // choose nothing but the hybrid group, or X25519 where a client lacks
+        // that.
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        ..CryptoProvider::clone(&PROVIDER)
+    })
+});
+
 /// The crypto provider for operator interface connections.
 ///
 /// Configurations name it explicitly, so a program embedding the client gets
 /// the same key exchange whichever provider it installed for itself.
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::clone(&PROVIDER)
+}
+
+/// The crypto provider for the server's end of a connection.
+pub fn server_provider() -> Arc<CryptoProvider> {
+    Arc::clone(&SERVER_PROVIDER)
 }
 
 /// Make [`provider`] the default for every other TLS connection this process
