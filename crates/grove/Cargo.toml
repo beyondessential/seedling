@@ -1,0 +1,36 @@
+[package]
+name = "grove"
+version.workspace = true
+edition.workspace = true
+description = "The mesh protocol: hidden, encrypted connections between nodes that trust one another"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/beyondessential/seedling"
+publish.workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+bytes = "1.12.2"
+minicbor = { version = "2.3.1", features = ["std"] }
+noq-proto = { version = "1.7.0", default-features = false, features = ["aws-lc-rs", "rustls"] }
+rand.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+seedling-tls.workspace = true
+snafu.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+winnow = "1.0.5"
+x509-parser = "0.18.1"
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+# Leaves out the features the workspace takes for operator connections and the
+# mesh has no use for: there are no certificate authorities to verify against.
+[dependencies.noq]
+version = "1.7.0"
+default-features = false
+features = ["aws-lc-rs", "runtime-tokio", "rustls", "tracing-log"]
+
+[dev-dependencies]
+hex = "0.4.3"
+tokio = { workspace = true, features = ["full", "test-util"] }
