@@ -209,6 +209,7 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 | `MeshLeft` | `mesh_id` (string), `previous_mesh_id` (string, optional), `node_id` | when the host [leaves its mesh](mesh.md#leaving), or [discards](mesh.md#discarding-an-unreadable-node) a node it cannot read |
 | `MeshNodeApproved` | `node_id`, `node_type` (string) | when an operator [approves a node again](mesh.md#distrusting-a-node) |
 | `MeshNodeDistrusted` | `node_id`, `statement_id`, `signer` (string) | when the host starts to apply a [distrust entry](../mesh/trust.md#distrust-entries) |
+| `MeshEntryUndone` | `node_id`, `statement_id`, `signer` (string) | when an entry the host applied stops being [in force](../mesh/trust.md#entries-by-a-distrusted-signer) because the host distrusts its signer |
 | `MeshStatementPending` | `node_id`, `statement_id`, `signer` (string) | when an entry comes to [await an operator](../mesh/trust.md#distrust-entries) of the host |
 | `MeshStatementDismissed` | `node_id`, `statement_id`, `signer` (string) | when an operator [dismisses](mesh.md#confirming-and-dismissing) an entry |
 | `MeshDescriptionChanged` | `text` (string or null) | when an operator changes the host's [description](mesh.md#setting-the-description) |
