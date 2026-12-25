@@ -50,8 +50,8 @@ Each component is an object with these members.
 | member | type | meaning |
 | --- | --- | --- |
 | `state` | string or null | the component's state, as below |
-| `software` | string | the name of the software the component runs |
-| `version` | string or null | the version of that software the runtime runs the component from |
+| `software` | string | the name of the software the component runs: for `proxy`, `resolver` and `nat64`, as the [infrastructure software credits](../licensing.md#infrastructure-software-credits) give it, and for `daemon` and `web`, `"Seedling"` |
+| `version` | string | the version of that software the runtime runs the component from, as the same credits give it, and for `daemon` and `web`, the daemon's own version |
 | `image` | string or null | the reference of the image the runtime runs the component from, `null` for `daemon` and `web` |
 | `instances` | array or null | the component's running instances, empty where it has none |
 
@@ -75,11 +75,14 @@ Each instance is an object with these members.
 
 `web` MUST have one instance for each connected web interface, described as that web interface [reports itself](#web-interface-listeners).
 
+An instance running its component's image MUST be given the component's version.
+
 A member the server cannot determine MUST be `null`.
 A state that cannot be determined MUST NOT be reported as `"stopped"`, nor instances that cannot be determined as an empty array.
 
 > [!NOTE]
-> An image referenced by digest alone names no version, so `version` is `null` for a component run from one unless the image states its version.
+> The server knows the version of the images it runs components from.
+> An instance left running from another image, as before an upgrade, may name no version, and its `version` is then `null`.
 
 ## Host checks
 

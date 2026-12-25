@@ -37,9 +37,10 @@ Notes from the design conversation. The mockups in `.workhorse/design/mockups/h1
 - `/infra/status` changes shape: each member becomes an object with its instances, so the CLI and console change with it.
 - The daemon knows of the web interface only through `/server/web-listeners`, which gains the web interface's version and start time.
 - The proxy's active instance is recorded in `caddy_state`. An upgrade is under way when both proxy containers run.
-- Container inspection gives an image id but no reference, so the instance's image needs a new field. Versions come from the image tag: `2.11.9-2` is Caddy 2.11.9 in our second build.
+- Container inspection gives an image id but no reference, so the instance's image needs a new field. In our Caddy tags, `2.11.9-2` is Caddy 2.11.9 in our second build.
 - Only the proxy runs two instances at once, during an upgrade. The resolver stops the old instance before starting the new one.
-- The NAT64 translator's image is pinned by digest, so it has no version to show unless the image or the pin supplies one.
+- Component names and versions come from `seedling_licences::INFRASTRUCTURE`, which G11 added for the About page and a test holds to the pinned images. It includes Tayga's version, which its digest-pinned image does not name. A version is read from a tag only for an instance running some other image.
+- `INFRASTRUCTURE` also lists the proxy's plugins and Postgres. The Infrastructure page shows neither: plugins are on About, and clusters have the Postgres page.
 - The proxy and DNS graphs move here from the Metrics page. Their metrics are already sampled.
 
 ## TLS pages
@@ -77,7 +78,7 @@ Daemon first, then the web interface and CLI, then the console. The sidebar and 
 ## Checklist: infrastructure status
 
 - [ ] Add the image reference to `ContainerState` and read it in `crates/linux/src/podman.rs`; update the stub
-- [ ] Record software and version beside `CADDY_IMAGE`, `RESOLVER_IMAGE` and `TRANSLATOR_IMAGE`, with a helper that reads a version from a tag
+- [ ] Make `seedling-licences` a normal dependency of `crates/core` (it is for tests only today) and take each component's name and version from `INFRASTRUCTURE`, with a helper that reads the version of an older image from its tag
 - [ ] Rework `get_infra_status` in `oi/handler/status.rs` to the specified shape, with `caddy_state` deciding which proxy instance is serving
 - [ ] Record the daemon's start as a wall-clock time beside `start_time` in `OiState`
 - [ ] `oi/web_listeners.rs` and `/server/web-listeners`: hold the version and start time with the addresses
