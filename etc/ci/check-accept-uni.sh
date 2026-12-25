@@ -9,7 +9,8 @@
 #
 # The allowlist is for stream kinds whose framing genuinely differs: the shell
 # protocol announces its uni stream IDs in the handshake, and the web gateway
-# demuxes those streams for the browser.
+# demuxes those streams for the browser. The mesh is another protocol, where
+# streams answer no request and each begins with its kind (MWIR#streams).
 
 set -euo pipefail
 
@@ -18,6 +19,9 @@ allowed=(
     'crates/ctl/src/shell.rs'         # WIRE#shell-sessions — different framing
     'crates/web/src/daemon.rs'        # the shell uni-stream dispatcher
     'crates/core/src/oi/test_support.rs' # tests reading a shell session's streams
+    'crates/grove/src/node/streams.rs' # the mesh, which has no subscriptions
+    'crates/grove/src/node/tests.rs'
+    'crates/grove/src/transport/tests.rs'
 )
 
 pattern='accept_uni'

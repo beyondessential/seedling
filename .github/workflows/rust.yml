@@ -76,10 +76,10 @@ jobs:
         run: cargo build -p seedling-ctl --locked && etc/ci/check-definitions.sh
 
   # seedling-core and seedling-ctl build on every platform seedling-ctl ships
-  # for, and its definition check runs there; the Linux-only crates are
-  # covered by the jobs above.
+  # for, and its definition check runs there. grove also has to run in programs
+  # on people's computers. The Linux-only crates are covered by the jobs above.
   portable:
-    name: Portable core / ${{ matrix.os }}
+    name: Portable crates / ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,15 +97,55 @@ jobs:
           shared-key: rust-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo clippy
-        run: cargo clippy -p seedling-core -p seedling-ctl --all-targets --locked -- -D warnings
+        run: cargo clippy -p seedling-core -p seedling-ctl -p grove --all-targets --locked -- -D warnings
+      - name: Test the mesh protocol
+        run: cargo test -p grove --locked
       - name: Check the example definitions
         shell: bash
         run: cargo build -p seedling-ctl --locked && etc/ci/check-definitions.sh
 
+  # Phone apps carry grove, and a dependency that doesn't build for them would
+  # otherwise go unnoticed until one did.
+  phones:
+    name: Mesh protocol / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+          - target: aarch64-apple-ios
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Configure toolchain
+        run: |
+          rustup toolchain install --profile minimal --no-self-update stable
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Use the runner's Android NDK
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          {
+            echo "ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang"
+          } >> "$GITHUB_ENV"
+      # The example is linked, where the library alone would only be compiled.
+      - name: Build
+        run: cargo build -p grove --example two_machines --target ${{ matrix.target }} --locked
+
   rust-pass:
     name: Rust pass
     if: always()
-    needs: [lint, test, portable]
+    needs: [lint, test, portable, phones]
     runs-on: ubuntu-latest
     steps:
       - uses: re-actors/alls-green@release/v1
