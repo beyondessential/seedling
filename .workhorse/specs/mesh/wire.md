@@ -267,7 +267,8 @@ A node MUST disregard a confirmation signed by a node it does not trust as a hos
 
 ### Kept trust statements
 
-A node MUST keep a trust statement whether or not it trusts the signer, and MUST judge afresh which of those it keeps [count](trust.md#trusted-nodes) each time it gains one.
+A node MUST disregard, and MUST NOT keep, a trust statement about a mesh other than its own, except one that still counts after a [move](restructuring.md#trust-after-a-move).
+It MUST keep every other trust statement whether or not it trusts the signer, save the approvals that [passing on the lists](trust.md#passing-on-the-lists) lets it discard, and MUST judge afresh which of those it keeps [count](trust.md#trusted-nodes) each time it gains one.
 A node MUST keep at most 1,024 trust statements from signers that it would not trust even if there were no distrust entries, and MUST discard first those it has held longest.
 
 > [!NOTE]
