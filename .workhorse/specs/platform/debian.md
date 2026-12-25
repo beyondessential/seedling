@@ -61,11 +61,13 @@ The package MUST add the key's fingerprint to the daemon's [bootstrap file of au
 
 The package MUST install the [AppArmor profile](linux.md#container-confinement) the daemon runs containers under at `/etc/apparmor.d/seedling-container`, as a conffile.
 On install and on every upgrade, where AppArmor is enabled, the package MUST load the profile, replacing one already loaded, before it starts or restarts the daemon.
+The package MUST NOT take the absence of AppArmor's own tooling for a host that enforces no AppArmor policy.
 A failure to load the profile MUST NOT fail the install, and the package MUST warn of it.
 On removal, the package MUST leave a loaded profile loaded.
 
 > [!NOTE]
 > The host loads the profiles in that directory as it boots, before the daemon starts.
+> The `apparmor` package is only recommended, so its tools are absent from some hosts whose kernel enforces AppArmor all the same.
 > Unloading a profile leaves the processes under it unconfined, and containers can outlive the package.
 
 ## bestool identity

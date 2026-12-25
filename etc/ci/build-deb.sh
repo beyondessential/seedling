@@ -118,7 +118,14 @@ fi
 # Before the daemon is started or restarted below, so that it finds the
 # profile there. From the next boot the host loads it with its others. The
 # daemon also reports a profile it does not find, so this only warns.
-if [ "$1" = configure ] && aa-enabled --quiet 2>/dev/null; then
+#
+# Whether AppArmor is on is read from the kernel, as the daemon reads it,
+# rather than asked of aa-enabled: the apparmor package is only recommended,
+# so a tool that is not installed would answer for the kernel, and the install
+# would neither load the profile nor say that it had not. apparmor_parser
+# missing is then one more way the load fails, and warns like any other.
+if [ "$1" = configure ] \
+  && [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
   apparmor_parser -r -T -W /etc/apparmor.d/seedling-container \
     || echo "WARNING: the AppArmor profile seedling-container could not be loaded; without it, containers run under Podman's default profile" >&2
 fi
