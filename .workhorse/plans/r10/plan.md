@@ -221,6 +221,14 @@ A host with a different firewall needs the port opened by hand. The VM rigs in `
 - An operator can also add addresses to a ticket, which is the only way for the first host of a mesh that isn't enrolled.
 - Learned addresses are marked in the announcement, so that they don't raise `mesh_port_blocked`. A facility's router answers at its public address while forwarding nothing, and two such facilities would otherwise hold a fault about each other for good.
 
+### Public STUN servers and relays
+
+Félix asked on 26 December 2026 whether we can use public ones, or have to host our own beside Canopy. Neither is needed to start with.
+
+- **Finding a public address:** public STUN servers would work, but they come with no promise of service, and a third party would learn which hosts ask. Peers and one small Canopy endpoint do the same job. STUN could be added later for hosts that aren't enrolled.
+- **Relaying:** a relay here is a node of the mesh, so a public relay can't be one. One host that the others can reach, such as a central server with a public address or a forwarded port, relays for all of them.
+- **The gap:** in a mesh where every host is behind address translation and none has the port forwarded, two sites have nowhere to meet. The simplest answer is a small server with a public address, running Seedling as a host member of that mesh. It needs nothing new, but it is one server for each mesh, since a host is in one mesh at a time. A relay shared between meshes and hosted beside Canopy, such as a TURN server, would have to be built for, and is worth it only if that case is common.
+
 ### The beacon's format
 
 Beacons belong to the membership card, not to connections: they find a peer whose address isn't known, and two nodes that already have each other's addresses never send one. #F11 leaves room for them by the QUIC bit without defining them, and these constrain whoever writes it:
@@ -237,6 +245,7 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
+- [ ] Is there a deployment where no host has a public address or a forwarded port? Only then is a relay of our own needed
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
 
 ## Trade-offs
