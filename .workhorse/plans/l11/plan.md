@@ -24,7 +24,7 @@ R10's mesh specs hold the behaviour. This card adds what they left open: the for
 Each is a question on R10, and cheap to change here if the answer differs.
 
 - [x] A host may open a connection as an identity that isn't primary, only to have it admitted. R10 agreed, and its identity spec now says so; MWIR's Connection opening makes the matching exception
-- [ ] `mesh_identity_unreadable` also covers the state key and state file, with the file's name as the subject
+- [x] `mesh_identity_unreadable` also covers the state key and state file, with the file's name as the subject. R10 agreed, and its faults and identity specs now say so
 - [ ] The mesh process is installed as `/usr/bin/seedling-mesh`, and a package upgrade leaves its unit running
 - [ ] A host's address behind address translation goes only in its tickets, and is not announced
 - [ ] Beacons are sent for trusted host nodes with no connection, and never for devices
