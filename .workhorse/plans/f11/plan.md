@@ -14,14 +14,19 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 
 - **Measure the handshake.** By estimate, the acceptor's certificate brings its first reply to about the three times what it has received that QUIC allows before the opener's address is proven. Going over costs a round trip.
 
+## Crates
+
+- **`minicbor` for CBOR.** It was last released in October 2026, against January 2024 for `ciborium`, and maps with integer keys and byte strings borrowed from the input are what it is built around. `ciborium` goes through `serde`, which suits neither. Checked on 25 December 2026, with no RustSec page for either. `minicbor` is under the Blue Oak licence, which is permissive but unusual.
+- **Neither crate checks that its input is in deterministic encoding.** Grove has to: each number in its shortest form, map keys in order with none repeated, and nothing after the end. This needs fuzzing, as do the certificate and the datagram filter.
+- **The crypto provider moves out of `seedling-protocol`** into a small crate of its own, which that crate and grove both use, so that a phone app doesn't pull in the operator interface's client. `seedling-protocol` is published, so the new crate has to be too. It goes on exporting the same functions, so nothing else that uses them changes. This is the first step of the build.
+
 ## The threat model
 
 `docs/threat-model.md` had nothing on the mesh, and R10 asked that this card start that section, since the wire format is what decides what an onlooker and a secret-holder each see. It now has T10 (what the mesh defends against), N11 (what a stranger holding the stealth secret can still do) and a mitigations section on identity and connections. Each says that trust, relaying and services are not covered yet, for the later cards to fill in.
 
 ## Open questions
 
-- [ ] Which CBOR crate? `ciborium` and `minicbor` are the candidates, and the encoding has to be deterministic
-- [ ] Does grove depend on `seedling-protocol` for the provider? That crate also brings in the operator interface's client, which a phone app has no use for
+- [ ] Should the mesh compress the traffic it carries? Félix raised it, and it's with R10 since it belongs with services. Nothing in this card's formats has to change for it: keys, signatures and hashes don't compress, and a node can say what it supports in a new field of its mesh key statement
 
 Not this card's, but it bears on the build: the certificate extension uses 32473, which RFC 5612 sets aside for examples, because BES has no private enterprise number that could be found in IANA's list on 25 December 2026. Félix expects the real one in the week of 28 December 2026, and R10 has planned the card that swaps it in, next after this one. Keep the number in one constant. Nodes with different numbers can't connect, so there is no migration and the swap lands before any mesh is in use.
 
