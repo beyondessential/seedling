@@ -18,12 +18,13 @@ use seedling_core::{
         registry::DbInstanceRegistry,
     },
     system::{
-        Platform, System,
+        CERTIFICATE_ENDPOINT_PORT, Platform, System,
+        endpoint_checks::EndpointChecks,
         host_probes::{Fact, HostConstants, HostProbes},
         nat64::should_activate_nat64,
         node_prefix_from_machine_id, proxy_source_subnets,
         reconcile::Reconciler,
-        resolver::{resolver_addr, resolver_gateway_addr, spawn_dns_forwarder},
+        resolver::{DNS_RELAY_PORT, resolver_addr, resolver_gateway_addr, spawn_dns_forwarder},
     },
 };
 use seedling_linux::{
@@ -408,7 +409,7 @@ async fn main() {
     // containers inherit the host's split DNS / MagicDNS / search
     // domains. `--dns-upstreams` overrides this and points CoreDNS
     // straight at the operator-supplied servers.
-    let (dns_upstreams, forwarder_handle) = if args.stub_backends {
+    let (dns_upstreams, relay) = if args.stub_backends {
         // The DNS forwarder binds a socket on the resolver-bridge gateway
         // address, which only exists when the proxy network is real. With
         // stub backends there's no bridge to bind to, so skip the forwarder
@@ -418,16 +419,10 @@ async fn main() {
         (Vec::new(), None)
     } else if args.dns_upstreams.is_empty() {
         let gw = resolver_gateway_addr(&node_prefix);
-        let forwarder_listen = std::net::SocketAddr::new(std::net::IpAddr::V6(gw), 53);
+        let forwarder_listen = std::net::SocketAddr::new(std::net::IpAddr::V6(gw), DNS_RELAY_PORT);
         let host_stub: std::net::SocketAddr =
             "127.0.0.54:53".parse().expect("static socket addr parses");
-        tracing::info!(
-            %forwarder_listen,
-            upstream = %host_stub,
-            "starting DNS forwarder (no --dns-upstreams given)"
-        );
-        let handle = spawn_dns_forwarder(forwarder_listen, host_stub);
-        (vec![forwarder_listen], Some(handle))
+        (vec![forwarder_listen], Some((forwarder_listen, host_stub)))
     } else {
         tracing::info!(
             upstreams = ?args.dns_upstreams,
@@ -435,8 +430,6 @@ async fn main() {
         );
         (args.dns_upstreams.clone(), None)
     };
-    let _dns_forwarder_handle = forwarder_handle;
-
     let journal = Arc::new(seedling_linux::journal::Journal);
     seedling_core::system::journal::install_sink(journal.clone());
     let storage = Arc::new(seedling_linux::volume_storage::HostVolumeStorage::new(
@@ -478,6 +471,20 @@ async fn main() {
             .unwrap_or_else(|e| fatal!("system setup failed: {e}"))
     };
 
+    // spec: DNS#upstreams
+    let relays_dns = relay.is_some();
+    let _dns_forwarder_handle = relay.map(|(listen, upstream)| {
+        let driver = Arc::clone(&driver);
+        tokio::spawn(async move {
+            // spec: INFRA#access-to-runtime-endpoints
+            driver.isolation.first_installed().await;
+            tracing::info!(%listen, %upstream, "starting DNS forwarder (no --dns-upstreams given)");
+            if let Err(e) = spawn_dns_forwarder(listen, upstream).await {
+                tracing::error!(error = %e, "the DNS forwarder stopped");
+            }
+        })
+    });
+
     // ---------------------------------------------------------------------------
     // App registry — load registered apps from DB
     // ---------------------------------------------------------------------------
@@ -504,6 +511,19 @@ async fn main() {
     let registry = Arc::new(RwLock::new(registry));
     let db = DbHandle::from_db(db);
     let scheduler = Arc::new(parking_lot::Mutex::new(Scheduler::new()));
+
+    // Under --stub-backends there are no container networks to check from.
+    // spec: INFRA#runtime-endpoint-checks
+    let _endpoint_checks_handle = (!args.stub_backends).then(|| {
+        EndpointChecks {
+            system: Arc::clone(&driver),
+            networks: Arc::new(seedling_linux::container_network::HostContainerNetworks),
+            db: db.clone(),
+            node_prefix,
+            relays_dns,
+        }
+        .spawn()
+    });
 
     // Skipped under --stub-backends since stub volumes live under
     // {data_dir}/stub-volumes, not /run.
@@ -666,9 +686,10 @@ async fn main() {
 
     // spec: TLS#serving
     // Bind the cert-serving HTTP endpoint on the seedling-proxy bridge
-    // gateway so only Caddy + host processes can reach it. Token-in-path
-    // protects against host-local enumeration; the URL we hand to Caddy
-    // includes both. See runtime::tls::serve.
+    // gateway, once the isolation rules are in force, so only Caddy + host
+    // processes can reach it. Token-in-path protects against host-local
+    // enumeration; the URL we hand to Caddy includes both. See
+    // runtime::tls::serve.
     // The cert serve endpoint exists to feed live certs to Caddy via the
     // proxy-bridge IPv6 gateway. Under --stub-backends Caddy isn't running,
     // and the fixed bind address would collide with any concurrent real
@@ -681,31 +702,38 @@ async fn main() {
             .unwrap_or_else(|e| fatal!("cannot load/create cert endpoint token: {e}"));
 
         let gateway = seedling_core::system::proxy_bridge_gateway(&node_prefix);
-        let bind_addr = std::net::SocketAddr::new(std::net::IpAddr::V6(gateway), 7892);
+        let bind_addr =
+            std::net::SocketAddr::new(std::net::IpAddr::V6(gateway), CERTIFICATE_ENDPOINT_PORT);
 
+        let url = seedling_core::runtime::tls::serve::caddy_url(bind_addr, &token);
         let cipher_for_serve = Arc::clone(&cipher);
         let db_for_serve = db.clone();
-        let token_for_serve = token.clone();
-        let (resolved_addr, handle) = match seedling_core::runtime::tls::serve::spawn_server(
-            db_for_serve,
-            cipher_for_serve,
-            Arc::clone(&tls_coordinator),
-            token_for_serve,
-            bind_addr,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::error!(
+        let coordinator_for_serve = Arc::clone(&tls_coordinator);
+        let driver_for_serve = Arc::clone(&driver);
+        let handle = tokio::spawn(async move {
+            // spec: INFRA#access-to-runtime-endpoints
+            driver_for_serve.isolation.first_installed().await;
+            match seedling_core::runtime::tls::serve::spawn_server(
+                db_for_serve,
+                cipher_for_serve,
+                coordinator_for_serve,
+                token,
+                bind_addr,
+            )
+            .await
+            {
+                Ok((addr, serving)) => {
+                    tracing::info!(%addr, "tls cert serve endpoint listening");
+                    if let Err(e) = serving.await {
+                        tracing::error!(error = %e, "the cert serve endpoint stopped");
+                    }
+                }
+                Err(e) => tracing::error!(
                     bind = %bind_addr,
                     "cannot bind cert serve endpoint: {e}; runtime-managed certs will not be served"
-                );
-                (bind_addr, tokio::spawn(async {}))
+                ),
             }
-        };
-        let url = seedling_core::runtime::tls::serve::caddy_url(resolved_addr, &token);
-        tracing::info!(url = %url, "tls cert serve endpoint listening");
+        });
         (Some(url), handle)
     };
 

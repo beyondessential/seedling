@@ -52,6 +52,11 @@ pub fn resolver_gateway_addr(node_prefix: &Ipv6Net) -> Ipv6Addr {
         .expect("the resolver network is a /64")
 }
 
+/// The port the DNS relay listens at over TCP and UDP, on the resolver
+/// network's gateway ([`resolver_gateway_addr`]).
+// spec: INFRA#runtime-endpoints
+pub const DNS_RELAY_PORT: u16 = 53;
+
 /// Fixed IPv4 subnet for the resolver network.
 ///
 /// The resolver network is dual-stack so that CoreDNS can forward queries
