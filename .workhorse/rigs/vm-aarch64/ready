@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$RIG_SHARED_DIR/shared/vm/ready"

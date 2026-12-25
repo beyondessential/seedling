@@ -1,6 +1,6 @@
 # Development setup
 
-Development on anything else than Linux is impractical.
+The daemon needs Linux. On anything else, or to work on the system Seedling is deployed on, use a [dev VM](docs/dev-vm.md).
 
 There's no need to set up NAT64 yourself: Seedling runs Tayga from a container image when it needs it.
 

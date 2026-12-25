@@ -1,0 +1,31 @@
+#!/bin/sh
+# Build the commit's package in the guest. Runs on the host, with the guest
+# reachable over SSH as "rig". The package is built where it will run because a
+# build on the host would link the host's libraries instead of the image's.
+. "$RIG_SHARED_DIR/shared/lib.sh"
+
+# The web UI bundle is the same on every architecture, so it is built here and
+# the guest needs no Node.
+cd "$FRONTEND"
+npm run build
+
+guest() { ssh -F "$RIG_SSH_CONFIG" rig "$@"; }
+copy() { rsync -a -e "ssh -F '$RIG_SSH_CONFIG'" "$@"; }
+
+copy --delete --exclude node_modules --exclude /.git "$RIG_SOURCE/" rig:seedling/
+copy --copy-links "$RIG_DOWNLOADS_DIR/sccache.tar.gz" rig:sccache.tar.gz
+
+# The compiler cache is carried from one build's guest to the next through the
+# person's cache directory. Losing it only costs time, so nothing here fails a
+# build. rsync puts each entry in place whole, so builds running at once can
+# share the directory without a lock.
+cache="$RIG_PERSON_HOME/.cache/seedling/rig-sccache-$(guest uname -m)"
+mkdir -p "$cache"
+copy --exclude '.*' "$cache/" rig:sccache/ || echo "the compiler cache could not be copied in; building without all of it" >&2
+
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$RIG_SOURCE/Cargo.toml" | head -n 1)"
+guest "bash seedling/.workhorse/rigs/shared/vm/guest-build '$version+rig.$(printf %.8s "$RIG_COMMIT")'"
+
+# A hit refreshes an entry's time, so an old one is one no build has used.
+copy rig:sccache/ "$cache/" || echo "the compiler cache could not be copied out; the next build may be slower" >&2
+find "$cache" -type f -mtime +30 -delete || true

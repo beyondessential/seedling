@@ -1,0 +1,11 @@
+#!/bin/sh
+# Install the package in the guest and put demo apps on it. Runs on the host.
+set -eu
+ssh -F "$RIG_SSH_CONFIG" rig bash seedling/.workhorse/rigs/shared/vm/guest-seed
+cat > "$RIG_INFO_FILE" <<'INFO'
+{
+  "ctl": "workhorse-local rig exec <lease> -- rig-ctl <arguments>",
+  "daemonLog": "workhorse-local rig exec <lease> -- sudo journalctl -u seedling",
+  "webPassword": "seedling-rig"
+}
+INFO

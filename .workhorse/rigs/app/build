@@ -3,7 +3,7 @@
 # because the CLI's --trust-any (how the lease's wrapper reaches the daemon)
 # exists only there. The target directory is the build's own and is removed
 # once the binaries are copied out, to keep a build small on disk.
-. "$RIG_RECIPE_DIR/lib.sh"
+. "$RIG_SHARED_DIR/shared/lib.sh"
 
 cd "$FRONTEND"
 npm run build

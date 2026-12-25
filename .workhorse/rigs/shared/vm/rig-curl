@@ -1,0 +1,12 @@
+#!/bin/sh
+# curl, with every hostname resolving to this machine and any certificate
+# accepted, to reach an app by its hostname without DNS. It uses an address of
+# the machine's own because the proxy is not reachable through loopback.
+addr="$(ip -6 -o addr show up | awk '$4 !~ /^(fd5e:|fe80:|::1\/)/ { sub("/.*", "", $4); print $4; exit }')"
+if [ -z "$addr" ]; then
+    # A network without IPv6 leaves only the proxy container's own address.
+    proxy="$(sudo podman ps --quiet --filter 'name=^seedling-caddy-' | head -n 1)"
+    [ -n "$proxy" ] || { echo "rig-curl: the proxy is not running" >&2; exit 1; }
+    addr="$(sudo podman inspect "$proxy" --format '{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}}{{end}}')"
+fi
+exec curl --insecure --resolve "*:80:[$addr]" --resolve "*:443:[$addr]" "$@"

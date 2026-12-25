@@ -1,0 +1,5 @@
+#!/bin/sh
+# Install the web UI's npm dependencies, for the bundle the host builds.
+. "$RIG_SHARED_DIR/shared/lib.sh"
+cd "$FRONTEND"
+npm ci --no-audit --no-fund
