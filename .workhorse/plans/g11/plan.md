@@ -1,0 +1,13 @@
+# About page: plan
+
+## Decisions
+
+- All of Seedling is GPL-3.0-or-later. This card adds the licence file at the repository root and declares the licence on every crate; today only `crates/protocol` declares one.
+- The CLI gets an equivalent command, with the same links, licence and dependency listing as the web page.
+
+## Notes for the build
+
+- The listing covers both the Rust crates (normal dependencies, not dev or build) and the frontend's production npm packages. That was 722 packages at v0.26.0.
+- 25 of the 606 Rust crates ship no licence file in their published package (`age`, `governor` and the `bestool-*` crates among them), so the listing needs a fallback, such as the standard text for the declared licence.
+- Distinct Rust licence texts come to about 1 MB before compression, so identical texts are worth storing once.
+- The mockup's counts come from x86_64 Linux. Other targets may resolve to a slightly different set.
