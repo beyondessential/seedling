@@ -106,6 +106,9 @@ A node MUST disregard a signed statement when any of these holds:
 
 A node that passes on a signed statement MUST pass on the bytes it received.
 
+> [!NOTE]
+> A statement gives only the node ID of its signer, and the public key to check it with travels [beside it](#statement-streams).
+
 ### Unknown fields
 
 A node MUST accept a signed statement that has a field with a positive key it does not know, and MUST ignore the field.
@@ -300,10 +303,34 @@ A node MUST close a connection it refuses with the application error code 1 and 
 > [!NOTE]
 > The end that is refused can have seen its own checks pass, and learns of the refusal as the connection closes.
 
+### Streams
+
+Every stream a node opens MUST begin with the kind of the stream, a CBOR unsigned integer in deterministic encoding:
+
+| kind | direction | what follows |
+| --- | --- | --- |
+| 1 | unidirectional | a [counter refusal](#counter-refusals) |
+| 2 | unidirectional | [statements](#statement-streams) |
+
+A node MUST refuse a stream of a kind it does not know, and MUST NOT close the connection for it.
+
+### Statement streams
+
+Nodes MUST send one another signed statements, other than those in certificates and counter refusals, on statement streams.
+After its kind, a statement stream MUST hold any number of CBOR arrays in deterministic encoding, each of the signer's public identity key and then a signed statement.
+The key MUST be a byte string the first time a signer appears on the stream, and null each time after.
+
+A node MUST judge each statement by itself, and MUST go on reading the stream after one it disregards.
+A node MUST refuse the rest of a stream that it cannot decode, or on which one array is longer than 1,048,576 bytes.
+
+> [!NOTE]
+> A public identity key is about 2 KB and many statements can share a signer, so it is sent once.
+> The receiver has no need to trust whoever sent the key, since only the right one has the node ID in the statement.
+
 ### Counter refusals
 
-A counter refusal MUST be the whole content of a unidirectional stream, the first that the refusing node opens on the connection.
-It MUST be a CBOR array in deterministic encoding, of the number 1 and then the mesh key statement with the highest counter that the refusing node has seen from the other end.
+A counter refusal MUST be on the only stream that the refusing node opens on the connection.
+After the stream's kind, it MUST hold the mesh key statement with the highest counter that the refusing node has seen from the other end, and nothing more.
 The refusing node MUST close the connection once the other end has received the refusal, or 30 seconds after sending it.
 A node MUST disregard a refusal longer than 65,536 bytes.
 
