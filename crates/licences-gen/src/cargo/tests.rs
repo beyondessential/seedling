@@ -77,3 +77,76 @@ fn an_address_is_one_a_browser_can_follow() {
     assert_eq!(with(Some("git@github.com:a/x")), registry);
     assert_eq!(with(Some("javascript:alert(1)")), registry);
 }
+
+// spec: LIC#package-contents
+#[test]
+fn what_a_release_builds_is_read_from_its_matrix() {
+    let matrix = "
+    strategy:
+      matrix:
+        include:
+          # A comment.
+          - target: linux
+            os: ubuntu
+            bins: one two
+          - target: windows
+            os: windows
+            bins: two
+          - target: mac
+            os: macos
+            bins: one two
+";
+    assert_eq!(
+        released(matrix).unwrap(),
+        [
+            (
+                vec!["one".to_owned(), "two".to_owned()],
+                vec!["linux".to_owned(), "mac".to_owned()]
+            ),
+            (vec!["two".to_owned()], vec!["windows".to_owned()]),
+        ]
+    );
+}
+
+#[test]
+fn a_matrix_with_no_targets_or_no_programs_is_an_error() {
+    assert!(
+        released("jobs:\n  build:\n")
+            .unwrap_err()
+            .contains("no build targets")
+    );
+    let no_programs = "
+        include:
+          - target: linux
+            os: ubuntu
+";
+    assert!(
+        released(no_programs)
+            .unwrap_err()
+            .contains("builds linux with no programs")
+    );
+}
+
+// The listing is of a release, so it covers every target the release builds.
+// spec: LIC#package-contents
+#[test]
+fn the_release_workflow_is_read_as_it_stands() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let matrix = fs::read_to_string(root.join(RELEASE_WORKFLOW)).unwrap();
+    let released = released(&matrix).unwrap();
+    let targets: Vec<&str> = released
+        .iter()
+        .flat_map(|(_, targets)| targets.iter().map(String::as_str))
+        .collect();
+    assert!(
+        targets.contains(&"x86_64-unknown-linux-gnu"),
+        "{released:?}"
+    );
+    assert!(targets.contains(&"x86_64-pc-windows-msvc"), "{released:?}");
+    for (programs, _) in &released {
+        assert!(
+            programs.contains(&"seedling-ctl".to_owned()),
+            "{released:?}"
+        );
+    }
+}

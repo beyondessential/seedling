@@ -1,7 +1,8 @@
 //! The crates compiled into Seedling's programs.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -10,24 +11,11 @@ use serde::Deserialize;
 
 use crate::Found;
 
-/// The programs a release has, and the platforms it has each for: the targets
-/// `.github/workflows/release.yml` builds.
-const RELEASED: [(&[&str], &[&str]); 2] = [
-    (
-        &["seedling"],
-        &["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"],
-    ),
-    (
-        &["seedling-ctl", "seedling-web"],
-        &[
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-        ],
-    ),
-];
+/// The workflow whose build matrix says what a release is made of.
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+
+/// Programs the release builds, and the targets it builds them for.
+type Built = (Vec<String>, Vec<String>);
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -72,9 +60,14 @@ struct DepKind {
 
 // spec: LIC#package-contents
 pub fn packages(root: &Path) -> Result<Vec<Found>, String> {
+    let workflow = root.join(RELEASE_WORKFLOW);
+    let matrix = fs::read_to_string(&workflow)
+        .map_err(|e| format!("reading {}: {e}", workflow.display()))?;
     let mut found = HashMap::new();
-    for (programs, targets) in RELEASED {
-        for package in compiled_into(programs, metadata(root, targets)?)? {
+    for (programs, targets) in released(&matrix)? {
+        let programs: Vec<&str> = programs.iter().map(String::as_str).collect();
+        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        for package in compiled_into(&programs, metadata(root, &targets)?)? {
             found.insert(package.id.clone(), package);
         }
     }
@@ -88,6 +81,39 @@ pub fn packages(root: &Path) -> Result<Vec<Found>, String> {
             licence: p.license,
         })
         .collect())
+}
+
+/// What a release is built of, from the build matrix of the release workflow:
+/// the programs built, each with the targets they are built for, programs
+/// built for the same targets together so that each set is resolved once.
+///
+/// Read from the workflow rather than written out again here, where a target
+/// or a program added to the release would be missed and the packages it
+/// carries left out of the listing with every check still passing.
+fn released(matrix: &str) -> Result<Vec<Built>, String> {
+    let mut entries: Vec<(String, Option<Vec<String>>)> = Vec::new();
+    for line in matrix.lines() {
+        let line = line.trim();
+        if let Some(target) = line.strip_prefix("- target:") {
+            entries.push((target.trim().to_owned(), None));
+        } else if let Some(programs) = line.strip_prefix("bins:")
+            && let Some(entry) = entries.last_mut()
+        {
+            entry.1 = Some(programs.split_whitespace().map(str::to_owned).collect());
+        }
+    }
+    if entries.is_empty() {
+        return Err(format!("{RELEASE_WORKFLOW} names no build targets"));
+    }
+
+    let mut by_programs: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
+    for (target, programs) in entries {
+        let programs = programs
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| format!("{RELEASE_WORKFLOW} builds {target} with no programs named"))?;
+        by_programs.entry(programs).or_default().push(target);
+    }
+    Ok(by_programs.into_iter().collect())
 }
 
 /// The dependencies resolved for `targets`, whose crates this downloads.
