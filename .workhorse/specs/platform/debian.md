@@ -120,7 +120,7 @@ In either case the package MUST print a warning naming the rule.
 ## Upgrade
 
 On upgrade, the package MUST restart `seedling.service` and `seedling-web.service` where they are running, and MUST leave whether each is enabled as the operator set it.
-The package MUST NOT restart or stop the unit of the [mesh process](linux.md#mesh-process) on upgrade, since the runtime [replaces it](../mesh/overview.md#mesh-process-lifetime) only when an operator asks.
+The package MUST NOT restart or stop the unit of the [mesh process](linux.md#mesh-process) on upgrade, since the runtime [replaces it](../mesh/overview.md#mesh-process-lifetime) only when an operator asks or when it cannot direct it.
 
 > [!NOTE]
 > Workloads keep running while the daemon restarts, so an upgrade does not interrupt the host's apps.
