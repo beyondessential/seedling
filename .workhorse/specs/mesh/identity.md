@@ -58,7 +58,7 @@ A node MUST present its mesh key and mesh key statement in every handshake.
 A node MUST refuse a connection whose mesh key statement is not signed by the identity key of the node it claims to be, or whose peer does not prove that it holds the mesh key.
 No certificate authority takes part, and a node MUST NOT accept a certificate in place of a mesh key statement.
 
-A node MUST replace its mesh key at an interval it draws at random between 7 and 45 days, without an operator asking.
+A node MUST replace its mesh key each time it starts, and at an interval it draws at random between 7 and 45 days, without an operator asking.
 A node MUST be able to connect to a peer after either has replaced its mesh key any number of times while they were apart.
 
 > [!NOTE]
@@ -71,11 +71,13 @@ A mesh key statement MUST carry a counter, which the node raises each time it si
 A node MUST remember the highest counter it has seen from each peer it remembers, and MUST refuse a mesh key statement whose counter is lower.
 A node MUST NOT refuse a mesh key statement on account of a clock.
 
-A node that refuses a statement for its counter MUST tell the peer the highest counter it has seen.
-A node told of a counter higher than its own MUST sign a new mesh key statement with a counter higher still, and connect again.
+A node that refuses a statement for its counter MUST hand the peer the mesh key statement with the highest counter it has seen from that peer.
+A node handed a statement that its own identity key signed, with a counter higher than its own, MUST sign a new mesh key statement with a counter higher still, and connect again.
+A node MUST disregard any other claim about its counter.
 
 > [!NOTE]
 > A node restored from an old snapshot recovers this way, with no operator and no clock involved.
+> The signed statement is asked for because a peer could otherwise claim any number, and lock the node out with one it can never exceed.
 
 ### Shared identities
 
@@ -86,6 +88,7 @@ An operator settles it by giving one of the hosts a new identity.
 
 > [!NOTE]
 > Restoring one machine overtakes a counter once, while two machines go on overtaking each other.
+> A clone signs a new statement when it starts, so the two notice each other as soon as they share a peer.
 > Only a machine cloned with its identity key unsealed, or together with a virtual hardware key store, can share an identity.
 
 ## Several identities
