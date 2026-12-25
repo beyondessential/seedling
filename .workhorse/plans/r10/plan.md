@@ -160,10 +160,18 @@ The specs for these are written once #X10 has landed and this branch is updated 
 ## Left to the child cards
 
 - **Connections:** the wire formats of signed statements and of the first packets, and which hash makes a node ID.
-- **Membership:** the interface between the daemon and the mesh process, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
+- **Membership:** the beacon's format, the interface between the daemon and the mesh process, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
 - **Journals:** the size limit on the copies a node keeps for its peers.
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
+
+### The beacon's format
+
+Beacons belong to the membership card, not to connections: they find a peer whose address isn't known, and two nodes that already have each other's addresses never send one. #F11 leaves room for them in the datagram format without defining them, and found three things that constrain whoever writes it:
+
+- The disguise relies on a datagram's last 16 bytes looking random, so a beacon has to end in an authentication tag or something like it.
+- Joining a multicast group of the mesh's own would give the mesh away, because a host announces its group memberships to the local network. The IPv6 all-nodes address and IPv4 broadcast need no announcement.
+- Sending beacons and their answers from and to port 6374 puts them under the firewall rule that card already adds for UDP 6374.
 
 ## Open questions
 
