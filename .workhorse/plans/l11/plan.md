@@ -1,0 +1,31 @@
+# Plan: mesh membership, with Seedlings joining by ticket
+
+R10's mesh specs hold the behaviour. This card adds what they left open: the formats in Mesh wire formats (MWIR), how the runtime directs the mesh process (MPRC), and the operator's side in Mesh management (MSHM). There's no build checklist yet.
+
+## Notes from drafting the specs
+
+- **Approvals are large.** An ML-DSA-65 signature is 3,309 bytes, and every signer approves every node it meets. Twenty servers and a thousand devices would hold up to about 20,000 approvals, or some 68 MB. Grove sends everything it holds on each connection today, so MWIR has each end say first what it already holds, as 16 bytes of each statement's ID.
+- **Statements are named by the hash of their body.** An entry against a signer lists which of its entries stay in force. Naming those by the node each is against would let whoever holds the stolen key make a new one later that counts as listed.
+- **Kept, not dropped.** Grove disregards a statement from a signer it doesn't trust yet. Trust statements have to be kept and judged again, since the approval that makes the signer trusted can arrive later. A limit covers those from signers nothing vouches for.
+- **Descriptions travel in announcements,** as a new field that older nodes ignore.
+- **A recorded beacon can be replayed** at another site of the same mesh and be answered. A recorded first packet already can, so this adds nothing new to what a stranger learns. It belongs in the threat model with the rest.
+- **Beacons back off,** since a peer that has gone for good without announcing it would otherwise have every host broadcasting for ever.
+- **Losing the mesh state must not look like a first start.** A node that began again with empty lists would trust whoever had been distrusted. The runtime records that a mesh was begun, so a missing file is told from a new host.
+- **The daemon can be away while things happen,** such as a ticket being redeemed during an upgrade, so the mesh process keeps its reports until the runtime has recorded them.
+
+## Not covered by the drafts
+
+- What a review shows is tied to the change by a value the operator's client passes back. The build has to decide what goes into it: at least the nodes let in, what would become of each, and the entries.
+- The threat model and the deployment guide change with the build, as the card lists.
+- Relaying, services, devices, splits and Canopy's invites have rows in R10's console spec and mockups that this card doesn't build.
+
+## Assumptions waiting on R10
+
+Each is a question on R10, and cheap to change here if the answer differs.
+
+- [ ] A host may open a connection as an identity that isn't primary, only to have it admitted
+- [ ] `mesh_identity_unreadable` also covers the state key and state file, with the file's name as the subject
+- [ ] The mesh process is installed as `/usr/bin/seedling-mesh`, and a package upgrade leaves its unit running
+- [ ] A host's address behind address translation goes only in its tickets, and is not announced
+- [ ] Beacons are sent for trusted host nodes with no connection, and never for devices
+- [ ] "Join with a ticket" sits beside "New invite" once the mesh has several nodes

@@ -125,6 +125,9 @@ Wherever a message names a [resource type](../language/overview.md#resource-type
 | `not_enrolled` | the request needs the host [enrolled](../runtime/canopy.md#enrolled) in Canopy, and it is not |
 | `canopy_refused` | Canopy refused the request the server made of it on the client's behalf, or answered it in a way the server cannot read; `message` says which and why |
 | `canopy_unreachable` | the server could not make [contact](../runtime/canopy.md#contact) with Canopy for the request |
+| `mesh_unavailable` | the request needs the [mesh process](../mesh/overview.md#mesh-process), which the runtime cannot reach or which [cannot read its keys or state](../mesh/process.md#unreadable-state) |
+| `mesh_refused` | the host's [node type](../mesh/overview.md#node-types) does not allow what the request asks for, or one of the hosts refused to [join](mesh.md#joining); `message` says which and why |
+| `mesh_unreachable` | no answer came from the other host the request needs |
 
 Where a request fails because an evaluation failed at the evaluation time limit, or because its breaker is tripped, the server MUST reject it with `evaluation_runaway` in place of `script_error` or `validation_failed`.
 

@@ -390,6 +390,44 @@ After setting them, it MUST show the DNS addresses as set.
 `canopy dns disable` MUST turn DNS publishing off only when given `--yes`.
 Without it, the CLI MUST send no request that changes anything, and MUST report that the host's [accepted names](../runtime/canopy-dns.md#accepted-name) will be withdrawn from Canopy and will no longer resolve in public DNS unless something other than Canopy publishes them, naming each of them.
 
+## Mesh
+
+`mesh status` MUST show the [mesh status](mesh.md#status), and `mesh nodes` MUST [list the nodes](mesh.md#listing-nodes) of the mesh, each with its description, mesh name, node type, route and the node that admitted it, marking those let in by a distrusted signer.
+`mesh statements` MUST list the [statements](mesh.md#statements) the host holds, each with its state and signer.
+
+`mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.
+`mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, and when it expires and, where `may_move` is true, that this host may join the other host's mesh, to standard error.
+
+| command | calls |
+| --- | --- |
+| `mesh status` | `/mesh/status` |
+| `mesh nodes` | `/mesh/nodes/list` |
+| `mesh describe <description>`, `mesh describe --clear` | `/mesh/describe` |
+| `mesh addresses <node> [<address>...]` | `/mesh/nodes/addresses` |
+| `mesh invite [--member] [--address <address>]...` | `/mesh/invites/issue` |
+| `mesh invites list` | `/mesh/invites/list` |
+| `mesh invites cancel <id>` | `/mesh/invites/cancel` |
+| `mesh join [<ticket>] [--admit-as-member]` | `/mesh/join` |
+| `mesh distrust <node> [--undo <statement>]... [--approve <node>]... [--also-distrust <node>]...` | `/mesh/distrust/review`, `/mesh/distrust/add` |
+| `mesh statements` | `/mesh/statements/list` |
+| `mesh statements confirm <statement> [--approve <node>]... [--also-distrust <node>]...` | `/mesh/distrust/review`, `/mesh/statements/confirm` |
+| `mesh statements dismiss <statement>` | `/mesh/statements/dismiss` |
+| `mesh leave` | `/mesh/leave` |
+| `mesh rotate-secret` | `/mesh/secret/rotate` |
+| `mesh identities add [<ticket>]` | `/mesh/identities/add` |
+| `mesh identities make-primary <node>` | `/mesh/identities/make-primary` |
+| `mesh identities give-up <node>` | `/mesh/identities/give-up` |
+| `mesh discard` | `/mesh/discard` |
+| `mesh replace-process` | `/mesh/process/replace` |
+
+These commands MUST send the request that makes the change only when given `--yes`: `mesh invites cancel`, `mesh distrust`, `mesh statements confirm`, `mesh statements dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard` and `mesh replace-process`.
+Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
+For `mesh distrust` and `mesh statements confirm`, the CLI MUST report, with or without `--yes`, everything the [review](mesh.md#reviewing-a-removal) shows, and what would become of each node and entry in it.
+Given `--yes`, they MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
+
+> [!NOTE]
+> Passing the value along ties the change to what the operator read, and not to whatever has arrived since.
+
 ## Postgres
 
 The CLI MUST offer a command for each [Postgres method](postgres.md), taking each request member as an argument or option:

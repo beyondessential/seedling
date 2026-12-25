@@ -1,0 +1,272 @@
+---
+id: MSHM
+---
+
+# Mesh management
+
+Applies to the [Operator Interface](../overview.md#operator-interface) methods by which an operator sees the [mesh](../overview.md#mesh) their [host](../overview.md#host) is in, admits other hosts to it, joins and leaves one, and decides whom the host trusts.
+
+## Shared forms
+
+A node is named by its [node ID](../mesh/identity.md#node-id), in its [text form](../mesh/wire.md#keys-and-identifiers).
+Wherever a request takes a node ID, the server MUST also take the node's [mesh name](../mesh/addresses.md#mesh-names).
+A statement is named by its [statement ID](../mesh/wire.md#statement-id), in its text form.
+Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
+
+A [node type](../mesh/overview.md#node-type) is one of `host_signer`, `host_member`, `device_signer` and `device_member`.
+
+An address is an IP address, or an IP address and a UDP port written as `<IPv4 address>:<port>` or `[<IPv6 address>]:<port>`.
+An address given without a port has the [mesh port](../mesh/connections.md#mesh-port).
+
+A node summary is an object with these members, which every object below that describes a node carries:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `node_id` | string | the node's node ID |
+| `mesh_name` | string | the node's mesh name |
+| `description` | string or null | the node's own [description](../mesh/addresses.md#descriptions), `null` where it has none or the host does not know it |
+| `node_type` | string or null | the node's type, `null` where the host holds no approval of it |
+
+## Refusals
+
+The server MUST answer every method here, other than `/mesh/status`, with `mesh_unavailable` while the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process).
+While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
+The server MUST refuse with `mesh_refused` a request for what the host's [node type](../mesh/overview.md#node-types) does not allow.
+It MUST refuse with `not_found` a node, statement, invite or identity that the host does not hold.
+
+## Status
+
+`/mesh/status` takes no parameters and returns the host's own place in its mesh.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `state` | string | `running`, `unreadable` while the mesh process cannot read its keys or state, or `unavailable` while the runtime cannot reach it |
+| `problem` | string or null | what is wrong, naming the file where one is at fault, `null` while `state` is `running` |
+| `mesh_id` | string or null | the [mesh ID](../mesh/joining.md#mesh-id) |
+| `alone` | boolean or null | whether the host is in a [mesh of one](../mesh/joining.md#mesh-of-one) |
+| `description` | string or null | the host's description |
+| `node_type` | string or null | the host's node type |
+| `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address` and `primary`, a boolean |
+| `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
+
+Every member but `state`, `problem` and `description` MUST be `null` unless `state` is `running`.
+`description` MUST be null only where the host has none.
+The result MUST NOT carry a stealth secret or a key.
+
+## Listing nodes
+
+`/mesh/nodes/list` takes no parameters and returns an array of every other node the host trusts, ordered by node ID.
+Each entry is a node summary that also has these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
+| `route` | string | `direct` while a connection with the node is open, otherwise `none` |
+| `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
+| `admitted_by` | object or null | a node summary of the signer that [admitted](../mesh/trust.md#approvals) it, `null` for the node that began the mesh |
+| `admitted_by_distrusted` | boolean | whether the host [distrusts](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer) that signer, or one that the line of admissions above it leads through |
+| `addresses` | array of string | the further addresses an operator of this host has given for it |
+
+## Setting the description
+
+`/mesh/describe` sets the host's description.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `description` | string or null | yes | the new description, or `null` for none |
+
+The result is `{}`.
+The server MUST refuse with `requirements_invalid` a description that an [announcement](../mesh/wire.md#announcements) could not carry.
+
+## Setting a peer's addresses
+
+`/mesh/nodes/addresses` sets the further [addresses](../mesh/connections.md#finding-peers) at which the host tries a node, replacing any given before.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `node` | string | yes | the node |
+| `addresses` | array of string | yes | the addresses, empty for none |
+
+The result is `{}`.
+
+## Issuing an invite
+
+`/mesh/invites/issue` issues a [ticket](../mesh/joining.md#invites).
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `node_type` | string | no, default `host_signer` | the node type the ticket admits, `host_signer` or `host_member` |
+| `addresses` | array of string | no | addresses to put in the ticket ahead of the host's own |
+
+The result is an [invite entry](#listing-invites) that also has `ticket`, the [ticket's text](../mesh/wire.md#tickets), and `may_move`, a boolean that is true where the host is in a mesh of one and [may join the other host's mesh](../mesh/joining.md#joining-two-hosts).
+The server MUST NOT return the ticket's text again.
+The server MUST refuse the request with `requirements_invalid` where the ticket would have no address in it.
+
+> [!NOTE]
+> A host behind address translation does not know the address that others reach it at, so the operator can give it.
+
+## Listing invites
+
+`/mesh/invites/list` takes no parameters and returns an array of the invites the host has issued that are neither used, cancelled nor expired, soonest to expire first.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `invite_id` | string | an identifier for the invite, from which nothing in it can be learnt |
+| `node_type` | string | the node type it admits |
+| `issued_at` | string | when it was issued |
+| `expires_at` | string | when it expires |
+| `held_for` | object or null | a node summary of the node that is part way through [joining with it](../mesh/joining.md#invites), `null` while there is none |
+
+An invite issued in a mesh the host is no longer in is cancelled.
+
+## Cancelling an invite
+
+`/mesh/invites/cancel` takes `invite_id`, a string, and [cancels](../mesh/joining.md#invites) the invite.
+The result is `{}`.
+
+## Joining
+
+`/mesh/join` [redeems a ticket](../mesh/joining.md#joining-two-hosts) that another host issued.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `ticket` | string | yes | the ticket |
+| `admit_as` | string | no, default `host_signer` | the node type to give the other host where it is the one that changes mesh, `host_signer` or `host_member` |
+
+The result is an object with these members:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `outcome` | string | `joined` where this host changed mesh, `admitted` where the other did, and `renewed` where both were in the same mesh already |
+| `mesh_id` | string | the ID of the mesh both hosts are in |
+| `node` | object | a node summary of the other host |
+
+The server MUST answer the request once the join has finished or failed.
+It MUST refuse a ticket it [cannot read](../mesh/wire.md#tickets) with `requirements_invalid`.
+It MUST refuse the request with `mesh_refused` where the other host or this one [refuses the join](../mesh/wire.md#admission-request), and `message` MUST say which host refused and why.
+It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
+The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
+
+> [!NOTE]
+> A node [gives no sign of being there](../mesh/connections.md#hiding) to someone whose stealth secret it no longer accepts, so the two cases look the same from here.
+
+## Reviewing a removal
+
+`/mesh/distrust/review` returns what follows from [distrusting](../mesh/trust.md#distrust-entries) a node, and changes nothing.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `node` | string | one of `node` or `statement_id` | a node to distrust |
+| `statement_id` | string | one of `node` or `statement_id` | a distrust entry awaiting confirmation |
+
+The result is an object with these members:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `review` | string | a value that stands for what this result shows |
+| `node` | object | a node summary of the node concerned |
+| `let_in` | array | each node that the node concerned [let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer), as a node summary with the members below |
+| `entries` | array | each [distrust entry](../mesh/trust.md#entries-by-a-distrusted-signer) by the node concerned that the host holds, as `statement_id` and `node`, a node summary |
+
+| member of a `let_in` entry | type | meaning |
+| --- | --- | --- |
+| `trusted_after` | boolean | whether the host would still trust the node |
+| `through` | array | a node summary of each signer whose approval would keep it trusted |
+| `may_approve` | boolean | whether the host may approve it again |
+
+## Distrusting a node
+
+`/mesh/distrust/add` signs and applies a [distrust entry](../mesh/trust.md#distrust-entries).
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `node` | string | yes | the node to distrust |
+| `review` | string | yes | the `review` that `/mesh/distrust/review` gave for it |
+| `undo` | array of string | no | the statement IDs, from the review's `entries`, of those that are not to stay in force |
+| `approve` | array of string | no | the nodes, from the review's `let_in`, to approve again |
+| `also_distrust` | array of string | no | the nodes, from the review's `let_in`, to distrust as well |
+
+The result is `{ "statement_id": <string> }`.
+The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review would now show anything different, and `message` MUST say that it has to be reviewed again.
+The server MUST make every approval and distrust entry the request asks for together with the one against `node`, or none of them.
+It MUST refuse with `requirements_invalid` a request against one of the host's own identities.
+
+> [!NOTE]
+> A statement can arrive between the operator looking and deciding, and would otherwise stay in force without ever having been shown.
+> Making everything at once means that a node being kept is trusted throughout, and keeps its connections.
+
+## Statements
+
+`/mesh/statements/list` takes no parameters and returns an array of the distrust entries the host holds, those awaiting an operator first.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `statement_id` | string | the entry's statement ID |
+| `node` | object | a node summary of the node it is against |
+| `signer` | object | a node summary of the node that signed it |
+| `state` | string | the entry's state, from the table below |
+| `applied_by` | array | for an entry against a host node, a node summary of each host node known to have [applied it](../mesh/trust.md#distrust-entries) |
+
+| `state` | meaning |
+| --- | --- |
+| `pending` | it awaits confirmation by an operator of this host |
+| `applied` | the host applies it |
+| `dismissed` | an operator of this host dismissed it |
+| `against_self` | it is against one of this host's own identities |
+| `disregarded` | the host does not apply it, since the host [distrusts its signer](../mesh/trust.md#entries-by-a-distrusted-signer) |
+
+The server MUST leave out an entry that the host [disregards](../mesh/trust.md#distrust-entries) because its signer may not make it.
+
+### Confirming and dismissing
+
+`/mesh/statements/confirm` applies an entry whose state is `pending` or `dismissed`.
+It takes `statement_id`, and `review`, `approve` and `also_distrust` as `/mesh/distrust/add` does, and the same rules apply to them.
+`/mesh/statements/dismiss` takes `statement_id` and dismisses an entry whose state is `pending`.
+
+The result of each is `{}`.
+The server MUST refuse either with `requirements_invalid` for an entry in any other state.
+
+## Leaving
+
+`/mesh/leave` takes no parameters and makes the host [leave its mesh](../mesh/joining.md#leaving).
+The result is `{}`.
+The server MUST refuse the request with `requirements_invalid` while the host is in a mesh of one.
+
+## Rotating the stealth secret
+
+`/mesh/secret/rotate` takes no parameters and [rotates](../mesh/connections.md#rotation) the mesh's stealth secret.
+The result is `{}`.
+
+## Identities
+
+These methods change which [identities](../mesh/identity.md#several-identities) the host holds.
+
+| method | takes | does |
+| --- | --- | --- |
+| `/mesh/identities/add` | `ticket`, a string, only on a host member | makes a new identity and has it admitted, by the host itself where it is a host signer and by the ticket's issuer otherwise |
+| `/mesh/identities/make-primary` | `node_id`, one of the host's identities | makes that identity the primary one |
+| `/mesh/identities/give-up` | `node_id`, one of the host's identities | gives that identity up |
+
+The result of `/mesh/identities/add` is `{ "node_id": <string> }`, and of the others `{}`.
+The server MUST refuse with `requirements_invalid` to give up the primary identity.
+`/mesh/identities/add` MUST refuse a ticket for another mesh with `mesh_refused`, and MUST then keep nothing of the new identity.
+
+## Discarding an unreadable node
+
+`/mesh/discard` takes no parameters, and has the host discard the keys and state it [cannot read](../mesh/process.md#unreadable-state) and begin a new [mesh of one](../mesh/joining.md#mesh-of-one).
+The result is `{}`.
+The server MUST refuse the request with `requirements_invalid` unless the `state` in `/mesh/status` is `unreadable`.
+
+## Replacing the mesh process
+
+`/mesh/process/replace` takes no parameters, and [replaces](../mesh/overview.md#mesh-process-lifetime) the running mesh process with the installed version, or starts it where it is not running.
+The server MUST answer once the new mesh process answers the runtime, or has failed to.
+The result is `{ "version": <string> }`, the version now running.
+
+> [!NOTE]
+> The versions running and installed are in the [infrastructure status](status.md#infrastructure-status).
+
+## Events
+
+The server MUST emit the [mesh event](events.md#mesh-events) for each change made through these methods.
+The server MUST NOT put the text of a ticket in an event, a log or an error message.

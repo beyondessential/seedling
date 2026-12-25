@@ -44,15 +44,16 @@ A member the server cannot determine MUST be `null`, and MUST NOT be reported as
 | `nat64` | the [NAT64](../runtime/nat64.md) translator |
 | `daemon` | the daemon |
 | `web` | the [web interface](../overview.md#web-interface) |
+| `mesh` | the [mesh process](../mesh/overview.md#mesh-process) |
 
 Each component is an object with these members.
 
 | member | type | meaning |
 | --- | --- | --- |
 | `state` | string or null | the component's state, as below |
-| `software` | string | the name of the software the component runs: for `proxy`, `resolver` and `nat64`, as the [infrastructure software credits](../licensing.md#infrastructure-software-credits) give it, and for `daemon` and `web`, `"Seedling"` |
-| `version` | string | the version of that software the runtime runs the component from, as the same credits give it, and for `daemon` and `web`, the daemon's own version |
-| `image` | string or null | the reference of the image the runtime runs the component from, `null` for `daemon` and `web` |
+| `software` | string | the name of the software the component runs: for `proxy`, `resolver` and `nat64`, as the [infrastructure software credits](../licensing.md#infrastructure-software-credits) give it, and for `daemon`, `web` and `mesh`, `"Seedling"` |
+| `version` | string | the version of that software the runtime runs the component from, as the same credits give it, for `daemon` and `web`, the daemon's own version, and for `mesh`, the version installed |
+| `image` | string or null | the reference of the image the runtime runs the component from, `null` for `daemon`, `web` and `mesh` |
 | `instances` | array or null | the component's running instances, empty where it has none |
 
 | `state` | meaning |
@@ -70,13 +71,14 @@ Each instance is an object with these members.
 | `name` | string or null | what tells the instance from another of its component, `null` for a component that never has two |
 | `serving` | boolean or null | whether the component's traffic goes to the instance: false for a replacement proxy the runtime has not yet directed traffic to |
 | `version` | string or null | the version of the software the instance runs |
-| `image` | string or null | the reference of the image the instance runs, `null` for `daemon` and `web` |
+| `image` | string or null | the reference of the image the instance runs, `null` for `daemon`, `web` and `mesh` |
 | `started_at` | string or null | when the instance started, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 
 `web` MUST have one instance for each connected web interface, described as that web interface [reports itself](#web-interface-listeners).
 Connections that carry the same report MUST be taken as one web interface's.
 
 An instance running its component's image MUST be given the component's version.
+The instance of `mesh` MUST be given the version the running mesh process [reports](../mesh/process.md#versions).
 
 A member the server cannot determine MUST be `null`.
 A state that cannot be determined MUST NOT be reported as `"stopped"`, nor instances that cannot be determined as an empty array.
@@ -84,6 +86,7 @@ A state that cannot be determined MUST NOT be reported as `"stopped"`, nor insta
 > [!NOTE]
 > The server knows the version of the images it runs components from.
 > An instance left running from another image, as before an upgrade, may name no version, and its `version` is then `null`.
+> The mesh process [outlives an upgrade](../mesh/overview.md#mesh-process-lifetime) of the daemon, so its instance can be of an older version than its component.
 
 ## Host checks
 
