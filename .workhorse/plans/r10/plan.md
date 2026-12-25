@@ -173,6 +173,7 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - The disguise relies on a datagram's last 16 bytes looking random, so a beacon has to end in an authentication tag or something like it.
 - Joining a multicast group of the mesh's own would give the mesh away, because a host announces its group memberships to the local network. The IPv6 all-nodes address and IPv4 broadcast need no announcement.
 - Sending beacons and their answers from and to port 6374 puts them under the firewall rule that card already adds for UDP 6374.
+- A beacon carries no identity, which MCON now requires. It is the one thing sent under the stealth secret alone, so anything in it can be gathered by listening on a local network, which no other part of the design allows and no node could notice. #F11 found this while writing the threat model.
 
 ## Open questions
 
