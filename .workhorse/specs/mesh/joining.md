@@ -112,5 +112,11 @@ It MUST NOT leave a mesh of several nodes on Canopy's word.
 ## Leaving
 
 An operator MAY make a host leave its mesh.
-The host MUST announce its [departure](trust.md#departure), and MUST then begin a new mesh of one with a new mesh ID and stealth secret.
-It MUST discard the lists, addresses and stealth secrets of the mesh it left.
+The host MUST announce its [departure](trust.md#departure), and MUST then begin a new mesh of one with a new identity key, mesh ID and stealth secret.
+It MUST discard the identity keys, lists, addresses and stealth secrets of the mesh it left.
+It MUST stop exposing the services an operator had exposed, until an operator exposes them again.
+It MUST NOT redeem an invite from Canopy again until an operator asks it to.
+
+> [!NOTE]
+> A departure is for good, so a host that comes back is a new node.
+> Services stop being exposed because access given to every node of one mesh was not meant for the nodes of the next.

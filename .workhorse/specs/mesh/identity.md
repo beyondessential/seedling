@@ -88,6 +88,7 @@ A node whose counter is overtaken again after it has signed a higher one shares 
 The runtime MUST then hold a [`mesh_identity_shared`](../runtime/faults.md#mesh-faults) fault on each host concerned.
 A node MUST NOT decide which of the two keeps the identity.
 An operator settles it by giving one of the hosts a new identity.
+That host MUST discard the shared identity without announcing its [departure](trust.md#departure), and so MUST a host that leaves its mesh while it holds the fault.
 
 > [!NOTE]
 > Restoring one machine overtakes a counter once, while two machines go on overtaking each other.
@@ -100,6 +101,7 @@ A host MAY hold several identities at once, in one mesh or in several.
 In each mesh, exactly one of a host's identities MUST be marked primary, and every connection the host opens in that mesh MUST use it.
 The first identity a host holds in a mesh is primary until an operator marks another.
 A host MUST answer connections to each of its identities.
+An operator MAY give up any identity but the primary one, and the host MUST then announce its [departure](trust.md#departure) and discard its key.
 
 > [!NOTE]
 > A new identity can be admitted and linked to while the old one is still in use, and then made primary.

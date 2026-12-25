@@ -124,7 +124,12 @@ It MUST let them approve again a node that would stop being trusted, where the n
 
 A node that is being retired MUST announce its departure to its peers, in a statement signed by its identity key.
 A node MUST NOT connect to a departed node, nor accept a connection from one.
-The approvals a departed signer made MUST go on counting.
+
+A departing signer MUST list in its departure the approvals it has made.
+Those MUST go on counting, and a node MUST disregard any other approval by a departed signer.
+
+> [!NOTE]
+> Whoever finds the disk of a retired server can therefore admit nobody with its key.
 
 ## Passing on the lists
 
