@@ -161,22 +161,38 @@ The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and 
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `node` | string | one of `node` or `statement_id` | a node to distrust |
-| `statement_id` | string | one of `node` or `statement_id` | a distrust entry awaiting confirmation |
+| `statement_id` | string | one of `node` or `statement_id` | a distrust entry that is `pending` or `dismissed`, to be [confirmed](#confirming-and-dismissing) |
+| `undo` | array of string | no | the statement IDs, from `entries`, of those that are not to stay in force |
+| `approve` | array of string | no | the nodes, from `let_in`, to approve again |
+| `also_distrust` | array of string | no | the nodes, from `let_in`, to distrust as well |
+
+`undo`, `approve` and `also_distrust` are the operator's choices, and the result MUST show what would follow with those choices made.
+The server MUST refuse with `requirements_invalid` a choice that names what the result would not hold, one that gives a node in both `approve` and `also_distrust`, and one that undoes an entry which an entry being confirmed keeps in force.
 
 The result is an object with these members:
 
 | member | type | meaning |
 | --- | --- | --- |
-| `review` | string | a value that stands for what this result shows |
+| `review` | string | a value that stands for the choices made and what this result shows |
 | `node` | object | a node summary of the node concerned |
-| `let_in` | array | each node that the node concerned [let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer), as a node summary with the members below |
-| `entries` | array | each [distrust entry](../mesh/trust.md#entries-by-a-distrusted-signer) by the node concerned that the host holds, as `statement_id` and `node`, a node summary |
+| `let_in` | array | each node other than the host's own identities that the node concerned [let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer), as a node summary with the members below |
+| `entries` | array | each [distrust entry](../mesh/trust.md#entries-by-a-distrusted-signer) that the host holds by the node concerned or by a node in `also_distrust`, as an object with the members below |
 
 | member of a `let_in` entry | type | meaning |
 | --- | --- | --- |
 | `trusted_after` | boolean | whether the host would still trust the node |
 | `through` | array | a node summary of each signer whose approval would keep it trusted |
 | `may_approve` | boolean | whether the host may approve it again |
+
+| member of an `entries` entry | type | meaning |
+| --- | --- | --- |
+| `statement_id` | string | the entry's statement ID |
+| `node` | object | a node summary of the node it is against |
+| `signer` | object | a node summary of the node that signed it |
+| `in_force_after` | boolean | whether it would stay in force |
+
+> [!NOTE]
+> Approving one node again, or distrusting another, can change whether the nodes it let in are still trusted, so a client asks again as the operator chooses.
 
 ## Distrusting a node
 
@@ -185,13 +201,11 @@ The result is an object with these members:
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `node` | string | yes | the node to distrust |
-| `review` | string | yes | the `review` that `/mesh/distrust/review` gave for it |
-| `undo` | array of string | no | the statement IDs, from the review's `entries`, of those that are not to stay in force |
-| `approve` | array of string | no | the nodes, from the review's `let_in`, to approve again |
-| `also_distrust` | array of string | no | the nodes, from the review's `let_in`, to distrust as well |
+| `review` | string | yes | the `review` that [`/mesh/distrust/review`](#reviewing-a-removal) gave for it with the same choices |
+| `undo`, `approve`, `also_distrust` | array of string | no | the choices, as the review takes them |
 
 The result is `{ "statement_id": <string> }`.
-The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review would now show anything different, and `message` MUST say that it has to be reviewed again.
+The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review with the same choices would now show anything different, and `message` MUST say that it has to be reviewed again.
 The server MUST make every approval and distrust entry the request asks for together with the one against `node`, or none of them.
 It MUST refuse with `requirements_invalid` a request against one of the host's own identities.
 
@@ -224,7 +238,7 @@ The server MUST leave out an entry that the host [disregards](../mesh/trust.md#d
 ### Confirming and dismissing
 
 `/mesh/statements/confirm` applies an entry whose state is `pending` or `dismissed`.
-It takes `statement_id`, and `review`, `approve` and `also_distrust` as `/mesh/distrust/add` does, and the same rules apply to them.
+It takes `statement_id`, and `review`, `undo`, `approve` and `also_distrust` as `/mesh/distrust/add` does, and the same rules apply to them.
 `/mesh/statements/dismiss` takes `statement_id` and dismisses an entry whose state is `pending`.
 
 The result of each is `{}`.

@@ -410,7 +410,7 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 | `mesh join [<ticket>] [--admit-as-member]` | `/mesh/join` |
 | `mesh distrust <node> [--undo <statement>]... [--approve <node>]... [--also-distrust <node>]...` | `/mesh/distrust/review`, `/mesh/distrust/add` |
 | `mesh statements` | `/mesh/statements/list` |
-| `mesh statements confirm <statement> [--approve <node>]... [--also-distrust <node>]...` | `/mesh/distrust/review`, `/mesh/statements/confirm` |
+| `mesh statements confirm <statement> [--undo <statement>]... [--approve <node>]... [--also-distrust <node>]...` | `/mesh/distrust/review`, `/mesh/statements/confirm` |
 | `mesh statements dismiss <statement>` | `/mesh/statements/dismiss` |
 | `mesh leave` | `/mesh/leave` |
 | `mesh rotate-secret` | `/mesh/secret/rotate` |
@@ -422,7 +422,7 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 
 These commands MUST send the request that makes the change only when given `--yes`: `mesh invites cancel`, `mesh distrust`, `mesh statements confirm`, `mesh statements dismiss`, `mesh leave`, `mesh identities give-up`, `mesh discard` and `mesh replace-process`.
 Without it, the CLI MUST send no request that changes anything, and MUST report the consequence.
-For `mesh distrust` and `mesh statements confirm`, the CLI MUST report, with or without `--yes`, everything the [review](mesh.md#reviewing-a-removal) shows, and what would become of each node and entry in it.
+For `mesh distrust` and `mesh statements confirm`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
 Given `--yes`, they MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
 
 > [!NOTE]
