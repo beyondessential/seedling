@@ -597,7 +597,7 @@ A node MUST send beacons from the [mesh port](connections.md#mesh-port) to the m
 It MUST send one under each of its mesh's stealth secrets that it [accepts](connections.md#stealth-secrets), and MUST NOT send one under an invite's.
 A node MUST NOT join a multicast group in order to send or receive beacons.
 
-A node that goes on sending beacons because it cannot reach a peer MUST wait between them.
+A node that goes on sending beacons because it cannot reach a peer it [expects to reach](connections.md#beacons) MUST wait between them.
 The wait MUST start at no less than 5 seconds and double each time, up to one hour, and each MUST be shortened by an amount drawn at random up to half of it.
 It MUST start again when the node's network changes.
 

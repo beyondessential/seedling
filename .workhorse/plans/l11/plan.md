@@ -9,7 +9,7 @@ R10's mesh specs hold the behaviour. This card adds what they left open: the for
 - **Kept, not dropped.** Grove disregards a statement from a signer it doesn't trust yet. Trust statements have to be kept and judged again, since the approval that makes the signer trusted can arrive later. A limit covers those from signers nothing vouches for.
 - **Descriptions travel in announcements,** as a new field that older nodes ignore.
 - **A recorded beacon can be replayed** at another site of the same mesh and be answered. A recorded first packet already can, so this adds nothing new to what a stranger learns. It belongs in the threat model with the rest.
-- **Beacons back off,** since a peer that has gone for good without announcing it would otherwise have every host broadcasting for ever.
+- **Beacons back off,** since a host on the same local network that has gone for good without announcing it would otherwise have its neighbours broadcasting for ever. R10 asked to keep this beside its narrower rule on which peers a node expects to reach.
 - **Losing the mesh state must not look like a first start.** A node that began again with empty lists would trust whoever had been distrusted. The runtime records that a mesh was begun, so a missing file is told from a new host.
 - **The daemon can be away while things happen,** such as a ticket being redeemed during an upgrade, so the mesh process keeps its reports until the runtime has recorded them.
 
@@ -28,5 +28,5 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [x] The mesh process is installed as `/usr/bin/seedling-mesh`, and a package upgrade leaves its unit running. R10 agreed, and its Debian spec now says so
 - [ ] The runtime replaces a mesh process it cannot direct without asking, and DEB's reason for leaving the unit alone on upgrade is qualified to match
 - [ ] A host's address behind address translation goes only in its tickets, and is not announced
-- [ ] Beacons are sent for trusted host nodes with no connection, and never for devices
+- [x] Beacons are sent only for trusted host nodes last reached on one of the node's local networks, or for every trusted host node while connected to none, and never for devices. R10 narrowed the assumption to this, in MCON
 - [ ] "Join with a ticket" sits beside "New invite" once the mesh has several nodes
