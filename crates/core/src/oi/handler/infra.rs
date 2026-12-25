@@ -91,7 +91,8 @@ impl Software {
                 Ok(Some(c)) if matches!(c.status, ContainerStatus::Running) => {
                     found.running.push(Instance {
                         name: Some((*name).to_owned()),
-                        serving: Some(true),
+                        // What traffic follows is the component's to say.
+                        serving: None,
                         version: c.image.as_deref().and_then(|i| self.version_in(i)),
                         image: c.image,
                         started_at: c.started_at.and_then(|t| Timestamp::try_from(t).ok()),
@@ -162,7 +163,14 @@ async fn proxy(state: &OiState) -> Component {
 }
 
 async fn resolver(state: &OiState) -> Component {
-    let found = RESOLVER.find(state).await;
+    let mut found = RESOLVER.find(state).await;
+    // The resolver runs from one slot at a time, which the host's queries go
+    // to; which of two serves is not recorded anywhere this can read.
+    let serving = (found.running.len() == 1).then_some(true);
+    for instance in &mut found.running {
+        // spec: STS#infrastructure-status
+        instance.serving = serving;
+    }
     RESOLVER.component(running(&found), found)
 }
 
@@ -177,7 +185,14 @@ async fn translator(state: &OiState) -> Component {
     } else {
         Some(ComponentState::Inactive)
     };
-    TRANSLATOR.component(component_state, TRANSLATOR.find(state).await)
+    let mut found = TRANSLATOR.find(state).await;
+    for instance in &mut found.running {
+        // spec: STS#infrastructure-status
+        // Translated traffic reaches the container only while NAT64 is active
+        // and the translator is set up.
+        instance.serving = component_state.map(|s| s == ComponentState::Running);
+    }
+    TRANSLATOR.component(component_state, found)
 }
 
 /// The translator's reported state, from what the reconciler last found.

@@ -114,6 +114,31 @@ fn a_component_that_cannot_be_inspected_is_null_not_stopped() {
 
 // spec: STS#infrastructure-status
 #[test]
+fn the_one_resolver_running_serves_and_neither_of_two_is_known_to() {
+    let oi = running_with(&[(RESOLVER_BLUE, RESOLVER_IMAGE)]);
+    let instances = read(&oi).resolver.instances.unwrap();
+    assert_eq!(instances[0].serving, Some(true));
+
+    let oi = running_with(&[
+        (RESOLVER_BLUE, RESOLVER_IMAGE),
+        (RESOLVER_GREEN, RESOLVER_IMAGE),
+    ]);
+    let instances = read(&oi).resolver.instances.unwrap();
+    assert_eq!(instances.len(), 2);
+    assert!(instances.iter().all(|i| i.serving.is_none()));
+}
+
+// spec: STS#infrastructure-status
+#[test]
+fn a_translator_container_running_outside_active_nat64_does_not_serve() {
+    let oi = running_with(&[(TRANSLATOR_CONTAINER, TRANSLATOR_IMAGE)]);
+    let nat64 = read(&oi).nat64;
+    assert_eq!(nat64.state, Some(ComponentState::Inactive));
+    assert_eq!(nat64.instances.unwrap()[0].serving, Some(false));
+}
+
+// spec: STS#infrastructure-status
+#[test]
 fn the_translator_runs_only_while_set_up_and_is_null_when_unknown() {
     assert_eq!(translator_state(Seen::SetUp), Some(ComponentState::Running));
     assert_eq!(
