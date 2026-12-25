@@ -163,7 +163,7 @@ Replace `quinn` with `noq`, a maintained fork of it with multipath. About 20 fil
 
 ### Cryptography
 
-Move from `ring` to `aws-lc-rs` **(proposed)**. Checked on 25 December 2026:
+Move from `ring` to `aws-lc-rs`, as the first card. Checked on 25 December 2026:
 
 | Library | ML-DSA | State |
 |---|---|---|
@@ -250,14 +250,16 @@ Stealth traffic has no pattern to match, so the way to allow it is a rule by por
 
 Félix put joining through Canopy ahead of relays, and expects parts of both to land together. The rest of the order was proposed and not objected to. The work cards on R10 follow it.
 
-1. Swap `quinn` for `noq`
-2. Encrypted, hidden connections between two nodes, with key rotation
-3. The two lists, and joining by ticket
-4. Linking services between Seedlings, with connection logs
-5. Joining through Canopy
-6. Relays and several paths
-7. Canopy calls and journal copies over the mesh
-8. Users' devices, and service discovery
+1. Move from `ring` to `aws-lc-rs`, with post-quantum key exchange
+2. Swap `quinn` for `noq`
+3. Encrypted, hidden connections between two nodes, with key rotation, and testing them on a FortiGate
+4. The two lists, and joining by ticket
+5. Linking services between Seedlings, with connection logs
+6. Joining through Canopy
+7. Relays and several paths
+8. Canopy calls and journal copies over the mesh
+9. Service discovery, and then users' devices
+10. Follow-ups: splitting and merging, then taking over hostnames and IP addresses
 
 ## Open questions
 
