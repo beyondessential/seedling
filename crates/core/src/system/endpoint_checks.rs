@@ -394,14 +394,9 @@ impl Watch {
                     return;
                 }
                 self.clear = false;
-                let filed: rusqlite::Result<()> = db.call(move |db| {
-                    let filed = faults::file_once(db, &key, &FaultMeta::default(), &description)?;
-                    if filed {
-                        tracing::error!("{description}");
-                    } else {
-                        faults::update_description(db, &key, &description)?;
-                    }
-                    Ok(())
+                // Filing an active fault again brings its description up to date.
+                let filed = db.call(move |db| {
+                    faults::file_once(db, &key, &FaultMeta::default(), &description)
                 });
                 if let Err(e) = filed {
                     tracing::error!(

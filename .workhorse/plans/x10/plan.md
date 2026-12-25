@@ -42,7 +42,7 @@ Checked with ufw 0.36.2 in an Ubuntu 26.04 container.
 ### Before starting
 
 - [x] Merge `origin/main`, then run `cargo fmt`, `cargo clippy` and the `etc/ci/` checks to start clean.
-- [x] See whether D11 has landed. It changes `build-deb.sh`, `system.rs`, `reconcile.rs`, `stub.rs`, the DEB, LINUX and FLT specs, `deploying.md`, `dev-vm.md` and both `RIG.md` files. It has not, so expect the conflicts when the second of the two merges.
+- [x] See whether D11 has landed. It changes `build-deb.sh`, `system.rs`, `reconcile.rs`, `stub.rs`, the DEB, LINUX and FLT specs, `deploying.md`, `dev-vm.md` and both `RIG.md` files. It landed after the build, and was merged in from `main`. The fault store then updated an active fault's description by itself, so the checks no longer do.
 
 ### Package rules
 

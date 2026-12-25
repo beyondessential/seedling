@@ -94,34 +94,12 @@ beyond the package:
   the VM.
 - It installs the [demo apps](#bringing-up-a-demo-app).
 
+The package loads the [AppArmor profile](deploying.md#apparmor) the daemon runs
+containers under. A daemon run straight from a build, on a machine without the
+package, needs it loaded by hand, or PostgreSQL and others hang.
+
 Run it once for a VM. After that, install a newer build over the old one, as an
 upgrade: `sudo cp ~/seedling.deb /var/cache/ && sudo apt-get install --reinstall /var/cache/seedling.deb`.
-
-## Container signals are denied
-
-AppArmor denies signals between processes in the containers the daemon starts.
-Workloads hang rather than failing: the stock PostgreSQL image, for one, never
-finishes its first start. The mechanism and the `dmesg` signature are in the
-"Known host issue" section of [deploying.md](deploying.md). It takes AppArmor,
-`crun` and the `no-new-privileges` option Seedling sets on every container
-together, so a machine without AppArmor runs the same workload normally. On this
-image, running containers with `runc` is enough to avoid it:
-
-```bash
-sudo apt-get install -y runc
-sudo mkdir -p /etc/containers/containers.conf.d
-sudo tee /etc/containers/containers.conf.d/50-runc.conf <<EOF
-[engine]
-runtime = "runc"
-EOF
-sudo systemctl restart podman.service
-```
-
-Then uninstall and install the app that hung.
-
-A container started by hand with `sudo podman run` does not have the problem
-unless you add `--security-opt no-new-privileges`, so a workload that runs by hand
-but hangs under the daemon is this issue, not your code.
 
 ## Bringing up a demo app
 
