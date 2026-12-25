@@ -102,9 +102,10 @@ upgrade: `sudo cp ~/seedling.deb /var/cache/ && sudo apt-get install --reinstall
 AppArmor denies signals between processes in the containers the daemon starts.
 Workloads hang rather than failing: the stock PostgreSQL image, for one, never
 finishes its first start. The mechanism and the `dmesg` signature are in the
-"Known host issue" section of [deploying.md](deploying.md). It comes from how
-`crun` sets up a container's confinement, and on this image running containers
-with `runc` is enough to avoid it:
+"Known host issue" section of [deploying.md](deploying.md). It takes AppArmor,
+`crun` and the `no-new-privileges` option Seedling sets on every container
+together, so a machine without AppArmor runs the same workload normally. On this
+image, running containers with `runc` is enough to avoid it:
 
 ```bash
 sudo apt-get install -y runc
@@ -118,9 +119,9 @@ sudo systemctl restart podman.service
 
 Then uninstall and install the app that hung.
 
-A container started by hand with `sudo podman run` does not have the problem, so
-a workload that runs by hand but hangs under the daemon is this issue, not your
-code.
+A container started by hand with `sudo podman run` does not have the problem
+unless you add `--security-opt no-new-privileges`, so a workload that runs by hand
+but hangs under the daemon is this issue, not your code.
 
 ## Bringing up a demo app
 
