@@ -102,7 +102,7 @@ That host MUST discard the shared identity without announcing its [departure](tr
 A host MUST be in one mesh at a time, and MAY hold several identities in it.
 Exactly one of a host's identities MUST be marked primary, and every connection the host opens MUST use it, other than one that redeems an invite for another identity.
 The first identity a host holds in its mesh is primary until an operator marks another.
-A host MUST sign its [approvals](trust.md#approval), [distrust entries](trust.md#distrust-entry), confirmations of distrust entries and new [stealth secrets](connections.md#stealth-secrets) with its primary identity, and what it may sign is that identity's [node type](overview.md#node-type).
+A host MUST sign its [approvals](trust.md#approval), [distrust entries](trust.md#distrust-entry), confirmations of distrust entries, new [stealth secrets](connections.md#stealth-secrets) and statements that [end former ones](connections.md#rotation) with its primary identity, and what it may sign is that identity's [node type](overview.md#node-type).
 Each identity MUST sign its own mesh key statements, [announcements](connections.md#finding-peers) and [departure](trust.md#departure).
 A host signer MAY admit a further identity of its own, and a host member has one admitted by [redeeming a ticket](joining.md#joining-two-hosts) with it.
 A host MUST answer connections to each of its identities.

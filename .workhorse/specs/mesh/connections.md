@@ -67,13 +67,13 @@ A node MUST accept these stealth secrets, and no others:
 | secret | accepted |
 | --- | --- |
 | the mesh's own | always |
-| one the mesh used before a [rotation](#rotation) | until every node has a later one |
+| one the mesh used before a [rotation](#rotation) | until every node that is not [dormant](trust.md#dormant-node) has a later one, or a host signer ends it |
 | one an [invite](joining.md#invites) carries | by the signer the invite names, until it is used, cancelled or expires |
 | one of a mesh that has been [split or merged](restructuring.md#stragglers) | to hand stragglers the statement, until none is left |
 
 A stealth secret MUST NOT be taken as proof that a node is trusted, nor be used to protect traffic.
 A node MUST keep a stealth secret as securely as it keeps its [identity key](identity.md#identity-keys).
-A node that has lost its mesh's stealth secret is given it again when it redeems an [invite](joining.md#invites).
+A node that has lost its mesh's stealth secret, or holds only one that is no longer accepted, is given the current one when it redeems an [invite](joining.md#invites), and stays the node it was.
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.
@@ -91,22 +91,32 @@ The current secret is the one with the highest number, and of two with the same 
 
 A node MUST connect under the current secret, and MUST also try each former secret it accepts where a peer does not answer.
 A node MUST tell its peers the number of the latest secret it holds, and nodes MUST pass this on with its [addresses](#finding-peers).
-A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts is known to hold a later one.
+A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
 The signer MUST then tell the members it connects to, and they MUST stop accepting it too.
 The runtime MUST show the operator which nodes are not known to hold the current secret.
+
+An operator of a host signer MAY end the former secrets before then.
+Before they do, the runtime MUST show them each node not known to hold the current secret, and say that one which has not received it by then can return only with a new invite.
+That host signer MUST sign a statement naming the secrets it ends, and nodes MUST pass it on as they do the [lists](trust.md#passing-on-the-lists).
+A node MUST stop accepting each secret named as soon as it holds a later one.
 
 > [!NOTE]
 > Rotation is for a secret that has leaked.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
 > A connection that is already open no longer depends on the secret, so a rotation interrupts nothing.
-> A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since whoever holds the phone holds the current secret too and the former one gives them nothing more.
+> A phone that is switched off keeps a former secret in use for at most 30 days, unless someone distrusts it sooner.
+> A server cut off for longer than that while the secret was rotated needs a new invite to return, which is one reason to rotate only a secret that has leaked.
 
 ## Finding peers
 
 A node MUST remember the addresses at which it has reached each peer it keeps a record of.
 A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do the [lists](trust.md#passing-on-the-lists).
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
+A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
 An operator MAY give a host further addresses for a peer.
+
+> [!NOTE]
+> The weekly announcement is how nodes that never connect to one another know that each is [still there](trust.md#nodes-not-heard-from).
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
@@ -135,7 +145,7 @@ It MUST hold at most 8 learned addresses, and MUST discard first those it was to
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
-The peers a node expects to reach are the trusted host nodes it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
+The peers a node expects to reach are the trusted host nodes that are not [dormant](trust.md#dormant-node) and that it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
 A node in a [mesh of one](joining.md#mesh-of-one) MUST NOT send beacons or answer them.
 A beacon and its answer MUST be encrypted and authenticated under a key [derived from the stealth secret](wire.md#keys-derived-from-a-stealth-secret).
 A beacon and its answer MUST carry nothing that identifies the node or the mesh, which the nodes tell each other over the connection that follows.
@@ -149,7 +159,7 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 
 ## Blocked port
 
-When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
+When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) that is not [dormant](trust.md#dormant-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]

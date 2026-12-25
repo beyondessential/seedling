@@ -11,6 +11,9 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [x] A node that missed a stealth secret rotation returns under the former secret, and is given the new one (verifies spec: MCON)
 - [x] A former stealth secret stops being accepted by itself once every trusted node holds the new one, and not while one is still away (verifies spec: MCON)
 - [x] Two rotations made on either side of a partition settle on the same secret everywhere once it heals (verifies spec: MCON)
+- [ ] A former stealth secret stops being accepted once only dormant nodes lack the new one (verifies spec: MCON)
+- [ ] Ending a former secret stops every node that holds a later one accepting it, and a node that missed the new one returns with an invite as the same node (verifies spec: MCON)
+- [ ] A node connected to a peer announces itself afresh at least every 7 days (verifies spec: MCON)
 - [ ] A node restored from an old snapshot rejoins, and files no fault (verifies spec: MIDN)
 - [ ] Two machines cloned with the same identity each file a fault, which clears once one of them has a new identity (verifies spec: MIDN)
 - [x] A sender without the stealth secret gets no answer to any packet, including one with an unknown QUIC version and one with a short connection ID (verifies spec: MCON)
@@ -60,6 +63,14 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A device signer's distrust entry against a host node is ignored by every node (verifies spec: MTRU)
 - [ ] The confirmation for distrusting a signer lists every node it let in, including one that stays trusted through another signer and one that joined by its link (verifies spec: MTRU)
 
+- [ ] A device signer distrusted with the approvals it made kept leaves everyone it let in trusted, and an approval made with its key afterwards does not count (verifies spec: MTRU)
+- [ ] Where two entries against a signer keep different approvals, only those in both go on counting, and a host's operator is asked before a second entry cuts anyone off (verifies spec: MTRU)
+- [ ] A node unheard for 30 days goes dormant and is still trusted, and stops being dormant when a peer passes on a later announcement by it (verifies spec: MTRU)
+- [ ] Two servers cut off from each other for more than 30 days reconnect by themselves (verifies spec: MTRU)
+- [ ] A host signer distrusts a device unheard for 365 days, keeping what it approved, and never does so to a host (verifies spec: MTRU)
+- [ ] A device that only a cut-off facility has heard from is trusted again everywhere once the facility is back in reach (verifies spec: MTRU)
+- [ ] Moving a host's clock a year ahead makes no node dormant and distrusts no device (verifies spec: MTRU)
+
 ## Services
 
 - [ ] An app reaches a service on another host through a site service, with nothing in the app naming the mesh (verifies spec: MSVC)
@@ -98,5 +109,6 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 - [ ] The QR code shown for an invite link holds that same link, without the PIN (verifies spec: UI)
 - [ ] The Mesh page lists a pair of nodes once this host starts relaying for them, and drops it once the path closes (verifies spec: UI)
+- [ ] Ending a former secret first lists the nodes that would need a new invite, and needs dangerous mode (verifies spec: UI)
 - [ ] A host member's Mesh page offers no invites and no distrusting (verifies spec: UI)
 - [ ] A request awaiting confirmation shows above everything else, and confirming or dismissing it needs dangerous mode (verifies spec: UI)

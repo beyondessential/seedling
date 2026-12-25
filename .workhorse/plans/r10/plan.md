@@ -215,6 +215,21 @@ A host with a different firewall needs the port opened by hand. The VM rigs in `
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
 
+### Quiet nodes
+
+Asked by #L11 as what to do about a host that left with nobody in reach to hear it. Félix pointed out that whatever handles it has to work for phones, which go quiet far more often and in far greater numbers, so it is no longer about departures.
+
+- **Dormant after 30 days, for hosts and devices.** The node is still trusted, but no longer holds up the end of a former stealth secret. A host that left unheard simply stays dormant, and nobody has to clear it away.
+- **A device's trust ends after a year.** Host signers do this by themselves with an ordinary distrust entry, so nothing new has to spread or be undone. Hosts never lose trust this way.
+- **Offboarding is a distrust entry that keeps the approvals its subject made.** Signers can end a device's trust at any time, and what differs from a stolen phone is only whether the people it let in stay. The console offers it as "Keep all" in the review it already shows.
+- **A host signer can end a former secret at once,** for a secret known to be in the wrong hands.
+
+What this costs: a server cut off for over 30 days while the secret was rotated has to be sent a new invite. It stays the same node, so its links and approvals are kept.
+
+Weekly announcements are the evidence that a node is there. Each is about 3.5 KB, nearly all of it the signature, so a thousand devices come to about 3.5 MB a week for each node that keeps them all.
+
+#L11 builds dormancy, the change to when a former secret ends, ending one at once, and the fields a distrust entry needs. The year limit and offboarding matter once devices exist, and belong to the phones and laptops card. The fields come first, because a node too old to know them would cut off the people an entry keeps.
+
 ### Learning a public address
 
 - Peers tell each other the address they see, which `noq` has as QUIC's address discovery extension (`send_observed_address_reports` and `receive_observed_address_reports`, both off by default). Turning it on for host nodes is the membership card's.
@@ -258,7 +273,7 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
 - **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
 - **Servers go on approving whoever they meet.** Some devices let in by a stolen phone therefore stay trusted after it is removed, and a person has to pick them out of the list. The alternative is that everyone an IT phone had admitted loses access to Tamanu when that phone is replaced, which is far more common.
-- **No operator action for algorithms or old secrets.** Each node uses the strongest algorithm it shares with its peer, and drops old secrets once every node has the new one. A mesh-wide setting would let one server shut out all the others.
+- **No operator action for algorithms or old secrets.** Each node uses the strongest algorithm it shares with its peer, and drops old secrets once every node heard from in the last 30 days has the new one. A mesh-wide setting would let one server shut out all the others.
 - **A node's type is fixed.** Promoting a member to a signer in place may come later. Until then it joins again with a new identity.
 - **One mesh for each host.** Being in several would touch joining, leaving, Canopy, services and the console, with no need for it yet.
 - **No operator signatures anywhere in the mesh.** Other nodes could check them only where servers share operators, which can't be assumed.

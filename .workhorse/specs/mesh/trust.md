@@ -32,18 +32,23 @@ A node from which another node's trust starts, with no approval of it needed.
 
 A node that has announced that it has left the mesh.
 
+### Dormant node
+
+A trusted node that has not been [heard from](#nodes-not-heard-from) for 30 days.
+
 ## Trusted nodes
 
 A node MUST trust its [trust roots](#trust-roots).
 A node MUST trust any other node when it applies no distrust entry against that node, and holds an approval of it from a signer it also trusts.
 Trust MUST lead back, through such approvals, to one of the node's trust roots.
 Approvals that lead back only to one another give no trust.
+An approval that its signer's [departure](#departure), or a distrust entry against its signer, [keeps](#approvals-by-a-distrusted-signer) MUST count as it would if that signer were still trusted.
 
 A node MUST disregard an approval whose signer may not admit a node of the type it gives, as [node types](overview.md#node-types) sets out.
 A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to give and receive approvals, to tell it a [counter](identity.md#counters), to hand it a [split or merge statement](restructuring.md#stragglers), or to hand it a distrust entry against it.
 
 > [!NOTE]
-> Judging an approval by whether its signer is trusted, and not only by whether that signer has a distrust entry, means that removing a stolen signer also removes whatever it let in, however many approvals deep.
+> Judging an approval by whether its signer is trusted, and not only by whether that signer has a distrust entry, means that removing a stolen signer also removes whatever it let in, however many approvals deep, unless the person removing it chooses to keep some of that.
 
 ### Trust roots
 
@@ -73,6 +78,7 @@ A node MUST disregard an approval that names another mesh.
 ## Distrust entries
 
 An operator of a host signer, or the holder of a device signer, asks for a distrust entry, which that node signs.
+The one entry that nobody asks for is against a [device not heard from for a year](#devices-not-heard-from-for-a-year).
 A node MUST disregard a distrust entry whose signer may not distrust a node of that type, as [node types](overview.md#node-types) sets out, or whose signer the node would not trust even if there were no distrust entries.
 
 A node that hears of a distrust entry against a device node MUST apply it at once.
@@ -80,7 +86,7 @@ A node that hears of a distrust entry against a device node MUST apply it at onc
 A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
 Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
 An operator who asks for a distrust entry has confirmed it for their own host.
-A host that already applies a distrust entry against the same node MUST apply another without asking its operator, unless applying it would bring into force an [entry made by that node](#entries-by-a-distrusted-signer) that the host does not already apply.
+A host that already applies a distrust entry against the same node MUST apply another without asking its operator, unless applying it would bring into force an [entry made by that node](#entries-by-a-distrusted-signer) that the host does not already apply, or would stop an [approval made by that node](#approvals-by-a-distrusted-signer) from counting.
 An operator MAY instead dismiss an entry, which MUST NOT withdraw it from other hosts, and MAY confirm it later.
 A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
 A device that hears of one against itself MUST tell its holder.
@@ -92,10 +98,10 @@ A device node with no other host node among its trust roots MUST apply it once i
 > Losing a phone is common and urgent, and a device removed by mistake can be admitted again.
 > Removing a server is rare, and waiting for each host's operator means that one compromised server cannot cut the other servers off from each other.
 > It can cut the devices admitted through it off from other servers, and they then have to join again.
-> A second entry against a server the host already distrusts changes nothing for the host, except where it would put back in force something that server did and the operator chose to undo.
+> A second entry against a server the host already distrusts changes nothing for the host, except where it would put back in force something that server did and the operator chose to undo, or cut off a node that the operator chose to keep.
 
 A distrust entry overrides every approval of the node.
-It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer) sets out.
+It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer) and [devices not heard from for a year](#devices-not-heard-from-for-a-year) set out.
 A person whose device was distrusted by mistake joins again with a new identity.
 
 When a node stops trusting a peer, whether by an entry against that peer or against a signer above it, it MUST close every connection it has with that peer.
@@ -117,11 +123,22 @@ A signer MUST show its operator or holder each entry it disregards under this ru
 > If every entry lapsed along with its signer, a stolen phone would be let back in by the removal of the phone that had removed it.
 > Two signers that distrust each other are both distrusted, until a third settles it.
 
+### Approvals by a distrusted signer
+
+A distrust entry against a signer MUST list the approvals made by that signer that are to go on counting, which the person asking for the entry chooses.
+While a node applies distrust entries against a signer, it MUST count an approval made by that signer only where every one of those entries lists it.
+
+> [!NOTE]
+> When someone leaves, their phone is distrusted and the approvals it made are kept, so nobody they let in notices.
+> When a phone is stolen, none are kept unless the person removing it knows them to be good.
+> An approval is listed by what it says, so whoever holds the removed phone can admit nobody else with it.
+
 ### Nodes let in by a distrusted signer
 
 Before an operator or the holder of a device signer distrusts a signer, or confirms doing so, the node MUST show them each node that the signer admitted, or that was admitted by one it had admitted, however many admissions deep.
 For each, it MUST show whether the node will stop being trusted or stays trusted through another signer's approval.
-It MUST let them approve again a node that would stop being trusted, where the node they are using may admit it, and distrust one that would not.
+It MUST let the person asking for the entry keep the approvals the signer made, all at once or one by one.
+It MUST let any of them approve again a node that would stop being trusted, where the node they are using may admit it, and distrust one that would not.
 
 A signer MUST go on showing which of the nodes it trusts were admitted by a signer it distrusts, including those it first hears of later.
 
@@ -130,14 +147,48 @@ A signer MUST go on showing which of the nodes it trusts were admitted by a sign
 
 ## Departure
 
-A node that is being retired MUST announce its departure to its peers, in a statement signed by its identity key.
+A node that is leaving its mesh for good MUST announce its departure to its peers, in a statement signed by its identity key.
 A node MUST NOT connect to a departed node, nor accept a connection from one.
 
 A departing signer MUST list in its departure the approvals it has made.
 Those MUST go on counting, and a node MUST disregard any other approval by a departed signer.
 
 > [!NOTE]
-> Whoever finds the disk of a retired server can therefore admit nobody with its key.
+> Whoever finds the disk of a server that has left can therefore admit nobody with its key.
+
+## Nodes not heard from
+
+A node hears from another when it receives an [announcement](connections.md#finding-peers) by that node later than any it already held, whether from that node or from a peer passing it on.
+Where it has received none, it MUST count from when it first held an approval of that node.
+A node MUST measure how long it has not heard from another by the time it has itself been running since, and MUST NOT let a change to its clock alter that.
+
+> [!NOTE]
+> A host whose clock jumped a year ahead would otherwise stop trusting every device at once.
+
+### Dormant nodes
+
+A [dormant node](#dormant-node) MUST stay trusted, and MUST stop being dormant as soon as it is heard from.
+A node MAY try to reach a dormant host node less often than others, and MUST still try at least once an hour.
+A node MAY stop trying to reach a dormant device node.
+
+> [!NOTE]
+> A phone in a drawer, or a server that left when no peer could hear it say so, goes dormant.
+> Either comes back by itself, or with a new [invite](joining.md#invites) where the [stealth secret](connections.md#rotation) it holds stopped being accepted while it was away.
+> Two servers cut off from each other are each dormant to the other, so each has to go on trying.
+
+### Devices not heard from for a year
+
+A host signer that has not heard from a trusted device node for 365 days MUST sign a [distrust entry](#distrust-entries) against it, without anyone asking, unless it already holds one it applies.
+The entry MUST list every approval and every distrust entry made by the device that the host signer holds, and MUST name the latest announcement by the device that it has heard.
+The runtime MUST emit an [event](../interface/events.md) when its node signs one.
+
+A node MUST disregard such an entry while it holds a later announcement by the device than the entry names.
+A node that applies one MUST go on accepting the device's announcements from the peers it trusts.
+
+> [!NOTE]
+> A forgotten phone would otherwise be a way into the mesh for whoever finds it.
+> Someone who comes back after more than a year joins again.
+> A facility cut off for that long has gone on hearing from its own devices, and once it is back in reach their announcements undo the entries made without it.
 
 ## Passing on the lists
 

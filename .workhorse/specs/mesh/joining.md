@@ -120,11 +120,15 @@ Joining in person MUST work with no server and no internet, between two devices 
 ## Admission
 
 A joining node connects to the signer an invite names, under the invite's stealth secret, and presents the token and its own identity.
-The signer MUST refuse it when the token is not one it holds, or the invite is used, cancelled, expired or held for another node, or the PIN is wrong.
+The signer MUST refuse it when the token is not one it holds, or the invite is used, cancelled, expired or held for another node, or the PIN is wrong, or it applies a [distrust entry](trust.md#distrust-entries) against the joining node.
 The signer MUST disregard the mesh the joining node names.
 
 On admitting a node, the signer MUST sign an [approval](trust.md#approval) of it, and MUST give it the mesh ID, the mesh's stealth secret, the approvals that show its [trust roots](trust.md#trust-roots), and the trust and distrust lists it is to keep.
 The signer MUST send these only over the encrypted connection, and only after it has accepted the invite.
+A node that is already trusted in the mesh MUST be given the same, and MUST keep its identity, its [node type](overview.md#node-type) and the approvals of it.
+
+> [!NOTE]
+> A node that was away while the [stealth secret](connections.md#rotation) changed comes back this way, whatever type the invite was issued for.
 
 ## Joining two hosts
 

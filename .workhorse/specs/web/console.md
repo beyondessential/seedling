@@ -384,6 +384,8 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 The Mesh page MUST show the host's own [node](../mesh/overview.md#node): its description, its [mesh name](../mesh/addresses.md#mesh-names), its [node type](../mesh/overview.md#node-type), and each other [identity](../mesh/identity.md#several-identities) the host holds, with which is primary.
 It MUST show the rate at which the host is relaying against its limit, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the page is open.
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
+It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
+While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a node the host distrusts.
 It MUST list the services the host exposes, with who can use each and whether its traffic is [compressed](../mesh/services.md#compression), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
@@ -400,6 +402,7 @@ The console MUST let the operator:
 | turn relaying or a built-in service off, or let fewer nodes use a service | `dangerous` |
 | add an identity, and make one primary | `write` |
 | [rotate](../mesh/connections.md#rotation) the stealth secret | `write` |
+| end a former stealth secret | `dangerous` |
 | cancel an invite, or stop exposing a service | `dangerous` |
 | [distrust](../mesh/trust.md#distrust-entries) a node | `dangerous` |
 | confirm or dismiss a statement awaiting an operator | `dangerous` |
@@ -423,7 +426,7 @@ Before the console distrusts a node, it MUST ask the operator to confirm, statin
 | a host node | this host stops trusting it at once, and each other host does once its own operator confirms |
 
 Where the node is a signer, the confirmation MUST also list [the nodes it let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer), whether the operator is asking for the entry or confirming another signer's.
-Where the operator is asking for it, the confirmation MUST list [the nodes it distrusted](../mesh/trust.md#entries-by-a-distrusted-signer) too, each of which the operator MAY leave out.
+Where the operator is asking for it, the confirmation MUST list [the nodes it distrusted](../mesh/trust.md#entries-by-a-distrusted-signer) too, each of which the operator MAY leave out, and MUST let the operator [keep](../mesh/trust.md#approvals-by-a-distrusted-signer) the nodes it let in, all at once or one by one.
 
 The console MUST let the operator search the host's [connection log](../mesh/services.md#connection-log) by node, service and time, and export what it finds.
 Where the operator adds an endpoint to a site service, the console MUST offer the services that the host's peers offer it, and fill in the endpoint from the one chosen.
