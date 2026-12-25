@@ -1136,6 +1136,34 @@ fn event_ids_increase_with_the_clock_and_past_the_last_one_known() {
 
 // spec: EVT#ordering
 #[test]
+fn an_event_occurred_no_later_than_the_identifier_it_is_published_under() {
+    let tx = new_event_channel();
+    let mut rx = tx.subscribe();
+    for n in 0..50 {
+        tx.server_busy(&n.to_string());
+    }
+    let mut last = Timestamp::from_microsecond(0).unwrap();
+    for _ in 0..50 {
+        let published = rx.try_recv_published().unwrap();
+        let occurred: Timestamp = serde_json::to_value(&published.event).unwrap()["timestamp"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            occurred >= last,
+            "an event occurred before the one before it"
+        );
+        assert!(
+            u64::try_from(occurred.as_microsecond()).unwrap() <= published.event_id,
+            "an event occurred after the identifier it was published under"
+        );
+        last = occurred;
+    }
+}
+
+// spec: EVT#ordering
+#[test]
 fn events_published_at_once_arrive_in_the_order_of_their_ids() {
     let tx = event_channel(4096, 0);
     let mut rx = tx.subscribe();

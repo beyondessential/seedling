@@ -218,9 +218,12 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 ## Ordering
 
 The server MUST deliver the events on one connection's event stream in the order they occurred.
+The server MUST NOT give an event a `timestamp` before that of an event it published earlier.
 
 > [!NOTE]
 > Events on separate connections carry no ordering relative to each other.
+>
+> A host's clock can be put back, by its operator or by time synchronisation, and events whose times went back with it would sit out of order in the [event history](#event-history) and be missed by a search from a time.
 
 ## Gaps
 

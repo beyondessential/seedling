@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicI64, Ordering},
+};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -939,8 +942,16 @@ pub fn event_channel(capacity: usize, last_id: u64) -> EventSender {
     }
 }
 
+/// When an event is occurring, never before an event that occurred already.
+///
+/// A clock put back would otherwise stamp an event before the ones published
+/// ahead of it, and below the identifier it is then published under.
+// spec: EVT#ordering
 fn now() -> Timestamp {
-    Timestamp::now()
+    static LAST: AtomicI64 = AtomicI64::new(i64::MIN);
+    let now = Timestamp::now().as_microsecond();
+    let seen = LAST.fetch_max(now, Ordering::Relaxed);
+    Timestamp::from_microsecond(now.max(seen)).expect("a microsecond the clock gave")
 }
 
 impl OiEvent {
@@ -986,7 +997,9 @@ impl EventSender {
     // spec: EVT#event-objects
     // spec: EVT#ordering
     fn emit(&self, event: OiEvent) {
-        let now = u64::try_from(Timestamp::now().as_microsecond()).unwrap_or(0);
+        // The same clock the event was stamped from, which does not go back,
+        // so that an event's identifier is never below when it occurred.
+        let now = u64::try_from(now().as_microsecond()).unwrap_or(0);
         let mut last_id = self.last_id.lock().unwrap_or_else(PoisonError::into_inner);
         *last_id = now.max(*last_id + 1);
         let _ = self.tx.send(PublishedEvent {
