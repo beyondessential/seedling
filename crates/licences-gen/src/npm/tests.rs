@@ -51,3 +51,33 @@ fn packages_not_installed_as_locked_are_refused() {
     let stale = frontend(&[("@a/b", "0.9.0")]);
     assert!(in_frontend(stale.path()).unwrap_err().contains("0.9.0"));
 }
+
+// spec: LIC#package-contents
+#[test]
+fn an_optional_package_counts_only_where_npm_installed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let lockfile = json!({ "packages": {
+        "": { "name": "console", "version": "0.1.0" },
+        "node_modules/here": { "version": "4.0.0", "license": "MIT", "optional": true },
+        "node_modules/elsewhere": { "version": "4.0.0", "license": "MIT", "optional": true },
+    } });
+    fs::write(dir.path().join("package-lock.json"), lockfile.to_string()).unwrap();
+    let here = dir.path().join("node_modules/here");
+    fs::create_dir_all(&here).unwrap();
+    let installed = |version| {
+        fs::write(
+            here.join("package.json"),
+            json!({ "version": version }).to_string(),
+        )
+        .unwrap()
+    };
+
+    installed("4.0.0");
+    let found = in_frontend(dir.path()).unwrap();
+    let names: Vec<_> = found.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["here"]);
+
+    // One that is installed is held to the version the lockfile gives.
+    installed("3.0.0");
+    assert!(in_frontend(dir.path()).unwrap_err().contains("3.0.0"));
+}

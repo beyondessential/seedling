@@ -24,6 +24,10 @@ struct Locked {
     license: Option<String>,
     #[serde(default)]
     dev: bool,
+    /// A package for one platform alone is optional, and the lockfile holds
+    /// every platform's.
+    #[serde(default)]
+    optional: bool,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +55,11 @@ fn in_frontend(frontend: &Path) -> Result<Vec<Found>, String> {
             .version
             .ok_or_else(|| format!("package-lock.json gives no version for {path}"))?;
         let dir = frontend.join(&path);
+        // An optional package npm left out is not in the console either, and
+        // a package for another platform is never installed on this one.
+        if locked.optional && !dir.exists() {
+            continue;
+        }
         let installed: Installed = read(&dir.join("package.json"))
             .map_err(|e| format!("{e}\nrun `npm ci` in {FRONTEND} first"))?;
         if installed.version != version {
