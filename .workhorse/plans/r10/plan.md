@@ -140,7 +140,7 @@ Hidden traffic has no pattern to match, so the way to allow it is a rule by port
 ## Left to the child cards
 
 - **Connections:** the wire formats of signed statements and of the first packets, and which hash makes a node ID.
-- **Membership:** the interface between the daemon and the mesh process, and how many wrong PINs a link allows.
+- **Membership:** the interface between the daemon and the mesh process, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
 - **Journals:** the size limit on the copies a node keeps for its peers.
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.

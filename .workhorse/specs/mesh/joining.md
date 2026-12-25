@@ -60,7 +60,10 @@ A node MUST NOT offer an invite that admits more than one node.
 ### Invite links
 
 Seedling MUST give the invite link to the person who asked for it, and MUST NOT send it to anyone.
-The person issuing an invite link MAY set a PIN, which the joining person is asked for and which MUST NOT appear in the invite link.
+Seedling MUST generate a PIN at random for each invite link, and MUST show it to the person who asked for the link, apart from the link.
+The PIN MUST NOT appear in the invite link.
+The joining person MUST be asked for the PIN.
+The signer MUST cancel an invite link after a fixed number of wrong PINs.
 Opening an invite link, or fetching its URL, MUST NOT use it up.
 The token and stealth secret in an invite link MUST be in a part of the URL that is not sent when the URL is fetched.
 
@@ -69,6 +72,8 @@ Otherwise it MUST name the device signer itself, and the device MUST tell the pe
 A host signer holding an invite link for a device signer MUST admit only a node that the device signer may admit, and MUST cancel the invite link when it applies a [distrust entry](trust.md#distrust-entries) against that device signer.
 
 > [!NOTE]
+> Whoever finds or intercepts an invite link cannot join with it alone, as long as the PIN is sent another way.
+> A ticket has no PIN, since an operator copies it from one host to another.
 > A phone is often asleep or off when someone opens its invite link.
 
 ### In person
