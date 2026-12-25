@@ -129,6 +129,7 @@ R10's test cases list twelve under Identity and connections. This card automates
 - keeping the state on disk. Whatever does so has to protect stealth secrets as well as the identity key, and sealing one more 32-byte key and encrypting them under it is enough. That key can't be made from the identity's seed, which may only sign
 - finding addresses to try, beacons included
 - the real trust list, in place of the stand-in
+- the beacon's own encryption and authentication, which MCON now requires of it. Its key goes in MWIR's table of what a stealth secret derives, beside the ones this card adds, since nothing else derives keys
 
 ## For a person to do
 
@@ -140,7 +141,7 @@ R10's test cases list twelve under Identity and connections. This card automates
 
 ## Settled elsewhere
 
-R10 has been asked to bring MCON in line with dropping the disguise, which Félix decided on this card. Nothing else is open, and the build doesn't wait for it. What follows is decided or decided elsewhere, and bears on the build.
+Nothing is open on this card. MCON now matches MWIR on the stealth secret reaching only the packets that open a connection. What follows is decided or decided elsewhere, and bears on the build.
 
 R10 has settled the node tag in a caller's first packet, and set a rule beside it that holds for everything added later, beacons included: what a node sends outside encryption must not let someone holding a stealth secret learn a node ID they do not already hold. Naming the wanted identity in the clear under the stealth secret would break that, which is why the tag is derived rather than carried.
 
