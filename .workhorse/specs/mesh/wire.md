@@ -131,10 +131,14 @@ A [mesh key statement](identity.md#mesh-key-statement) MUST have these fields as
 | 7 | the algorithms the node accepts for identity keys | array of unsigned integers |
 
 Each time a node raises its counter, it MUST raise it by an amount drawn at random from 1 to 65,536.
+A node with several [certificates](#node-certificates) MUST sign their statements together, all with the same counter.
 
 > [!NOTE]
 > Two machines cloned from one another start from the same counter.
 > Raising it by one on each would leave them with equal counters, which no peer refuses, and the clone would go unnoticed.
+
+> [!NOTE]
+> A peer remembers one highest counter for each node, so statements with different counters would have it refuse one certificate after seeing another.
 
 ### Stealth secret statements
 
