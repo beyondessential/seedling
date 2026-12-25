@@ -51,8 +51,12 @@ Each entry MUST hold these.
 | address | where the package or its source is published |
 | texts | every licence and notice text the package carries |
 
-Where a package carries no licence text, its entry MUST hold the standard text, from the SPDX licence list, of each licence its expression names.
+Each entry MUST also hold the standard text, from the SPDX licence list, of each licence its expression names that has one.
 A release MUST NOT be built while a package in it has no known licence.
+A release MUST NOT be built while a package in it names a licence that has no standard text and carries no licence text of its own.
+
+> [!NOTE]
+> A package offered under several licences often carries the text of only one of them.
 
 The programs of a release and the console MUST all carry the same package listing.
 They MUST be able to show it without network access beyond what they otherwise need.
