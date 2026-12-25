@@ -117,11 +117,13 @@ Finding peers MUST work without DNS and without DHCP, over link-local addresses 
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
+The peers a node expects to reach are the trusted host nodes it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
 A beacon and its answer MUST be encrypted and authenticated under a key [derived from the stealth secret](wire.md#keys-derived-from-a-stealth-secret).
 A beacon and its answer MUST carry nothing that identifies the node or the mesh, which the nodes tell each other over the connection that follows.
 
 > [!NOTE]
 > A broadcast at regular intervals would show that a mesh is there whatever it contained.
+> A beacon can only find a node on the same local network, so a device, or a host elsewhere that is switched off, is no reason to send one.
 > A beacon travels under the stealth secret alone rather than inside a connection, so whoever holds that secret reads whatever is in it by listening, and a node it named could not know they had.
 > A node that follows an answer to its own beacon has not chosen whom it is calling, so it shows who it is to whoever answered.
 > That gives away no more than [stealth secrets](#stealth-secrets) already concedes, since whoever holds the secret could learn as much by connecting to the node themselves.
