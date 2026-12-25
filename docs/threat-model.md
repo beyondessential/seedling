@@ -322,11 +322,24 @@ and is not a node of the mesh, can:
 
 They cannot read or change traffic, be trusted by any node, or get anything
 further out of a node, which sends nothing more to one it does not trust
-([MWIR#connection-checks](../.workhorse/specs/mesh/wire.md#connection-checks)). A node ID is a
-hash and a mesh ID is random, so neither says whose they are. Having the node
+([MWIR#connection-checks](../.workhorse/specs/mesh/wire.md#connection-checks)). A node ID is
+a hash and a mesh ID is random, so neither says whose they are. Having the node
 that is called wait for the caller to prove itself would hide its IDs, at the
 cost of a round trip and a protocol of our own between the handshake and the
 first use of a connection, against someone who is already past the disguise.
+
+Recording the network gives them none of the above. A node's certificate
+travels under keys drawn from the key exchange, which a recording cannot
+reproduce, and nothing outside that encryption carries a node ID or a mesh ID.
+The exposure therefore takes an active connection: they have to call a node,
+or answer where one expects a peer. From a recording alone, a holder of the
+secret learns which traffic is the mesh's and no more.
+
+The one thing carried under the stealth secret rather than inside a connection
+is a [beacon](../.workhorse/specs/mesh/connections.md#beacons) on a local network. Its
+format is settled by the work on membership, and it has to leave the paragraph
+above true: a beacon that named its node would let a holder of the secret
+gather node IDs by listening on the network, without connecting to anyone.
 
 Nor is the size or timing of mesh traffic hidden. An onlooker who knows the
 mesh is there can tell a busy node from an idle one, and when a transfer

@@ -24,7 +24,9 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 - [ ] Which CBOR crate? `ciborium` and `minicbor` are the candidates, and the encoding has to be deterministic
 - [ ] Does grove depend on `seedling-protocol` for the provider? That crate also brings in the operator interface's client, which a phone app has no use for
 
-Settled by R10: beacons belong to the membership card, and this card only leaves room for them in the datagram format; what a leaked stealth secret shows was acceptable when the statement followed TLS. Asked again now that it is in the certificate.
+Settled by R10: beacons belong to the membership card, and this card only leaves room for them in the datagram format; what a leaked stealth secret shows is acceptable, including the permanent recognition the certificate brings, and MCON's notes now say so.
+
+The threat model's entry on a leaked secret now rests on two things, which R10 asked be made sure of and later cards have to keep true: a recorded handshake gives up no identity, and nothing outside the encryption carries a node ID or mesh ID, so the exposure takes an active connection. The beacon format is where that could be lost.
 
 ## Trade-offs
 
