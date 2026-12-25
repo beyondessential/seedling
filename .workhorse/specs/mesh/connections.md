@@ -110,4 +110,8 @@ A beacon and its answer MUST be protected under the stealth secret as every othe
 
 ## Blocked port
 
-When a host can reach a peer's address and the peer does not answer at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault, saying that a firewall between the two may be blocking the port.
+When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) currently [announces](#finding-peers), and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
+The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or [ended](#rotation) the stealth secret this host uses.
+
+> [!NOTE]
+> A node says nothing to those it does not answer, so the host cannot tell these apart.

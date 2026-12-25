@@ -264,8 +264,8 @@ The runtime MUST file and clear the faults below against `_system`.
 | --- | --- | --- | --- | --- |
 | `mesh_unavailable` | none | the runtime cannot start or reach the [mesh process](../mesh/overview.md#mesh-process-lifetime) | the runtime next reaches it | condition |
 | `mesh_identity_shared` | the node ID of the host's identity | another machine [shares the identity](../mesh/identity.md#shared-identities) | the host gives the identity up, or no other machine has used it for 24 hours | condition |
-| `mesh_confirmation_pending` | the statement awaiting an operator | a [distrust entry against a host node](../mesh/trust.md#distrust-entries) or a [restructuring statement](../mesh/restructuring.md#moving) awaits confirmation by an operator of this host | an operator confirms or dismisses it | condition |
-| `mesh_port_blocked` | the node ID of the peer | the peer's address can be reached and its [mesh port](../mesh/connections.md#blocked-port) cannot | the peer answers at the mesh port, or its address cannot be reached either | condition |
+| `mesh_confirmation_pending` | the statement awaiting an operator | a [distrust entry against a host node](../mesh/trust.md#distrust-entries) or a [restructuring statement](../mesh/restructuring.md#moving) awaits confirmation by an operator of this host | an operator confirms or dismisses it, or the host is no longer in the mesh it concerns | condition |
+| `mesh_port_blocked` | the node ID of the peer | the peer's address can be reached and its [mesh port](../mesh/connections.md#blocked-port) cannot | the peer answers at the mesh port, its address cannot be reached either, or it is no longer a trusted host node of the mesh | condition |
 
 A `mesh_identity_shared` fault MUST tell the operator to give one of the machines a new identity.
 A `mesh_confirmation_pending` fault MUST name the node or meshes concerned, what confirming does, and the node that signed the statement.
