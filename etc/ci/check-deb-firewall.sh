@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Check the ufw rules the Debian package adds and deletes.
+#
+# Builds the package around stand-in binaries, then installs, upgrades and
+# removes it with the real dpkg and ufw. All of it happens in a throwaway
+# container, so the machine's own packages and firewall are never touched.
+#
+# spec: DEB#host-firewall
+# spec: DEB#removal
+
+set -euo pipefail
+
+if [ "${1:-}" != --in-container ]; then
+  cd "$(dirname "$0")/../.."
+  exec podman run --rm --volume "$PWD:/repo:ro" --workdir /tmp docker.io/library/ubuntu:26.04 \
+    bash /repo/etc/ci/check-deb-firewall.sh --in-container
+fi
+
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+{ apt-get update -qq && apt-get install -y -qq --no-install-recommends ufw; } > apt.log 2>&1 || { cat apt.log >&2; exit 1; }
+
+mkdir bin
+for name in seedling seedling-ctl seedling-web; do
+  printf '#!/bin/sh\n' > "bin/$name"
+done
+/repo/etc/ci/build-deb.sh x86_64-unknown-linux-gnu 1.0.0 bin > /dev/null
+/repo/etc/ci/build-deb.sh x86_64-unknown-linux-gnu 1.0.1 bin > /dev/null
+mv seedling-x86_64-unknown-linux-gnu-1.0.0.deb old.deb
+mv seedling-x86_64-unknown-linux-gnu-1.0.1.deb new.deb
+
+real_ufw="$(command -v ufw)"
+failed=0
+
+# The dependencies are not installed: no maintainer script needs them.
+install_deb() { dpkg --force-depends --force-architecture -i "$1" > dpkg.log 2>&1 || { cat dpkg.log >&2; return 1; }; }
+remove_deb() { dpkg --force-depends -r seedling > dpkg.log 2>&1 || { cat dpkg.log >&2; return 1; }; }
+rules() { "$real_ufw" show added 2> /dev/null | sed -n 's/^ufw //p' | sort; }
+
+# Start a case with no package and no rules.
+reset() {
+  dpkg --force-depends -P seedling > /dev/null 2>&1 || true
+  "$real_ufw" --force reset > /dev/null 2>&1
+}
+
+# Compare the rules ufw holds with those given on standard input.
+expect() {
+  local want got
+  want="$(sort)"
+  got="$(rules)"
+  if [ "$want" != "$got" ]; then
+    printf 'FAILED: %s\n--- expected\n%s\n--- found\n%s\n' "$1" "$want" "$got" >&2
+    failed=1
+  fi
+}
+
+expect_warning() {
+  if ! grep -q "WARNING: $2" dpkg.log; then
+    printf 'FAILED: %s: no warning beginning "%s" in\n' "$1" "$2" >&2
+    cat dpkg.log >&2
+    failed=1
+  fi
+}
+
+proxy="allow in on sdl-proxy to any port 7892 proto tcp comment 'Seedling: certificates for the proxy'"
+resolver="allow in on sdl-resolver to any port 53 comment 'Seedling: DNS for the resolver'"
+metadata="allow in on sdp-+ to any port 80 proto tcp comment 'Seedling: metadata endpoint for pods'"
+
+reset
+install_deb old.deb
+expect "a first install adds the rules" <<< "$proxy
+$resolver
+$metadata"
+if ! grep -qx 'ENABLED=no' /etc/ufw/ufw.conf; then
+  echo "FAILED: installing the package enabled ufw" >&2
+  failed=1
+fi
+"$real_ufw" delete allow in on sdp-+ to any port 80 proto tcp > /dev/null 2>&1
+install_deb new.deb
+expect "an upgrade adds a missing rule and repeats none" <<< "$proxy
+$resolver
+$metadata"
+"$real_ufw" allow 443/tcp > /dev/null 2>&1
+remove_deb
+expect "a removal deletes the package's rules alone" <<< "allow 443/tcp"
+
+reset
+"$real_ufw" deny in on sdl-proxy to any port 7892 proto tcp comment 'no certificates' > /dev/null 2>&1
+"$real_ufw" allow in on sdl-resolver to any port 53 > /dev/null 2>&1
+"$real_ufw" deny in log on sdp-+ to any port 80 proto tcp > /dev/null 2>&1
+operators="$(rules)"
+if [ "$(wc -l <<< "$operators")" -ne 3 ]; then
+  printf 'FAILED: ufw did not take the operator'"'"'s rules:\n%s\n' "$operators" >&2
+  failed=1
+fi
+install_deb old.deb
+expect "an install leaves the operator's rules for the same traffic" <<< "$operators"
+install_deb new.deb
+expect "an upgrade leaves the operator's rules for the same traffic" <<< "$operators"
+remove_deb
+expect "a removal leaves the operator's rules for the same traffic" <<< "$operators"
+
+# A ufw that fails at the command named in /tmp/ufw-fails, and works otherwise.
+cat > /usr/local/sbin/ufw << STUB
+#!/bin/sh
+if [ "\$1" = "\$(cat /tmp/ufw-fails 2> /dev/null)" ]; then
+  echo "ERROR: refused" >&2
+  exit 1
+fi
+exec $real_ufw "\$@"
+STUB
+chmod 755 /usr/local/sbin/ufw
+
+reset
+echo allow > /tmp/ufw-fails
+install_deb old.deb
+expect "rules that cannot be added do not fail the install" < /dev/null
+expect_warning "rules that cannot be added" "could not add the firewall rule 'ufw allow in on sdl-proxy"
+echo show > /tmp/ufw-fails
+install_deb new.deb
+expect "rules that cannot be listed are not added to" < /dev/null
+expect_warning "rules that cannot be listed" "could not list ufw's rules"
+rm /tmp/ufw-fails
+install_deb new.deb
+echo delete > /tmp/ufw-fails
+remove_deb
+expect "rules that cannot be deleted do not fail the removal" <<< "$proxy
+$resolver
+$metadata"
+expect_warning "rules that cannot be deleted" "could not delete the firewall rule 'ufw allow in on sdl-proxy"
+rm /tmp/ufw-fails /usr/local/sbin/ufw
+
+reset
+apt-get purge -y -qq ufw > /dev/null 2>&1
+install_deb old.deb
+remove_deb
+
+[ "$failed" -eq 0 ] && echo "the package's firewall rules are added, kept and deleted as specified"
+exit "$failed"
