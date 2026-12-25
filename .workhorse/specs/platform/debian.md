@@ -89,10 +89,22 @@ On upgrade, the package MUST restart `seedling.service` and `seedling-web.servic
 ## Removal
 
 On removal, the package MUST stop and disable each of its units.
+Before disabling them, the package MUST record in the data directory which of its units are enabled.
+
 On purge, the package MUST also delete `/var/lib/seedling`, `/var/log/seedling`, `/etc/seedling`, `/etc/apparmor.d/seedling-container` and `/etc/bestool/seedling.key`.
 
 > [!NOTE]
 > Removal without purge keeps the data directory, so reinstalling the package brings the host back with its apps, keys and secrets.
+
+## Install after removal
+
+On an install that follows a removal, the package MUST enable and start each unit the removal recorded as enabled, and MUST NOT enable any other.
+The package MUST then discard the record.
+
+> [!NOTE]
+> The package manager hands the package the version it last configured both on an upgrade and on an install that follows a removal, so the record is what tells the two apart.
+> Without it, such an install leaves the units the removal disabled, and the host's apps stay stopped until an operator enables the daemon by hand.
+> Restoring what the record names, rather than what a first install enables, keeps a unit the operator had disabled before the removal disabled.
 
 ## bestool's daemon
 

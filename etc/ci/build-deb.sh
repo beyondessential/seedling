@@ -67,6 +67,7 @@ set -e
 DATA_DIR=/var/lib/seedling
 LOG_DIR=/var/log/seedling
 BESTOOL_KEY=/etc/bestool/seedling.key
+ENABLEMENT="$DATA_DIR/enabled-units"
 
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 chmod 750 "$DATA_DIR" "$LOG_DIR"
@@ -137,7 +138,21 @@ if [ -d /run/systemd/system ]; then
     systemctl stop bestool-alertd.service \
       || echo "WARNING: bestool-alertd.service is running and could not be stopped; stop it before using Seedling" >&2
   fi
-  if [ "$1" = configure ] && [ -z "$2" ]; then
+  # spec: DEB#install-after-removal
+  # dpkg hands this script the version it last configured whether the
+  # package was upgraded or removed and installed again, so the
+  # record a removal leaves is what tells the two apart. Without it a
+  # reinstall takes the upgrade branch below, whose try-restart does
+  # nothing to the units the removal disabled, and the host's apps
+  # stay stopped. An empty record is still a record: the operator had
+  # every unit disabled, and that is what is restored.
+  if [ "$1" = configure ] && [ -f "$ENABLEMENT" ]; then
+    recorded="$(cat "$ENABLEMENT")"
+    for unit in $recorded; do
+      systemctl enable --now "$unit" || true
+    done
+    rm -f "$ENABLEMENT"
+  elif [ "$1" = configure ] && [ -z "$2" ]; then
     # First install: start the daemon and the web interface. The web
     # interface authenticates via Tailscale headers and binds loopback,
     # so it is inert until the operator enables the tailscale-serve unit
@@ -159,8 +174,27 @@ chmod 755 "$deb_dir/DEBIAN/postinst"
 cat > "$deb_dir/DEBIAN/prerm" << 'EOF'
 #!/bin/sh
 set -e
+
+ENABLEMENT=/var/lib/seedling/enabled-units
+
 if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
   if [ -d /run/systemd/system ]; then
+    # spec: DEB#install-after-removal
+    # Which units the operator had enabled, before the disabling
+    # below loses that, so an install that follows restores their
+    # choice rather than this script's. The whole list is written at
+    # once, so a read never sees half of it, and it goes with the
+    # data directory on purge. A record that cannot be written is
+    # not fatal to the removal.
+    if [ -d /var/lib/seedling ]; then
+      enabled=
+      for unit in seedling.service seedling-web.service seedling-web-tailscale-serve.service; do
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+          enabled="$enabled $unit"
+        fi
+      done
+      echo "$enabled" > "$ENABLEMENT" || true
+    fi
     systemctl --no-reload disable --now seedling-web-tailscale-serve.service || true
     systemctl --no-reload disable --now seedling-web.service || true
     systemctl --no-reload disable --now seedling.service || true

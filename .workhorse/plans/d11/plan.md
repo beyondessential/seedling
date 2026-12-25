@@ -8,10 +8,11 @@
 - **Upstream's own fix** (rules for `NAME//&*`) is on Podman's `main` and in no release as of 6.2.1. It only matches a name that sorts first in the stack, which `seedling-container` does not beside `crun`.
 - **Removing the package leaves the profile loaded**, as unloading it would leave running containers unconfined.
 - **Containers already running keep their old profile** until they are next started by the daemon. They are not replaced for it.
+- **Reinstall after removal** is told from an upgrade by a record the removal leaves in the data directory, naming the units that were enabled. The package manager passes the last configured version in both cases, so nothing else distinguishes them. Restoring the record rather than the first-install set keeps a unit the operator had disabled disabled.
 
 ## With B10
 
-B10 moves the package's assembly from `release.yml` to `etc/ci/build-deb.sh`. Whichever lands second carries four changes across: the installed file, the conffile entry, the `postinst` load and the `apparmor` recommendation.
+B10 moves the package's assembly from `release.yml` to `etc/ci/build-deb.sh`. Whichever lands second carries six changes across: the installed profile, the conffile entry, the `postinst` load, the `apparmor` recommendation, the `prerm` record of enabled units and the `postinst` restore of it.
 
 ## Checklist
 
@@ -21,6 +22,7 @@ B10 moves the package's assembly from `release.yml` to `etc/ci/build-deb.sh`. Wh
 - [x] Package installs and loads it
 - [x] Docs and threat model
 - [x] Checked on the BES Linux image in the VM rig
+- [x] Reinstall after removal brings back the units the operator had enabled
 
 ## Checked in the VM
 
