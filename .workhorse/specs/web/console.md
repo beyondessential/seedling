@@ -324,7 +324,8 @@ Before the console distrusts a node, it MUST ask the operator to confirm, statin
 | a device node | every node stops trusting it, and it can return only as a new node |
 | a host node | this host stops trusting it at once, and each other host does once its own operator confirms |
 
-Where the node is a signer, the confirmation MUST also list [the nodes it let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer).
+Where the node is a signer, the confirmation MUST also list [the nodes it let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer), whether the operator is asking for the entry or confirming another signer's.
+Where the operator is asking for it, the confirmation MUST list [the nodes it distrusted](../mesh/trust.md#entries-by-a-distrusted-signer) too, each of which the operator MAY leave out.
 
 The console MUST let the operator search the host's [connection log](../mesh/services.md#connection-log) by node, service and time, and export what it finds.
 Where the operator adds an endpoint to a site service, the console MUST offer the services that the host's peers offer it, and fill in the endpoint from the one chosen.
