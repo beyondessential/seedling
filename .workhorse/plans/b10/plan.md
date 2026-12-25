@@ -1,18 +1,18 @@
 # Move to multiple rigs, with a VM rig on the BES Linux image
 
-The repository has one rig today: the daemon on in-memory backend stubs plus `seedling-web`, good for front-end and high-level feature work.
+The repository had one rig: the daemon on in-memory backend stubs plus `seedling-web`, good for front-end and high-level feature work.
 This card moves it to the multi-recipe layout and adds a second rig that boots the real thing: the BES `linux-images` cloud image under QEMU, with the commit built and installed in it as a `.deb`, real podman, systemd, nftables and Caddy.
 The same image backs a Lima setup for macOS developers, so every non-production Seedling host a developer touches starts from the image that is deployed.
 
 ## Decisions so far
 
-- **Drive the VM with the built-in `machine:` recipe block**, not custom QEMU scripts. On x86_64 this waits on Workhorse card Y63: the manager gives QEMU no UEFI firmware there, and the image needs it. It supplies overlay disks per lease, Reset, the SSH config, `rig exec` and memory accounting.
+- **Drive the VM with the built-in `machine:` recipe block**, not custom QEMU scripts. It needs a Workhorse client with card Y63, which boots x86_64 guests with UEFI and adds named ports. It supplies overlay disks per lease, Reset, the SSH config, `rig exec` and memory accounting.
 - **Pin the image release in the recipe.** "Latest" is a hand-made bump of one release, which is acceptable. There is no undated alias on the download site (every file name carries its build date), so resolving latest at build time would have needed custom scripts.
 - **Build inside the guest.** The guest has the deployed glibc, libsystemd and tss2. A host build would link the host's glibc, and the Arch dev machine's is newer than Ubuntu 26.04's.
 - **Install the commit as a `.deb`.** The package assembly moves out of `release.yml` into a script used by both CI and the rig, so postinst key bootstrap, units and conffiles are exercised as deployed.
 - **Hosts:** Linux (KVM) and macOS (HVF), both native acceleration only, no `emulate`. Lima is the human-facing path on macOS; the rig itself runs under QEMU on either.
 - **Web auth in the VM rig is password login**, with the password listed under `provides.accounts`. `seedling-web --dev-no-auth` refuses any non-loopback address, and a QEMU forward reaches the guest's NIC, not its loopback.
-- **The forwarded port is the web UI's HTTP port, 7894.** The `machine` block forwards one guest port, so the WebTransport listener (UDP, used for live events) is not reachable from the host. The VM rig is for daemon and backend behaviour, driven mostly through `rig exec`; front-end work stays on the stub rig. Say so in both RIG.md bodies.
+- **Three ports are forwarded.** The rig's own is the web UI's HTTP port, 7894. `events` (UDP) is the WebTransport listener, and `https` is the proxy's 443, for the demo apps. The web server advertises the port it bound, so `events` has the same number in the guest as on the host, which the guest reads from the credential the manager gives it at boot.
 
 ## Layout
 
@@ -52,15 +52,16 @@ Seen on the v2026.12.10 image (Ubuntu 26.04.1, glibc 2.43):
 
 - **build** (guest booted from the pinned image, SSH reachable):
   1. Build the frontend bundle on the host with npm, as the stub rig does, then rsync `RIG_SOURCE` to the guest's home directory. The guest needs no Node.
-  2. Install `build-essential`, `pkg-config`, `libsystemd-dev`, `libtss2-dev` and `zstd`, then rustup with `TMPDIR` under the home directory.
-  3. Bring in the shared cache (below), build the three binaries with the `dev` profile, and send the cache back. `dev` is what the stub rig uses. The `dist` profile's full LTO was not timed.
-  4. Assemble the `.deb` with the shared script, and delete the target directory (3.8 GB).
-- **seed** (a disk over the build's, so once per commit):
+  2. Install the build packages, then rustup with `TMPDIR` under the home directory.
+  3. Bring in the shared cache (below), build the three binaries with the `dev` profile, and send the cache back.
+  4. Assemble the `.deb` with the shared script, and delete the target directory. The directory is compressed, because deleting it does not shrink the build's disk.
+- **seed** (a disk over the build's, so once per commit), in `guest-seed`, which the dev VM uses too:
   1. Enable `podman.socket`.
-  2. Write unit drop-ins before installing: the daemon on `--interface lo`, and the web interface on `--listen 0.0.0.0:7894 --wt-interface lo` without `--trust-tailscale-headers`. Both clear the wait for Tailscale.
-  3. `apt install` the `.deb`, set the web password hash in `/etc/seedling/web.toml`, and open 7894 in ufw.
-  4. Register and install the demo apps with `seedling-ctl`, using `/etc/bestool/seedling.key` and the published fingerprint. This also pulls their images, so a lease does not wait on a registry.
-- **lease**: boots a disk over the seeded one, which Reset drops. A recipe `ready` checks `/healthz` through the forward. In the spike SSH answered after 25 seconds and the web UI after 28.
+  2. Write unit drop-ins before installing: the daemon on `--interface lo`, and the web interface on all addresses without `--trust-tailscale-headers`. Both clear the wait for Tailscale.
+  3. Open ufw to Seedling's own containers (proxy to the certificate endpoint on 7892, resolver to the DNS forwarder on 53), and set `net.ipv6.ip_nonlocal_bind`. Without them no app answers over HTTPS and containers resolve no outside name.
+  4. `apt install` the `.deb`, set the web password hash, and open the forwarded ports in ufw.
+  5. Install `rig-ctl` and `rig-curl`, then register and install the demo apps and wait until they answer. This also pulls their images, so a lease does not wait on a registry.
+- **lease**: boots a disk over the seeded one, which Reset drops. `ready` checks `/healthz` through the forward and a demo app through the guest's proxy.
 
 | step | time |
 | --- | --- |
@@ -83,8 +84,8 @@ The existing `deb` spec (DEB) describes the package, so no spec text changes. Ci
 
 - **The host's own cache is no use to the guest.** Offered to a guest build with the same rustc and the same registry path, it gave 0 hits in 1,025.
 - **A cache made by a guest works.** Reused for the same commit it gave 1,025 hits in 1,025, and cut the build from 243 to 57 seconds. That is the best case: a different commit recompiles the workspace crates it changes.
-- **Transport is rsync over SSH**, into the guest before the build and back after it. The cache was 560 MB and took 7 seconds to copy out and 3 to copy in, so a cache server is not worth running. Copying is additive and takes a lock, so two builds do not interleave.
-- **It lives in the person's cache directory**, one per architecture, for example `~/.cache/seedling/rig-sccache-x86_64`, reached through `env.personHome`. The rig root takes nothing the manager did not make.
+- **Transport is rsync over SSH**, into the guest before the build and back after it. The cache was 560 MB and took 7 seconds to copy out and 3 to copy in, so a cache server is not worth running. Copying is additive and rsync puts each entry in place whole, so builds running at once share the directory without a lock.
+- **It lives in the person's cache directory**, one per architecture, `~/.cache/seedling/rig-sccache-<arch>`, reached through `env.personHome`. Entries no build has used for 30 days are deleted.
 
 ## Lima and the dev document
 
@@ -95,23 +96,33 @@ The existing `deb` spec (DEB) describes the package, so no spec text changes. Ci
 - Lima's QEMU driver also needs an sshd drop-in, named to sort before `10-bes-hardening.conf`, with `DisableForwarding no` and `AllowTcpForwarding local`. Without it the guest agent is unreachable and no ports are forwarded. With both changes Lima 2.3.1 reached `READY` on Linux, with mounts and a forwarded port working.
 - On macOS the `vz` driver reaches the agent over vsock, so by its source it needs no drop-in, and the VM keeps the image's sshd settings. Not tested: this needs someone with a Mac.
 - The section on simulating a packaged install goes. The commit's `.deb`, built in the VM with the shared script, gives the units, binaries and bestool identity for real. The Tailscale and Podman socket steps from the rig's seed apply here too.
-- The signal-denial section stays until the denials are gone from the image, reworded for 26.04. It happens only in containers the daemon starts.
+- The signal-denial section stays, reworded for 26.04. It stops the stock PostgreSQL image from starting under the daemon. Running containers with `runc` is enough to avoid it; the podman AppArmor profile can stay on.
 - The demo-app and disk-pressure sections stay, adjusted for the btrfs root, and `TMPDIR` is mentioned for rustup.
 
 `DEVELOP.md` says development off Linux is impractical; it should point at this path.
 
+## Workarounds in the seed to remove
+
+Each makes up for a fault filed on this card as needing a card of its own:
+
+- `podman.socket` is not enabled by the image or the package.
+- The image's firewall blocks the ports Seedling's proxy and resolver need on the host.
+- The daemon binds its certificate endpoint once, before its address exists.
+- `workloads-tour` is left out of the VM rig's demo apps, because it holds back routes for every app.
+
 ## Still open
 
-- **Demo apps have not answered over HTTPS yet.** Their containers run, but `hello-world`, `http-tour` and `actions-and-gates` timed out from a network namespace standing in for an outside client. Whether that is Seedling, the image's firewall or the stand-in client is not known. Settle it while building the seed step.
-- **`workloads-tour` breaks the host it is installed on**, which holds back routes for every app. Leave it out of the VM rig's demo apps until that is fixed (filed on this card).
 - **aarch64 is untested**, both the image and the recipe. It needs a Mac or an ARM Linux machine.
+- **Lima on macOS is untested.**
 
-## Order of work
+## Checklist
 
-1. Move the stub rig to `rigs/app/` and `rigs/shared/`, with no behaviour change; confirm `rig recipes` lists it as default.
-2. Extract `build-deb.sh` and switch `release.yml` to it.
-3. Build the `vm-x86_64` recipe. It can be written and tested behind a QEMU wrapper that adds the firmware, but cannot be leased normally until Y63 lands.
-4. Derive `vm-aarch64` from it.
-5. Cache sync.
-6. Lima template, `docs/dev-vm.md` rewrite and `DEVELOP.md` pointer.
-7. The pin-agreement check in `etc/ci`.
+- [x] Move the stub rig to `rigs/app/` and `rigs/shared/`
+- [x] Extract `build-deb.sh` and switch `release.yml` to it
+- [x] `vm-x86_64` recipe, with the compiler cache shared between builds
+- [x] `vm-aarch64` recipe, kept the same as `vm-x86_64` by the pin check
+- [x] Pin-agreement check in `etc/ci`
+- [x] Named ports for live events and the demo apps
+- [ ] Lease `vm-x86_64` with a stock client, and check live events in a browser
+- [x] Lima template, `docs/dev-vm.md` rewrite and `DEVELOP.md` pointer
+- [ ] Follow `docs/dev-vm.md` end to end on Linux
