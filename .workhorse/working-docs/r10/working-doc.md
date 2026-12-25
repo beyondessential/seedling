@@ -67,8 +67,13 @@ There are two separate properties, both set by a node's approval and never by th
 - The **trust list** holds approvals signed by signers. Each signer a node visits adds its own approval.
 - The **distrust list** holds node IDs of either role, and overrides any number of approvals.
 - A node is trusted if it isn't on the distrust list, and at least one signer that approved it isn't either.
-- **Being reworked:** who can add a distrust entry. The earlier design had an operator's key sign it, and each server apply it only if that operator was already authorised there. Félix rejected that, because servers won't necessarily share operator keys. See the open questions.
-- Every node holds and passes on the distrust list. Members can't add to either list, and accept distrust entries from any signer they have used.
+- A distrust entry is signed by the node that adds it, with its own identity key. Operators are known only on their own server, so no entry depends on recognising one.
+  - **Against a device node:** any signer can add one, host or device, and every node applies it as soon as it hears. The common case is local IT removing a stolen phone from their own phone, without involving the Tamanu sysadmin.
+  - **Against a host node:** only a host signer can add one. It is passed on, but each server applies it only once its own operator confirms, so that one compromised server can't cut the others off. Until then, that server still trusts the node and whatever it approved.
+  - Device nodes have no operator to ask, so for an entry against a host node they follow the host nodes that their approvals lead back to **(proposed)**.
+  - An entry stays in force if the signer that added it is later distrusted, because otherwise a stolen phone would come back when the phone that removed it was itself removed. A device removed wrongly joins again with a new identity **(proposed)**.
+  - On a server, entries can be added from the console as well as the CLI.
+- Every node holds and passes on the distrust list. Members can't add to either list.
 - A retired signer's approvals still count. A distrusted signer's don't.
 - Signers hold the full trust list. Members always keep the signers and the distrust list, and can forget other peers, since each node can present its own approvals **(proposed)**.
 - A node can announce its own departure. When a signer is distrusted, the operator's tool lists the nodes only it had approved, so that the good ones can be approved again **(proposed)**.
@@ -284,7 +289,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Open questions
 
-- [ ] Who can add a distrust entry, and which nodes apply it? Suggested to Félix, not agreed: the server signs the entry with its own identity key when one of its operators asks, so no operator is known outside their own server. Host signers can distrust a device node, and every node applies that at once. An entry against a host node is passed on, but each server applies it only once its own operator confirms, so that one compromised server can't cut the others off. Device nodes follow the host nodes that approved them. The console could then add entries as well as the CLI
+- [ ] Who signs a split or a merge? The design says an operator does, which has the same problem that distrust entries had: servers won't necessarily share operators
 - [ ] How often does the stealth secret rotate, and how long are old ones answered for?
 - [ ] Which UDP port?
 - [ ] Final sizes for the parts of a mesh address, and the prefix
@@ -304,6 +309,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
 - **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
 - **No operator keys in distrust entries.** They would work only where servers share operators, which can't be assumed.
+- **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and local IT can act without waiting for anyone.
 - **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
 - **Two lists, and not one signed member list.** A single list needs a leader or a way to agree, and neither works in a partition.
 - **No names chosen by whoever approves a node.** They go stale when a facility becomes central, and someone has to maintain them.
@@ -318,6 +324,8 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A node restored from an old snapshot rejoins.
 - A distrusted signer's approvals stop counting everywhere, and a retired signer's don't.
 - A compromised server can't cut the other servers off with distrust entries.
+- A device signer with no server in reach distrusts a stolen phone, and the entry spreads once it next meets a peer.
+- A device signer's entry against a host node is ignored everywhere.
 - A device can't connect to another device's service, directly or through a relay.
 - A live transfer moves to a relay within about a second of the direct link failing, and back again when it returns.
 - Nested transfers run for hours over lossy links without stalling.
