@@ -31,6 +31,10 @@ The address at which a pod reaches the services it [mounts](../language/pod.md#s
 
 The address at which a pod reaches the runtime itself, to ask it for what the runtime holds on the pod's behalf, such as [identity tokens](metadata-endpoint.md#identity-tokens).
 
+### Runtime endpoint
+
+An address on the host at which containers connect to the runtime itself: the certificate endpoint, the DNS relay or the [metadata endpoint](#metadata-endpoint).
+
 ## Unavailable backends
 
 If the container runtime or the process supervisor cannot be reached when the runtime starts, the runtime MUST NOT exit or restart repeatedly.
@@ -246,13 +250,13 @@ The runtime MUST keep this rule in force whenever a container on a pod network i
 
 ## Runtime endpoints
 
-The runtime endpoints are the addresses on the host at which containers connect to the runtime itself:
+The runtime MUST listen at these addresses:
 
-| endpoint | subject | connected to by | address | port |
-| --- | --- | --- | --- | --- |
-| certificate endpoint, for [certificate lookups](tls/certificates.md#serving) | `certificates` | the proxy | the IPv6 host side of the [proxy network](proxy.md#proxy-addresses) | TCP 7892 |
-| DNS relay, to the [system resolver](resolver.md#upstreams) | `dns` | the resolver | the IPv6 host side of the [resolver network](resolver.md#resolver-addresses) | TCP and UDP 53 |
-| [metadata endpoint](#metadata-endpoint-addressing) | `metadata` | pods | `<host prefix>:fffe::2` | TCP 80 |
+| endpoint | connected to by | address | port |
+| --- | --- | --- | --- |
+| certificate endpoint, for [certificate lookups](tls/certificates.md#serving) | the proxy | the IPv6 host side of the [proxy network](proxy.md#proxy-addresses) | TCP 7892 |
+| DNS relay, to the [system resolver](resolver.md#upstreams) | the resolver | the IPv6 host side of the [resolver network](resolver.md#resolver-addresses), while the resolver forwards to the system resolver | TCP and UDP 53 |
+| metadata endpoint | pods | as [metadata endpoint addressing](#metadata-endpoint-addressing) sets | TCP 80 |
 
 > [!NOTE]
 > These connections end at the host, so a host firewall that denies incoming traffic drops them unless it has rules for them, whatever the runtime's own packet rules accept.

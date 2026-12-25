@@ -69,13 +69,13 @@ A failure to generate either client key or to authorise it MUST NOT fail the ins
 
 ## Host firewall
 
-Where ufw is installed, the package MUST ensure on install and on every upgrade that ufw has a rule allowing incoming traffic to each [runtime endpoint](../runtime/infrastructure.md#runtime-endpoints):
+Where ufw is installed, the package MUST ensure on install and on every upgrade that ufw has a rule allowing incoming traffic to the port and protocols of each [runtime endpoint](../runtime/infrastructure.md#runtime-endpoints), on these interfaces:
 
-| endpoint | arriving on | port |
-| --- | --- | --- |
-| certificate endpoint | `sdl-proxy` | TCP 7892 |
-| DNS relay | `sdl-resolver` | TCP and UDP 53 |
-| metadata endpoint | every interface whose name begins `sdp-` | TCP 80 |
+| endpoint | arriving on |
+| --- | --- |
+| certificate endpoint | `sdl-proxy` |
+| DNS relay | `sdl-resolver` |
+| metadata endpoint | every interface whose name begins `sdp-` |
 
 The package MUST add the rules whether or not ufw is enabled, and MUST NOT enable or disable ufw.
 On a first install, the package MUST add the rules before it starts the daemon.
