@@ -5741,7 +5741,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-licences"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5749,7 +5749,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-licences-gen"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "seedling-licences",
  "serde",
