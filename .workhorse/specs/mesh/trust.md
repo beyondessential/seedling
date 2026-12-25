@@ -40,7 +40,7 @@ Trust MUST lead back, through such approvals, to one of the node's trust roots.
 Approvals that lead back only to one another give no trust.
 
 A node MUST disregard an approval whose signer may not admit a node of the type it gives, as [node types](overview.md#node-types) sets out.
-A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to tell it a [counter](identity.md#counters), or to hand it a [split or merge statement](restructuring.md#stragglers).
+A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to give and receive approvals, to tell it a [counter](identity.md#counters), or to hand it a [split or merge statement](restructuring.md#stragglers).
 
 > [!NOTE]
 > Judging an approval by whether its signer is trusted, and not only by whether that signer has a distrust entry, means that removing a stolen signer also removes whatever it let in, however many approvals deep.
@@ -113,4 +113,4 @@ A node MUST accept a statement by its signature, whichever peer passes it on and
 A signer MUST keep the whole trust list and the whole distrust list.
 A member MUST keep the whole distrust list and the approvals of every signer.
 It MAY discard its record of other members, except those it links to or gives access to a service by name.
-A node MUST keep the approvals of itself, and MUST present them to a peer that does not hold them.
+A node MUST keep the approvals of itself and of each signer in the line above it, and MUST present them to a peer that does not hold them.
