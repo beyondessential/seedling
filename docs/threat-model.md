@@ -313,20 +313,20 @@ expected to leak in time, and rotation is what answers a leak
 and is not a node of the mesh, can:
 
 - tell the mesh's traffic apart from other traffic, though not read it;
-- see a node's mesh key by connecting to it, and so recognise that node
-  again until the key is next replaced, which is at most 45 days and
-  happens at every restart ([MIDN#mesh-keys](../.workhorse/specs/mesh/identity.md#mesh-keys));
-- learn a node's node ID and mesh ID by answering at an address where that
-  node expects a peer, because the node that opens a connection shows
-  itself first ([MWIR#greeting-messages](../.workhorse/specs/mesh/wire.md#greeting-messages)).
+- learn a node's node ID and mesh ID, and see its mesh key and public
+  identity key, by connecting to it or by answering at an address where that
+  node expects a peer, because each end shows its certificate within the
+  handshake ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));
+- recognise that node from then on, at whatever address it is found, since
+  its node ID never changes.
 
 They cannot read or change traffic, be trusted by any node, or get anything
-further out of a node they connect to, which says nothing about itself until
-the caller has proven who it is
-([MWIR#greeting-checks](../.workhorse/specs/mesh/wire.md#greeting-checks)). Closing the first
-two would cost a round trip before either end shows anything, on the poor
-links where round trips hurt most, against someone who is already past the
-disguise.
+further out of a node, which sends nothing more to one it does not trust
+([MWIR#connection-checks](../.workhorse/specs/mesh/wire.md#connection-checks)). A node ID is a
+hash and a mesh ID is random, so neither says whose they are. Having the node
+that is called wait for the caller to prove itself would hide its IDs, at the
+cost of a round trip and a protocol of our own between the handshake and the
+first use of a connection, against someone who is already past the disguise.
 
 Nor is the size or timing of mesh traffic hidden. An onlooker who knows the
 mesh is there can tell a busy node from an idle one, and when a transfer
@@ -471,13 +471,16 @@ yet.
   wrong and no one node able to make the others refuse each other
   ([MIDN#algorithm-changes](../.workhorse/specs/mesh/identity.md#algorithm-changes),
   [MWIR#algorithms](../.workhorse/specs/mesh/wire.md#algorithms)).
-- **No certificate authority.** The handshake carries a mesh key and a
-  statement signed by the identity key, and a certificate is refused in its
-  place ([MIDN#mesh-keys](../.workhorse/specs/mesh/identity.md#mesh-keys)).
-- **The node called speaks second.** The caller shows its identity and
-  statement first, so a stranger who has got hold of the stealth secret and
-  tries it on a node learns neither which node nor which mesh it found
-  ([MWIR#greeting-checks](../.workhorse/specs/mesh/wire.md#greeting-checks)).
+- **No certificate authority.** A node's certificate is signed by its own
+  mesh key and is only an envelope for the statement that its identity key
+  signed. Nothing else in it is relied on
+  ([MWIR#node-certificates](../.workhorse/specs/mesh/wire.md#node-certificates)).
+- **Identity is proven within the handshake.** Each end checks the other's
+  statement before the handshake can finish, so no connection is open to a
+  node that has not proven which one it is. Whether it is trusted is checked
+  before anything else is sent or acted on
+  ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks),
+  [MWIR#connection-checks](../.workhorse/specs/mesh/wire.md#connection-checks)).
 - **Statements stand on their own signature**, whoever passed them on and
   however old they are, so nothing in the mesh needs a node to be reachable
   or a clock to be right ([MWIR#signed-statements](../.workhorse/specs/mesh/wire.md#signed-statements)).

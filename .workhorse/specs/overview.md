@@ -47,7 +47,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
 | [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) | the X25519MLKEM768 key exchange group, under [TRN](interface/transport.md), [WEB](web/serving.md), [MCON](mesh/connections.md) |
 | [RFC 9147](https://www.rfc-editor.org/rfc/rfc9147) | DTLS 1.3, under [ING](language/ingress.md) |
-| [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) | raw public keys in TLS, under [TRN](interface/transport.md), [MWIR](mesh/wire.md) |
+| [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) | raw public keys in TLS, under [TRN](interface/transport.md) |
 | [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) | ALPN, under [TRN](interface/transport.md), [MWIR](mesh/wire.md) |
 | [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066) | server name indication, under [TLS](runtime/tls/certificates.md) |
 | [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) | Ed25519, under [CLI](interface/client.md), [TRN](interface/transport.md) |

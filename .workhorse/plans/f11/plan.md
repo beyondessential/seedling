@@ -12,19 +12,22 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 - The TPM code is in `crates/linux`, behind the `KeyStore` trait in `seedling-core`, which grove can't depend on. Grove needs a trait of its own for keeping keys, which that code then serves.
 - The provider in `seedling-protocol` lists X25519 and others beside X25519MLKEM768. Grove takes that provider and narrows its groups to the one.
 
+- **Measure the handshake.** By estimate, the acceptor's certificate brings its first reply to about the three times what it has received that QUIC allows before the opener's address is proven. Going over costs a round trip.
+
 ## The threat model
 
 `docs/threat-model.md` had nothing on the mesh, and R10 asked that this card start that section, since the wire format is what decides what an onlooker and a secret-holder each see. It now has T10 (what the mesh defends against), N11 (what a stranger holding the stealth secret can still do) and a mitigations section on identity and connections. Each says that trust, relaying and services are not covered yet, for the later cards to fill in.
 
 ## Open questions
 
+- [ ] What is BES's private enterprise number? The certificate extension needs one, and IANA's list on 25 December 2026 had no entry found under "Beyond Essential", "beyondessential" or "bes.au". Registering is free, and a person has to do it. An identifier made from a UUID needs no registration, but `rcgen` takes 64-bit parts and can't write one
 - [ ] Which CBOR crate? `ciborium` and `minicbor` are the candidates, and the encoding has to be deterministic
 - [ ] Does grove depend on `seedling-protocol` for the provider? That crate also brings in the operator interface's client, which a phone app has no use for
 
-Settled by R10: beacons belong to the membership card, and this card only leaves room for them in the datagram format; what a leaked stealth secret shows is acceptable, and R10 reworded the notes in MCON to match.
+Settled by R10: beacons belong to the membership card, and this card only leaves room for them in the datagram format; what a leaked stealth secret shows was acceptable when the statement followed TLS. Asked again now that it is in the certificate.
 
 ## Trade-offs
 
-- **The mesh key statement goes in a greeting after TLS, and not in a certificate.** It costs a round trip when a connection opens. In exchange the node called says nothing about itself until the caller has proven who it is, a refused counter has a way to be answered, and no X.509 is involved.
+- **The mesh key statement goes in a certificate, and not in an exchange after TLS.** Félix chose this. A connection that is open is then proven, with no stage in between for code to get wrong, and there is less protocol of our own. In exchange, someone holding the stealth secret can learn a node's ID and mesh ID by connecting to it.
 - **CBOR, and not JSON.** Statements are mostly keys and signatures, which JSON would have to carry as text.
 - **SHA-256 for node IDs,** as for operator key fingerprints. Taking over a node ID means finding a second key with the same digest, which stays out of reach of a quantum computer.
