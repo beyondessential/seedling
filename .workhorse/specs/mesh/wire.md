@@ -416,10 +416,11 @@ A node MUST abort the handshake unless all of these hold:
 Once the handshake has finished, and before it sends anything else on the connection or acts on anything it receives there, a node MUST check that all of these hold:
 
 - the mesh key each end presented is of the strongest algorithm that both ends' statements accept;
-- the other end is a node this one [trusts](trust.md#trusted-nodes), or one with which that section allows the exchange that is to follow;
+- the other end is a node this one [trusts](trust.md#trusted-nodes), or the connection is under a stealth secret that is only for an [admission](#admission) or for [stragglers](restructuring.md#stragglers);
 - the counter in the other end's statement is not lower than the highest the node has seen from it.
 
 When only the counter fails, the node MUST send a [counter refusal](#counter-refusals) before it closes the connection, and MUST still act on a counter refusal that it receives there itself.
+When only trust fails, the node MUST go on as [untrusted nodes](#untrusted-nodes) sets out.
 When anything else fails, the node MUST close the connection without sending anything on it.
 A node MUST close a connection it refuses with the application error code 1 and an empty reason, whatever the cause.
 
@@ -428,6 +429,28 @@ A node MUST close a connection it refuses with the application error code 1 and 
 
 > [!NOTE]
 > Two nodes restored from old snapshots together each refuse the other for its counter, and neither would recover if each ignored what the other sent.
+
+### Untrusted nodes
+
+A node whose [connection checks](#connection-checks) fail only because it does not trust the other end MUST do what this table sets out:
+
+| what the node holds | what it does |
+| --- | --- |
+| a [distrust entry](trust.md#distrust-entries) it applies against the other end | sends each such entry on a [statement stream](#statement-streams), and closes the connection once the other end has received them, or 30 seconds after sending them |
+| a [departure](trust.md#departure) by the other end | closes the connection |
+| neither | asks for the other end's approvals, with a list of [held statements](#held-statements) that says so, and waits for them |
+
+Until it trusts the other end, a node that is waiting MUST NOT act on anything from it but approvals and a list that asks for its own.
+It MUST take its connection checks to have passed as soon as the approvals it holds make it trust the other end.
+It MUST close the connection when that has not happened after 30 seconds, and MAY close it at once where it is already waiting on several others.
+
+A node that is asked for its approvals MUST send, on its statement stream and without waiting for anything more, those it holds of itself and of each signer in the [line above it](trust.md#trust-roots).
+It MUST send nothing else until the other end sends another list.
+An acceptor that does not trust the opener MUST NOT send its own approvals until it does.
+
+> [!NOTE]
+> A node that has just joined meets nodes that have not heard of it, and may be the only one that can reach them.
+> A stranger who has got hold of the stealth secret and connects is shown no approvals, which would name other nodes of the mesh.
 
 ### Streams
 
@@ -472,12 +495,18 @@ A node MUST refuse the rest of a stream that it cannot decode, on which one arra
 Once its [connection checks](#connection-checks) have passed, a node MUST tell each node it trusts which trust statements it holds, on one stream.
 After the stream's kind, it MUST send a CBOR array in deterministic encoding of these, in this order, and nothing more:
 
-1. a boolean, true where the node keeps the approvals of members;
-2. a byte string of the first 16 bytes of the statement ID of each trust statement the node holds, in ascending order.
+1. an unsigned integer that says what the node asks for, from the table below;
+2. a byte string of the first 16 bytes of the statement ID of each trust statement the node holds, in ascending order, which is empty where the first value is 0.
+
+| value | the node asks for |
+| --- | --- |
+| 0 | the other end's own approvals alone, since it [does not trust it yet](#untrusted-nodes) |
+| 1 | every trust statement but the approvals of members, which it does not keep |
+| 2 | every trust statement |
 
 The other end MUST leave out of what it sends first on its [statement stream](#statement-streams) each trust statement listed there.
-Where the boolean is false, it MUST also leave out, for as long as the connection is open, every approval of a member other than the node that sent the list.
-A node MUST take a list that it cannot decode, or that is longer than 16,777,216 bytes, as an empty one with the boolean true.
+Where the first value is 1, it MUST also leave out, for as long as the connection is open, every approval of a member other than the node that sent the list.
+A node MUST take a list that it cannot decode, that is longer than 16,777,216 bytes, or whose first value it does not know, as an empty one with the first value 2.
 
 > [!NOTE]
 > An ML-DSA signature is over 3 KB, and a mesh holds up to one approval of each node by each signer, so sending the whole of both lists on each connection would take a poor link minutes.
