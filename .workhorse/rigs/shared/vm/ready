@@ -1,0 +1,6 @@
+#!/bin/sh
+# Ready once the web interface answers through the rig's port and the guest's
+# proxy serves a demo app again. Runs on the host.
+set -eu
+curl -fsS --max-time 5 -o /dev/null "http://$RIG_HOST:$RIG_PORT/healthz"
+ssh -F "$RIG_SSH_CONFIG" rig rig-curl -fsS --max-time 5 -o /dev/null https://hello-world.demo.internal/

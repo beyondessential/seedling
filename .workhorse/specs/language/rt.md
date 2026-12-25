@@ -226,9 +226,12 @@ If the deadline passes while the condition does not hold, the barrier MUST throw
 A barrier with no deadline MUST wait until its condition holds or the operation is [cancelled](../runtime/operations.md#cancellation).
 While a barrier waits, the action closure is suspended as [suspension](../runtime/suspension.md#barriers) specifies.
 
+A service or ingress instance that is Terminating, Terminated or Unscheduled MUST NOT satisfy `scheduled()`, `running()` or `ready()`.
+
 > [!NOTE]
-> An instance that has terminated satisfies `scheduled()`, `running()` and `ready()`, so those barriers do not show that an instance is still serving.
+> A deployment or job instance that has terminated satisfies `scheduled()`, `running()` and `ready()`, so those barriers do not show that an instance is still serving.
 > `terminated()` and its `Termination` show whether a run succeeded.
+> A service or ingress terminates only by being torn down, so one started again after a stop is waited for until it has been set up again.
 
 ### Termination
 

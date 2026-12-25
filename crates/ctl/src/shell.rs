@@ -8,7 +8,7 @@ use tokio::time::Instant;
 /// Copy a server output stream to a local one until the stream ends. A local
 /// write that fails is dropped rather than ending the copy, so the server is
 /// never held up by an output nobody can take.
-async fn drain_output(recv: &mut quinn::RecvStream, out: &mut (impl AsyncWrite + Unpin)) {
+async fn drain_output(recv: &mut noq::RecvStream, out: &mut (impl AsyncWrite + Unpin)) {
     let mut buf = vec![0u8; 4096];
     while let Ok(Some(n)) = recv.read(&mut buf).await {
         out.write_all(&buf[..n]).await.ok();
@@ -96,8 +96,8 @@ impl Drop for RawModeGuard {
     }
 }
 
-/// Read a single newline-terminated line from a Quinn RecvStream.
-pub async fn read_shell_line(recv: &mut quinn::RecvStream) -> Result<Vec<u8>, String> {
+/// Read a single newline-terminated line from a daemon stream.
+pub async fn read_shell_line(recv: &mut noq::RecvStream) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -270,7 +270,7 @@ async fn run_shell(client: &OiClient, method: &str, request_params: serde_json::
                 n = stdin.read(&mut buf) => match n {
                     Ok(0) | Err(_) => {
                         let _ = session_send.finish();
-                        return Ok::<(), quinn::WriteError>(());
+                        return Ok::<(), noq::WriteError>(());
                     }
                     Ok(n) => session_send.write_all(&buf[..n]).await?,
                 },

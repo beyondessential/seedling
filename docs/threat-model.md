@@ -52,7 +52,10 @@ the web frontend's HTTP listener enforce authentication on every request.
 ### T2. Eavesdropping or tampering on OI transports
 
 A network attacker between an operator and the daemon must not be able to
-read or modify OI traffic.
+read or modify OI traffic. That includes an attacker who records traffic now
+to decrypt it once they have a quantum computer: connections between ends
+that support it use a hybrid post-quantum key exchange
+([TRN#key-exchange](../.workhorse/specs/interface/transport.md#key-exchange)).
 
 ### T3. Workloads escaping containment via a seedling bug
 
@@ -164,8 +167,8 @@ boundary. A determined operator can switch modes at will.
 
 If a workload exploits a CVE in the underlying container runtime to escape
 into the host, seedling cannot detect or prevent it. Mitigations like
-`--cap-drop=ALL` and `--security-opt no-new-privileges` raise the bar but
-do not eliminate the kernel attack surface. Patch the host.
+`--cap-drop=ALL`, `--security-opt no-new-privileges` and an AppArmor profile
+raise the bar but do not eliminate the kernel attack surface. Patch the host.
 
 ### N3. Compromise of the host kernel, systemd, or other daemons
 
@@ -316,6 +319,15 @@ Every container seedling launches gets a hardened argv by default — see
   A granted capability acts only within the container's namespaces;
   capabilities that only ever act on the host as a whole are refused.
 - `--security-opt no-new-privileges`.
+- On hosts with AppArmor enabled, a profile of Seedling's own on every
+  container, infrastructure included
+  ([ACTU#container-confinement](../.workhorse/specs/runtime/actuation.md#container-confinement)).
+  It denies all that Podman's default profile denies, except signals and
+  tracing between processes under the profile itself when a second profile is
+  stacked on them. As with Podman's default, containers share one profile, so
+  it does not keep one container's processes from another's; their PID and
+  user namespaces do. Where the profile is not loaded, containers get Podman's
+  default and a fault is filed. No container is started unconfined.
 - `--read-only` rootfs by default; opt-in writable rootfs via BSL.
 - `--pids-limit` (default 1024, configurable) and `nofile=65536:65536`.
 - `--cap-add=NET_BIND_SERVICE` is granted only to the network-edge

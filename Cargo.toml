@@ -6,7 +6,7 @@ members = ["crates/protocol", "crates/bundle", "crates/core", "crates/linux", "c
 exclude = ["crates/protocol/fuzz"]
 
 [workspace.package]
-version = "0.22.1"
+version = "0.25.0"
 edition = "2024"
 publish = false
 
@@ -18,7 +18,6 @@ mime_guess = "2.0.5"
 rust-embed = "8.14.0"
 toml = "1.2.1"
 tower-http = { version = "0.7.1", features = ["set-header"] }
-wtransport = "0.7.2"
 clap = { version = "4.6.8", features = ["derive"] }
 if-addrs = "0.15.0"
 crossterm = "0.29.0"
@@ -28,8 +27,17 @@ ipnet = "2.12.2"
 jiff = { version = "1.0.1", features = ["serde"] }
 lloggs = "1.4.0"
 parking_lot = { version = "0.13.0", features = ["deadlock_detection"] }
-quinn = "0.11.12"
+# The default features with aws-lc-rs in place of ring, which noq would
+# otherwise use even with aws-lc-rs enabled beside it.
+#
+# Features add up, so any dependency that enables ring brings it back for the
+# whole build. `cargo tree -i ring` names the culprit, and should print nothing.
+#
+# On a version past 1.7.0, drop `read_rest` in crates/core/src/oi/server.rs for
+# noq's own `read_to_end`, which that version fixes.
+noq = { version = "1.7.0", default-features = false, features = ["aws-lc-rs", "bloom", "platform-verifier", "runtime-tokio", "rustls", "tracing-log"] }
 rand = "0.10.4"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 rfc2047-decoder = "1.1.2"
 rustls = "0.23.46"
@@ -43,6 +51,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 uuid = { version = "1.29.3", features = ["v4", "serde", "v5"] }
 whoami = "2.1.3"
+web-transport-noq = { version = "0.5.0", default-features = false, features = ["aws-lc-rs"] }
 wildmatch = "2.7.0"
 
 # Release profile used to build the shipped binaries (deb + tarballs).

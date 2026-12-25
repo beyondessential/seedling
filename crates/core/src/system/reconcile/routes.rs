@@ -69,12 +69,6 @@ pub(super) fn build(
             .map(|pod| pod.pod_ip)
             .collect();
 
-        // Service exists → its IP is allocated (oracle "network_created").
-        observations.push((
-            svc_instance.clone(),
-            "network_created",
-            serde_json::json!({}),
-        ));
         // Always install a route, even with no backends — the data plane
         // converts an empty backends list to a blackhole /128 so that
         // connections fail fast (RST) rather than timing out.
@@ -82,6 +76,18 @@ pub(super) fn build(
             service_ip,
             backends: backends.clone(),
         });
+        // spec: OBS#recording
+        // A stopped service is recorded as removed, below, and recording it
+        // as set up too would have it forever coming back.
+        if desired.stops(&svc_instance) {
+            continue;
+        }
+        // Service exists → its IP is allocated (oracle "network_created").
+        observations.push((
+            svc_instance.clone(),
+            "network_created",
+            serde_json::json!({}),
+        ));
         // spec: LCY#services
         // Ready while every port's pool has a backend; a pool that empties
         // returns the service to Scheduled.
@@ -244,7 +250,11 @@ pub(super) fn build(
 /// Returns `true` if the pod's definition contains any TCP, UDP, or HTTP
 /// binding that references `service_name`.
 fn pod_backs_service(pod: &RunningPod, service_name: &str) -> bool {
-    match &pod.resource {
+    pod.serves(service_name) && pod_binds_service(&pod.resource, service_name)
+}
+
+fn pod_binds_service(resource: &Resource, service_name: &str) -> bool {
+    match resource {
         Resource::Deployment(dep) => {
             let def = dep.def.lock();
             let pod_def = def.pod.lock();
@@ -330,7 +340,7 @@ fn pod_backs_port(pod: &RunningPod, service_name: &str, port: u16) -> bool {
         Resource::Job(job) => collect_ports(&job.def.lock().pod.lock(), service_name, &mut ports),
         _ => {}
     }
-    ports.contains(&port)
+    pod.serves(service_name) && ports.contains(&port)
 }
 
 fn pod_def_backs_service(pod: &PodDef, service_name: &str) -> bool {

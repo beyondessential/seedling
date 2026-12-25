@@ -1,0 +1,4 @@
+#!/bin/sh
+# seedling-ctl, pointed at this machine's daemon and signed in with the
+# identity the package makes for bestool, which the daemon already trusts.
+exec sudo sh -c 'exec seedling-ctl --endpoint "[::1]:7891" --key-file /etc/bestool/seedling.key --fingerprint "$(cat /var/lib/seedling/oi.fingerprint)" "$@"' rig-ctl "$@"

@@ -1,4 +1,7 @@
-use std::{collections::HashMap, collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use futures_util::stream::{self, StreamExt};
 use serde_json::json;
@@ -518,6 +521,7 @@ async fn observe_one_pod<'a>(
                             pod_ip,
                             resource: dr.definition.clone(),
                             observed_healthy: observed_healthy && !observed_unhealthy,
+                            stopped_services: Default::default(),
                         });
                     } else {
                         tracing::warn!(
@@ -1483,8 +1487,12 @@ pub(super) async fn observe_and_actuate(
         completed_job_instances: Vec::new(),
     };
 
+    // spec: LCY#routing-pool
+    let stopped_services = Arc::new(desired.stopped_services());
+
     for result in results {
-        if let Some(rp) = result.running {
+        if let Some(mut rp) = result.running {
+            rp.stopped_services = Arc::clone(&stopped_services);
             update.running.push(rp);
         }
         update.observations.extend(result.observations);

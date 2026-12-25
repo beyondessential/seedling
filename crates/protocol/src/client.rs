@@ -3,13 +3,14 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use super::keys::ClientIdentity;
 use crate::OI_ALPN;
 use crate::actor::Actor;
+use crate::tls;
 
-use quinn::{ClientConfig, Connection, Endpoint, RecvStream, TransportConfig};
+use noq::{ClientConfig, Connection, Endpoint, RecvStream, TransportConfig};
 use rustls::{
     ClientConfig as TlsClientConfig, DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
 };
-use rustls_pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
+use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -74,43 +75,6 @@ fn normalise_fingerprint(s: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
 
-fn ring_verify_tls12(
-    message: &[u8],
-    cert: &CertificateDer<'_>,
-    dss: &DigitallySignedStruct,
-) -> Result<HandshakeSignatureValid, rustls::Error> {
-    rustls::crypto::verify_tls12_signature(
-        message,
-        cert,
-        dss,
-        &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-    )
-}
-
-fn ring_verify_tls13_rpk(
-    message: &[u8],
-    cert: &CertificateDer<'_>,
-    dss: &DigitallySignedStruct,
-) -> Result<HandshakeSignatureValid, rustls::Error> {
-    // In RPK mode cert contains the raw SPKI bytes, not an X.509 certificate.
-    // verify_tls13_signature_with_raw_key extracts the public key from the SPKI
-    // directly; the standard verify_tls13_signature would fail with BadEncoding
-    // trying to parse the SPKI as X.509 via webpki.
-    rustls::crypto::verify_tls13_signature_with_raw_key(
-        message,
-        &SubjectPublicKeyInfoDer::from(cert.as_ref()),
-        dss,
-        &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-    )
-}
-
-// spec: TRN#server-identity
-fn ring_schemes() -> Vec<SignatureScheme> {
-    rustls::crypto::ring::default_provider()
-        .signature_verification_algorithms
-        .supported_schemes()
-}
-
 // ---------------------------------------------------------------------------
 // Fingerprint verifier
 // ---------------------------------------------------------------------------
@@ -145,7 +109,7 @@ impl ServerCertVerifier for FingerprintVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls12(message, cert, dss)
+        tls::verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -154,11 +118,11 @@ impl ServerCertVerifier for FingerprintVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls13_rpk(message, cert, dss)
+        tls::verify_tls13_raw_key_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        ring_schemes()
+        tls::signature_schemes()
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -191,7 +155,7 @@ impl ServerCertVerifier for TrustAnyVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls12(message, cert, dss)
+        tls::verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -200,11 +164,11 @@ impl ServerCertVerifier for TrustAnyVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls13_rpk(message, cert, dss)
+        tls::verify_tls13_raw_key_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        ring_schemes()
+        tls::signature_schemes()
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -240,7 +204,7 @@ impl ServerCertVerifier for RecordingVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls12(message, cert, dss)
+        tls::verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -249,11 +213,11 @@ impl ServerCertVerifier for RecordingVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls13_rpk(message, cert, dss)
+        tls::verify_tls13_raw_key_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        ring_schemes()
+        tls::signature_schemes()
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -264,6 +228,25 @@ impl ServerCertVerifier for RecordingVerifier {
 // ---------------------------------------------------------------------------
 // OiClient
 // ---------------------------------------------------------------------------
+
+/// The TLS configuration of every client connection, so that a fingerprint
+/// probe differs from an authenticated connection only in the key it presents.
+// spec: TRN#fingerprint-probe
+fn client_tls_config(
+    verifier: Arc<dyn ServerCertVerifier>,
+    identity: &ClientIdentity,
+) -> TlsClientConfig {
+    let mut config = TlsClientConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("the provider supports TLS 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_cert_resolver(build_client_cert_resolver(identity));
+    config.key_log = Arc::new(rustls::KeyLogFile::new());
+    // spec: TRN#connection
+    config.alpn_protocols = vec![OI_ALPN.to_vec()];
+    config
+}
 
 /// How long a client waits for the data stream after the server has accepted a
 /// subscription.
@@ -311,15 +294,8 @@ impl OiClient {
             ClientAuth::TrustAny => Arc::new(TrustAnyVerifier),
         };
 
-        let mut tls_config = TlsClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_client_cert_resolver(build_client_cert_resolver(identity));
-        tls_config.key_log = Arc::new(rustls::KeyLogFile::new());
-        // spec: TRN#connection
-        tls_config.alpn_protocols = vec![OI_ALPN.to_vec()];
-
-        let quic_config = quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
+        let tls_config = client_tls_config(verifier, identity);
+        let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)
             .map_err(|e| ClientError::Connect(Box::new(e)))?;
 
         let mut transport = TransportConfig::default();
@@ -331,7 +307,7 @@ impl OiClient {
         let mut client_cfg = ClientConfig::new(Arc::new(quic_config));
         client_cfg.transport_config(Arc::new(transport));
 
-        let mut endpoint = Endpoint::client(bind).map_err(|e| ClientError::Connect(Box::new(e)))?;
+        let endpoint = Endpoint::client(bind).map_err(|e| ClientError::Connect(Box::new(e)))?;
         endpoint.set_default_client_config(client_cfg);
 
         let conn = tokio::time::timeout(
@@ -351,7 +327,7 @@ impl OiClient {
         &self.actor
     }
 
-    pub fn connection(&self) -> &quinn::Connection {
+    pub fn connection(&self) -> &noq::Connection {
         &self.conn
     }
 
@@ -359,7 +335,7 @@ impl OiClient {
     ///
     /// Used for shell sessions where the stream protocol differs from the
     /// standard request/response cycle of `request()`.
-    pub async fn open_bi(&self) -> Result<(quinn::SendStream, quinn::RecvStream), ClientError> {
+    pub async fn open_bi(&self) -> Result<(noq::SendStream, noq::RecvStream), ClientError> {
         self.conn
             .open_bi()
             .await
@@ -370,7 +346,7 @@ impl OiClient {
     ///
     /// Used to receive the stdout and stderr streams opened by the server
     /// during a `/shells/start` session.
-    pub async fn accept_uni(&self) -> Result<quinn::RecvStream, ClientError> {
+    pub async fn accept_uni(&self) -> Result<noq::RecvStream, ClientError> {
         self.conn
             .accept_uni()
             .await
@@ -470,12 +446,12 @@ impl OiClient {
     ///
     /// Used for UDP port-forward relay; the caller is responsible for prepending
     /// the 2-byte big-endian `forward_key` prefix.
-    /// Returns quinn's error unboxed, because the caller must distinguish
+    /// Returns noq's error unboxed, because the caller must distinguish
     /// `TooLarge` — which concerns one datagram — from `ConnectionLost`,
     /// which concerns the forward. Flattening them into one opaque error is
     /// what let a single oversized datagram terminate a forward.
     // spec: FWD#udp-tunnelling
-    pub fn send_datagram(&self, data: Vec<u8>) -> Result<(), quinn::SendDatagramError> {
+    pub fn send_datagram(&self, data: Vec<u8>) -> Result<(), noq::SendDatagramError> {
         self.conn.send_datagram(data.into())
     }
 
@@ -577,15 +553,8 @@ impl OiClient {
 
         // spec: TRN#fingerprint-probe
         let ephemeral = super::keys::ClientIdentity::ephemeral();
-        let mut tls_config = TlsClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_client_cert_resolver(build_client_cert_resolver(&ephemeral));
-        tls_config.key_log = Arc::new(rustls::KeyLogFile::new());
-        // spec: TRN#connection — probe must be indistinguishable from a real connection.
-        tls_config.alpn_protocols = vec![OI_ALPN.to_vec()];
-
-        let quic_config = quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
+        let tls_config = client_tls_config(verifier, &ephemeral);
+        let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)
             .map_err(|e| ClientError::Connect(Box::new(e)))?;
 
         let mut transport = TransportConfig::default();
@@ -597,7 +566,7 @@ impl OiClient {
         let mut client_cfg = ClientConfig::new(Arc::new(quic_config));
         client_cfg.transport_config(Arc::new(transport));
 
-        let mut endpoint = Endpoint::client("[::]:0".parse().unwrap())
+        let endpoint = Endpoint::client("[::]:0".parse().unwrap())
             .map_err(|e| ClientError::Connect(Box::new(e)))?;
         endpoint.set_default_client_config(client_cfg);
 
@@ -616,9 +585,9 @@ impl OiClient {
 
         // Tear down the probe endpoint regardless of outcome.
         if let Ok(Ok(ref conn)) = result {
-            conn.close(quinn::VarInt::from_u32(0), b"probe");
+            conn.close(noq::VarInt::from_u32(0), b"probe");
         }
-        endpoint.close(quinn::VarInt::from_u32(0), b"probe");
+        endpoint.close(noq::VarInt::from_u32(0), b"probe");
 
         match cell.get() {
             Some(fp) => Ok(fp.clone()),
@@ -674,8 +643,12 @@ mod tests {
     }
     use std::time::Duration;
 
-    use quinn::{Endpoint, ServerConfig};
-    use rustls::{ServerConfig as TlsServerConfig, server::AlwaysResolvesServerRawPublicKeys};
+    use noq::{Endpoint, ServerConfig};
+    use rustls::{
+        NamedGroup, ServerConfig as TlsServerConfig,
+        crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs::kx_group},
+        server::AlwaysResolvesServerRawPublicKeys,
+    };
 
     use super::*;
     use crate::keys::ClientIdentity;
@@ -724,7 +697,7 @@ mod tests {
             cert: &CertificateDer<'_>,
             dss: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            ring_verify_tls12(message, cert, dss)
+            tls::verify_tls12_signature(message, cert, dss)
         }
 
         fn verify_tls13_signature(
@@ -733,11 +706,11 @@ mod tests {
             cert: &CertificateDer<'_>,
             dss: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            ring_verify_tls13_rpk(message, cert, dss)
+            tls::verify_tls13_raw_key_signature(message, cert, dss)
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            ring_schemes()
+            tls::signature_schemes()
         }
 
         fn requires_raw_public_keys(&self) -> bool {
@@ -748,15 +721,24 @@ mod tests {
     /// Stand up a QUIC endpoint speaking the OI wire protocol that answers one
     /// subscription request per connection according to `behaviour`.
     fn spawn_stub_server(behaviour: StubBehaviour) -> SocketAddr {
+        spawn_stub_server_with(behaviour, tls::provider())
+    }
+
+    fn spawn_stub_server_with(
+        behaviour: StubBehaviour,
+        provider: Arc<CryptoProvider>,
+    ) -> SocketAddr {
         let identity = ClientIdentity::ephemeral();
         let resolver = Arc::new(AlwaysResolvesServerRawPublicKeys::new(
             identity.to_certified_key(),
         ));
-        let mut tls = TlsServerConfig::builder()
+        let mut tls = TlsServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("the provider supports TLS 1.3")
             .with_client_cert_verifier(Arc::new(AcceptAnyClientKey))
             .with_cert_resolver(resolver);
         tls.alpn_protocols = vec![OI_ALPN.to_vec()];
-        let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
+        let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
         let endpoint = Endpoint::server(
             ServerConfig::with_crypto(Arc::new(quic)),
             "127.0.0.1:0".parse().unwrap(),
@@ -816,7 +798,6 @@ mod tests {
     const TEST_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(500);
 
     async fn subscribe_against(behaviour: StubBehaviour) -> Result<RecvStream, ClientError> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let addr = spawn_stub_server(behaviour);
         let identity = ClientIdentity::ephemeral();
         let client = OiClient::connect_from(
@@ -906,7 +887,6 @@ mod tests {
     // spec: WIRE#stream-dispatch
     #[tokio::test]
     async fn a_control_request_ends_with_a_line_feed() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let addr = spawn_stub_server(StubBehaviour::RequireLineFeed);
         let identity = ClientIdentity::ephemeral();
         let client = OiClient::connect_from(
@@ -925,5 +905,50 @@ mod tests {
         .await
         .expect("request must not block indefinitely")
         .expect("the stub answers only a request ending in a line feed");
+    }
+
+    // spec: TRN#key-exchange
+    #[test]
+    fn a_client_lists_the_hybrid_group_first_and_still_offers_x25519() {
+        let config = client_tls_config(Arc::new(TrustAnyVerifier), &ClientIdentity::ephemeral());
+        let groups: Vec<_> = config
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(groups[0], NamedGroup::X25519MLKEM768);
+        assert!(groups.contains(&NamedGroup::X25519), "{groups:?}");
+    }
+
+    // spec: TRN#key-exchange
+    // The first server is every release before X25519MLKEM768 support; the
+    // second proves the client can complete the hybrid exchange itself.
+    #[tokio::test]
+    async fn a_client_connects_whichever_group_the_server_has() {
+        let classical: &'static dyn SupportedKxGroup = kx_group::X25519;
+        for group in [classical, kx_group::X25519MLKEM768] {
+            let provider = CryptoProvider {
+                kx_groups: vec![group],
+                ..CryptoProvider::clone(&tls::provider())
+            };
+            let addr = spawn_stub_server_with(StubBehaviour::OkThenUni, Arc::new(provider));
+            let client = OiClient::connect_from(
+                addr,
+                "0.0.0.0:0".parse().unwrap(),
+                ClientAuth::TrustAny,
+                &ClientIdentity::ephemeral(),
+                Actor::default(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{:?}: {e}", group.name()));
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                client.request("/apps/list", serde_json::json!({})),
+            )
+            .await
+            .expect("request must not block indefinitely")
+            .unwrap_or_else(|e| panic!("{:?}: {e}", group.name()));
+        }
     }
 }

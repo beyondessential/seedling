@@ -38,6 +38,13 @@ A fault is identified by its app, its kind and its subject.
 The runtime MUST NOT hold more than one active fault for a given app, kind and subject.
 Filing a fault whose key is already active MUST NOT create a second fault.
 
+A fault's description MUST describe its condition as it stands.
+Filing a fault whose key is already active, with a description that differs from the one the active fault holds, MUST replace that description.
+It MUST leave the fault otherwise as it is, its identity and the time it was filed included.
+
+> [!NOTE]
+> A condition that holds throughout is one fault however its description changes, so the time it was filed is how long the condition has held.
+
 A fault's subject MUST be the thing that is faulty, never a part of the fault's description.
 A fault about an [app](../overview.md#app) as a whole has an empty subject.
 
@@ -48,8 +55,8 @@ The runtime MUST file a fault about a [Postgres cluster](postgres/clusters.md#po
 The runtime MUST NOT pass a fault to a BSL script to handle.
 
 The runtime MUST surface every active fault through the [Operator Interface](../overview.md#operator-interface), in the [fault record](../interface/faults.md#fault-records) shape.
-The runtime MUST emit an [event](../interface/events.md) when it files a fault and when it clears one.
-The runtime SHOULD log an error when it files a fault.
+The runtime MUST emit an [event](../interface/events.md) when it files a fault, when it replaces an active fault's description, and when it clears one.
+The runtime SHOULD log an error when it files a fault or replaces its description.
 
 ## Filing and clearing
 
@@ -196,7 +203,7 @@ The runtime MUST file and clear the faults below against the app owning the ingr
 | --- | --- | --- | --- | --- |
 | `ingress_conflict` | the app ingress or the site ingress | an app ingress and a site ingress attachment make [conflicting claims](proxy.md#shared-ports) on a port, or a site ingress attachment is left out because another site ingress's attachment makes a conflicting claim, as [SITE](site-resources.md#ingress-conflicts) specifies, or an app ingress is left out because another app's ingress makes [a conflicting claim](../language/ingress.md#claims-across-apps) | the claims no longer conflict | condition |
 | `proxy_apply_failed` | the app ingress or the site ingress | applying a proxy configuration that includes the ingress fails | a later proxy configuration is applied | condition |
-| `dtls_session_refused` | the app ingress | the proxy has refused a session of the DTLS-terminating ingress for want of a flow to its Service, as [PRX](proxy.md#dtls-terminating-ingresses) specifies, within the last five minutes | no session of the ingress has been refused for five minutes, or the ingress no longer exists | condition |
+| `dtls_session_refused` | the app ingress | the proxy has refused a session of the DTLS-terminating ingress for want of a flow to its Service, as [PRX](proxy.md#dtls-terminating-ingresses) specifies, within the last five minutes | no session of the ingress has been refused for five minutes, or the ingress is [stopped](../language/ingress.md#stopped-ingresses) or no longer exists | condition |
 | `site_ingress_target_missing` | the site ingress attachment | a site ingress attachment forwards to an app service that does not exist, or that no pod of its app binds | the attachment's target exists, or the attachment is removed | condition |
 | `service_degraded` | the service | the service's routing pool has [fallen back](lifecycle.md#routing-pool) to backends that are running but unhealthy | a backend in the pool is healthy, or the service is unscheduled | condition |
 | `site_service_endpoint_unresolvable` | the site service | an endpoint of the site service is [unresolvable](site-resources.md#endpoint-addressing) | no endpoint of the site service is unresolvable | condition |
@@ -231,6 +238,8 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `container_runtime_unavailable` | the runtime is running without a working container runtime or process supervisor | a [probe](infrastructure.md#unavailable-backends) finds both reachable | condition |
 | `user_namespaces_unavailable` | a [user namespace facility](actuation.md#user-namespace-facilities) is found missing | a determination finds neither facility missing | condition |
 | `user_namespaces_undetermined` | neither user namespace facility is found missing, and either cannot be established | a determination establishes both | condition |
+| `confinement_policy_missing` | the host enforces a mandatory access control policy and the runtime's own [confinement policy](actuation.md#container-confinement) is not confining containers | a determination finds the policy confining containers, or the host enforcing none | condition |
+| `confinement_policy_undetermined` | whether the host enforces such a policy, or whether the runtime's own is loaded, cannot be established | a determination establishes both | condition |
 | `id_ranges_unpublished` | the runtime cannot publish an [ID range](actuation.md#id-range) it holds, or cannot remove the publication of one it has released | every range it holds is published, and no publication it made remains for a released range | condition |
 | `app_priorities_unreadable` | the runtime cannot read the stored [app priorities](priority.md#unreadable-priorities), or any one app's stored priority | the runtime next reads every stored priority | condition |
 | `scaling_decisions_unreadable` | the runtime cannot read the stored operator scaling decisions | the runtime next reads them | condition |
@@ -274,6 +283,9 @@ A `metadata_endpoint_failed` fault MUST name the failure, and MUST state that no
 A `container_runtime_unavailable` fault MUST name the unavailable backend and state that no workloads will be actuated until it is reachable.
 A `user_namespaces_unavailable` fault MUST name each missing facility, and a `user_namespaces_undetermined` fault each facility that could not be established and why.
 Either MUST state that no workloads, shell sessions, proxy or resolver will start until both facilities are established present.
+A `confinement_policy_missing` fault MUST name the policy, and MUST say whether it is not loaded or loaded in a mode that denies containers nothing.
+A `confinement_policy_undetermined` fault MUST say what could not be established and why.
+Either MUST state what confines containers meanwhile: the container runtime's default policy, under which programs whose processes signal each other can hang, or the runtime's own policy denying them nothing.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
 

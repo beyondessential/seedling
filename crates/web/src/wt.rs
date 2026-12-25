@@ -1,41 +1,68 @@
-use std::net::SocketAddr;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
+use noq::crypto::rustls::QuicServerConfig;
+use seedling_protocol::actor::Actor;
 use seedling_protocol::client::ClientError;
+use seedling_protocol::tls;
 use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::watch;
 use uuid::Uuid;
-use wtransport::endpoint::endpoint_side::Server;
-use wtransport::tls::server::build_default_tls_config;
-use wtransport::{Endpoint, ServerConfig};
+use web_transport_noq::http::StatusCode;
+use web_transport_noq::{Request, ServerError, Session};
 
 use crate::EventBroker;
-use crate::state::AppState;
+use crate::state::{AppState, WtTokens};
 use crate::web_sessions::{HeartbeatOutcome, SafetyMode, WebSessionEntry};
+use crate::wt_cert::Identity;
 use crate::{proxy, state};
 
-fn server_config(addr: SocketAddr, state: &AppState) -> ServerConfig {
-    let identity = state.cert_store.read().current_identity();
-    let mut tls = build_default_tls_config(identity);
+/// The TLS configuration the WebTransport endpoint serves with.
+///
+/// Assembled here, rather than taken from web-transport-noq's own helper, so that the
+/// key exchange groups are the ones this process chose: the helper's provider
+/// is whichever its Cargo features resolve to, which would quietly settle the
+/// matter the key exchange section of the spec decides.
+// spec: WEB#webtransport-key-exchange
+fn tls_config(identity: &Identity) -> rustls::ServerConfig {
+    let Identity { certificate, key } = identity.clone();
+    let mut tls = rustls::ServerConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("the provider supports TLS 1.3")
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .expect("the identity's certificate and private key go together");
     tls.key_log = Arc::new(rustls::KeyLogFile::new());
-    ServerConfig::builder()
-        .with_bind_address(addr)
-        .with_custom_tls(tls)
-        .build()
+    tls.alpn_protocols = vec![web_transport_noq::ALPN.into()];
+    tls
+}
+
+fn server_config(identity: &Identity) -> noq::ServerConfig {
+    let quic = QuicServerConfig::try_from(tls_config(identity))
+        .expect("the provider supports QUIC's initial cipher suite");
+    noq::ServerConfig::with_crypto(Arc::new(quic))
 }
 
 /// Bind the WebTransport endpoint for `addr` with the current certificate.
 // spec: WEB#listen-addresses
-pub fn bind_wt_endpoint(addr: SocketAddr, state: &AppState) -> std::io::Result<Endpoint<Server>> {
-    Endpoint::server(server_config(addr, state))
+pub fn bind_wt_endpoint(addr: SocketAddr, identity: &Identity) -> std::io::Result<noq::Endpoint> {
+    // noq's own helper would have a listener on an IPv6 wildcard take IPv4
+    // too, on a platform that otherwise keeps them apart.
+    let socket = UdpSocket::bind(addr)?;
+    noq::Endpoint::new(
+        noq::EndpointConfig::default(),
+        Some(server_config(identity)),
+        socket,
+        Arc::new(noq::TokioRuntime),
+    )
 }
 
 /// Serve WebTransport sessions on a bound endpoint, presenting the new
 /// certificate to new sessions whenever `rotation_rx` fires.
 // spec: WEB#request-relay
 pub async fn run_wt_server(
-    endpoint: Endpoint<Server>,
+    endpoint: noq::Endpoint,
     addr: SocketAddr,
     state: AppState,
     mut rotation_rx: watch::Receiver<()>,
@@ -44,6 +71,10 @@ pub async fn run_wt_server(
     loop {
         tokio::select! {
             incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else {
+                    tracing::error!(%addr, "WT endpoint closed; no more sessions are served on it");
+                    return;
+                };
                 let state2 = state.clone();
                 tokio::spawn(async move {
                     handle_incoming(incoming, state2).await;
@@ -51,53 +82,60 @@ pub async fn run_wt_server(
             }
             Ok(()) = rotation_rx.changed() => {
                 // spec: WEB#webtransport-certificate
-                // Without a rebind the socket is kept, so this swaps the TLS
-                // configuration in place and established sessions carry on.
-                // Only rebinding can fail, so the error arm guards against a
-                // wtransport upgrade changing that rather than a known path.
-                match endpoint.reload_config(server_config(addr, &state), false) {
-                    Ok(()) => tracing::info!(%addr, "WT certificate rotated"),
-                    Err(e) => tracing::error!(%addr, "WT certificate reload failed: {e}"),
-                }
+                // The socket is kept and established sessions carry on: only
+                // connections accepted from here take the new configuration.
+                let identity = state.cert_store.read().current_identity();
+                endpoint.set_server_config(Some(server_config(&identity)));
+                tracing::info!(%addr, "WT certificate rotated");
             }
         }
     }
 }
 
-async fn handle_incoming(incoming: wtransport::endpoint::IncomingSession, state: AppState) {
-    let session_request = match incoming.await {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::debug!("WT incoming session error: {e}");
-            return;
-        }
-    };
-
-    let path = session_request.path().to_owned();
+/// Take a session request to an established session and the actor its token was
+/// issued to, or refuse it.
+// spec: WEB#session-establishment
+async fn establish(incoming: noq::Incoming, tokens: &WtTokens) -> Option<(Session, Arc<Actor>)> {
+    let request = async { Request::accept(incoming.await?).await }
+        .await
+        .inspect_err(|e: &ServerError| tracing::debug!("WT incoming session error: {e}"))
+        .ok()?;
 
     // Only accept the /wt path, exactly: `/wtx` and `/wt/x` are other paths.
-    if !is_wt_path(&path) {
-        session_request.not_found().await;
-        return;
+    if request.url.path() != "/wt" {
+        refuse(request, StatusCode::NOT_FOUND).await;
+        return None;
     }
 
-    // spec: WEB#session-establishment — resolve actor from the single-use token embedded in the URL.
-    let token = extract_query_param(&path, "t");
-    let actor = match token.and_then(|t| state::consume_wt_token(&state.wt_tokens, &t)) {
-        Some(a) => a,
-        None => {
-            tracing::debug!("WT session rejected: missing or invalid token");
-            session_request.forbidden().await;
-            return;
-        }
+    let actor = request
+        .url
+        .query_pairs()
+        .find(|(name, _)| name == "t")
+        .and_then(|(_, token)| state::consume_wt_token(tokens, &token));
+    let Some(actor) = actor else {
+        tracing::debug!("WT session rejected: missing or invalid token");
+        refuse(request, StatusCode::FORBIDDEN).await;
+        return None;
     };
 
-    let conn = match session_request.accept().await {
-        Ok(c) => c,
+    match request.ok().await {
+        Ok(session) => Some((session, actor)),
         Err(e) => {
             tracing::debug!("WT session accept error: {e}");
-            return;
+            None
         }
+    }
+}
+
+async fn refuse(request: Request, status: StatusCode) {
+    if let Err(e) = request.reject(status).await {
+        tracing::debug!(%status, "WT session refusal not delivered: {e}");
+    }
+}
+
+async fn handle_incoming(incoming: noq::Incoming, state: AppState) {
+    let Some((conn, actor)) = establish(incoming, &state.wt_tokens).await else {
+        return;
     };
 
     tracing::info!(
@@ -390,27 +428,6 @@ fn parse_heartbeat_mode(peeked_line: &[u8]) -> Option<SafetyMode> {
     Some(SafetyMode::parse(raw))
 }
 
-// spec: WEB#session-establishment
-/// Whether a request path, query included, is the WebTransport session path.
-fn is_wt_path(path_with_query: &str) -> bool {
-    path_with_query
-        .split_once('?')
-        .map_or(path_with_query, |(p, _)| p)
-        == "/wt"
-}
-
-fn extract_query_param(path_with_query: &str, key: &str) -> Option<String> {
-    let query = path_with_query.split_once('?')?.1;
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == key
-        {
-            return Some(v.to_owned());
-        }
-    }
-    None
-}
-
 /// Background task: drop web sessions whose `last_seen` has aged past the
 /// stale cutoff and emit `WebSessionStopped` events for each so other clients
 /// see the change without polling.
@@ -461,6 +478,11 @@ pub async fn run_cert_rotation(
 
 #[cfg(test)]
 mod tests {
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{
+        ClientConnection, DigitallySignedStruct, NamedGroup, ProtocolVersion, ServerConnection,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    };
     use serde_json::json;
 
     use super::*;
@@ -474,5 +496,234 @@ mod tests {
         );
         assert!(listed(Ok(json!({})), "shells").is_err());
         assert!(listed(Err(ClientError::Protocol("closed".into())), "forwards").is_err());
+    }
+
+    // spec: WEB#webtransport-key-exchange
+    #[test]
+    fn the_webtransport_endpoint_supports_the_hybrid_group_and_x25519() {
+        let identity = crate::wt_cert::CertStore::new().current_identity();
+        let groups: Vec<_> = tls_config(&identity)
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        for group in [NamedGroup::X25519MLKEM768, NamedGroup::X25519] {
+            assert!(groups.contains(&group), "{group:?} missing from {groups:?}");
+        }
+    }
+
+    /// Accept whatever certificate the endpoint presents: the browser checks
+    /// it by hash, and this test is about the handshake around it.
+    #[derive(Debug)]
+    struct AcceptAnyCertificate;
+
+    impl ServerCertVerifier for AcceptAnyCertificate {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            tls::verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &tls::provider().signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            tls::signature_schemes()
+        }
+    }
+
+    // The configuration is assembled here rather than by web-transport-noq, so a
+    // handshake against it is run in full: it proves the certificate and key
+    // go together, that the hybrid group is what a browser offering it gets,
+    // and that the WebTransport protocol name is agreed.
+    // spec: WEB#webtransport-key-exchange
+    #[test]
+    fn a_browser_handshake_settles_on_the_hybrid_group_and_the_protocol_name() {
+        let identity = crate::wt_cert::CertStore::new().current_identity();
+        let mut server =
+            ServerConnection::new(Arc::new(tls_config(&identity))).expect("server connection");
+
+        let mut client_config = rustls::ClientConfig::builder_with_provider(tls::provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("the provider supports TLS 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate))
+            .with_no_client_auth();
+        client_config.alpn_protocols = vec![web_transport_noq::ALPN.into()];
+        let mut client = ClientConnection::new(
+            Arc::new(client_config),
+            "seedling-web".try_into().expect("a DNS name"),
+        )
+        .expect("client connection");
+
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).expect("write to memory");
+            }
+            server.read_tls(&mut wire.as_slice()).expect("read");
+            server.process_new_packets().expect("server handshake");
+
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).expect("write to memory");
+            }
+            client.read_tls(&mut wire.as_slice()).expect("read");
+            client.process_new_packets().expect("client handshake");
+        }
+
+        assert_eq!(
+            client
+                .negotiated_key_exchange_group()
+                .expect("a group")
+                .name(),
+            NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(
+            client.alpn_protocol(),
+            Some(web_transport_noq::ALPN.as_bytes())
+        );
+        assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    }
+
+    /// Serve sessions the way the endpoint does, echoing each stream back.
+    fn echo_server(identity: &Identity) -> (noq::Endpoint, Arc<WtTokens>) {
+        let endpoint =
+            bind_wt_endpoint("127.0.0.1:0".parse().unwrap(), identity).expect("endpoint");
+        let tokens = Arc::new(WtTokens::default());
+        let (accepting, issued) = (endpoint.clone(), Arc::clone(&tokens));
+        tokio::spawn(async move {
+            while let Some(incoming) = accepting.accept().await {
+                let issued = Arc::clone(&issued);
+                tokio::spawn(async move {
+                    let Some((session, _)) = establish(incoming, &issued).await else {
+                        return;
+                    };
+                    while let Ok((mut send, mut recv)) = session.accept_bi().await {
+                        let _ = tokio::io::copy(&mut recv, &mut send).await;
+                        let _ = send.shutdown().await;
+                    }
+                });
+            }
+        });
+        (endpoint, tokens)
+    }
+
+    async fn open_session(
+        endpoint: &noq::Endpoint,
+        hash: &str,
+        path: &str,
+    ) -> Result<Session, web_transport_noq::ClientError> {
+        let hash = (0..hash.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hash[i..i + 2], 16).expect("hex"))
+            .collect();
+        let url = format!("https://{}{path}", endpoint.local_addr().unwrap());
+        web_transport_noq::ClientBuilder::new()
+            .with_server_certificate_hashes(vec![hash])
+            .expect("client")
+            .connect(url.parse::<reqwest::Url>().expect("a URL"))
+            .await
+    }
+
+    async fn echo(session: &Session, sent: &[u8]) -> Vec<u8> {
+        let (mut send, mut recv) = session.open_bi().await.expect("open stream");
+        send.write_all(sent).await.expect("write");
+        send.finish().expect("finish");
+        recv.read_to_end(1024).await.expect("read")
+    }
+
+    fn refusal(result: Result<Session, web_transport_noq::ClientError>) -> StatusCode {
+        match result {
+            Err(web_transport_noq::ClientError::HttpError(
+                web_transport_noq::ConnectError::ErrorStatus(response),
+            )) => response.status,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    // spec: WEB#session-establishment
+    #[tokio::test]
+    async fn a_session_needs_the_session_path_and_an_unspent_token() {
+        let store = crate::wt_cert::CertStore::new();
+        let hash = &store.cert_hashes()[0];
+        let (endpoint, tokens) = echo_server(&store.current_identity());
+        let token = state::issue_wt_token(&tokens, Arc::new(Actor::default()));
+
+        for path in ["/", "/wtx", "/wt/x"] {
+            let result = open_session(&endpoint, hash, &format!("{path}?t={token}")).await;
+            assert_eq!(refusal(result), StatusCode::NOT_FOUND, "{path}");
+        }
+        for path in ["/wt", "/wt?t=", "/wt?t=unknown", "/wt?token=unknown"] {
+            let result = open_session(&endpoint, hash, path).await;
+            assert_eq!(refusal(result), StatusCode::FORBIDDEN, "{path}");
+        }
+
+        let path = format!("/wt?t={token}");
+        let session = open_session(&endpoint, hash, &path).await.expect("session");
+        assert_eq!(echo(&session, b"hello").await, b"hello");
+
+        let again = open_session(&endpoint, hash, &path).await;
+        assert_eq!(
+            refusal(again),
+            StatusCode::FORBIDDEN,
+            "a token is spent once"
+        );
+    }
+
+    // spec: WEB#webtransport-certificate
+    #[tokio::test]
+    async fn a_new_certificate_serves_new_sessions_and_leaves_established_ones_be() {
+        let (before, after) = (
+            crate::wt_cert::CertStore::new(),
+            crate::wt_cert::CertStore::new(),
+        );
+        let (endpoint, tokens) = echo_server(&before.current_identity());
+        let address = endpoint.local_addr().unwrap();
+        let path = || {
+            let token = state::issue_wt_token(&tokens, Arc::new(Actor::default()));
+            format!("/wt?t={token}")
+        };
+        let established = open_session(&endpoint, &before.cert_hashes()[0], &path())
+            .await
+            .expect("a session on the first certificate");
+
+        endpoint.set_server_config(Some(server_config(&after.current_identity())));
+
+        open_session(&endpoint, &before.cert_hashes()[0], &path())
+            .await
+            .expect_err("the first certificate is no longer presented");
+        let new = open_session(&endpoint, &after.cert_hashes()[0], &path())
+            .await
+            .expect("a session on the new certificate");
+        assert_eq!(echo(&new, b"new").await, b"new");
+        assert_eq!(echo(&established, b"old").await, b"old");
+        assert_eq!(endpoint.local_addr().unwrap(), address);
     }
 }

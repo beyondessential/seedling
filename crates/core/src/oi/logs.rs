@@ -111,7 +111,7 @@ fn mask_breadcrumb(entry: &mut LogEntry, sensitive: &SensitiveValues) {
 // spec: LOG#log-entries
 pub(crate) async fn log_stream_task(
     state: Arc<OiState>,
-    mut send: quinn::SendStream,
+    mut send: noq::SendStream,
     mut rx: tokio::sync::mpsc::Receiver<LogEntry>,
 ) {
     let mut sensitive = SensitiveByApp::new(&state);

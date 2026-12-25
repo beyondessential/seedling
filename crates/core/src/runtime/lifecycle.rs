@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::defs::resource::ResourceKind;
+
 // spec: RT#barriers
 // spec: LCY#lifecycle-states
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -48,6 +50,18 @@ impl LifecycleState {
             }
         }
         ordinal(self) >= ordinal(required)
+    }
+
+    /// Whether an instance of `kind` in this state satisfies a barrier
+    /// waiting for `required`.
+    // spec: RT#barriers
+    pub fn satisfies_barrier(self, kind: ResourceKind, required: LifecycleState) -> bool {
+        // A service or ingress stops only by being torn down, so one stopped
+        // and started again reads as torn down until it is set up again.
+        let torn_down = matches!(kind, ResourceKind::Service | ResourceKind::Ingress)
+            && self.has_reached(LifecycleState::Terminating)
+            && !required.has_reached(LifecycleState::Terminating);
+        !torn_down && self.has_reached(required)
     }
 }
 
@@ -99,5 +113,29 @@ mod tests {
         assert!(!Pending.has_reached(Terminated));
         // Terminated has "passed through" Ready
         assert!(Terminated.has_reached(Ready));
+    }
+
+    // spec: RT#barriers
+    #[test]
+    fn a_torn_down_service_or_ingress_satisfies_only_a_wait_for_its_end() {
+        use crate::defs::resource::ResourceKind;
+
+        for kind in [ResourceKind::Service, ResourceKind::Ingress] {
+            for state in [Terminating, Terminated, Unscheduled] {
+                for required in [Scheduled, Running, Ready] {
+                    assert!(
+                        !state.satisfies_barrier(kind, required),
+                        "{kind:?} {state:?} {required:?}"
+                    );
+                }
+            }
+            assert!(Terminated.satisfies_barrier(kind, Terminated));
+            assert!(Unscheduled.satisfies_barrier(kind, Terminated));
+            assert!(!Terminating.satisfies_barrier(kind, Terminated));
+            assert!(Ready.satisfies_barrier(kind, Scheduled));
+        }
+        for kind in [ResourceKind::Deployment, ResourceKind::Job] {
+            assert!(Terminated.satisfies_barrier(kind, Ready), "{kind:?}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
-use quinn::Endpoint;
+use noq::Endpoint;
 use rustls::ServerConfig as TlsServerConfig;
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -12,6 +12,7 @@ use seedling_protocol::{
     error::{ErrorCode, OiError},
     events::EventSenderWithActor,
     keys::{self, IdentityKey},
+    tls,
 };
 
 use super::{
@@ -43,7 +44,9 @@ fn build_tls_config(key: &IdentityKey, trusted: TrustedKeys) -> TlsServerConfig 
 
     let client_verifier = Arc::new(SeedlingClientVerifier { trusted });
 
-    let mut tls_config = TlsServerConfig::builder()
+    let mut tls_config = TlsServerConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("the provider supports TLS 1.3")
         .with_client_cert_verifier(client_verifier)
         .with_cert_resolver(resolver);
 
@@ -54,7 +57,7 @@ fn build_tls_config(key: &IdentityKey, trusted: TrustedKeys) -> TlsServerConfig 
     tls_config
 }
 
-pub(crate) fn extract_client_fp(conn: &quinn::Connection) -> Option<String> {
+pub(crate) fn extract_client_fp(conn: &noq::Connection) -> Option<String> {
     let id = conn.peer_identity()?;
     let certs = id
         .downcast::<Vec<rustls_pki_types::CertificateDer<'static>>>()
@@ -95,7 +98,7 @@ fn request_actor(request: &serde_json::Value) -> Result<Option<Actor>, OiError> 
 // spec: WIRE#actor-attribution
 fn resolve_actor(
     state: &OiState,
-    conn: &quinn::Connection,
+    conn: &noq::Connection,
     request: &serde_json::Value,
 ) -> Result<Arc<Actor>, OiError> {
     Ok(match request_actor(request)? {
@@ -182,8 +185,8 @@ pub async fn run(
     }
 
     let tls_config = build_tls_config(&key, Arc::clone(&state.trusted_keys));
-    let quic_config = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)?;
-    let mut transport = quinn::TransportConfig::default();
+    let quic_config = noq::crypto::rustls::QuicServerConfig::try_from(tls_config)?;
+    let mut transport = noq::TransportConfig::default();
     // Send PING frames every 10 s so idle connections do not trip the idle
     // timeout.  As long as seedling-ctl is alive and the network is healthy,
     // PINGs reset the idle timer and the connection stays open indefinitely.
@@ -192,14 +195,14 @@ pub async fn run(
     // connection, short enough that a genuinely dead connection is detected
     // and cleaned up promptly.
     transport.max_idle_timeout(Some(
-        quinn::VarInt::from_u32(30_000).into(), // 30 s in ms
+        noq::VarInt::from_u32(30_000).into(), // 30 s in ms
     ));
     // Enable QUIC datagrams for UDP port-forward relay.
     transport.datagram_receive_buffer_size(Some(65536));
     let transport = Arc::new(transport);
     // Build one server config and clone it per endpoint (cheap: all heavy
-    // state is behind Arcs inside quinn::ServerConfig).
-    let mut base_server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_config));
+    // state is behind Arcs inside noq::ServerConfig).
+    let mut base_server_config = noq::ServerConfig::with_crypto(Arc::new(quic_config));
     base_server_config.transport_config(Arc::clone(&transport));
 
     if std::env::var_os("SSLKEYLOGFILE").is_some() {
@@ -230,9 +233,10 @@ async fn accept_loop(endpoint: Endpoint, state: Arc<OiState>, stream_semaphore: 
         let state = Arc::clone(&state);
         let stream_semaphore = Arc::clone(&stream_semaphore);
         tokio::spawn(async move {
+            let peer = incoming.remote_address();
             match incoming.await {
                 Ok(conn) => {
-                    handle_connection(conn, state, stream_semaphore).await;
+                    handle_connection(conn, peer, state, stream_semaphore).await;
                 }
                 Err(e) => tracing::warn!("incoming connection failed: {e}"),
             }
@@ -245,12 +249,12 @@ async fn accept_loop(endpoint: Endpoint, state: Arc<OiState>, stream_semaphore: 
 // spec: WIRE#stream-limit
 // spec: WIRE#port-forward-data
 async fn handle_connection(
-    conn: quinn::Connection,
+    conn: noq::Connection,
+    peer: SocketAddr,
     state: Arc<OiState>,
     stream_semaphore: Arc<Semaphore>,
 ) {
     let conn_id = conn.stable_id();
-    let peer = conn.remote_address();
     let client_fp = extract_client_fp(&conn);
 
     let client: String = client_fp
@@ -283,7 +287,7 @@ async fn handle_connection(
                         fingerprint = %fp,
                         "closing a connection whose key was revoked"
                     );
-                    conn.close(quinn::VarInt::from_u32(0), b"key revoked");
+                    conn.close(noq::VarInt::from_u32(0), b"key revoked");
                     break;
                 }
             }
@@ -299,7 +303,7 @@ async fn handle_connection(
                                 .instrument(tracing::info_span!("oi", %peer, %client)),
                         );
                     }
-                    Err(quinn::ConnectionError::ApplicationClosed { .. }) => break,
+                    Err(noq::ConnectionError::ApplicationClosed { .. }) => break,
                     Err(e) => {
                         tracing::warn!("connection error: {e}");
                         break;
@@ -324,7 +328,7 @@ async fn handle_connection(
                     Ok(data) => {
                         tracing::debug!(len = data.len(), "datagram too short, ignoring");
                     }
-                    Err(quinn::ConnectionError::ApplicationClosed { .. }) => break,
+                    Err(noq::ConnectionError::ApplicationClosed { .. }) => break,
                     Err(e) => {
                         tracing::warn!("read_datagram error: {e}");
                         break;
@@ -345,8 +349,8 @@ async fn handle_connection(
 }
 
 async fn handle_bidi_stream(
-    (mut send, mut recv): (quinn::SendStream, quinn::RecvStream),
-    conn: quinn::Connection,
+    (mut send, mut recv): (noq::SendStream, noq::RecvStream),
+    conn: noq::Connection,
     state: Arc<OiState>,
     stream_semaphore: Arc<Semaphore>,
 ) {
@@ -592,10 +596,7 @@ async fn handle_bidi_stream(
     // spec: WIRE#control-requests
     // The opening line was read up to its first line feed or a cap, so the
     // request is only whole once the rest of the stream is read.
-    let rest = match recv
-        .read_to_end(MAX_REQUEST_SIZE.saturating_sub(line.len()))
-        .await
-    {
+    let rest = match read_rest(&mut recv, MAX_REQUEST_SIZE.saturating_sub(line.len())).await {
         Ok(rest) => rest,
         Err(e) => {
             let refusal = OiError::new(
@@ -643,9 +644,9 @@ async fn handle_bidi_stream(
 /// Returns `(line_including_newline, leftover_bytes_after_newline)`.
 /// On stream close before any data, returns `([], [])`.
 async fn read_json_line(
-    recv: &mut quinn::RecvStream,
+    recv: &mut noq::RecvStream,
     max_len: usize,
-) -> Result<(Vec<u8>, Vec<u8>), quinn::ReadError> {
+) -> Result<(Vec<u8>, Vec<u8>), noq::ReadError> {
     let mut buf = vec![0u8; max_len.min(65536)];
     let mut total = 0usize;
     loop {
@@ -668,11 +669,32 @@ async fn read_json_line(
     Ok((buf[..total].to_vec(), Vec::new()))
 }
 
+/// Reads what is left of a stream an earlier read has already taken from,
+/// which is nothing when that read reached the stream's end.
+///
+/// noq 1.7.0's own `read_to_end` fails with `ClosedStream` in that last case,
+/// which a request that arrives whole in one packet always is. Fixed upstream
+/// after 1.7.0 (<https://github.com/n0-computer/noq/pull/948>), and this can
+/// give way to it once a release carries the fix.
+async fn read_rest(
+    recv: &mut noq::RecvStream,
+    max_len: usize,
+) -> Result<Vec<u8>, noq::ReadToEndError> {
+    let mut rest = Vec::new();
+    while let Some(chunk) = recv.read_chunk(usize::MAX).await? {
+        if chunk.len() > max_len - rest.len() {
+            return Err(noq::ReadToEndError::TooLong);
+        }
+        rest.extend_from_slice(&chunk);
+    }
+    Ok(rest)
+}
+
 // spec: WIRE#subscription-requests
 // spec: EVT#ordering
 async fn event_stream_task(
     state: Arc<OiState>,
-    mut send: quinn::SendStream,
+    mut send: noq::SendStream,
     rx: tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>,
 ) {
     // spec: SEC#responses-and-events
@@ -829,7 +851,7 @@ mod connection_tests {
 
     use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-    use quinn::Endpoint;
+    use noq::Endpoint;
     use seedling_protocol::{
         actor::Actor,
         client::{ClientAuth, OiClient},
@@ -837,8 +859,14 @@ mod connection_tests {
     };
     use serde_json::json;
 
-    use super::{DEFAULT_MAX_STREAMS, MAX_REQUEST_SIZE, build_tls_config, handle_connection};
-    use crate::oi::{state::OiState, test_support::TestOi};
+    use super::{
+        DEFAULT_MAX_STREAMS, MAX_REQUEST_SIZE, build_tls_config, handle_connection, read_json_line,
+        read_rest,
+    };
+    use crate::oi::{
+        state::OiState,
+        test_support::{TestOi, loopback},
+    };
 
     /// Run the real connection handler against a real endpoint.
     fn spawn_server(state: Arc<OiState>) -> SocketAddr {
@@ -848,9 +876,9 @@ mod connection_tests {
     fn spawn_server_with_streams(state: Arc<OiState>, max_streams: usize) -> SocketAddr {
         let key = IdentityKey::generate().expect("generate server key");
         let tls = build_tls_config(&key, Arc::clone(&state.trusted_keys));
-        let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
+        let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
         let endpoint = Endpoint::server(
-            quinn::ServerConfig::with_crypto(Arc::new(quic)),
+            noq::ServerConfig::with_crypto(Arc::new(quic)),
             "127.0.0.1:0".parse().unwrap(),
         )
         .expect("endpoint");
@@ -862,8 +890,9 @@ mod connection_tests {
                 let state = Arc::clone(&state);
                 let semaphore = Arc::clone(&semaphore);
                 tokio::spawn(async move {
+                    let peer = incoming.remote_address();
                     if let Ok(conn) = incoming.await {
-                        handle_connection(conn, state, semaphore).await;
+                        handle_connection(conn, peer, state, semaphore).await;
                     }
                 });
             }
@@ -880,13 +909,56 @@ mod connection_tests {
         serde_json::from_slice(&response).expect("a JSON response")
     }
 
+    // spec: TRN#key-exchange
+    #[test]
+    fn an_operator_connection_uses_the_post_quantum_key_exchange() {
+        let oi = TestOi::new();
+        oi.block_on(async {
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let handshake = client
+                .connection()
+                .handshake_data()
+                .expect("the handshake is complete")
+                .downcast::<noq::crypto::rustls::HandshakeData>()
+                .expect("a rustls handshake");
+            assert_eq!(
+                handshake.negotiated_key_exchange_group,
+                Some(rustls::NamedGroup::X25519MLKEM768)
+            );
+        });
+    }
+
+    // spec: WIRE#control-requests
+    #[tokio::test]
+    async fn a_request_that_arrives_whole_has_nothing_left_after_its_line() {
+        let link = loopback().await;
+        for request in [&b"{}\n"[..], b"{}"] {
+            let (mut send, _recv) = link.client.open_bi().await.expect("open stream");
+            send.write_all(request).await.expect("write");
+            send.finish().expect("finish");
+            // Resolves once the server's end has acknowledged everything, so
+            // the read below finds the line and the stream's end together.
+            send.stopped().await.expect("acknowledged");
+
+            let (_send, mut recv) = link.server.accept_bi().await.expect("accept");
+            let (line, _) = read_json_line(&mut recv, 1024).await.expect("opening line");
+            assert_eq!(line, request);
+            assert_eq!(read_rest(&mut recv, 1024).await.expect("rest"), b"");
+        }
+    }
+
     // spec: WIRE#actor-attribution
     // spec: WIRE#control-requests
     #[test]
     fn a_malformed_actor_or_an_oversized_request_is_requirements_invalid() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server(Arc::clone(&oi.state));
@@ -923,7 +995,6 @@ mod connection_tests {
     fn at_the_stream_limit_a_forward_stream_is_reset_and_a_request_is_busy() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server_with_streams(Arc::clone(&oi.state), 0);
@@ -939,8 +1010,8 @@ mod connection_tests {
                 .await
                 .expect("write the opening line");
             match recv.read_to_end(1 << 16).await {
-                Err(quinn::ReadToEndError::Read(quinn::ReadError::Reset(code))) => {
-                    assert_eq!(code, quinn::VarInt::from_u32(0));
+                Err(noq::ReadToEndError::Read(noq::ReadError::Reset(code))) => {
+                    assert_eq!(code, noq::VarInt::from_u32(0));
                 }
                 other => panic!("a forward data stream is reset, not answered: {other:?}"),
             }
@@ -961,7 +1032,6 @@ mod connection_tests {
             .unwrap();
         }
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
@@ -1017,7 +1087,6 @@ mod connection_tests {
             .unwrap();
         }
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server(Arc::clone(&oi.state));
@@ -1062,7 +1131,6 @@ mod connection_tests {
         let dir = tempfile::tempdir().unwrap();
         oi.seed_unmappable_site_volume(dir.path(), "share");
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server(Arc::clone(&oi.state));
@@ -1146,7 +1214,6 @@ mod connection_tests {
         .unwrap();
         oi.install("demo");
         let reason = oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image("docker.io/library/busybox:1.37")
@@ -1212,7 +1279,6 @@ mod connection_tests {
         )
         .unwrap();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
@@ -1298,7 +1364,6 @@ mod connection_tests {
         )
         .unwrap();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
@@ -1355,8 +1420,6 @@ mod connection_tests {
     fn revoking_a_key_closes_the_connection_it_authenticated() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
             let identity = ClientIdentity::ephemeral();
             let trusted = Arc::clone(&oi.state.trusted_keys);
             oi.state.db.call({
@@ -1404,7 +1467,6 @@ mod connection_tests {
     fn a_web_interfaces_listeners_are_held_while_its_connection_is_open() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let addr = spawn_server(Arc::clone(&oi.state));
             let web = |id: &str| Actor {
                 kind: Some("web".to_owned()),
@@ -1475,8 +1537,6 @@ mod connection_tests {
     fn revoking_one_key_leaves_another_clients_connection_alone() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
             let staying = ClientIdentity::ephemeral();
             let going = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(staying.fingerprint.clone());
@@ -1502,11 +1562,22 @@ mod auth_tests {
     use std::net::SocketAddr;
     use std::time::Duration;
 
-    use quinn::Endpoint;
+    use noq::Endpoint;
+    use rustls::{
+        ClientConnection, DigitallySignedStruct, NamedGroup, ServerConnection, SignatureScheme,
+        client::{
+            AlwaysResolvesClientRawPublicKeys,
+            danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        },
+        crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs::kx_group},
+    };
+    use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
     use seedling_protocol::{
+        OI_ALPN,
         actor::Actor,
         client::{ClientAuth, OiClient},
         keys::{ClientIdentity, IdentityKey},
+        tls,
     };
 
     use super::{Arc, build_tls_config, publish_fingerprint};
@@ -1535,8 +1606,8 @@ mod auth_tests {
     /// complete the handshake. Returns the bound address.
     fn spawn_oi_server(key: &IdentityKey, trusted: TrustedKeys) -> SocketAddr {
         let tls = build_tls_config(key, trusted);
-        let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
-        let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic));
+        let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
+        let server_config = noq::ServerConfig::with_crypto(Arc::new(quic));
         let endpoint =
             Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).expect("endpoint");
         let addr = endpoint.local_addr().expect("local addr");
@@ -1584,8 +1655,6 @@ mod auth_tests {
     // obtain a usable connection, while a trusted key is admitted.
     #[tokio::test]
     async fn rejects_untrusted_client_key_and_admits_trusted() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let authorized = ClientIdentity::ephemeral();
         let stranger = ClientIdentity::ephemeral();
 
@@ -1616,8 +1685,6 @@ mod auth_tests {
     // pinning the server and the server checking the client.
     #[tokio::test]
     async fn ed25519_and_p384_keys_handshake_with_each_other() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let p384 = || IdentityKey::generate().expect("generate P-384");
         for (server_key, client) in [
             (ed25519_key(), ClientIdentity::from(p384())),
@@ -1638,6 +1705,138 @@ mod auth_tests {
             assert!(
                 connection_admitted(addr, pin, &client).await,
                 "{pairing}: the handshake should complete"
+            );
+        }
+    }
+
+    /// A client configuration offering `groups`, in that order.
+    fn client_offering(
+        identity: &ClientIdentity,
+        groups: &[&'static dyn SupportedKxGroup],
+    ) -> rustls::ClientConfig {
+        #[derive(Debug)]
+        struct AcceptAnyServerKey;
+
+        impl ServerCertVerifier for AcceptAnyServerKey {
+            fn verify_server_cert(
+                &self,
+                _end_entity: &CertificateDer<'_>,
+                _intermediates: &[CertificateDer<'_>],
+                _server_name: &ServerName<'_>,
+                _ocsp_response: &[u8],
+                _now: UnixTime,
+            ) -> Result<ServerCertVerified, rustls::Error> {
+                Ok(ServerCertVerified::assertion())
+            }
+
+            fn verify_tls12_signature(
+                &self,
+                message: &[u8],
+                cert: &CertificateDer<'_>,
+                dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                tls::verify_tls12_signature(message, cert, dss)
+            }
+
+            fn verify_tls13_signature(
+                &self,
+                message: &[u8],
+                cert: &CertificateDer<'_>,
+                dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                tls::verify_tls13_raw_key_signature(message, cert, dss)
+            }
+
+            fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+                tls::signature_schemes()
+            }
+
+            fn requires_raw_public_keys(&self) -> bool {
+                true
+            }
+        }
+
+        let provider = CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..CryptoProvider::clone(&tls::provider())
+        };
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("the provider supports TLS 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerKey))
+            .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
+                identity.to_certified_key(),
+            )));
+        config.alpn_protocols = vec![OI_ALPN.to_vec()];
+        config
+    }
+
+    /// Complete a handshake in memory and return the group both ends used.
+    fn negotiate(server: rustls::ServerConfig, client: rustls::ClientConfig) -> NamedGroup {
+        let mut server = ServerConnection::new(Arc::new(server)).expect("server connection");
+        let mut client =
+            ClientConnection::new(Arc::new(client), "seedling".try_into().expect("a DNS name"))
+                .expect("client connection");
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).expect("write to memory");
+            }
+            server.read_tls(&mut wire.as_slice()).expect("read");
+            server.process_new_packets().expect("server handshake");
+
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).expect("write to memory");
+            }
+            client.read_tls(&mut wire.as_slice()).expect("read");
+            client.process_new_packets().expect("client handshake");
+        }
+        let group = client.negotiated_key_exchange_group().expect("a group");
+        assert_eq!(
+            server
+                .negotiated_key_exchange_group()
+                .expect("a group")
+                .name(),
+            group.name()
+        );
+        group.name()
+    }
+
+    // spec: TRN#key-exchange
+    #[test]
+    fn the_server_uses_the_first_group_the_client_lists_that_it_supports() {
+        let identity = ClientIdentity::ephemeral();
+        let trusted = new_trusted_keys();
+        trusted.insert(identity.fingerprint.clone());
+        let key = IdentityKey::generate().expect("server key");
+
+        let hybrid = kx_group::X25519MLKEM768;
+        let classical = kx_group::X25519;
+        for (offered, expected) in [
+            (vec![hybrid, classical], NamedGroup::X25519MLKEM768),
+            (vec![hybrid], NamedGroup::X25519MLKEM768),
+            (vec![classical, hybrid], NamedGroup::X25519),
+            // What every release before X25519MLKEM768 support offers.
+            (
+                vec![classical, kx_group::SECP256R1, kx_group::SECP384R1],
+                NamedGroup::X25519,
+            ),
+            // One the server does not support, listed first.
+            (
+                vec![kx_group::MLKEM1024, hybrid],
+                NamedGroup::X25519MLKEM768,
+            ),
+        ] {
+            let names: Vec<_> = offered.iter().map(|group| group.name()).collect();
+            assert_eq!(
+                negotiate(
+                    build_tls_config(&key, Arc::clone(&trusted)),
+                    client_offering(&identity, &offered),
+                ),
+                expected,
+                "client offering {names:?}"
             );
         }
     }

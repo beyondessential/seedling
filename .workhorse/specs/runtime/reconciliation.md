@@ -95,7 +95,7 @@ The runtime MUST bound how many resource instances an iteration observes or acts
 ## Applying absolute state
 
 An app contributes to absolute state while it is `Installed` or `Uninstalling`.
-The runtime MUST withdraw a contribution only when the resources making it leave the app's desired state, or when the app moves to `NotInstalled`.
+The runtime MUST withdraw a contribution only when the resources making it leave the app's desired state or are held `Unscheduled` in it, or when the app moves to `NotInstalled`.
 The runtime MUST NOT withdraw a contribution because it failed to compute it.
 
 If an iteration cannot compute the contribution of every contributing app to an item of absolute state, the runtime MUST NOT apply that item in that iteration.

@@ -12,12 +12,12 @@ use rustls::{
     client::danger::HandshakeSignatureValid,
     server::danger::{ClientCertVerified, ClientCertVerifier},
 };
-use rustls_pki_types::{CertificateDer, SubjectPublicKeyInfoDer, UnixTime};
+use rustls_pki_types::{CertificateDer, UnixTime};
 use subtle::ConstantTimeEq;
 
 use crate::runtime::db::Db;
 
-use seedling_protocol::keys;
+use seedling_protocol::{keys, tls};
 
 // ---------------------------------------------------------------------------
 // In-memory trusted key set
@@ -266,39 +266,6 @@ pub fn revoke_key(db: &Db, trusted: &TrustedKeys, fp: &str) -> rusqlite::Result<
 // Client certificate verifier
 // ---------------------------------------------------------------------------
 
-fn ring_verify_tls12(
-    message: &[u8],
-    cert: &CertificateDer<'_>,
-    dss: &DigitallySignedStruct,
-) -> Result<HandshakeSignatureValid, rustls::Error> {
-    rustls::crypto::verify_tls12_signature(
-        message,
-        cert,
-        dss,
-        &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-    )
-}
-
-fn ring_verify_tls13_rpk(
-    message: &[u8],
-    cert: &CertificateDer<'_>,
-    dss: &DigitallySignedStruct,
-) -> Result<HandshakeSignatureValid, rustls::Error> {
-    rustls::crypto::verify_tls13_signature_with_raw_key(
-        message,
-        &SubjectPublicKeyInfoDer::from(cert.as_ref()),
-        dss,
-        &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-    )
-}
-
-// spec: TRN#client-authentication
-fn ring_schemes() -> Vec<SignatureScheme> {
-    rustls::crypto::ring::default_provider()
-        .signature_verification_algorithms
-        .supported_schemes()
-}
-
 #[derive(Debug)]
 pub struct SeedlingClientVerifier {
     pub trusted: TrustedKeys,
@@ -332,7 +299,7 @@ impl ClientCertVerifier for SeedlingClientVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls12(message, cert, dss)
+        tls::verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -341,11 +308,11 @@ impl ClientCertVerifier for SeedlingClientVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        ring_verify_tls13_rpk(message, cert, dss)
+        tls::verify_tls13_raw_key_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        ring_schemes()
+        tls::signature_schemes()
     }
 
     fn requires_raw_public_keys(&self) -> bool {

@@ -57,7 +57,7 @@ impl Counters {
                     let key = (reading.metric, reading.labels, reading.part);
                     let rate = self.previous.get(&key).and_then(|&(total, then)| {
                         (reading.value >= total && at > then)
-                            .then(|| (reading.value - total) / (at - then))
+                            .then_some((reading.value - total) / (at - then))
                     });
                     let entry = rates.entry(series).or_default();
                     if let Some(rate) = rate {

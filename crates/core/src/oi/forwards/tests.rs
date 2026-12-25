@@ -101,7 +101,7 @@ fn a_stream_naming_no_live_forward_is_reset_not_finished() {
         assert!(
             matches!(
                 read,
-                Err(quinn::ReadToEndError::Read(quinn::ReadError::Reset(_)))
+                Err(noq::ReadToEndError::Read(noq::ReadError::Reset(_)))
             ),
             "a finished stream reads as a complete transfer: {read:?}"
         );

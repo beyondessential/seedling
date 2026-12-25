@@ -63,6 +63,18 @@ The runtime MUST file an [`ingress_conflict`](../runtime/faults.md#ingress-and-s
 Once the served ingress no longer makes a conflicting claim, the runtime MUST serve the other.
 How an app's ingress and a site ingress attachment making conflicting claims are handled is specified by [ingress conflicts](../runtime/site-resources.md#ingress-conflicts).
 
+### Stopped ingresses
+
+An ingress is stopped while its app's [desired state](../runtime/reconciliation.md#desired-state) holds it `Unscheduled`.
+An ingress an operator [stopped](../interface/app-control.md#resource-stop) MUST also stay stopped while a [lifecycle operation](../overview.md#lifecycle-operation) that has not started it is in progress.
+
+The runtime MUST leave a stopped ingress, and any [redirect](#redirect-to-https) it declares, out of the proxy configuration.
+A stopped ingress makes no [claim](../runtime/proxy.md#shared-ports) that conflicts with another app's ingress or with a site ingress attachment.
+The runtime MUST go on obtaining a [certificate](#certificates) for a stopped TLS-terminating ingress.
+
+> [!NOTE]
+> Keeping the certificate current lets the ingress be served as soon as it is started again.
+
 ## Hostnames
 
 A `hostname` MUST meet all of the following, and any other hostname MUST throw:

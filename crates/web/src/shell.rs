@@ -4,8 +4,8 @@ use tokio::io::AsyncWriteExt as _;
 use crate::proxy::PeekedRequest;
 use crate::state::AppState;
 
-/// Read a single newline-terminated line from a Quinn RecvStream.
-async fn read_shell_line(recv: &mut quinn::RecvStream) -> Result<Vec<u8>, String> {
+/// Read a single newline-terminated line from a daemon stream.
+async fn read_shell_line(recv: &mut noq::RecvStream) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -27,10 +27,10 @@ async fn read_shell_line(recv: &mut quinn::RecvStream) -> Result<Vec<u8>, String
 /// The browser's `UniRouter` reads this prefix to route the remaining bytes
 /// to the correct shell session handler.
 async fn open_prefixed_wt_uni(
-    wt_conn: &wtransport::Connection,
+    wt_conn: &web_transport_noq::Session,
     stream_id: u64,
-) -> Result<wtransport::SendStream, Box<dyn std::error::Error + Send + Sync>> {
-    let mut send = wt_conn.open_uni().await?.await?;
+) -> Result<web_transport_noq::SendStream, Box<dyn std::error::Error + Send + Sync>> {
+    let mut send = wt_conn.open_uni().await?;
     send.write_all(&stream_id.to_be_bytes()).await?;
     Ok(send)
 }
@@ -93,8 +93,8 @@ impl Drop for ShellSessionGuard {
 /// the browser's session, and relays stdin and the exit frame over the bidi.
 pub async fn handle_shell_start(
     state: AppState,
-    wt_conn: wtransport::Connection,
-    mut wt_send: wtransport::SendStream,
+    wt_conn: web_transport_noq::Session,
+    mut wt_send: web_transport_noq::SendStream,
     peeked: PeekedRequest,
 ) {
     // 1. Open a bidi on the shared daemon connection.

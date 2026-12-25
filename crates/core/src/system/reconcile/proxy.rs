@@ -24,19 +24,23 @@ use crate::{
 use super::{RunningPod, site_proxy::AppServe};
 
 pub(super) struct ProxyBuildOutput {
-    /// Each ingress with what the proxy serves for it. None is left out yet:
-    /// conflicts between ingresses are resolved over every app's, which only
-    /// the caller holds.
+    /// Each ingress that is not stopped, with what the proxy serves for it. No
+    /// other is left out yet: conflicts between ingresses are resolved over
+    /// every app's, which only the caller holds.
     // spec: ING#claims-across-apps
     pub ingresses: Vec<(IngressDef, AppServe)>,
     /// Hostnames of ingresses that terminate TLS or DTLS without terminating
-    /// HTTP. They have no virtual host for the proxy to acquire a certificate
-    /// through, so each is handed to it as a certificate to obtain.
+    /// HTTP, and of stopped ones terminating any of them. They have no virtual
+    /// host for the proxy to acquire a certificate through, so each is handed
+    /// to it as a certificate to obtain.
     // spec: ING#certificates
+    // spec: ING#stopped-ingresses
     pub certificate_hostnames: Vec<String>,
-    /// Observations to persist regardless of apply outcome (ingress_configured + uninstall).
+    /// Observations to persist regardless of apply outcome (ingress_configured).
     pub observations: Vec<(ResourceInstance, &'static str, serde_json::Value)>,
-    /// Observations to persist only after successful apply (ingress_ready).
+    /// Observations to persist only after successful apply (ingress_ready, and
+    /// a stopped ingress's teardown).
+    // spec: OBS#recording
     pub ready_observations: Vec<(ResourceInstance, &'static str, serde_json::Value)>,
 }
 
@@ -82,6 +86,21 @@ pub(super) fn collect(
             Some(ingress.name.as_str()),
         )?;
 
+        // spec: ING#stopped-ingresses
+        if desired.stops(&ingress_instance) {
+            if def.tls || def.dtls {
+                certificate_hostnames.push(def.hostname);
+            }
+            continue;
+        }
+
+        observations.push((
+            ingress_instance.clone(),
+            "ingress_configured",
+            serde_json::json!({}),
+        ));
+        ready_observations.push((ingress_instance, "ingress_ready", serde_json::json!({})));
+
         if def.http_terminate.is_none() {
             if def.tls || def.dtls {
                 certificate_hostnames.push(def.hostname.clone());
@@ -114,23 +133,8 @@ pub(super) fn collect(
             };
             ingresses.push((def, serve));
 
-            observations.push((
-                ingress_instance.clone(),
-                "ingress_configured",
-                serde_json::json!({}),
-            ));
-            ready_observations.push((ingress_instance, "ingress_ready", serde_json::json!({})));
-
             continue;
         }
-
-        observations.push((
-            ingress_instance.clone(),
-            "ingress_configured",
-            serde_json::json!({}),
-        ));
-
-        ready_observations.push((ingress_instance, "ingress_ready", serde_json::json!({})));
 
         // One scan and one clone per distinct service rather than per
         // ingress: several ingresses commonly hang off one service (the
@@ -178,13 +182,13 @@ pub(super) fn collect(
             ResourceKind::Ingress,
             Some(ingress.name.as_str()),
         )?;
-        observations.push((ingress_instance.clone(), "stop_sent", serde_json::json!({})));
-        observations.push((
+        ready_observations.push((ingress_instance.clone(), "stop_sent", serde_json::json!({})));
+        ready_observations.push((
             ingress_instance.clone(),
             "ingress_removed",
             serde_json::json!({}),
         ));
-        observations.push((
+        ready_observations.push((
             ingress_instance.clone(),
             "ingress_cleaned_up",
             serde_json::json!({}),
@@ -328,7 +332,8 @@ pub(super) fn collect_http_routes(
     // entries under the same name, all of which become upstreams for any
     // prefix the deployment claims.
     let mut pod_ips_for_resource: BTreeMap<String, Vec<std::net::Ipv6Addr>> = BTreeMap::new();
-    for p in running_pods {
+    // spec: PRX#route-emission
+    for p in running_pods.iter().filter(|p| p.serves(service_name)) {
         if let Some(name) = p.instance.name.as_ref() {
             pod_ips_for_resource
                 .entry(name.clone())
@@ -643,6 +648,86 @@ mod certificate_tests {
 }
 
 #[cfg(test)]
+mod stopped_ingress_tests {
+    use super::*;
+    use crate::{runtime::EphemeralInstanceRegistry, tests::run_test_script_app};
+
+    // spec: ING#stopped-ingresses
+    // spec: OBS#recording
+    #[test]
+    fn a_stopped_ingress_is_left_out_and_keeps_its_certificate() {
+        let app = run_test_script_app(
+            r#"
+            let web = app.service("web");
+            web.ingress("site.example.com", 443).tls(Terminate.Https, Output.Http1).redirect();
+            web.ingress("db.example.com", 5432).tls(Terminate.Tls, Output.Tcp);
+            web.ingress("voip.example.com", 5684).tls(Terminate.Dtls, Output.Udp);
+            web.ingress("raw.example.com", 2222);
+            web.ingress("kept.example.com", 443).tls(Terminate.Https, Output.Http1);
+        "#,
+        );
+        let def = app.def.load();
+        let name = AppName::new_unchecked("demo");
+        let registry = EphemeralInstanceRegistry::new();
+        let stopped = def
+            .resources
+            .keys()
+            .filter(|id| id.kind == ResourceKind::Ingress)
+            .map(|id| (id.kind, id.name.to_string()))
+            .filter(|(_, name)| name != "kept.example.com:443")
+            .collect();
+        let desired = crate::runtime::desired::compute(
+            &name,
+            &def,
+            None,
+            &registry,
+            &Default::default(),
+            &stopped,
+        )
+        .expect("computes");
+
+        let out = collect(
+            &def,
+            &desired,
+            &"fd5e:ed12:3456::/48".parse().unwrap(),
+            &registry,
+            &name,
+            &[],
+        )
+        .expect("collects");
+
+        let served: Vec<_> = out.ingresses.iter().map(|(d, _)| &d.hostname).collect();
+        assert_eq!(served, ["kept.example.com"]);
+        let mut hostnames = out.certificate_hostnames;
+        hostnames.sort();
+        assert_eq!(
+            hostnames,
+            ["db.example.com", "site.example.com", "voip.example.com"]
+        );
+
+        let recorded = |observations: &[(ResourceInstance, &'static str, _)], name: &str| {
+            observations
+                .iter()
+                .filter(|(i, _, _): &&(ResourceInstance, _, serde_json::Value)| {
+                    i.name.as_deref() == Some(name)
+                })
+                .map(|(_, kind, _)| *kind)
+                .collect::<Vec<_>>()
+        };
+        assert!(recorded(&out.observations, "raw.example.com:2222").is_empty());
+        assert_eq!(
+            recorded(&out.ready_observations, "raw.example.com:2222"),
+            ["stop_sent", "ingress_removed", "ingress_cleaned_up"],
+            "it is stopped only once a configuration without it is applied"
+        );
+        assert_eq!(
+            recorded(&out.ready_observations, "kept.example.com:443"),
+            ["ingress_ready"]
+        );
+    }
+}
+
+#[cfg(test)]
 mod upstream_port_tests {
     use super::*;
     use crate::{runtime::EphemeralInstanceRegistry, tests::run_test_script_app};
@@ -748,6 +833,7 @@ mod route_emission_tests {
             pod_ip: ip.parse().unwrap(),
             resource,
             observed_healthy: true,
+            stopped_services: Default::default(),
         }
     }
 

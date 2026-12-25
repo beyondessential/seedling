@@ -13,9 +13,9 @@ use sha2::{Digest, Sha256};
 use crate::system::{
     priority::AppStandings,
     types::{
-        ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, DataPlaneRules,
-        ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary, ProxyConfig,
-        ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
+        Confinement, ContainerFilter, ContainerSpec, ContainerState, ContainerSummary,
+        DataPlaneRules, ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary,
+        ProxyConfig, ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
     },
 };
 
@@ -173,6 +173,11 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// is a runtime that could not say, never a "no".
     // spec: ACTU#user-namespace-facilities
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>>;
+    /// Whether the host confines containers, and whether the runtime's own
+    /// policy is confining them. An `Err` is a host whose state could not be
+    /// established, never one without the policy.
+    // spec: ACTU#container-confinement
+    fn confinement<'a>(&'a self) -> BoxFuture<'a, Result<Confinement, BoxError>>;
     /// The user the locally stored image `reference` is configured to run as,
     /// and its own user and group databases. A file the image does not have
     /// is `None`; an `Err` is a runtime that could not read the image, never

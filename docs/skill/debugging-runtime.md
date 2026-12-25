@@ -149,6 +149,10 @@ exactly what happened:
   `stop_sent` → `network_removed` → `network_cleaned_up`.
 - **Ingress**: `ingress_configured` → `ingress_ready` → (ready). Teardown:
   `stop_sent` → `ingress_removed` → `ingress_cleaned_up`.
+
+  A service or ingress keeps its instance across a stop, so its history
+  holds one set-up and teardown sequence per stop and start. While it is
+  torn down, `scheduled()`, `running()` and `ready()` barriers wait on it.
 - **Volumes**: `volume_created` → `volume_ready` → (ready). Teardown:
   `stop_sent` → `volume_removed` → `volume_cleaned_up`.
   A named tmpfs volume is also kept in line with its declared writes. Its
@@ -268,3 +272,25 @@ Faults that hold containers back:
   through the image's `/etc/passwd` or `/etc/group` to an ID the namespace
   does not map. Set `.user(...)` to an ID within 0 to 65535, or rebuild the
   image with one.
+
+### 8. AppArmor
+
+On a host with AppArmor enabled, containers run under the profile
+`seedling-container`. A program that hangs with nothing in its logs may be
+having its signals denied:
+
+```bash
+cat /sys/module/apparmor/parameters/enabled                    # Y where AppArmor is on
+sudo grep seedling-container /sys/kernel/security/apparmor/profiles   # name and mode
+sudo podman inspect <container> --format '{{.AppArmorProfile}}'
+sudo dmesg | grep 'apparmor="DENIED"'
+```
+
+`confinement_policy_missing` means AppArmor is on and that profile is not
+confining containers, and `confinement_policy_undetermined` that the daemon
+could not tell. Neither holds containers back. With the profile not loaded,
+containers start under Podman's default, where PostgreSQL among others hangs;
+with it loaded in a mode that denies nothing, complain among them, they are
+named under it and nothing it specifies is denied them. A container keeps the
+profile it was started with, so start it again once the profile is loaded. See
+"AppArmor" in [deploying.md](../deploying.md#apparmor).

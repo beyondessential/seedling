@@ -31,7 +31,7 @@ use super::{
     ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
-    types::{ActiveState, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
+    types::{ActiveState, Confinement, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
     volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner},
 };
 
@@ -157,6 +157,8 @@ pub struct StubContainerRuntime {
     image_user_reads: AtomicUsize,
     /// Whether reading an image's user files fails.
     refuse_image_user_files: AtomicBool,
+    /// How the host confines containers, or why that cannot be established.
+    confinement: Mutex<Result<Confinement, String>>,
 }
 
 /// How a pull the stub is told to disturb goes instead of succeeding.
@@ -218,6 +220,7 @@ impl StubContainerRuntime {
             image_users: Mutex::default(),
             image_user_reads: AtomicUsize::new(0),
             refuse_image_user_files: AtomicBool::new(false),
+            confinement: Mutex::new(Ok(Confinement::NotEnforced)),
         }
     }
 
@@ -245,6 +248,12 @@ impl StubContainerRuntime {
     #[cfg(test)]
     pub(crate) fn image_user_reads(&self) -> usize {
         self.image_user_reads.load(Ordering::SeqCst)
+    }
+
+    /// Set what the host answers about confining containers.
+    #[cfg(test)]
+    pub(crate) fn set_confinement(&self, confinement: Result<Confinement, String>) {
+        *self.confinement.lock() = confinement;
     }
 
     /// Make every later read of an image's user files fail, or succeed again.
@@ -537,6 +546,10 @@ impl ContainerRuntime for StubContainerRuntime {
 
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
         async move { Ok(true) }.boxed()
+    }
+
+    fn confinement<'a>(&'a self) -> BoxFuture<'a, Result<Confinement, BoxError>> {
+        async move { self.confinement.lock().clone().map_err(Into::into) }.boxed()
     }
 
     fn image_user_files<'a>(

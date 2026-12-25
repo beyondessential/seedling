@@ -1,0 +1,71 @@
+#!/bin/bash
+# Runs in the guest, from the home directory, as the image's login account.
+set -euo pipefail
+
+# Neither the image nor the package enables the socket the daemon drives
+# Podman through.
+sudo systemctl enable --now podman.socket
+
+# The packaged units listen on the tailnet interface, which has no address in a
+# guest that is not logged in to Tailscale, and sign operators in by their
+# tailnet identity. Written before the package goes in, so that its first start
+# is already the one the rig needs.
+dropin() {
+    sudo install -d "/etc/systemd/system/$1.d"
+    printf '[Service]\nImportCredential=rig.*\nExecStartPre=\nExecStart=\nExecStart=%s\n' "$2" | sudo tee "/etc/systemd/system/$1.d/rig.conf" > /dev/null
+}
+dropin seedling.service "/usr/bin/seedling --data-dir /var/lib/seedling --audit-log /var/log/seedling/audit.log --interface lo"
+# The browser is told to open live events on the port they are bound to, so that
+# is the port the lease's host forwards, which the guest is given as it boots.
+# shellcheck disable=SC2016 # expanded by the unit's shell
+dropin seedling-web.service '/bin/sh -c "exec /usr/bin/seedling-web --config /etc/seedling/web.toml --daemon-fingerprint-file /var/lib/seedling/oi.fingerprint --key-file /var/lib/seedling/web.key --listen 0.0.0.0:7894 --wt-listen 0.0.0.0:$$(cat %d/rig.port.events 2>/dev/null || echo 7893)"'
+
+# Seedling's proxy and resolver containers connect to the daemon on the host,
+# which the image's firewall drops: without these no app answers over HTTPS and
+# no container resolves an outside name.
+sudo ufw allow in on sdl-proxy to any port 7892 proto tcp > /dev/null
+sudo ufw allow in on sdl-resolver to any port 53 > /dev/null
+# The daemon binds the address its proxy fetches certificates from once, as it
+# starts, and after a boot that address does not exist yet.
+echo "net.ipv6.ip_nonlocal_bind = 1" | sudo tee /etc/sysctl.d/90-rig.conf > /dev/null
+sudo sysctl -q -p /etc/sysctl.d/90-rig.conf
+
+# apt reads the package as its own user, which cannot enter this home.
+sudo install -m 644 seedling.deb /var/cache/seedling.deb
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /var/cache/seedling.deb argon2 > apt.log 2>&1 || { cat apt.log >&2; exit 1; }
+sudo rm /var/cache/seedling.deb
+
+hash="$(printf %s seedling-rig | argon2 "$(head -c 16 /dev/urandom | base64)" -id -e)"
+sudo sed -i "s|^# password_hash = .*|password_hash = '$hash'|" /etc/seedling/web.toml
+sudo grep -q '^password_hash = ' /etc/seedling/web.toml || { echo "web.toml has no password_hash line to set" >&2; exit 1; }
+sudo ufw allow 7894/tcp > /dev/null
+# The live events port differs from lease to lease. Everything the host forwards
+# arrives from this address, QEMU's name for the host.
+sudo ufw allow from 10.0.2.2 proto udp > /dev/null
+sudo systemctl restart seedling-web
+
+sudo install -m 755 seedling/.workhorse/rigs/shared/vm/rig-ctl seedling/.workhorse/rigs/shared/vm/rig-curl /usr/local/bin/
+
+wait_for() {
+    local what="$1" i
+    shift
+    for i in $(seq 120); do
+        "$@" > /dev/null 2>&1 && return
+        sleep 2
+    done
+    echo "$what did not come up in $((i * 2)) seconds" >&2
+    sudo journalctl -u seedling --no-pager -n 50 >&2
+    rig-ctl faults >&2 || true
+    exit 1
+}
+
+wait_for "the daemon" rig-ctl status
+wait_for "the web interface" curl -fsS http://127.0.0.1:7894/healthz
+
+# Not workloads-tour: while it is installed the daemon cannot work out what it
+# should run, and holds back the routes of every other app with it.
+seedling/.workhorse/rigs/shared/fixtures.sh rig-ctl seedling/demos \
+    hello-world http-tour actions-and-gates paired-provider paired-consumer
+for app in hello-world http-tour actions-and-gates paired-consumer; do
+    wait_for "$app" rig-curl -fsS --max-time 5 "https://$app.demo.internal/"
+done

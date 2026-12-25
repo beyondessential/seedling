@@ -1,0 +1,43 @@
+#!/bin/bash
+# Runs in the guest, from the home directory, as the image's login account.
+#   guest-build <package version>
+# Leaves the package at ~/seedling.deb.
+set -euo pipefail
+version="$1"
+
+# The image mounts /tmp noexec, and rustup's installer runs from TMPDIR.
+export TMPDIR="$HOME/tmp"
+mkdir -p "$TMPDIR" target sccache
+
+# Deleting the target directory does not shrink the build's disk image, so keep
+# it from growing.
+btrfs property set target compression zstd
+
+export DEBIAN_FRONTEND=noninteractive
+sudo apt-get update -qq
+sudo --preserve-env=DEBIAN_FRONTEND apt-get install -y -qq \
+    build-essential pkg-config libsystemd-dev libtss2-dev > apt.log 2>&1 || { cat apt.log >&2; exit 1; }
+
+mkdir -p bin
+tar -xzf sccache.tar.gz -C bin --strip-components=1 --wildcards '*/sccache'
+
+curl --proto '=https' -fsSL https://sh.rustup.rs -o rustup.sh
+sh rustup.sh -y -q --profile minimal --default-toolchain none
+. "$HOME/.cargo/env"
+
+cd seedling
+# The profile matches the stub rig's.
+SKIP_FRONTEND_BUILD=1 \
+CARGO_TARGET_DIR="$HOME/target" \
+CARGO_INCREMENTAL=0 \
+CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+RUSTC_WRAPPER="$HOME/bin/sccache" \
+SCCACHE_DIR="$HOME/sccache" \
+    cargo build --locked -p seedling -p seedling-web -p seedling-ctl
+SCCACHE_DIR="$HOME/sccache" "$HOME/bin/sccache" --show-stats
+SCCACHE_DIR="$HOME/sccache" "$HOME/bin/sccache" --stop-server > /dev/null
+
+target="$(uname -m)-unknown-linux-gnu"
+etc/ci/build-deb.sh "$target" "$version" "$HOME/target/debug"
+mv "seedling-$target-$version.deb" "$HOME/seedling.deb"
+rm -rf "$HOME/target"

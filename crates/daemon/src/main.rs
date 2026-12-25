@@ -253,9 +253,7 @@ async fn main() {
         }
     });
 
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("ring crypto provider already installed");
+    seedling_protocol::tls::install_default_provider();
 
     let script_limits = args.script_limits;
 
@@ -1280,7 +1278,7 @@ async fn main() {
 
     tracing::info!("shutting down");
     for ep in &oi_endpoints {
-        ep.close(quinn::VarInt::from_u32(0), b"shutdown");
+        ep.close(noq::VarInt::from_u32(0), b"shutdown");
     }
     for ep in oi_endpoints {
         ep.wait_idle().await;

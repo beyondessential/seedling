@@ -20,9 +20,9 @@ use crate::{
         BoxError, BoxFuture, ContainerRuntime, ProcessManager,
         priority::AppStandings,
         types::{
-            ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, ExecHandle,
-            ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary, TransientUnitSpec, UnitState,
-            UnitSummary,
+            Confinement, ContainerFilter, ContainerSpec, ContainerState, ContainerSummary,
+            ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary,
+            TransientUnitSpec, UnitState, UnitSummary,
         },
     },
 };
@@ -98,6 +98,11 @@ impl ContainerRuntime for Switchable<dyn ContainerRuntime> {
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
         let inner = self.get();
         async move { inner.maps_images_without_copying().await }.boxed()
+    }
+
+    fn confinement<'a>(&'a self) -> BoxFuture<'a, Result<Confinement, BoxError>> {
+        let inner = self.get();
+        async move { inner.confinement().await }.boxed()
     }
 
     fn image_user_files<'a>(
