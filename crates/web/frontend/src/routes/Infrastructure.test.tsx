@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { InfraComponent, InfraInstance, InfraStatus, MetricsQueryParams } from "../lib/types";
 import { renderWithSession } from "../test/harness";
@@ -143,6 +143,24 @@ describe("Infrastructure", () => {
       await waitFor(() => expect(asked()).toBe(2));
       // The graphs below the components are refreshed with them.
       await waitFor(() => expect(graphed()).toBeGreaterThan(before));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the graphs alone while the metrics section is closed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { request } = renderStatus();
+      await rowOf("Proxy");
+      const asked = () => request.mock.calls.filter(([m]) => m === "/infra/status").length;
+      const graphed = () => request.mock.calls.filter(([m]) => m === "/metrics/query").length;
+      fireEvent.click(screen.getByRole("button", { name: "Metrics" }));
+      const closed = graphed();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(asked()).toBe(2));
+      // The components above are read again; the graphs nobody is shown are not.
+      expect(graphed()).toBe(closed);
     } finally {
       vi.useRealTimers();
     }
