@@ -1,7 +1,4 @@
-//! The cryptography Seedling's connections use for TLS.
-//!
-//! It is a crate of its own so that the mesh, which also runs in programs that
-//! never speak the operator interface, shares it without that client.
+//! The cryptography both ends of the operator interface use for TLS.
 
 use std::sync::{Arc, LazyLock};
 

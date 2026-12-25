@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use rustls::{
     DigitallySignedStruct, DistinguishedName, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::aws_lc_rs,
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
     server::danger::{ClientCertVerified, ClientCertVerifier},
 };
@@ -102,25 +103,27 @@ const ALPN: &[u8] = b"bes.grove/1";
 
 fn server_tls() -> rustls::ServerConfig {
     let (chain, key) = certificate();
-    let mut tls = rustls::ServerConfig::builder_with_provider(seedling_tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_client_cert_verifier(Arc::new(Anyone))
-        .with_single_cert(chain, key)
-        .unwrap();
+    let mut tls =
+        rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_client_cert_verifier(Arc::new(Anyone))
+            .with_single_cert(chain, key)
+            .unwrap();
     tls.alpn_protocols = vec![ALPN.to_vec()];
     tls
 }
 
 fn client_tls() -> rustls::ClientConfig {
     let (chain, key) = certificate();
-    let mut tls = rustls::ClientConfig::builder_with_provider(seedling_tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(Anyone))
-        .with_client_auth_cert(chain, key)
-        .unwrap();
+    let mut tls =
+        rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Anyone))
+            .with_client_auth_cert(chain, key)
+            .unwrap();
     tls.alpn_protocols = vec![ALPN.to_vec()];
     tls
 }

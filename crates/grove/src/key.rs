@@ -12,6 +12,7 @@ use aws_lc_rs::{
 use rand::Rng;
 use rustls::{
     SignatureScheme,
+    crypto::aws_lc_rs::default_provider,
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 use snafu::Snafu;
@@ -289,7 +290,7 @@ impl MeshKey {
             &rcgen::PublicKeyData::subject_public_key_info(&pair),
         )
         .expect("generated keys are in the one encoding");
-        let signing = seedling_tls::provider()
+        let signing = default_provider()
             .key_provider
             .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
                 pair.serialize_der(),

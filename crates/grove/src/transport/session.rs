@@ -9,7 +9,7 @@ use noq::{
     },
 };
 use noq_proto::{TransportError, transport_parameters::TransportParameters};
-use rustls::{CipherSuite, quic::Version};
+use rustls::{CipherSuite, crypto::aws_lc_rs, quic::Version};
 
 use super::QUIC_VERSION;
 use crate::secret::StealthSecret;
@@ -17,7 +17,7 @@ use crate::secret::StealthSecret;
 /// The one cipher suite that protects the first packets of a connection.
 pub(super) fn suite() -> &'static rustls::quic::Suite {
     static SUITE: LazyLock<rustls::quic::Suite> = LazyLock::new(|| {
-        seedling_tls::provider()
+        aws_lc_rs::default_provider()
             .cipher_suites
             .iter()
             .filter(|suite| suite.suite() == CipherSuite::TLS13_AES_128_GCM_SHA256)
