@@ -1145,11 +1145,7 @@ fn an_event_occurred_no_later_than_the_identifier_it_is_published_under() {
     let mut last = Timestamp::from_microsecond(0).unwrap();
     for _ in 0..50 {
         let published = rx.try_recv_published().unwrap();
-        let occurred: Timestamp = serde_json::to_value(&published.event).unwrap()["timestamp"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let occurred = occurred_at(&published);
         assert!(
             occurred >= last,
             "an event occurred before the one before it"
@@ -1160,6 +1156,29 @@ fn an_event_occurred_no_later_than_the_identifier_it_is_published_under() {
         );
         last = occurred;
     }
+}
+
+/// When the event of `published` occurred, as the event itself gives it.
+fn occurred_at(published: &PublishedEvent) -> Timestamp {
+    serde_json::to_value(&published.event).unwrap()["timestamp"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+// spec: EVT#ordering
+#[test]
+fn a_restart_under_a_clock_put_back_stamps_nothing_before_the_last_event() {
+    // As a host leaves behind whose clock has gone back an hour since the last
+    // event it published.
+    let published = u64::try_from(Timestamp::now().as_microsecond()).unwrap() + 3_600_000_000;
+    let tx = event_channel(DEFAULT_CAPACITY, published);
+    let mut rx = tx.subscribe();
+    tx.server_busy("after a restart");
+    let event = rx.try_recv_published().unwrap();
+    assert!(event.event_id > published);
+    assert!(u64::try_from(occurred_at(&event).as_microsecond()).unwrap() >= published);
 }
 
 // spec: EVT#ordering
@@ -1176,11 +1195,16 @@ fn events_published_at_once_arrive_in_the_order_of_their_ids() {
             });
         }
     });
-    let ids: Vec<u64> = std::iter::from_fn(|| rx.try_recv_published().ok())
-        .map(|e| e.event_id)
-        .collect();
-    assert_eq!(ids.len(), 1600);
+    let published: Vec<_> = std::iter::from_fn(|| rx.try_recv_published().ok()).collect();
+    assert_eq!(published.len(), 1600);
+    let ids: Vec<u64> = published.iter().map(|e| e.event_id).collect();
     assert!(ids.is_sorted_by(|a, b| a < b));
+    // Events out of order by time would list in the history out of order too.
+    let times: Vec<Timestamp> = published.iter().map(occurred_at).collect();
+    assert!(
+        times.is_sorted(),
+        "events published at once went back in time"
+    );
 }
 
 // spec: EVT#event-objects

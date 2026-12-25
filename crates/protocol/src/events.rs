@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc, Mutex, PoisonError,
-    atomic::{AtomicI64, Ordering},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -942,16 +939,8 @@ pub fn event_channel(capacity: usize, last_id: u64) -> EventSender {
     }
 }
 
-/// When an event is occurring, never before an event that occurred already.
-///
-/// A clock put back would otherwise stamp an event before the ones published
-/// ahead of it, and below the identifier it is then published under.
-// spec: EVT#ordering
 fn now() -> Timestamp {
-    static LAST: AtomicI64 = AtomicI64::new(i64::MIN);
-    let now = Timestamp::now().as_microsecond();
-    let seen = LAST.fetch_max(now, Ordering::Relaxed);
-    Timestamp::from_microsecond(now.max(seen)).expect("a microsecond the clock gave")
+    Timestamp::now()
 }
 
 impl OiEvent {
@@ -988,29 +977,38 @@ impl EventSender {
         EventReceiver(self.tx.subscribe())
     }
 
-    /// Publish `event` under the next identifier.
+    /// Publish the event `stamp` builds, under the next identifier, at the
+    /// time that identifier is taken.
     ///
     /// Identifiers follow the clock, in microseconds, wherever it has moved on
     /// from the last one. An event that was published and never recorded, so
     /// that a restart knows nothing of it, still has a lesser identifier than
     /// the events after the restart.
+    ///
+    /// An event occurs when its identifier is taken, so that an event's
+    /// identifier is never below when it occurred, events that go one way by
+    /// identifier never go the other way by time, and a restart under a clock
+    /// put back since stamps nothing before the last event published, whose
+    /// identifier the host carries over.
     // spec: EVT#event-objects
     // spec: EVT#ordering
-    fn emit(&self, event: OiEvent) {
-        // The same clock the event was stamped from, which does not go back,
-        // so that an event's identifier is never below when it occurred.
-        let now = u64::try_from(now().as_microsecond()).unwrap_or(0);
+    fn emit_with(&self, stamp: impl FnOnce(Timestamp) -> OiEvent) {
         let mut last_id = self.last_id.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = u64::try_from(now().as_microsecond()).unwrap_or(0);
         *last_id = now.max(*last_id + 1);
+        let at = i64::try_from(*last_id)
+            .ok()
+            .and_then(|at| Timestamp::from_microsecond(at).ok())
+            .unwrap_or(Timestamp::MAX);
         let _ = self.tx.send(PublishedEvent {
             event_id: *last_id,
-            event,
+            event: stamp(at),
         });
     }
 
     pub fn app_registered(&self, app: &AppName, generation: u64, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::AppRegistered {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::AppRegistered {
+            timestamp,
             app: app.clone(),
             generation,
             actor,
@@ -1018,16 +1016,16 @@ impl EventSender {
     }
 
     pub fn app_deregistered(&self, app: &AppName, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::AppDeregistered {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::AppDeregistered {
+            timestamp,
             app: app.clone(),
             actor,
         });
     }
 
     pub fn app_seed_rotated(&self, app: &AppName, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::AppSeedRotated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::AppSeedRotated {
+            timestamp,
             app: app.clone(),
             actor,
         });
@@ -1042,8 +1040,8 @@ impl EventSender {
         changes: Vec<ParamChangeEntry>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::AppUpdated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::AppUpdated {
+            timestamp,
             app: app.clone(),
             generation,
             previous_generation,
@@ -1062,8 +1060,8 @@ impl EventSender {
         previous_generation: u64,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ParamsChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ParamsChanged {
+            timestamp,
             app: app.clone(),
             changes,
             generation,
@@ -1075,8 +1073,8 @@ impl EventSender {
     /// Emit `AppPhaseChanged`. `phase` is the lowercase snake-case phase name
     /// matching [`crate::events::OiEvent::AppPhaseChanged::phase`].
     pub fn app_phase_changed(&self, app: &AppName, phase: &str, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::AppPhaseChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::AppPhaseChanged {
+            timestamp,
             app: app.clone(),
             phase: phase.to_owned(),
             actor,
@@ -1092,8 +1090,8 @@ impl EventSender {
         previous_priority: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::AppPriorityChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::AppPriorityChanged {
+            timestamp,
             app: app.clone(),
             priority: priority.to_owned(),
             previous_priority: previous_priority.to_owned(),
@@ -1135,8 +1133,8 @@ impl EventSender {
         kind: &str,
         description: &str,
     ) {
-        self.emit(OiEvent::FaultFiled {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::FaultFiled {
+            timestamp,
             id: id.to_owned(),
             app: app.clone(),
             resource_type: resource_type.map(str::to_owned),
@@ -1149,8 +1147,8 @@ impl EventSender {
     }
 
     pub fn fault_cleared(&self, id: &str, app: &AppName, kind: &str, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::FaultCleared {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::FaultCleared {
+            timestamp,
             id: id.to_owned(),
             app: app.clone(),
             kind: kind.to_owned(),
@@ -1166,8 +1164,8 @@ impl EventSender {
         instance_id: &str,
         state: &str,
     ) {
-        self.emit(OiEvent::ResourceStateChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ResourceStateChanged {
+            timestamp,
             app: app.clone(),
             resource_type: resource_type.to_owned(),
             resource_name: resource_name.map(str::to_owned),
@@ -1186,8 +1184,8 @@ impl EventSender {
         instance_id: &str,
         health: Option<&str>,
     ) {
-        self.emit(OiEvent::InstanceHealthChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::InstanceHealthChanged {
+            timestamp,
             app: app.clone(),
             resource_type: resource_type.to_owned(),
             resource_name: resource_name.map(str::to_owned),
@@ -1205,8 +1203,8 @@ impl EventSender {
         name: &ShellName,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ShellStarted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ShellStarted {
+            timestamp,
             session_id,
             app: app.clone(),
             name: name.clone(),
@@ -1216,8 +1214,8 @@ impl EventSender {
 
     // spec: SHL#session-end
     pub fn shell_exited(&self, session_id: SessionId, exit_code: i32, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::ShellExited {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ShellExited {
+            timestamp,
             session_id,
             exit_code,
             actor,
@@ -1233,8 +1231,8 @@ impl EventSender {
         port: u16,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ForwardStarted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ForwardStarted {
+            timestamp,
             forward_id,
             app: app.clone(),
             service: service.to_owned(),
@@ -1245,8 +1243,8 @@ impl EventSender {
 
     // spec: FWD#forward-events
     pub fn forward_stopped(&self, forward_id: ForwardId, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::ForwardStopped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ForwardStopped {
+            timestamp,
             forward_id,
             actor,
         });
@@ -1260,8 +1258,8 @@ impl EventSender {
         via: CanopyEnrolledVia,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::CanopyEnrolled {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::CanopyEnrolled {
+            timestamp,
             server_id: server_id.to_owned(),
             via,
             actor,
@@ -1270,8 +1268,8 @@ impl EventSender {
 
     // spec: CNPM#unenrolling
     pub fn canopy_unenrolled(&self, server_id: &str, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::CanopyUnenrolled {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::CanopyUnenrolled {
+            timestamp,
             server_id: server_id.to_owned(),
             actor,
         });
@@ -1279,8 +1277,8 @@ impl EventSender {
 
     // spec: CNPM#exporting
     pub fn canopy_exported(&self, server_id: &str, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::CanopyExported {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::CanopyExported {
+            timestamp,
             server_id: server_id.to_owned(),
             actor,
         });
@@ -1293,8 +1291,8 @@ impl EventSender {
         addresses: Vec<String>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::CanopyDnsChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::CanopyDnsChanged {
+            timestamp,
             enabled,
             addresses,
             actor,
@@ -1309,8 +1307,8 @@ impl EventSender {
         trigger: crate::backups::Trigger,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::BackupStarted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::BackupStarted {
+            timestamp,
             backup_type: backup_type.to_owned(),
             run_id: run_id.to_owned(),
             trigger,
@@ -1320,8 +1318,8 @@ impl EventSender {
 
     // spec: BKPM#run-events
     pub fn backup_ended(&self, backup_type: &str, run_id: &str, outcome: crate::backups::Ending) {
-        self.emit(OiEvent::BackupEnded {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::BackupEnded {
+            timestamp,
             backup_type: backup_type.to_owned(),
             run_id: run_id.to_owned(),
             outcome,
@@ -1329,8 +1327,8 @@ impl EventSender {
     }
 
     pub fn server_busy(&self, reason: &str) {
-        self.emit(OiEvent::ServerBusy {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ServerBusy {
+            timestamp,
             reason: reason.to_owned(),
             actor: None,
         });
@@ -1345,8 +1343,8 @@ impl EventSender {
         reason: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::HeldVolumeCreated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::HeldVolumeCreated {
+            timestamp,
             held_id,
             app: app.clone(),
             volume_name: volume_name.to_owned(),
@@ -1357,8 +1355,8 @@ impl EventSender {
 
     // spec: ACTU#held-volumes
     pub fn held_volume_deleted(&self, held_id: HeldVolumeId, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::HeldVolumeDeleted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::HeldVolumeDeleted {
+            timestamp,
             held_id,
             actor,
         });
@@ -1372,8 +1370,8 @@ impl EventSender {
         base_image: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresClusterCreated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresClusterCreated {
+            timestamp,
             cluster: cluster.clone(),
             major,
             base_image: base_image.to_owned(),
@@ -1388,8 +1386,8 @@ impl EventSender {
         changes: serde_json::Map<String, serde_json::Value>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresClusterUpdated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresClusterUpdated {
+            timestamp,
             cluster: cluster.clone(),
             changes,
             actor,
@@ -1403,8 +1401,8 @@ impl EventSender {
         cause: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresClusterRestarted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresClusterRestarted {
+            timestamp,
             cluster: cluster.clone(),
             cause: cause.to_owned(),
             actor,
@@ -1417,8 +1415,8 @@ impl EventSender {
         changes: serde_json::Map<String, serde_json::Value>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresBudgetUpdated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresBudgetUpdated {
+            timestamp,
             changes,
             actor,
         });
@@ -1431,8 +1429,8 @@ impl EventSender {
         held_id: Option<HeldVolumeId>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresClusterDeleted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresClusterDeleted {
+            timestamp,
             cluster: cluster.clone(),
             held_id,
             actor,
@@ -1462,8 +1460,8 @@ impl EventSender {
                 )
             }
         };
-        self.emit(OiEvent::PostgresCatalogChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresCatalogChanged {
+            timestamp,
             kind,
             major,
             name,
@@ -1484,8 +1482,8 @@ impl EventSender {
         restored: Option<String>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresDatabaseMapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresDatabaseMapped {
+            timestamp,
             app: app.clone(),
             database: database.to_owned(),
             cluster: cluster.clone(),
@@ -1505,8 +1503,8 @@ impl EventSender {
         held_database_id: Option<String>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresDatabaseRemapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresDatabaseRemapped {
+            timestamp,
             app: app.clone(),
             database: database.to_owned(),
             cluster: cluster.clone(),
@@ -1525,8 +1523,8 @@ impl EventSender {
         held_database_id: Option<String>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::PostgresDatabaseUnmapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::PostgresDatabaseUnmapped {
+            timestamp,
             app: app.clone(),
             database: database.to_owned(),
             cluster: cluster.clone(),
@@ -1542,8 +1540,8 @@ impl EventSender {
         site_name: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::HeldVolumeRestored {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::HeldVolumeRestored {
+            timestamp,
             held_id,
             site_name: site_name.to_owned(),
             actor,
@@ -1558,8 +1556,8 @@ impl EventSender {
         host_path: Option<&str>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteVolumeCreated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteVolumeCreated {
+            timestamp,
             name: name.to_owned(),
             kind: kind.to_owned(),
             host_path: host_path.map(str::to_owned),
@@ -1575,8 +1573,8 @@ impl EventSender {
         held_id: Option<HeldVolumeId>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteVolumeDeleted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteVolumeDeleted {
+            timestamp,
             name: name.to_owned(),
             kind: kind.to_owned(),
             held_id,
@@ -1591,8 +1589,8 @@ impl EventSender {
         source: &VolumeRef,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteVolumeSnapshotted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteVolumeSnapshotted {
+            timestamp,
             name: name.to_owned(),
             source: source.clone(),
             actor,
@@ -1601,8 +1599,8 @@ impl EventSender {
 
     // spec: SITE#snapshot-promotion
     pub fn site_volume_promoted(&self, name: &str, source: &str, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::SiteVolumePromoted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteVolumePromoted {
+            timestamp,
             name: name.to_owned(),
             source: source.to_owned(),
             actor,
@@ -1618,8 +1616,8 @@ impl EventSender {
         read_only: bool,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ExternalVolumeMapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ExternalVolumeMapped {
+            timestamp,
             app: app.clone(),
             external_name: external_name.clone(),
             target: target.clone(),
@@ -1635,8 +1633,8 @@ impl EventSender {
         external_name: &ExternalVolumeName,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ExternalVolumeUnmapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ExternalVolumeUnmapped {
+            timestamp,
             app: app.clone(),
             external_name: external_name.clone(),
             actor,
@@ -1652,8 +1650,8 @@ impl EventSender {
         previous: ExternalMappingSnapshot<'_>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ExternalVolumeRemapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ExternalVolumeRemapped {
+            timestamp,
             app: app.clone(),
             external_name: external_name.clone(),
             target: new.target.clone(),
@@ -1671,8 +1669,8 @@ impl EventSender {
         description: Option<&str>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteServiceCreated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteServiceCreated {
+            timestamp,
             name: name.to_owned(),
             description: description.map(str::to_owned),
             actor,
@@ -1681,8 +1679,8 @@ impl EventSender {
 
     // spec: SITE#site-service-lifecycle
     pub fn site_service_deleted(&self, name: &str, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::SiteServiceDeleted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteServiceDeleted {
+            timestamp,
             name: name.to_owned(),
             actor,
         });
@@ -1699,8 +1697,8 @@ impl EventSender {
         remote_port: u16,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteServiceEndpointAdded {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteServiceEndpointAdded {
+            timestamp,
             name: name.to_owned(),
             service_port,
             protocol: protocol.to_owned(),
@@ -1721,8 +1719,8 @@ impl EventSender {
         remote_port: u16,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteServiceEndpointRemoved {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteServiceEndpointRemoved {
+            timestamp,
             name: name.to_owned(),
             service_port,
             protocol: protocol.to_owned(),
@@ -1740,8 +1738,8 @@ impl EventSender {
         target: &ServiceRef,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ExternalServiceMapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ExternalServiceMapped {
+            timestamp,
             app: app.clone(),
             external_name: external_name.clone(),
             target: target.clone(),
@@ -1756,8 +1754,8 @@ impl EventSender {
         external_name: &ExternalServiceName,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ExternalServiceUnmapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ExternalServiceUnmapped {
+            timestamp,
             app: app.clone(),
             external_name: external_name.clone(),
             actor,
@@ -1773,8 +1771,8 @@ impl EventSender {
         previous: ExternalServiceMappingSnapshot<'_>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ExternalServiceRemapped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ExternalServiceRemapped {
+            timestamp,
             app: app.clone(),
             external_name: external_name.clone(),
             target: new.target.clone(),
@@ -1795,8 +1793,8 @@ impl EventSender {
         description: Option<&str>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteIngressCreated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteIngressCreated {
+            timestamp,
             name: name.clone(),
             hostname: hostname.to_owned(),
             source: source.to_owned(),
@@ -1816,8 +1814,8 @@ impl EventSender {
         description: Option<&str>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteIngressUpdated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteIngressUpdated {
+            timestamp,
             name: name.clone(),
             hostname: hostname.to_owned(),
             tls_provider: tls_provider.to_owned(),
@@ -1833,8 +1831,8 @@ impl EventSender {
         source: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteIngressDeleted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteIngressDeleted {
+            timestamp,
             name: name.clone(),
             source: source.to_owned(),
             actor,
@@ -1850,8 +1848,8 @@ impl EventSender {
         target: AttachmentTargetRef<'_>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteIngressAttachmentAdded {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteIngressAttachmentAdded {
+            timestamp,
             name: name.clone(),
             port,
             protocol: protocol.to_owned(),
@@ -1869,8 +1867,8 @@ impl EventSender {
         target: AttachmentTargetRef<'_>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteIngressAttachmentUpdated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteIngressAttachmentUpdated {
+            timestamp,
             name: name.clone(),
             port,
             protocol: protocol.to_owned(),
@@ -1888,8 +1886,8 @@ impl EventSender {
         target: AttachmentTargetRef<'_>,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::SiteIngressAttachmentRemoved {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::SiteIngressAttachmentRemoved {
+            timestamp,
             name: name.clone(),
             port,
             protocol: protocol.to_owned(),
@@ -1906,8 +1904,8 @@ impl EventSender {
         restart_id: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::DeploymentRestarted {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::DeploymentRestarted {
+            timestamp,
             app: app.clone(),
             deployment: deployment.to_owned(),
             restart_id: restart_id.to_owned(),
@@ -1923,8 +1921,8 @@ impl EventSender {
         name: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ResourceStopped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ResourceStopped {
+            timestamp,
             app: app.clone(),
             kind: kind.to_owned(),
             name: name.to_owned(),
@@ -1941,8 +1939,8 @@ impl EventSender {
         previous_state: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::GateStateChanged {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::GateStateChanged {
+            timestamp,
             app: app.clone(),
             gate: gate.clone(),
             state: state.to_owned(),
@@ -1959,8 +1957,8 @@ impl EventSender {
         name: &str,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::ResourceUnstopped {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::ResourceUnstopped {
+            timestamp,
             app: app.clone(),
             kind: kind.to_owned(),
             name: name.to_owned(),
@@ -1991,8 +1989,8 @@ impl EventSender {
 
     // spec: AUD#entries
     pub fn template_created(&self, name: &TemplateName, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::TemplateCreated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::TemplateCreated {
+            timestamp,
             name: name.clone(),
             actor,
         });
@@ -2000,8 +1998,8 @@ impl EventSender {
 
     // spec: AUD#entries
     pub fn template_updated(&self, name: &TemplateName, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::TemplateUpdated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::TemplateUpdated {
+            timestamp,
             name: name.clone(),
             actor,
         });
@@ -2009,8 +2007,8 @@ impl EventSender {
 
     // spec: AUD#entries
     pub fn template_removed(&self, name: &TemplateName, actor: Option<Arc<Actor>>) {
-        self.emit(OiEvent::TemplateRemoved {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::TemplateRemoved {
+            timestamp,
             name: name.clone(),
             actor,
         });
@@ -2023,8 +2021,8 @@ impl EventSender {
         app: &AppName,
         actor: Option<Arc<Actor>>,
     ) {
-        self.emit(OiEvent::TemplateInstantiated {
-            timestamp: now(),
+        self.emit_with(|timestamp| OiEvent::TemplateInstantiated {
+            timestamp,
             template: template.clone(),
             app: app.clone(),
             actor,
@@ -2655,8 +2653,8 @@ pub struct OperationEventCtx {
 
 impl OperationEventCtx {
     pub fn started(&self, trigger: &str) {
-        self.tx.emit(OiEvent::OperationStarted {
-            timestamp: now(),
+        self.tx.emit_with(|timestamp| OiEvent::OperationStarted {
+            timestamp,
             app: self.app.clone(),
             action_name: self.target.action().cloned(),
             gate: self.target.gate().cloned(),
@@ -2668,8 +2666,8 @@ impl OperationEventCtx {
     }
 
     pub fn completed(&self) {
-        self.tx.emit(OiEvent::OperationCompleted {
-            timestamp: now(),
+        self.tx.emit_with(|timestamp| OiEvent::OperationCompleted {
+            timestamp,
             app: self.app.clone(),
             action_name: self.target.action().cloned(),
             gate: self.target.gate().cloned(),
@@ -2681,8 +2679,8 @@ impl OperationEventCtx {
 
     // spec: OPS#cancellation
     pub fn cancelled(&self) {
-        self.tx.emit(OiEvent::OperationCancelled {
-            timestamp: now(),
+        self.tx.emit_with(|timestamp| OiEvent::OperationCancelled {
+            timestamp,
             app: self.app.clone(),
             action_name: self.target.action().cloned(),
             gate: self.target.gate().cloned(),
@@ -2693,8 +2691,8 @@ impl OperationEventCtx {
     }
 
     pub fn failed(&self, error: &str) {
-        self.tx.emit(OiEvent::OperationFailed {
-            timestamp: now(),
+        self.tx.emit_with(|timestamp| OiEvent::OperationFailed {
+            timestamp,
             app: self.app.clone(),
             action_name: self.target.action().cloned(),
             gate: self.target.gate().cloned(),
@@ -2720,8 +2718,8 @@ pub struct ScaleEventCtx {
 
 impl ScaleEventCtx {
     pub fn changed(&self, scale: u16, previous_scale: Option<u16>) {
-        self.tx.emit(OiEvent::ScaleChanged {
-            timestamp: now(),
+        self.tx.emit_with(|timestamp| OiEvent::ScaleChanged {
+            timestamp,
             app: self.app.clone(),
             deployment: self.deployment.clone(),
             scale,
