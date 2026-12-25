@@ -1,6 +1,6 @@
 # Plan: mesh membership, with Seedlings joining by ticket
 
-R10's mesh specs hold the behaviour. This card adds what they left open: the formats in Mesh wire formats (MWIR), how the runtime directs the mesh process (MPRC), and the operator's side in Mesh management (MSHM). There's no build checklist yet.
+R10's mesh specs hold the behaviour. This card adds what they left open: the formats in Mesh wire formats (MWIR), how the runtime directs the mesh process (MPRC), and the operator's side in Mesh management (MSHM). The notes come first, then how it's to be built and the checklist.
 
 ## Notes from drafting the specs
 
@@ -49,3 +49,161 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [x] The Mesh page shows what is wrong while the mesh process is unreachable or unreadable, and offers to discard what can't be read. "New invite" shows the announced addresses and takes more. R10 agreed, and its console spec and New invite mockup now say so. This card has the mockups of the unreadable page and its confirmation; the unreachable page is the same alert with no Discard
 - [x] A host in a mesh of one sends no beacons. R10 agreed, and MCON now says that it neither sends nor answers them
 - [ ] A node that left while no peer was connected stays in the other hosts' lists as unreachable. Félix ruled out distrusting it, and R10 is asked whether a departure can be carried by hand or stated by another host signer
+
+## How it's to be built
+
+- **Three layers.** `crates/grove` gets everything a phone app would need too: statements, trust, tickets, admission, beacons and finding peers. A new crate, `crates/mesh`, builds the `seedling-mesh` binary around it, with what is a host's own: files, SQLite, network interfaces and the control socket. `seedling-core` directs it, and `seedling-linux` runs its unit.
+- **Trust is worked out without I/O.** One value holds the statements, and pure functions answer who is trusted, why, and what a change would do. A review and the change it leads to run the same function, so they can't disagree.
+- **A change of mesh makes a new node on the same socket.** `Node` fixes its mesh when it starts, and every connection has to close at a change of mesh anyway. The socket underneath is kept, so the port is never let go. Never `noq`'s `rebind`, which F11's plan rules out.
+- **Identities change on a running node.** Adding one, or making another primary, must not drop connections, so they move out of what a node fixes at its start.
+- **The control types live in `seedling-core`,** which both ends depend on. They aren't in `seedling-protocol`, since that crate is published and this interface isn't for others. The binary is therefore built for Linux only, as the daemon is.
+- **A review's value is a hash** over the choices made and everything the review shows. Asking for the change recomputes it, which is what refuses a review that has gone stale.
+- **The unit file is written only when its text changes,** and writing it never restarts the running process.
+- **Two dependencies need no choosing:** `rusqlite` and `rtnetlink` are already in the tree, and grove already has `aws-lc-rs` for AES-GCM and HKDF.
+
+These parts of the specs on this branch are left to other cards:
+
+| part | card |
+| --- | --- |
+| dropping forged packets for mesh addresses in nftables | Services linked between Seedlings |
+| asking Canopy for the host's address, and the `mesh` member of the status push | Automatic mesh joining |
+| links, PINs, QR codes and device types in the console | Phones and laptops |
+| trust after a move, and stragglers | Splitting and merging |
+| draining | Mesh process drained onto a newer version |
+
+## Checklist
+
+Each section leaves the workspace passing clippy, fmt, the tests and both spec checks, and is committed as it goes.
+Grove comes first, since everything else stands on it and its simulated network tests most of the behaviour without a host.
+
+### Before starting
+
+- [ ] Run **Update** on the card, for R10's later changes to its specs. Then check that the four links to MCON's learned addresses resolve
+- [ ] Read `docs/failure-modes.md`, and get clippy, fmt, the tests, `etc/ci/check-spec-style.sh` and `etc/ci/check-spec-citations.sh` clean before changing code
+- [ ] Draft `.workhorse/test-cases/l11/overview.md` from the scenarios in R10's list that this card can automate: Identity and connections, Joining, Trust and Console, leaving out links, devices' apps, Canopy and relaying
+
+### Grove: statements
+
+- [ ] `statement.rs`: kinds 4 to 7 (approval, distrust entry, departure, confirmation), with their fields checked as MWIR has them
+- [ ] A `StatementId` type, the hash of the body, with its text form and the 16-byte prefix used in held statements
+- [ ] Announcement keys 8 (description) and 9 (learned addresses), written by `announce()` in `node.rs` and ignored by older readers
+- [ ] Mesh addresses and mesh names (proquints) computed from a node ID and mesh ID, with test vectors worked out by another tool, as F11 did for the secret's
+- [ ] The description's limits and permitted characters, checked where one is set and where one arrives
+- [ ] Extend `fuzzing.rs` and the `decode` target to the new kinds
+
+### Grove: the trust list
+
+- [ ] New `trust/list.rs`: a store of trust statements by ID that keeps them whether or not the signer is trusted, with the limit of 1,024 from signers nothing vouches for, oldest out first
+- [ ] Trust worked out from the roots down, so that two nodes approving only each other aren't trusted: a host's rule that only a host approves a host, a signer's type fixed by its approval, and departures that keep the listed approvals counting
+- [ ] Distrust entries: which signers may make which, those against devices applied at once, and those against host nodes `pending`, `applied`, `dismissed`, `against_self` or `disregarded`
+- [ ] Entries by a distrusted signer, with only those listed staying in force, and two signers that distrust each other both distrusted
+- [ ] A second entry against a node already distrusted, applied without asking unless it brings something back into force. Work this out again whenever an operator's own entry lands while another is pending
+- [ ] The signer of an applied entry becoming a trust root where the host's own admitter is the one distrusted
+- [ ] The review: what a node let in, its entries, and the outcome under given choices to undo, approve or also distrust. Applying the choices gives one batch of statements, all made or none
+- [ ] `Trust` implemented by the list, in place of the tests' `Roster`, with "can't tell" while it can't be read. Keep `Roster` only where a test is about connections and not trust
+- [ ] Property tests: the result doesn't depend on the order statements arrive in, and nothing a distrusted key signs later changes it
+- [ ] `state.rs`: `Change` and `Saved` gain trust statements, dismissals, confirmations given, remembered addresses, invites and learned addresses, saved before they are acted on
+
+### Grove: spreading the lists
+
+- [ ] `node/connection.rs`: a state between the handshake and "trusted" in place of today's silent close on `NotTrusted`. It hands over the entry against a distrusted node, closes on a departed one, and otherwise waits up to 30 seconds for approvals, with a limit on how many wait at once
+- [ ] An acceptor that doesn't trust the opener sends no approvals of its own. Test with a stranger who holds the stealth secret
+- [ ] `node/streams.rs`: the held statements stream (kind 4), sent on connecting, with the 16 MiB limit and an undecodable list taken as empty
+- [ ] `passing_since` holds everything back until the other end's list arrives or 30 seconds pass, leaves out what it lists, and sends trust statements ahead of every other kind
+- [ ] A signer approves each node it trusts and connects with, where it may admit that type and hasn't yet, naming who admitted it. A host confirms each entry against a host node that it applies
+- [ ] Judge the kept statements again on each arrival, and close connections to nodes that stop being trusted. `trust_changed` does the closing today
+- [ ] A departing node announces itself, waits up to 30 seconds, and reports which peers received it
+- [ ] Test that a host just admitted by A reaches C, which has never heard of it, with A switched off
+
+### Grove: tickets and admission
+
+- [ ] New `ticket.rs`: the text form, white space ignored, unknown fields by their sign, and `Debug` output that shows no secret. Add it to the fuzz target
+- [ ] Invites held as state with their token, secret, type, expiry and who holds them, each secret accepted only while its invite lasts. A used, cancelled or expired one goes unanswered
+- [ ] New `node/admission.rs`: the admission stream (kind 5), refusing every other stream on a connection under an invite's secret, and giving up after 30 seconds of silence
+- [ ] The joining table of MJN, one test a row, with each of MWIR's six refusals
+- [ ] The grant: approval first, then the line of roots, the rest of the lists and the current secret. The joiner saves all of it at once before leaving its mesh
+- [ ] The invite is used up by the first connection under the mesh's own secret, so an admission cut off at each step finishes when tried again. Test by severing at every message
+- [ ] Changing mesh on a running node: a new `Node` over the kept socket, with a mesh of one begun the same way on leaving
+- [ ] Identities that can be added, reordered and given up on a running node, with a ticket opened as an identity that isn't yet primary
+
+### Grove: finding peers
+
+- [ ] Turn on `noq`'s address reports for host nodes only, in `transport.rs`, and act on them only from trusted hosts on a direct connection
+- [ ] Learned addresses: the mesh port in place of the reported one, at most 8, dropped after 24 hours unseen, marked in the announcement
+- [ ] A loop that keeps a connection to every trusted peer, trying remembered, announced, learned, configured and beacon addresses at once. It backs off from seconds to a cap, never gives up, and starts again when the network changes
+- [ ] New `beacon.rs`: the 46 bytes sealed under the beacon key, with test vectors, and decoding added to the fuzz target
+- [ ] `HiddenSocket` hands datagrams with the QUIC bit clear to the beacon code, with the interface and address they arrived on from `RecvMeta`, and never to `noq`
+- [ ] When beacons are sent: at the start, on a network change, and while a host last met on a local network, or every host, is out of reach. Waits of 5 seconds doubling to an hour, shortened at random. None in a mesh of one
+- [ ] What is answered: only the same local network, never the node's own, and answers only to a beacon sent in the last 10 seconds
+- [ ] A network change that calls `handle_network_change`, announces the new addresses, and drops only connections that no longer work
+- [ ] Extend `testing.rs` with local networks, broadcast and address translation, and `examples/two_machines.rs` to join by ticket
+
+### The mesh process
+
+- [ ] New `crates/mesh`, with the binary `seedling-mesh`, `--data-dir`, `--port` for tests and `--version`. Journal entries carry `SEEDLING_INFRA=mesh`
+- [ ] The mesh directory, closed to other users, and its keys through `KeyFiles` and the `Tpm` provider, with their form changed when the runtime says the secret key's has
+- [ ] `mesh.db` with its own table of migrations, one transaction for each change, and stealth secrets, the statements that hold them and tokens encrypted under the state key
+- [ ] Missing or unreadable files: listen nowhere, name the file over the control socket, and begin a mesh of one only when the runtime has said that none was begun
+- [ ] The control interface in `seedling-core`: types, a revision number, and the framing of control requests over a Unix socket whose peer has to be the same user
+- [ ] What the runtime last told it, kept and gone by while the daemon is away
+- [ ] Reports kept in `mesh.db` until taken, in order, with taking one twice harmless
+- [ ] The UDP socket on port 6374, and a watch on addresses and interfaces through `rtnetlink`, leaving out loopback, link-local and mesh addresses and the runtime's own interfaces
+- [ ] The blocked port check: an announced address that isn't learned, that answers a ping or a TCP connection, and whose mesh port hasn't answered for 15 minutes
+- [ ] Tests with two processes on loopback: join, restart each, leave, and kill one between saving and answering
+
+### The runtime's side
+
+- [ ] `ProcessManager` in `system.rs` gains enabling and disabling a unit file, with `backends.rs`, `systemd.rs` and the fakes to match. Nothing enables a unit today
+- [ ] The unit file for `seedling-mesh.service`: in `seedling-infra.slice`, shed last, restarted always, and not bound to the daemon's unit
+- [ ] New `crates/core/src/runtime/mesh.rs` and its modules: a supervising loop that writes and starts the unit, connects, checks the revision, tells the mesh process everything, and takes reports. It uses `RetryGate`, and reports its own exit
+- [ ] A migration for the record that a mesh of one was begun, the host's description, and each peer's further addresses
+- [ ] Add the description and further addresses to the `seedling-config` snapshot, and test that nothing secret goes in
+- [ ] A mesh process of a revision the daemon can't direct is replaced without asking, and any other left alone. Test with a fake of an older revision and of a newer one
+- [ ] Recording a report and taking it: faults and events written in one transaction, then the report taken. Test a crash between the two
+- [ ] The six faults, each with its subject and when it clears, and each logged as well. While the mesh process is out of reach, only `mesh_unavailable` changes
+- [ ] Port 6374 reserved on UDP and TCP in the proxy's claims (`system/caddy/config.rs`), holding `ingress_conflict` against an ingress that wants it
+- [ ] With `--stub-backends`, no mesh process is started, and the methods answer from a fake
+
+### Operator interface
+
+- [ ] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the sixteen mesh events
+- [ ] New `crates/protocol/src/mesh.rs` with the types of MSHM, tickets kept out of `Debug`
+- [ ] New `oi/handler/mesh.rs`: status, the lists, describe and peers' addresses, and the invites
+- [ ] Join, review, distrust, confirm, dismiss, leave, rotate, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
+- [ ] Every refusal in MSHM, with a test for each, and one that no ticket reaches the audit log, an event, a log line or an error
+- [ ] `/infra/status` with the mesh component, its running and installed versions, and `infra: "mesh"` in the logs methods
+
+### Command line
+
+- [ ] New `crates/ctl/src/mesh.rs` with every command in the client spec's Mesh section
+- [ ] `mesh join` reading a ticket from standard input, and `mesh invite` writing the ticket alone to standard output
+- [ ] `mesh distrust` and `mesh statements confirm` show the whole review, and change something only with `--yes`
+- [ ] `infra status` and `infra logs` know the mesh
+
+### Console
+
+- [ ] The route, the navigation entry under Network, and the events that refresh the page, in `App.tsx`, `lib/navigation.ts`, `lib/events.ts` and `lib/types.ts`
+- [ ] New `routes/Mesh.tsx`: the host's own node and identities, host nodes, invites, and requests awaiting an operator above everything else, following R10's mockups. Relaying, services and device parts are left out
+- [ ] The page in a mesh of one, and in place of everything else when the mesh is unreachable or unreadable, with Discard
+- [ ] The dialogs: New invite with its addresses, the ticket to copy, Join with a ticket with the warning for a host alone, distrust with its review and choices, confirm and dismiss, leave, give up an identity, rotate, describe and peers' addresses
+- [ ] The review asked for again at each choice, and once more with a word of explanation when it has gone stale
+- [ ] Leaving and giving up say who heard, and never suggest distrusting
+- [ ] Actions the host's node type doesn't allow aren't shown, and each has its safety mode from UI's table
+- [ ] The mesh on the Infrastructure page, outdated and with Replace, and in the infrastructure logs
+- [ ] Tests beside each, and a check in a browser against the mockups
+
+### Packaging and CI
+
+- [ ] `etc/ci/build-deb.sh`: install `/usr/bin/seedling-mesh`, a ufw rule for `6374/udp` on every interface, no restart of the unit on upgrade, and stopping, disabling and removing it on removal
+- [ ] `etc/ci/check-deb-firewall.sh`: the new rule, an operator's deny left alone, and removal of only our own rule
+- [ ] The binary in `release.yml`'s two Linux targets, `dast.yml`, `frontend.yml`, `docs/dev-vm.md`, the VM rigs and the licence notices
+- [ ] Two VMs from the rig: join by ticket over the ufw rule, upgrade the package with a connection open and see that it stays, replace, block the port and see the fault, restore a snapshot, and remove the package
+
+### Documents and finishing
+
+- [ ] `docs/deploying.md`: the port, that the rule opens it to the network, forwarding it at a central site, and joining two hosts by ticket
+- [ ] `docs/threat-model.md`: the open port, trust and membership, replayed beacons, what an opener following a beacon's answer can be asked for, tickets as secrets, and that lost state isn't taken for a first start
+- [ ] `docs/networking.md` and `docs/skill/debugging-runtime.md`: the mesh process, its unit, its files and its logs
+- [ ] Manual test cases on the card for what needs real hosts: two sites with address translation between them, and restoring or cloning a sealed host with a TPM
+- [ ] Check that MWIR, MPRC, MSHM, MTRU and MJN are each cited in the code, section by section, apart from what other cards build
+- [ ] The final run of clippy, fmt, every test and both spec checks
