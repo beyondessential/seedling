@@ -209,8 +209,8 @@ Each link had its own connection between neighbours, and the end-to-end connecti
 | | 4 | 0.2 | 0.2 | 1.1 | 0.8 |
 
 - **Nesting costs little on a clean network.** With Cubic it is about 3% slower, at one link or four.
-- **Loss matters far more than nesting.** Cubic, the default, collapses on lossy links with or without nesting. BBR3 at both layers was between 1.6 and 7 times faster than nested Cubic there. BBR3 for the hops with Cubic inside gained nothing.
-- **BBR3 costs some speed when nested,** between 6% and 22% on a clean network, and more than half over four links with 1% loss. The spread between runs was wide with loss, so treat those figures as rough.
+- **Loss matters far more than nesting.** Cubic, the default, collapses on lossy links with or without nesting. BBR3 at both layers was between about 2 and 7 times faster than nested Cubic there. BBR3 for the hops with Cubic inside gained nothing.
+- **BBR3 costs some speed when nested,** between 7% and 22% on a clean network, and more than half over four links with 1% loss. The spread between runs was wide with loss, so treat those figures as rough.
 - **Acknowledgements don't pile up.** Nesting raised return packets on each link by up to about 2.5 times, and usually by about 2. They didn't multiply with each hop.
 - **Packet size.** Each link must carry at least 1,247 bytes of UDP payload, with 9 bytes allowed for a mesh header. That is an MTU of 1,275 over IPv4 or 1,295 over IPv6. A link with an MTU of 1,280, such as one over Tailscale or WireGuard, just fits over IPv4 and doesn't over IPv6. Near the limit, `noq`'s MTU discovery has to be set to search in smaller steps than its default.
 - **The queue for each hop** made no clear difference between 32 KB and 1 MB.
