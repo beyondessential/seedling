@@ -40,7 +40,7 @@ What an operator asked of the host and would have to recreate by hand without it
 
 ### Journal logs
 
-The entries in the [system journal](actuation.md#container-logs) that carry `SEEDLING_APP` or `SEEDLING_INFRA`: those of the daemon, the [web interface](../web/serving.md), the infrastructure containers and apps' workload containers, and the [breadcrumbs](actuation.md#breadcrumbs).
+The entries in the [system journal](actuation.md#container-logs) that carry `SEEDLING_APP` or `SEEDLING_INFRA`: those of the daemon, the [web interface](../web/serving.md), the [mesh process](../mesh/overview.md#mesh-process), the infrastructure containers and apps' workload containers, and the [breadcrumbs](actuation.md#breadcrumbs).
 
 ## Configuration contents
 
@@ -62,15 +62,17 @@ It MUST also hold, for the host:
 - its authorised and revoked [keys](../interface/keys.md);
 - its [crash-loop settings](../interface/faults.md#crash-loop-settings);
 - its [Canopy DNS settings](canopy-dns.md#settings);
+- its [exposed services](../mesh/services.md#exposed-services) with their access, its mesh [description](../mesh/addresses.md#descriptions), its [relaying](../mesh/relaying.md#relaying) and [built-in service](../mesh/services.md#built-in-services) settings, and the further addresses an operator gave for its peers;
 - its [Postgres clusters](postgres/clusters.md#clusters), each with its major version, base image, budget weight and setting overrides, and the entries an operator added to its [host catalog](postgres/clusters.md#host-catalog).
 
 For each registered app, it MUST also hold each of its [Postgres databases](../language/postgres.md#postgres-database)' recorded names, its roles' passwords and its mapping.
 It MUST hold the record of each [held database](postgres/databases.md#held-databases).
 
-A `seedling-config` snapshot MUST NOT hold the Canopy registration, the [records of DNS names](canopy-dns.md#records), the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
+A `seedling-config` snapshot MUST NOT hold the host's mesh [identity keys](../mesh/identity.md#identity-keys), [stealth secrets](../mesh/connections.md#stealth-secrets) or [invites](../mesh/joining.md#invites), the Canopy registration, the [records of DNS names](canopy-dns.md#records), the generation history, gate holds, ACME accounts, runtime-managed certificates, or any record of what the runtime has running or has observed.
 
 > [!NOTE]
 > A rebuilt host derives its running state again from its configuration, and enrols afresh rather than restoring a registration.
+> It joins its mesh again as a new node for the same reason.
 
 ### Configuration secrets
 

@@ -76,6 +76,7 @@ The table is the same for every mesh, and an operator cannot change it.
 A node MUST sign everything it says to other nodes with its own keys.
 Nothing in the mesh is signed by an [operator](../overview.md#operator), and a node MUST NOT rely on recognising an operator of another host.
 An operator directs the node on their own host, and confirms there what this area leaves to a host's operator.
+The runtime MUST emit an [event](../interface/events.md) and record an [audit log](../runtime/audit-log.md#entries) entry for each change an operator makes to the host's node, and for each statement they confirm or dismiss.
 
 > [!NOTE]
 > Hosts do not necessarily share operators, so another host has no way to check who an operator is.

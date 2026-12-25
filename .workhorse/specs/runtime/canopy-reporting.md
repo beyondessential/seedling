@@ -109,6 +109,7 @@ An app that is `awaiting_params`, `not_installed`, `installing`, `uninstalling` 
 | `activeOperations` | integer or null | the number of [lifecycle operations](../overview.md#lifecycle-operation) in progress |
 | `activeFaults` | integer or null | the number of active [faults](../overview.md#fault) counted in `health/faults` |
 | `consoleUrl` | string | the [console address](host.md#console-address), the root of the console on the host's tailnet |
+| `mesh` | object or null | the host's place in its [mesh](../overview.md#mesh): `nodeId`, the [node ID](../mesh/identity.md#node-id) of its [primary identity](../mesh/identity.md#primary-identity); `nodeType`, its [node type](../mesh/overview.md#node-type); and `meshId`, the [mesh ID](../mesh/joining.md#mesh-id) |
 
 The runtime MUST report a member of the Seedling detail it cannot determine as `null`, and MUST NOT report it as 0.
 The runtime MUST leave `consoleUrl` out while there is no console address.

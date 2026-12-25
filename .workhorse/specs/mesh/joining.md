@@ -97,7 +97,7 @@ The host that changes mesh MUST be admitted by the other as any joining node is,
 
 ## Joining through Canopy
 
-While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST report its node ID, node type and mesh ID to Canopy.
+While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST report its node ID, node type and mesh ID to Canopy, in the [Seedling detail](../runtime/canopy-reporting.md#seedling-detail).
 Canopy names the hosts that belong to one deployment, and the mesh they are to join.
 
 When Canopy tells a host signer of that mesh that a node ID belongs to the deployment, the host signer MUST issue an invite for that node alone and pass it to Canopy, without an operator asking.

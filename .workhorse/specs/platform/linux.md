@@ -155,7 +155,7 @@ The runtime MUST realise [resource-control groups](../runtime/priority.md#resour
 
 | slice | holds | CPU and I/O weight |
 | --- | --- | --- |
-| `seedling-infra.slice` | the infrastructure containers | 500 |
+| `seedling-infra.slice` | the infrastructure containers and the [mesh process](#mesh-process) | 500 |
 | `seedling-<app>.slice` | an app's workloads | 400 for a `high` app, 100 for `normal`, 25 for `low` |
 | `seedling-<app>-<priority>.slice` | an app's workloads of one [Deployment priority](../language/constants.md#priority), within the app's slice | 400 for `critical`, 200 for `elevated`, 100 for `normal`, 25 for `low` |
 
@@ -264,7 +264,7 @@ The runtime MUST hold all its packet-filtering rules in the nftables tables belo
 | table | holds | built from |
 | --- | --- | --- |
 | `seedling_net` | [ingress redirection](../runtime/infrastructure.md#ingress-redirection), [mount translation](../runtime/infrastructure.md#mount-endpoint-addressing) for running pods, and [service translation](../runtime/infrastructure.md#service-translation) | the rules the runtime holds as absolute state |
-| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy) and [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host), and the source translation that gives [NAT64](../runtime/nat64.md#translator) traffic the source it is told apart by | the host prefix alone |
+| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy), [mesh addresses](../runtime/infrastructure.md#mesh-addresses) and [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host), and the source translation that gives [NAT64](../runtime/nat64.md#translator) traffic the source it is told apart by | the host prefix and the mesh prefix alone |
 | `seedling_sessions` | mount translation for live shell sessions | the translations of the live sessions |
 
 The runtime MUST replace the whole contents of a table in one atomic change whenever it writes that table.

@@ -155,11 +155,11 @@ The runtime MUST tag every journal entry a container produces with the fields be
 | `SEEDLING_RESOURCE_KIND` | workload containers and breadcrumbs | the resource's kind, in lower case |
 | `SEEDLING_RESOURCE` | workload containers and breadcrumbs | the resource's name |
 | `SEEDLING_INSTANCE` | workload containers and breadcrumbs | the instance's display name |
-| `SEEDLING_INFRA` | infrastructure containers, the daemon and the web interface | `proxy`, `resolver`, `nat64`, `daemon` or `web` |
+| `SEEDLING_INFRA` | infrastructure containers, the daemon, the web interface and the mesh process | `proxy`, `resolver`, `nat64`, `daemon`, `web` or `mesh` |
 | `SEEDLING_RT_CALL` | breadcrumbs | the name of the `rt.*` method recorded without its `rt.` prefix, such as `start` or `warm_images`; `sub_action` for an action invocation; `unit_create`; `replay`; or `volume_write_withheld` |
 | `SEEDLING_SCRIPT_POS` | breadcrumbs | the script position of the call, as `<file>:<line>:<column>` |
 
-Every journal entry the daemon writes MUST carry `SEEDLING_INFRA` as `daemon`, and every entry the [web interface](../web/serving.md) writes MUST carry it as `web`.
+Every journal entry the daemon writes MUST carry `SEEDLING_INFRA` as `daemon`, every entry the [web interface](../web/serving.md) writes MUST carry it as `web`, and every entry the [mesh process](../mesh/overview.md#mesh-process) writes MUST carry it as `mesh`.
 An entry carrying `SEEDLING_APP` belongs to that app, whatever `SEEDLING_INFRA` it also carries.
 
 > [!NOTE]

@@ -48,7 +48,7 @@ Within one app, a workload with a lower [Deployment priority](../language/consta
 > [!NOTE]
 > A `Critical` Deployment in a `low` app is therefore shed before a `Normal` Deployment in a `high` app.
 
-The runtime's infrastructure containers MUST be shed last, after every app workload.
+The runtime's infrastructure containers and the [mesh process](../mesh/overview.md#mesh-process) MUST be shed last, after every app workload.
 Where the platform allows it, a `Critical` workload MUST be the kernel's least preferred out-of-memory victim within the order above.
 Where the platform allows it, a `Low` workload MUST be the kernel's most preferred out-of-memory victim within the order above.
 
