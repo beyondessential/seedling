@@ -77,6 +77,11 @@ pub enum Error {
         plain: PathBuf,
         sealed: PathBuf,
     },
+    /// Neither file of a key that must not be made anew exists.
+    NoKey {
+        plain: PathBuf,
+        sealed: PathBuf,
+    },
     /// Whether the host has a hardware key store could not be told.
     KeyStoreUndetermined {
         reason: String,
@@ -120,21 +125,25 @@ impl std::fmt::Display for Error {
                 plain.display(),
                 sealed.display(),
             ),
+            Self::NoKey { plain, sealed } => write!(
+                f,
+                "neither {} nor {} exists; restore the file the key was kept in",
+                plain.display(),
+                sealed.display(),
+            ),
             Self::KeyStoreUndetermined { reason, opt_out } => write!(
                 f,
-                "cannot tell whether the host has a hardware key store to seal the secret key \
-                 with: {reason}; pass {opt_out} to keep the key unsealed instead"
+                "cannot tell whether the host has a hardware key store to seal the key with: \
+                 {reason}; pass {opt_out} to keep the key unsealed instead"
             ),
             Self::SealFailed { reason, opt_out } => write!(
                 f,
-                "cannot seal the secret key with the host's hardware key store: {reason}; \
+                "cannot seal the key with the host's hardware key store: {reason}; \
                  pass {opt_out} to keep the key unsealed instead"
             ),
-            Self::UnsealFailed { path, reason } => write!(
-                f,
-                "cannot unseal the secret key in {}: {reason}",
-                path.display()
-            ),
+            Self::UnsealFailed { path, reason } => {
+                write!(f, "cannot unseal the key in {}: {reason}", path.display())
+            }
             Self::KeyFilesConflict {
                 plain,
                 sealed,
