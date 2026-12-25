@@ -4,7 +4,7 @@ use std::{io, path::Path, sync::Arc};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use rcgen::{KeyPair, PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PublicKeyData, SignatureAlgorithm};
-use rustls::{crypto::ring::sign, sign::CertifiedKey};
+use rustls::{crypto::aws_lc_rs::sign, sign::CertifiedKey};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
 
@@ -430,6 +430,31 @@ mod tests {
         assert_eq!(
             key.fingerprint(),
             "324be2dea8bc44461b0233e51fa48902ed6b1cc671e7739af2551e0bfe68f54e"
+        );
+    }
+
+    // spec: CLI#client-identity-key
+    // spec: TRN#server-identity
+    // A key file written by seedling-protocol 0.22.3, whose P-384 keys came from
+    // a different cryptography library.
+    #[test]
+    fn an_existing_p384_key_file_keeps_its_fingerprint() {
+        let der = hex(
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430ba002fc1ec\
+             cc9b546be5b28bd89d0407b786409a82fc25ded6c13be28a33e79c921a57707e825c9a941488da8c\
+             62a7a3a164036200045e89b13683b167f83bf5f2e0d24971f4682c6a5aa2e424ace184594199c1da\
+             3738f7e56f34f57e04817bbfa04058b862b1d92d6d5e5bd380eece9d2e95d25292ca782154ae1c14\
+             9b96ab73ed147c31ce1945d66a77e8dfbe9640f78717b4881b",
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("old.key");
+        write_key_file(&path, &der);
+
+        let key = load_or_generate(&path).expect("load P-384 key");
+        assert_eq!(key.algorithm(), KeyAlgorithm::P384);
+        assert_eq!(
+            key.fingerprint(),
+            "b91a8a6d018fc3d160bf58348e164e2e9e85ddf3eeb583aae3ce5899b7f4d364"
         );
     }
 

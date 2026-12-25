@@ -232,9 +232,7 @@ async fn main() {
             });
     }
 
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("ring crypto provider already installed");
+    seedling_protocol::tls::install_default_provider();
 
     if std::env::var_os("SSLKEYLOGFILE").is_some() {
         tracing::warn!("SSLKEYLOGFILE is set — TLS session keys are being logged to disk");

@@ -16,6 +16,8 @@ Applies to the connections between a [client](overview.md#client) and a [server]
 | raw public key | a public key presented in the handshake in place of a certificate, as defined in [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) |
 | SubjectPublicKeyInfo | the DER-encoded public key structure defined in [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) section 4.1 |
 | Ed25519 key | an Ed25519 key ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)), encoded as [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410) specifies |
+| X25519MLKEM768 | the TLS key exchange group combining X25519 with the post-quantum ML-KEM-768, as defined in [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) |
+| X25519 | the TLS key exchange group `x25519`, as defined in [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) |
 | P-384 key | an ECDSA key on the P-384 curve, signing with SHA-384 ([FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final)), encoded as [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480) specifies |
 
 ## Terminology
@@ -43,6 +45,18 @@ The server SHOULD keep an idle connection open for as long as its client remains
 > [!NOTE]
 > Event subscriptions and port forwards hold a connection open through long quiet periods.
 > The reference server sends a keep-alive every 10 seconds and uses an idle timeout of 30 seconds.
+
+## Key exchange
+
+The server MUST support X25519MLKEM768 and X25519.
+A client MUST support X25519, and SHOULD support X25519MLKEM768.
+A client that supports X25519MLKEM768 MUST list it ahead of every other key exchange group it offers.
+The server MUST use the first group the client lists that the server supports.
+
+> [!NOTE]
+> Two ends that both support X25519MLKEM768 therefore always use it, and traffic recorded today stays unreadable to an attacker who later obtains a quantum computer.
+> An end without it settles on X25519.
+> Only the key exchange is post-quantum: the keys that identify each end are Ed25519 or P-384.
 
 ## Server identity
 
