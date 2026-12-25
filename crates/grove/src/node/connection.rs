@@ -170,7 +170,7 @@ pub(super) struct Terms {
 /// Why a node that finished the handshake is refused all the same.
 enum Refusal {
     /// It is told of a counter it has signed before.
-    Counter(Statement),
+    Counter(Box<Statement>),
     Silent(Failure),
 }
 
@@ -275,7 +275,7 @@ impl Inner {
         if let Some((highest, signed)) = highest
             && counter < highest
         {
-            return Err(Refusal::Counter(signed.statement.clone()));
+            return Err(Refusal::Counter(Box::new(signed.statement.clone())));
         }
         if highest.is_none_or(|(highest, _)| counter > highest) {
             book.note_seen(Signed {

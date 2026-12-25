@@ -669,18 +669,24 @@ async fn a_node_restored_from_a_snapshot_recovers_whoever_connects() {
         let mut three = mesh.node(3);
         let two = mesh.node(2);
         let snapshot = two.state.snapshot();
-        two.reach(&one).await.unwrap();
         two.node.close().await;
-        // The two peers last hear from it at different counters.
-        let mut later = two.state.snapshot();
-        for _ in 0..3 {
-            let two = mesh.restored(2, later);
-            two.reach(&three).await.unwrap();
-            two.node.close().await;
-            later = two.state.snapshot();
+        // The two peers last hear from it at different counters, both further on
+        // than it gets by being started once from the snapshot.
+        let mut later = snapshot.clone();
+        let mut counter = two.counter();
+        for peer in [&one, &three] {
+            let passed = counter + 65_536;
+            while counter <= passed {
+                let two = mesh.restored(2, later);
+                two.reach(peer).await.unwrap();
+                two.node.close().await;
+                counter = two.counter();
+                later = two.state.snapshot();
+            }
         }
         settle().await;
-        (one.told(), three.told());
+        one.told();
+        three.told();
 
         let mut two = mesh.restored(2, snapshot);
         let before = two.counter();
@@ -1212,22 +1218,19 @@ async fn nothing_outside_encryption_names_a_node_or_mesh() {
     }
 }
 
-// spec: MWIR#connection-opening
+/// The acceptor's first reply is a little over the three times what it has
+/// received that QUIC lets it send before the opener's address is proven, which
+/// costs one round trip. This keeps it from coming to cost another.
 #[tokio::test(start_paused = true)]
-async fn the_acceptors_first_reply_fits_what_quic_lets_it_send() {
+async fn a_connection_opens_in_under_four_round_trips() {
+    const ONE_WAY: Duration = Duration::from_millis(50);
+
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
     let (one, two) = (mesh.node(1), mesh.node(2));
-    mesh.network
-        .rule(|_| Fate::Delay(Duration::from_millis(50)));
+    mesh.network.rule(|_| Fate::Delay(ONE_WAY));
     let began = tokio::time::Instant::now();
-    let connection = two.reach(&one).await.unwrap();
-    let took = began.elapsed();
-    let sum = |host| -> usize {
-        let sent = mesh.network.sent_by(address(host));
-        sent.iter().map(|datagram| datagram.bytes.len()).sum()
-    };
-    println!("opener {}, acceptor {}, {took:?}", sum(2), sum(1));
-    drop(connection);
+    two.reach(&one).await.unwrap();
+    assert!(began.elapsed() < 8 * ONE_WAY, "{:?}", began.elapsed());
 }
 
 #[tokio::test(start_paused = true)]

@@ -68,7 +68,7 @@ impl Transport {
             .supported_versions(vec![QUIC_VERSION])
             .grease_quic_bit(false)
             // spec: MWIR#unsent-packets
-            .cid_generator(Arc::new(|| Box::new(UnansweredConnectionIds::default())));
+            .cid_generator(Arc::new(|| Box::new(UnansweredConnectionIds)));
 
         // An endpoint that has no server configuration resets what it doesn't
         // recognise, so this is set even on a node that accepts no secret.
