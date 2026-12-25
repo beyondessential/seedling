@@ -331,12 +331,12 @@ that is called wait for the caller to prove itself would hide its IDs, at the
 cost of a round trip and a protocol of our own between the handshake and the
 first use of a connection, against someone who is already past the disguise.
 
-Recording the network gives them none of the above. A node's certificate
+Recording the network gives them no node's identity. A node's certificate
 travels under keys drawn from the key exchange, which a recording cannot
 reproduce, and nothing outside that encryption carries a node ID or a mesh ID.
-The exposure therefore takes an active connection: they have to call a node,
-or have one follow their answer to its beacon. From a recording alone, a holder of the
-secret learns which traffic is the mesh's and no more.
+Learning one therefore takes an active connection: they have to call a node,
+or have one follow their answer to its beacon. From a recording alone, a
+holder of the secret learns which traffic is the mesh's and no more.
 
 The one thing carried under the stealth secret rather than inside a connection
 is a [beacon](../.workhorse/specs/mesh/connections.md#beacons) on a local network. Its
