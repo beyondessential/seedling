@@ -15,7 +15,7 @@
 //! cargo run -p grove --example two_machines -- /tmp/mesh 0.0.0.0:6374 <ID> [<address>]
 //! ```
 //!
-//! Enter on an empty line rotates the secret. Nothing learnt while running is
+//! Pressing Enter rotates the secret, whatever is on the line. Nothing learnt while running is
 //! kept, so start both again after that.
 
 use std::{
