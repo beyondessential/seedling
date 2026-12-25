@@ -9,7 +9,7 @@ Each child card writes its own plan. This one holds what more than one of them n
 The work cards are in this order. The first two land on `main` by themselves, since nothing in them is specific to the mesh. Everything after them merges into R10's branch and lands through R10's own pull requests.
 
 - [x] `aws-lc-rs` in place of `ring`, with post-quantum key exchange (#S10)
-- [ ] `noq` in place of `quinn` for operator connections
+- [x] `noq` in place of `quinn` for operator connections (#C11)
 - [ ] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [ ] Hidden, encrypted connections between two nodes
@@ -45,7 +45,8 @@ The mesh app for phones and laptops doesn't exist yet, so the membership card bu
 
 What #C11 found in `noq` 1.7.0 that the mesh has to allow for:
 
-- `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. Mesh code that reads a header and then the rest will meet this. It is fixed upstream (pull request 948) but not released.
+- `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. Mesh code that reads a header and then the rest will meet this. #C11 works around it with `read_rest` in `crates/core/src/oi/server.rs`, which the mesh can reuse. It is fixed upstream (pull request 948) but not released, and the workspace `Cargo.toml` carries a note to drop the workaround on a later version.
+- The workspace takes `noq` with `aws-lc-rs`, `bloom`, `platform-verifier`, `runtime-tokio`, `rustls` and `tracing-log`, and default features off so it doesn't pull `ring` back in. The mesh uses the same line.
 - Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. The mesh uses multipath, so check that both are fixed in the release it ships with.
 
 ## Cryptography
@@ -76,6 +77,10 @@ Tested on `noq` 1.7.0. It lets us supply our own keys for the first packets thro
 - `noq` answers a packet that has our version and a connection ID that is too short.
 
 The filter also has to mask the version number differently in every packet. The prototype sends it in the clear. A fixed value derived from the stealth secret isn't enough, since it would tie together every connection of one mesh.
+
+### Clocks between machines
+
+#C11 found that a certificate minted the instant it was first presented was refused by a client whose clock ran a little behind, and had to backdate it by an hour. The mesh judges nothing across two clocks: a mesh key statement is ordered by a counter, and an invite's expiry is read by the clock of the signer that redeems it. Keep it that way, and don't shorten the one-day and one-week invite windows to where skew between two machines could matter.
 
 ## Nested QUIC
 
