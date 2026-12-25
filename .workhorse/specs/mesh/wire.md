@@ -12,7 +12,7 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | --- | --- |
 | SubjectPublicKeyInfo | the DER-encoded public key structure defined in [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) section 4.1 |
 | signature scheme | the 16-bit number by which TLS 1.3 names a signature algorithm, as defined in [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) and registered with IANA |
-| raw public key | a public key presented in the TLS handshake in place of a certificate, as defined in [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) |
+| X.509 certificate, extension | the certificate structure, and the parts it can be extended with, as defined in [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) |
 | ALPN identifier | an application protocol name negotiated in the TLS handshake, as defined in [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) |
 | CBOR | the binary data format defined in [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) |
 | deterministic encoding | the one encoding of a CBOR value that [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) section 4.2.1 allows |
@@ -27,9 +27,9 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 
 What a node says over the signature of its [identity key](identity.md#identity-key), in a form that any node can check whoever passed it on.
 
-### Greeting
+### Node certificate
 
-The exchange at the start of a connection in which each node shows the other its [mesh key statement](identity.md#mesh-key-statement).
+The certificate by which a node carries its [mesh key statement](identity.md#mesh-key-statement) in the TLS handshake.
 
 ### Opener and acceptor
 
@@ -227,63 +227,79 @@ A node MUST NOT send a version negotiation packet, a retry packet or a stateless
 > Someone who recorded the first packet of a connection can send it again and be answered, since the packet is a real one.
 > They learn that the node is still there, which they already knew it had been.
 
-## Connection opening
+## Node certificates
 
-A connection MUST open with the TLS handshake and then the [greeting](#greeting-messages), which together are the mesh's handshake.
+A node MUST have a node certificate for each of its mesh keys.
+It MUST be an X.509 version 3 certificate whose public key is the mesh key, signed by that mesh key, with these contents:
+
+| part | value |
+| --- | --- |
+| subject and issuer | the common name `mesh` |
+| validity | from 1 January 1970 at 00:00:00 UTC to 31 December 9999 at 23:59:59 UTC |
+| extensions | the statement extension, not marked critical, and no other |
+
+The statement extension MUST have the object identifier `1.3.6.1.4.1.<BES>.1.1`, where `<BES>` is the private enterprise number of Beyond Essential Systems.
+Its value MUST be a CBOR array in deterministic encoding, of the node's public identity key as a byte string and then the [mesh key statement](#mesh-key-statements) for the certificate's mesh key.
+
+A node that receives a node certificate MUST take from it only the public key and the statement extension, and MUST ignore everything else in it, its dates included.
+
+> [!NOTE]
+> The certificate is only the envelope that TLS has for a statement.
+> What proves the node is the identity key's signature inside it, and no certificate authority or clock has a part in that.
+
+## Connection opening
 
 In the TLS handshake:
 
 - both ends MUST offer the ALPN identifier `bes.grove/1`, and MUST abort the handshake if the other does not;
-- both ends MUST present their mesh key as a raw public key;
+- both ends MUST present a [node certificate](#node-certificates), with no other certificate beside it;
 - both ends MUST name, as the signature schemes they accept, exactly the algorithms their mesh key statement accepts for mesh keys;
-- each end MUST present its mesh key of the strongest algorithm that the other accepts;
+- each end MUST present the node certificate for its mesh key of the strongest algorithm that the other accepts;
 - the opener MUST NOT send a server name;
 - neither end MUST resume an earlier session, nor send or accept early data.
 
+A node MUST abandon a handshake that has not finished after 30 seconds.
 A revision of this protocol that a node of the current revision cannot interoperate with MUST use a different ALPN identifier.
 
 > [!NOTE]
 > Resuming a session would let a node connect without proving again that it holds its mesh key.
 
-### Greeting messages
+### Handshake checks
 
-The opener MUST open a bidirectional stream as the first of the connection, and the greeting MUST take place on it.
-Each message MUST be its length in bytes as a 32-bit big-endian number, and then a CBOR map in deterministic encoding with these fields:
+A node MUST abort the handshake unless all of these hold:
 
-| key | field | in a hello | in a counter refusal |
-| --- | --- | --- | --- |
-| 1 | the kind of message | 1 | 2 |
-| 2 | a public identity key | the sender's | absent |
-| 3 | a mesh key statement | the sender's, for the mesh key it presented | the one with the highest counter that the sender has seen from the recipient |
-
-A node MUST ignore a field it does not know.
-A node MUST close a connection on which a greeting message is longer than 65,536 bytes, or on which the greeting has not finished 30 seconds after the connection opened.
-
-The opener MUST send its hello once the TLS handshake is complete.
-The acceptor MUST [check](#greeting-checks) the opener's hello before it sends its own, and the opener MUST then check the acceptor's.
-A node MUST NOT send anything else on a connection, nor act on anything else it receives there, until the other's hello has passed its checks.
+- the other end proves that it holds the mesh key in its node certificate;
+- the identity key in the certificate is of an algorithm the node accepts;
+- the statement is a valid [signed statement](#signed-statements), signed by that identity key;
+- the mesh key in the statement is the certificate's public key;
+- where the connection is under a stealth secret of the node's own mesh, the statement names that mesh;
+- where the opener meant to reach a given node, the acceptor is that node.
 
 > [!NOTE]
-> The acceptor speaks second so that a stranger who has got hold of the stealth secret, and tries it on a node, is not told which node or mesh it has found.
-> The opener has to go first, so a stranger with the secret who answers at a node's address does learn who called.
+> TLS has the acceptor show its certificate first.
+> A stranger who has got hold of the stealth secret can therefore learn a node's node ID and mesh ID by connecting to it, and those of a node that calls them.
 
-### Greeting checks
+### Connection checks
 
-A hello passes when all of these hold:
+Once the handshake has finished, and before it sends anything else on the connection or acts on anything it receives there, a node MUST check that all of these hold:
 
-- the identity key is of an algorithm the node accepts;
-- the statement is a valid [signed statement](#signed-statements), signed by that identity key;
-- the mesh key in the statement is the one the other end presented in the TLS handshake;
-- where the connection is under a stealth secret of the node's own mesh, the statement names that mesh;
 - the mesh key each end presented is of the strongest algorithm that both ends' statements accept;
-- where the opener meant to reach a given node, the acceptor is that node;
 - the other end is a node this one [trusts](trust.md#trusted-nodes), or one with which that section allows the exchange that is to follow;
-- the counter is not lower than the highest the node has seen from the other end.
+- the counter in the other end's statement is not lower than the highest the node has seen from it.
 
-When only the counter fails, the node MUST send a counter refusal, and MUST close the connection once the other end has received it or the time for the greeting has run out.
-When anything else fails, the node MUST close the connection without a further message.
+When only the counter fails, the node MUST send a [counter refusal](#counter-refusals) before it closes the connection.
+When anything else fails, the node MUST close the connection without sending anything on it.
 A node MUST close a connection it refuses with the application error code 1 and an empty reason, whatever the cause.
 
 > [!NOTE]
-> A node that gets a counter refusal acts on it as [counters](identity.md#counters) sets out.
-> A node refused for any other cause is not told what it was, so that a stranger learns nothing from trying.
+> The end that is refused can have seen its own checks pass, and learns of the refusal as the connection closes.
+
+### Counter refusals
+
+A counter refusal MUST be the whole content of a unidirectional stream, the first that the refusing node opens on the connection.
+It MUST be a CBOR array in deterministic encoding, of the number 1 and then the mesh key statement with the highest counter that the refusing node has seen from the other end.
+The refusing node MUST close the connection once the other end has received the refusal, or 30 seconds after sending it.
+A node MUST disregard a refusal longer than 65,536 bytes.
+
+> [!NOTE]
+> The node that is refused acts on this as [counters](identity.md#counters) sets out.
