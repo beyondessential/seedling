@@ -10,11 +10,14 @@ import Backups from "./routes/Backups";
 import Canopy from "./routes/Canopy";
 import Certificates from "./routes/Certificates";
 import CreateApp from "./routes/CreateApp";
+import DnsProviders from "./routes/DnsProviders";
 import EditTemplate from "./routes/EditTemplate";
+import Events from "./routes/Events";
 import Faults from "./routes/Faults";
 import Images from "./routes/Images";
 import Host from "./routes/Host";
 import InfraLogs from "./routes/InfraLogs";
+import Infrastructure from "./routes/Infrastructure";
 import Ingresses from "./routes/Ingresses";
 import Keys from "./routes/Keys";
 import Login from "./routes/Login";
@@ -27,6 +30,7 @@ import Services from "./routes/Services";
 import Shell from "./routes/Shell";
 import TemplateDetail from "./routes/TemplateDetail";
 import Templates from "./routes/Templates";
+import TlsSettings from "./routes/TlsSettings";
 import UpdateDefinition from "./routes/UpdateDefinition";
 import Volumes from "./routes/Volumes";
 
@@ -44,6 +48,7 @@ export const routes: RouteObject[] = [
       { path: "templates/new", element: <NewTemplate /> },
       { path: "templates/:name", element: <TemplateDetail /> },
       { path: "templates/:name/edit", element: <EditTemplate /> },
+      { path: "events", element: <Events /> },
       { path: "faults", element: <Faults /> },
       { path: "restarts", element: <Restarts /> },
       { path: "host", element: <Host /> },
@@ -52,6 +57,8 @@ export const routes: RouteObject[] = [
       { path: "services", element: <Services /> },
       { path: "ingresses", element: <Ingresses /> },
       { path: "certificates", element: <Certificates /> },
+      { path: "dns-providers", element: <DnsProviders /> },
+      { path: "tls-settings", element: <TlsSettings /> },
       { path: "keys", element: <Keys /> },
       { path: "registries", element: <Registries /> },
       { path: "backups", element: <Backups /> },
@@ -60,6 +67,7 @@ export const routes: RouteObject[] = [
       { path: "images", element: <Images /> },
       { path: "apps/:name/logs", element: <Logs /> },
       { path: "apps/:name/shell/:shellName", element: <Shell /> },
+      { path: "infrastructure", element: <Infrastructure /> },
       { path: "infra/:component/logs", element: <InfraLogs /> },
     ],
   },

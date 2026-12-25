@@ -26,15 +26,28 @@ import {
   IconActionButton,
   SolidActionButton,
 } from "../components/ActionButton";
+import { ConnectedClients } from "../components/ConnectedClients";
 import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
-import type { AuthorizedKey } from "../lib/types";
+import type { AuthorizedKey, ConnectedClients as Clients, SeedlingEvent } from "../lib/types";
 
-// spec: UI#operator-capabilities
+const CLIENT_EVENTS: Set<string> = new Set([
+  "WebSessionStarted", "WebSessionStopped", "WebSessionModeChanged",
+  "ShellStarted", "ShellExited",
+  "ForwardStarted", "ForwardStopped",
+]);
+
+const isClientEvent = (ev: SeedlingEvent) => CLIENT_EVENTS.has(ev.type);
+
+// spec: UI#auth
 export default function Keys() {
   const { data, loading, error, refetch } =
     useOiQuery<AuthorizedKey[]>("/keys/list", {});
+  const clients = useOiQuery<Clients>("/connected-clients/list", {});
+  // spec: UI#connected-clients
+  useEventRefresh(clients.refetch, isClientEvent);
   const { execute, loading: mutating, error: mutateError, clearError } =
     useOiAction();
 
@@ -74,86 +87,100 @@ export default function Keys() {
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
       <Box sx={{ display: "flex", alignItems: "center", mb: 2, gap: 1 }}>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
-          Authorised OI Keys
+          Auth
         </Typography>
         <IconActionButton
           safety="read"
           tooltip="Refresh"
-          onClick={refetch}
-          disabled={loading}
+          onClick={() => {
+            refetch();
+            clients.refetch();
+          }}
+          disabled={loading || clients.loading}
         >
           <RefreshIcon />
         </IconActionButton>
-        <SolidActionButton
-          safety="dangerous"
-          size="small"
-          startIcon={<AddIcon />}
-          onClick={openAdd}
-        >
-          Authorise key
-        </SolidActionButton>
       </Box>
-      <Typography
-        variant="body2"
-        sx={{
-          color: "text.secondary",
-          mb: 2
-        }}>
-        Clients identify themselves with a 32-byte SPKI fingerprint of an
-        Ed25519 or P-384 raw public key. Only fingerprints listed here may
-        open OI connections.
-      </Typography>
-      {error && <OiErrorAlert error={error} />}
-      {loading && !data && (
-        <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
-          <CircularProgress />
+      <Stack spacing={3}>
+        <Box>
+          <Box sx={{ display: "flex", alignItems: "center", mb: 1, gap: 1 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
+              Authorised OI keys
+            </Typography>
+            <SolidActionButton
+              safety="dangerous"
+              size="small"
+              startIcon={<AddIcon />}
+              onClick={openAdd}
+            >
+              Authorise key
+            </SolidActionButton>
+          </Box>
+          <Typography
+            variant="caption"
+            sx={{ color: "text.secondary", display: "block", mb: 1 }}
+          >
+            Clients identify themselves with a 32-byte SPKI fingerprint of an
+            Ed25519 or P-384 raw public key. Only fingerprints listed here may
+            open OI connections.
+          </Typography>
+          {error && <OiErrorAlert error={error} />}
+          {loading && !data && (
+            <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
+              <CircularProgress />
+            </Box>
+          )}
+          {data && data.length === 0 && (
+            <Alert severity="warning">
+              No authorised keys. Until at least one key is authorised, OI clients
+              cannot connect.
+            </Alert>
+          )}
+          {data && data.length > 0 && (
+            <TableContainer component={Paper} variant="outlined">
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Label</TableCell>
+                    <TableCell>Fingerprint (sha256)</TableCell>
+                    <TableCell>Added</TableCell>
+                    <TableCell align="right">Actions</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {data.map((k) => (
+                    <TableRow key={k.fingerprint} hover>
+                      <TableCell>{k.label}</TableCell>
+                      <TableCell sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}>
+                        {k.fingerprint}
+                      </TableCell>
+                      <TableCell>
+                        {k.added_at ? new Date(k.added_at * 1000).toLocaleString() : "—"}
+                      </TableCell>
+                      <TableCell align="right">
+                        <IconActionButton
+                          safety="dangerous"
+                          tooltip="Revoke"
+                          onClick={() => {
+                            clearError();
+                            setRevoking(k);
+                          }}
+                        >
+                          <DeleteOutlineIcon fontSize="small" />
+                        </IconActionButton>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          )}
         </Box>
-      )}
-      {data && data.length === 0 && (
-        <Alert severity="warning">
-          No authorised keys. Until at least one key is authorised, OI clients
-          cannot connect.
-        </Alert>
-      )}
-      {data && data.length > 0 && (
-        <TableContainer component={Paper} variant="outlined">
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Label</TableCell>
-                <TableCell>Fingerprint (sha256)</TableCell>
-                <TableCell>Added</TableCell>
-                <TableCell align="right">Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {data.map((k) => (
-                <TableRow key={k.fingerprint} hover>
-                  <TableCell>{k.label}</TableCell>
-                  <TableCell sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}>
-                    {k.fingerprint}
-                  </TableCell>
-                  <TableCell>
-                    {k.added_at ? new Date(k.added_at * 1000).toLocaleString() : "—"}
-                  </TableCell>
-                  <TableCell align="right">
-                    <IconActionButton
-                      safety="dangerous"
-                      tooltip="Revoke"
-                      onClick={() => {
-                        clearError();
-                        setRevoking(k);
-                      }}
-                    >
-                      <DeleteOutlineIcon fontSize="small" />
-                    </IconActionButton>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
-      )}
+        {clients.error && <OiErrorAlert error={clients.error} />}
+        {clients.data && (
+          <ConnectedClients clients={clients.data} onChanged={clients.refetch} />
+        )}
+      </Stack>
       <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)} fullWidth maxWidth="sm">
         <DialogTitle>Authorise OI key</DialogTitle>
         <DialogContent>

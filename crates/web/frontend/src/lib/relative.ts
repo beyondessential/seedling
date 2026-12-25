@@ -11,3 +11,9 @@ export function formatRelative(ts: string): string {
   const days = Math.floor(hours / 24);
   return `${days}d ago`;
 }
+
+/** A time in seconds since the Unix epoch, as the TLS methods give them. */
+export function formatUnixTime(unix: number | null): string {
+  if (!unix) return "—";
+  return new Date(unix * 1000).toLocaleString();
+}

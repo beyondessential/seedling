@@ -8,10 +8,7 @@ import { useSafetyMode } from "./SafetyModeProvider";
 
 const EVENTS_CACHE_SIZE = 200;
 const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
-const SIDEBAR_STORAGE_KEY = "seedling.eventsSidebar";
-const SIDEBAR_WIDTH_STORAGE_KEY = "seedling.eventsSidebarWidth";
 const SHELLS_SIDEBAR_WIDTH_STORAGE_KEY = "seedling.shellsSidebarWidth";
-const DEFAULT_SIDEBAR_WIDTH = 340;
 const DEFAULT_SHELLS_SIDEBAR_WIDTH = 600;
 
 export type ShellTab =
@@ -26,11 +23,11 @@ interface SessionCtx {
   /** The web interface answered that no credential would authenticate. */
   signInUnavailable: boolean;
   setSession: (s: Session | null) => void;
+  /** The most recent events, newest first. */
   events: SeedlingEvent[];
-  sidebarOpen: boolean;
-  setSidebarOpen: (open: boolean) => void;
-  sidebarWidth: number;
-  setSidebarWidth: (w: number) => void;
+  /** Calls `listener` with each event as it arrives, until the function it
+   *  returns is called. `events` forgets; this misses none. */
+  onEvent: (listener: (ev: SeedlingEvent) => void) => () => void;
   uniRouter: UniRouter | null;
   shellTabs: ShellTab[];
   activeShellId: string | null;
@@ -54,10 +51,7 @@ export const SessionContext = createContext<SessionCtx>({
   signInUnavailable: false,
   setSession: () => undefined,
   events: [],
-  sidebarOpen: false,
-  setSidebarOpen: () => undefined,
-  sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
-  setSidebarWidth: () => undefined,
+  onEvent: () => () => undefined,
   uniRouter: null,
   shellTabs: [],
   activeShellId: null,
@@ -84,21 +78,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [signInUnavailable, setSignInUnavailable] = useState(false);
   const [events, setEvents] = useState<SeedlingEvent[]>([]);
   const [uniRouter, setUniRouter] = useState<UniRouter | null>(null);
-  const [sidebarOpen, setSidebarOpenState] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "true";
-    } catch {
-      return false;
-    }
-  });
-  const [sidebarWidth, setSidebarWidthState] = useState<number>(() => {
-    try {
-      const v = parseInt(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY) ?? "", 10);
-      return isNaN(v) ? DEFAULT_SIDEBAR_WIDTH : Math.max(220, Math.min(v, 800));
-    } catch {
-      return DEFAULT_SIDEBAR_WIDTH;
-    }
-  });
   const [shellsSidebarWidth, setShellsSidebarWidthState] = useState<number>(() => {
     try {
       const v = parseInt(localStorage.getItem(SHELLS_SIDEBAR_WIDTH_STORAGE_KEY) ?? "", 10);
@@ -117,15 +96,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     safetyModeRef.current = safetyMode;
   }, [safetyMode]);
 
-
-  const setSidebarOpen = useCallback((open: boolean) => {
-    setSidebarOpenState(open);
-    try { localStorage.setItem(SIDEBAR_STORAGE_KEY, String(open)); } catch { /* ignore */ }
-  }, []);
-
-  const setSidebarWidth = useCallback((w: number) => {
-    setSidebarWidthState(w);
-    try { localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(w)); } catch { /* ignore */ }
+  const eventListeners = useRef(new Set<(ev: SeedlingEvent) => void>());
+  const onEvent = useCallback((listener: (ev: SeedlingEvent) => void) => {
+    eventListeners.current.add(listener);
+    return () => {
+      eventListeners.current.delete(listener);
+    };
   }, []);
 
   const setShellsSidebarWidth = useCallback((w: number) => {
@@ -308,6 +284,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           const next = [ev, ...prev];
           return next.length > EVENTS_CACHE_SIZE ? next.slice(0, EVENTS_CACHE_SIZE) : next;
         });
+        for (const listener of eventListeners.current) listener(ev);
       }, abort.signal)
       .catch((e) => {
         if (!abort.signal.aborted) {
@@ -390,7 +367,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   return (
     <SessionContext.Provider value={{
       session, probing, reconnecting, offline, signInUnavailable, setSession,
-      events, sidebarOpen, setSidebarOpen, sidebarWidth, setSidebarWidth,
+      events, onEvent,
       uniRouter,
       shellTabs, activeShellId, setActiveShellId, openShell, openVolumeShell, closeShell,
       shellsSidebarWidth, setShellsSidebarWidth,
