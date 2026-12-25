@@ -18,7 +18,7 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | deterministic encoding | the one encoding of a CBOR value that [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) section 4.2.1 allows |
 | HKDF-SHA256 | the key derivation function defined in [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869), used with SHA-256 |
 | AES-256-CTR | AES with a 256-bit key in counter mode, as defined in [NIST SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final), the counter being the whole 16-byte block as a big-endian number |
-| connection ID, long header, short header, stateless reset | the parts of QUIC of those names, as defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) |
+| connection ID, long header, short header, initial packet, version negotiation packet, retry packet, stateless reset | the parts of QUIC of those names, as defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) |
 | QUIC bit | the second-highest bit of a QUIC packet's first byte, as named in [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) |
 
 ## Terminology
@@ -76,8 +76,8 @@ ML-DSA signatures MUST be made over the message itself, with an empty context st
 
 ## Signed statements
 
-A signed statement MUST be a CBOR array of two byte strings, the body and then the signature.
-The body MUST be a CBOR map in deterministic encoding, whose keys are integers.
+A signed statement MUST be a CBOR array of two byte strings in deterministic encoding, the body and then the signature.
+The body MUST itself be a CBOR map in deterministic encoding, whose keys are integers.
 The signature MUST be made by the signer's identity key over the ASCII text `bes.grove/1 statement`, a zero byte and the body, in that order.
 
 Every body MUST have these fields:
@@ -188,7 +188,7 @@ A node MUST derive these values from a stealth secret with HKDF-SHA256, with an 
 
 ## Datagram disguise
 
-A node MUST disguise the payload of every UDP datagram it sends to another node.
+A node MUST disguise the payload of every UDP datagram that carries a mesh connection, a beacon or the answer to one.
 To disguise a payload, a node MUST combine all of it but the last 16 bytes, by exclusive or, with the AES-256-CTR keystream under the datagram key of the stealth secret in use, with the last 16 bytes as the first counter block.
 The last 16 bytes MUST be sent as they are.
 A datagram that carries QUIC packets MUST end with the authentication tag of the last, with any padding inside the packets.
@@ -230,7 +230,7 @@ A connection under any other stealth secret MUST stay under it.
 
 ### First packets
 
-A node MUST protect [initial packets](connections.md#borrowed-terms) as RFC 9001 section 5.2 specifies for QUIC version 1, with the [initial connection ID](#keys-derived-from-a-stealth-secret) in place of the connection ID that the opener chose for the acceptor.
+A node MUST protect initial packets as [RFC 9001 section 5.2](https://www.rfc-editor.org/rfc/rfc9001#section-5.2) specifies for QUIC version 1, with the [initial connection ID](#keys-derived-from-a-stealth-secret) in place of the connection ID that the opener chose for the acceptor.
 
 An acceptor MUST take a packet to open a connection only when all of these hold, and MUST otherwise drop it without answering:
 
@@ -260,6 +260,7 @@ It MUST be an X.509 version 3 certificate whose public key is the mesh key, sign
 
 | part | value |
 | --- | --- |
+| serial number | any that X.509 allows |
 | subject and issuer | the common name `mesh` |
 | validity | from 1 January 1970 at 00:00:00 UTC to 31 December 9999 at 23:59:59 UTC |
 | extensions | the statement extension, not marked critical, and no other |
