@@ -52,9 +52,13 @@ fn a_text_two_packages_carry_is_held_once() {
         found("two", "1.0.0", Some("MIT"), two.path()),
     ])
     .unwrap();
-    assert_eq!(listing.texts, ["Do as\nyou like.\n", "By two."]);
-    assert_eq!(listing.packages[0].texts, [0]);
-    assert_eq!(listing.packages[1].texts, [0, 1]);
+    // The standard MIT text both of them name, held once as their own is.
+    assert_eq!(listing.texts.len(), 3);
+    assert_eq!(listing.texts[0], "Do as\nyou like.\n");
+    assert!(listing.texts[1].contains("Permission is hereby granted"));
+    assert_eq!(listing.texts[2], "By two.");
+    assert_eq!(listing.packages[0].texts, [0, 1]);
+    assert_eq!(listing.packages[1].texts, [0, 2, 1]);
 }
 
 // spec: LIC#package-contents

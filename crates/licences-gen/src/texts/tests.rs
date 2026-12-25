@@ -24,10 +24,13 @@ fn every_licence_and_notice_text_is_carried() {
         ("Copyright.mjs", "code"),
         ("LICENSE-EMPTY", "\n"),
     ]);
-    let (licence, mut texts) = of(Some("MIT"), dir.path()).unwrap();
-    texts.sort();
+    let (licence, texts) = of(Some("MIT"), dir.path()).unwrap();
     assert_eq!(licence, "MIT");
-    assert_eq!(texts, ["apache", "copying", "isc", "mit", "notice"]);
+    let (carried, standard) = texts.split_at(texts.len() - 1);
+    let mut carried = carried.to_vec();
+    carried.sort();
+    assert_eq!(carried, ["apache", "copying", "isc", "mit", "notice"]);
+    assert!(standard[0].contains("Permission is hereby granted"));
 }
 
 #[test]
@@ -71,6 +74,28 @@ fn a_notice_alone_is_joined_by_the_standard_texts() {
     assert_eq!(texts.len(), 2);
     assert_eq!(texts[0], "derived from elsewhere");
     assert!(texts[1].contains("Permission is hereby granted"));
+}
+
+// A package shipping the text of one licence it offers ships nothing for the
+// others, whose terms the release passes on just the same.
+// spec: LIC#package-contents
+#[test]
+fn a_licence_the_package_carries_no_text_for_has_its_standard_one() {
+    let dir = dir(&[("LICENSE-MIT", "mit as this package words it")]);
+    let (_, texts) = of(Some("MIT OR Apache-2.0"), dir.path()).unwrap();
+    assert_eq!(texts.len(), 3);
+    assert_eq!(texts[0], "mit as this package words it");
+    assert!(texts[1].contains("Permission is hereby granted"));
+    assert!(texts[2].contains("Apache License"));
+}
+
+// spec: LIC#package-contents
+#[test]
+fn a_licence_of_its_own_is_carried_by_the_package_alone() {
+    let dir = dir(&[("LICENSE", "ours alone")]);
+    let (licence, texts) = of(Some("LicenseRef-ours"), dir.path()).unwrap();
+    assert_eq!(licence, "LicenseRef-ours");
+    assert_eq!(texts, ["ours alone"]);
 }
 
 // spec: LIC#package-contents

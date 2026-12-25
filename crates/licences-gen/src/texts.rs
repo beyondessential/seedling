@@ -17,8 +17,13 @@ const NOT_TEXT: [&str; 12] = [
 ];
 
 /// The licence expression a package declares, and its texts: those in its
-/// directory, and, where none of them is a licence, the standard ones of the
-/// licences the expression names.
+/// directory, and the standard one of each licence the expression names.
+///
+/// A package that carries the text of one of the licences it names carries
+/// nothing for the others, and which of them a file it carries is the text of
+/// cannot be told from the file, so the standard texts go in beside whatever
+/// it carries. A copy of one of them is held once, however many packages
+/// carry it.
 // spec: LIC#package-contents
 pub fn of(declared: Option<&str>, dir: &Path) -> Result<(String, Vec<String>), String> {
     let declared = declared.ok_or("declares no licence")?;
@@ -32,9 +37,17 @@ pub fn of(declared: Option<&str>, dir: &Path) -> Result<(String, Vec<String>), S
 
     let mut texts =
         carried(dir).map_err(|e| format!("reading its licence files in {}: {e}", dir.display()))?;
-    if !texts.has_licence {
-        texts.texts.extend(standard(&expression)?);
+    let (standard, without) = standard(&expression);
+    // A licence with no standard text is only covered by what the package
+    // carries, so one that carries nothing is listed with a licence whose
+    // terms the release would not be passing on.
+    if !texts.has_licence && !without.is_empty() {
+        return Err(format!(
+            "carries no licence text, and {} has no standard one",
+            without.join(", ")
+        ));
     }
+    texts.texts.extend(standard);
     Ok((licence, texts.texts))
 }
 
@@ -93,28 +106,23 @@ fn begins_with(name: &OsStr, any: &[&str]) -> bool {
     any.iter().any(|n| name.starts_with(n))
 }
 
-/// The standard text of each licence and exception an expression names.
-fn standard(expression: &Expression) -> Result<Vec<String>, String> {
-    let mut texts = Vec::new();
+/// The standard text of each licence and exception an expression names, and
+/// those it names that have no standard text.
+fn standard(expression: &Expression) -> (Vec<String>, Vec<String>) {
+    let (mut texts, mut without) = (Vec::new(), Vec::new());
     for requirement in expression.requirements() {
-        let licence = requirement.req.license.id().ok_or_else(|| {
-            format!(
-                "carries no licence text, and {} has no standard one",
-                requirement.req
-            )
-        })?;
-        texts.push(licence.text().to_owned());
+        match requirement.req.license.id() {
+            Some(licence) => texts.push(licence.text().to_owned()),
+            None => without.push(requirement.req.to_string()),
+        }
         if let Some(addition) = &requirement.req.addition {
-            let exception = addition.id().ok_or_else(|| {
-                format!(
-                    "carries no licence text, and {} has no standard one",
-                    requirement.req
-                )
-            })?;
-            texts.push(exception.text().to_owned());
+            match addition.id() {
+                Some(exception) => texts.push(exception.text().to_owned()),
+                None => without.push(requirement.req.to_string()),
+            }
         }
     }
-    Ok(texts)
+    (texts, without)
 }
 
 #[cfg(test)]
