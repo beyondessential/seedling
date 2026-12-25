@@ -274,6 +274,26 @@ fn a_listing_holds_events_that_meet_every_condition_and_every_gap() {
 
 // spec: EVT#event-history
 #[test]
+fn a_listing_of_more_types_than_the_index_is_read_for_holds_the_same_events() {
+    let db = varied();
+    let mut types: Vec<String> = (0..MAX_TYPE_DRIVERS)
+        .map(|n| format!("NoSuchType{n}"))
+        .collect();
+    types.push("AppInstalled".to_owned());
+    assert!(types.len() > MAX_TYPE_DRIVERS);
+    let found = ids(&listed(
+        &db,
+        Filter {
+            types: Some(types),
+            ..Filter::default()
+        },
+    ));
+    // The gap is listed whatever the types named, as it is by the type index.
+    assert_eq!(found, [START + 3000, START + 2000, START + 1000]);
+}
+
+// spec: EVT#event-history
+#[test]
 fn a_listing_starts_at_from_and_ends_before_to() {
     let db = varied();
     let found = |from: Option<u64>, to: Option<u64>| -> Vec<u64> {

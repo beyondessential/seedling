@@ -36,6 +36,9 @@ pub const SCAN_BATCH: usize = 2000;
 /// The most rows one step of a collection deletes, for the same reason.
 pub const DELETE_BATCH: usize = 10_000;
 
+/// The most types a listing reads by the type index rather than by identifier.
+const MAX_TYPE_DRIVERS: usize = 8;
+
 /// The greatest identifier in the event history, or 0 where it is empty.
 // spec: EVT#event-objects
 pub fn last_id(db: &Db) -> rusqlite::Result<u64> {
@@ -349,6 +352,11 @@ struct Driver {
 impl Filter {
     /// The rows that can meet the filter, by the narrowest index there is for
     /// it, with every gap marker, which meets any of these conditions.
+    ///
+    /// Past [`MAX_TYPE_DRIVERS`] types the scan goes by identifier instead,
+    /// leaving the types to the filter: a condition for each of them reads
+    /// its own batch of the type index, and a listing of most of the types
+    /// there are would read far more of that index than the rows it returns.
     // spec: EVT#event-history
     fn drivers(&self) -> Vec<Driver> {
         let of_type = |t: &str| Driver {
@@ -365,7 +373,9 @@ impl Filter {
                 condition: "actor_kind = ? AND actor_id = ?",
                 values: vec![kind.clone().into(), id.clone().into()],
             }]
-        } else if let Some(types) = &self.types {
+        } else if let Some(types) = &self.types
+            && types.len() <= MAX_TYPE_DRIVERS
+        {
             types
                 .iter()
                 .filter(|t| *t != GAP)
