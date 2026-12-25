@@ -8,13 +8,16 @@
 # spec: DEB#host-firewall
 # spec: DEB#removal
 
-set -euo pipefail
+set -Eeuo pipefail
 
 if [ "${1:-}" != --in-container ]; then
   cd "$(dirname "$0")/../.."
   exec podman run --rm --volume "$PWD:/repo:ro" --workdir /tmp docker.io/library/ubuntu:26.04 \
     bash /repo/etc/ci/check-deb-firewall.sh --in-container
 fi
+
+# A step that fails outside a check ends the run, so say which.
+trap 'echo "FAILED: line $LINENO: $BASH_COMMAND" >&2' ERR
 
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 { apt-get update -qq && apt-get install -y -qq --no-install-recommends ufw; } > apt.log 2>&1 || { cat apt.log >&2; exit 1; }
@@ -39,6 +42,9 @@ rules() { "$real_ufw" show added 2> /dev/null | sed -n 's/^ufw //p' | sort; }
 # Start a case with no package and no rules.
 reset() {
   dpkg --force-depends -P seedling > /dev/null 2>&1 || true
+  # A reset backs the rules up under a name that holds the time in seconds, and
+  # refuses where that is taken.
+  rm -f /etc/ufw/*.rules.[0-9]*
   "$real_ufw" --force reset > /dev/null 2>&1
 }
 
@@ -86,7 +92,7 @@ expect "a removal deletes the package's rules alone" <<< "allow 443/tcp"
 reset
 "$real_ufw" deny in on sdl-proxy to any port 7892 proto tcp comment 'no certificates' > /dev/null 2>&1
 "$real_ufw" allow in on sdl-resolver to any port 53 > /dev/null 2>&1
-"$real_ufw" deny in log on sdp-+ to any port 80 proto tcp > /dev/null 2>&1
+"$real_ufw" deny in on sdp-+ log to any port 80 proto tcp > /dev/null 2>&1
 operators="$(rules)"
 if [ "$(wc -l <<< "$operators")" -ne 3 ]; then
   printf 'FAILED: ufw did not take the operator'"'"'s rules:\n%s\n' "$operators" >&2
