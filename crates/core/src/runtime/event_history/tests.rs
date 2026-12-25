@@ -391,7 +391,17 @@ fn left_of(ages: &[u64], retention: Retention, batch: usize) -> Vec<u64> {
             .map(|age| plain(now - age * 1_000_000))
             .collect(),
     );
-    while db.call(move |db| collect(db, retention, batch)).unwrap() > 0 {}
+    // As the collector prunes: counted once, then taken from by each step.
+    let mut excess = db.call(move |db| excess(db, retention)).unwrap();
+    loop {
+        let deleted = db
+            .call(move |db| collect(db, retention.age, excess, batch))
+            .unwrap();
+        if deleted == 0 {
+            break;
+        }
+        excess = excess.saturating_sub(deleted as i64);
+    }
     ids(&recorded(&db))
         .into_iter()
         .map(|id| (now - id) / 1_000_000)

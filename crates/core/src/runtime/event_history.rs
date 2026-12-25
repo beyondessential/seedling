@@ -533,24 +533,40 @@ pub struct Retention {
     pub events: usize,
 }
 
-/// Delete the oldest events beyond `retention`, no more than `batch` of them,
-/// and return how many were deleted.
+/// How many events there are beyond the number `retention` keeps, which is
+/// counted once for a whole pruning: counting the history is a scan of it.
 // spec: GC#retention
-pub fn collect(db: &Db, retention: Retention, batch: usize) -> rusqlite::Result<usize> {
+pub fn excess(db: &Db, retention: Retention) -> rusqlite::Result<i64> {
+    let kept: i64 = db
+        .conn
+        .query_row("SELECT COUNT(*) FROM event_history", [], |r| r.get(0))?;
+    Ok(kept.saturating_sub(i64::try_from(retention.events).unwrap_or(i64::MAX)))
+}
+
+/// Delete the oldest events past `age`, and up to `excess` more to bring the
+/// history within the number retained, no more than `batch` in all, and return
+/// how many were deleted. Each deletion takes from the `excess` the next step
+/// is given, since the oldest events are the ones both take.
+// spec: GC#retention
+pub fn collect(
+    db: &Db,
+    age: std::time::Duration,
+    excess: i64,
+    batch: usize,
+) -> rusqlite::Result<usize> {
     let now = jiff::Timestamp::now().as_microsecond();
-    let age = i64::try_from(retention.age.as_micros()).unwrap_or(i64::MAX);
+    let age = i64::try_from(age.as_micros()).unwrap_or(i64::MAX);
     let batch = i64::try_from(batch).unwrap_or(i64::MAX);
     let aged = db.conn.execute(
         "DELETE FROM event_history WHERE event_id IN
              (SELECT event_id FROM event_history WHERE occurred_at < ?1 LIMIT ?2)",
         params![now.saturating_sub(age), batch],
     )?;
-    let kept: i64 = db
-        .conn
-        .query_row("SELECT COUNT(*) FROM event_history", [], |r| r.get(0))?;
-    let excess = kept.saturating_sub(i64::try_from(retention.events).unwrap_or(i64::MAX));
-    let left = batch - i64::try_from(aged).unwrap_or(batch);
-    // Those past the age come out first, whatever their number.
+    let aged_count = i64::try_from(aged).unwrap_or(batch);
+    let left = batch - aged_count;
+    // Those past the age come out first, whatever their number, and are
+    // themselves the oldest, so each takes from what is over the number kept.
+    let excess = excess - aged_count;
     if excess <= 0 || left <= 0 {
         return Ok(aged);
     }

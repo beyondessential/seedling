@@ -63,11 +63,23 @@ pub fn spawn_gc_task(db: DbHandle, config: GcConfig) -> JoinHandle<()> {
 /// of the history to delete at once.
 // spec: GC#retention
 fn gc_event_history(db: &DbHandle, retention: event_history::Retention) {
+    let mut excess = match db.call(move |db| event_history::excess(db, retention)) {
+        Ok(excess) => excess,
+        Err(e) => {
+            error!(error = %e, "gc: event history cleanup failed");
+            return;
+        }
+    };
     loop {
-        match db.call(move |db| event_history::collect(db, retention, event_history::DELETE_BATCH))
+        let age = retention.age;
+        match db
+            .call(move |db| event_history::collect(db, age, excess, event_history::DELETE_BATCH))
         {
             Ok(0) => break,
-            Ok(n) => debug!(rows = n, "gc: pruned the event history"),
+            Ok(n) => {
+                excess = excess.saturating_sub(i64::try_from(n).unwrap_or(i64::MAX));
+                debug!(rows = n, "gc: pruned the event history");
+            }
             Err(e) => {
                 error!(error = %e, "gc: event history cleanup failed");
                 break;
