@@ -5,25 +5,23 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 ## Notes from drafting the spec
 
 - **`noq` answers strangers in a third way** that R10's plan doesn't list. A short-header packet with a connection ID it once issued gets a stateless reset after the connection has ended (`Endpoint::handle` in `noq-proto` 1.7.0), so a recorded packet sent again would be answered. A connection ID generator whose `validate` always fails turns this off. The same reset is sent for initial packets when the endpoint has no server config, so give every endpoint one.
-- **`grease_quic_bit` is on by default** in `EndpointConfig` and has to be turned off, since the filter tells beacons from QUIC by that bit.
+- **`grease_quic_bit` is on by default** in `EndpointConfig` and has to be turned off, since beacons are told from QUIC by that bit.
 - **One `noq` endpoint serves every stealth secret.** See [the shape of the transport](#the-shape-of-the-transport).
-- **The filter adds no bytes to a datagram.** R10's measurements leave about 5 bytes to spare on a link with an MTU of 1,280. It has to work through each segment where `noq` hands over several datagrams at once.
-- `aws-lc-rs` has AES-256-CTR with a caller's counter block (`cipher::EncryptingKey::ctr`), and makes ML-DSA keys from a 32-byte seed (`PqdsaKeyPair::from_seed`). The seed is what to keep and seal, since it is small enough for a TPM.
+- `aws-lc-rs` makes ML-DSA keys from a 32-byte seed (`PqdsaKeyPair::from_seed`). The seed is what to keep and seal, since it is small enough for a TPM.
 - **Grove keeps no keys itself.** R10 rules out storage layout in grove, so it takes an identity's 32-byte seed from the program around it and hands state back through a trait. What seals the seed is Seedling's existing key file code in `crates/core/src/runtime/secrets/key_file.rs`, over the TPM code in `crates/linux`. That code is tied to the secret key today, so this card makes it work for any 32-byte key.
 - The provider in `seedling-protocol` lists X25519 and others beside X25519MLKEM768. Grove takes that provider and narrows its groups to the one.
 - **Measure the handshake.** By estimate, the acceptor's certificate brings its first reply to about the three times what it has received that QUIC allows before the opener's address is proven. Going over costs a round trip.
 
 ## The shape of the transport
 
-Worked out from the source of `noq` 1.7.0 and not yet run, so it is the first thing built after the crates exist. An earlier idea was one endpoint for each secret behind a shared socket, which made moving an open connection to a new secret awkward.
+R10's prototype shows the main part working on `noq` 1.7.0: the stealth secret mixed into the keys of the first packets, through public interfaces, with a wrong secret getting no answer. The rest is worked out from `noq`'s source and not yet run, so it is the first thing built after the crates exist.
 
-- **Sending.** `noq` asks the socket for a sender inside `connect_with` and `accept_with`, once for each connection and before either returns. The filter ties that sender to the connection's own state, which holds the secret to send under. Moving a connection to a new secret is then one change to that state.
-- **`noq`'s replies to strangers all go through one other sender**, which the endpoint makes for itself. The filter gives it one that discards everything, so version negotiation, retries, stateless resets and early closes can't be sent at all, whatever `noq` decides. The cost is that an opener whose very first packet is refused times out and isn't told.
-- **The disguise can be tampered with.** It is a plain exclusive or, so someone who recorded a first packet can flip chosen bits in it without the secret. Flipping the token's length would have `noq` answer with an invalid token error, before it has authenticated anything. The discarding sender is what stops this, and it gets a test that flips each bit of a recorded packet.
-- **Receiving.** The filter tries each accepted secret on the first bytes only, and recovers the whole datagram once one fits. It recognises its own connection IDs by a keyed check within the 8 bytes, and so keeps no list of them.
-- **First packets.** The filter remembers which secret each new opener's connection ID came under, in a bounded map, because `initial_keys` is told only the connection ID. The certificate to answer with is chosen through `accept_with`.
-- **Learning that a peer has moved to a later secret** counts only once the packet has authenticated, which the filter can't see. The session wrapper that supplies the first keys also wraps the later ones, so it can report which secret an authentic packet came under.
-- **Never call `noq`'s `rebind`.** It asks for new senders with nothing to tie them to a connection. The filter swaps its own socket underneath instead.
+- **No disguise over datagrams.** An earlier draft of MWIR ran every datagram through AES keyed by the stealth secret. Félix questioned it and it is gone: it hid only that the traffic is QUIC, when the addresses, port and timing already show that two hosts are talking. Masking the version number was needed only while the prototype used a private one, and the mesh uses version 1. After the first packets a connection doesn't depend on the stealth secret at all.
+- **`noq`'s replies to strangers all go through one sender**, which the endpoint asks the socket for as it is made, before any connection has one. Our socket gives it one that discards everything, so version negotiation, retries, stateless resets and early closes can't be sent, whatever `noq` decides. The cost is that an opener whose very first packet is refused times out and isn't told.
+- **That also covers a recorded first packet that has been altered.** `noq` answers a bad address token before it has authenticated the packet, and the token's length is readable and can be changed by anyone.
+- **Which secret a first packet is under** has to be known before `noq` handles it, because `initial_keys` is told only the connection ID. The socket wrapper tries the accepted secrets on each packet that would open a connection, and leaves the answer in a bounded map by connection ID. `noq` keeps its own first packet decoder private, so the wrapper needs a small one, and that is fuzzed. Everything else passes through untouched.
+- **The certificate to answer with** is chosen through `accept_with`, by the secret and the node tag.
+- **Never call `noq`'s `rebind`** with a new wrapper that would hand its first sender out as the discarding one. Swap the socket underneath instead.
 - Multipath stays off until relaying needs it, which also keeps clear of the two `noq` panics R10's plan lists.
 
 ## Compression
@@ -35,7 +33,7 @@ Where a later card adds it, what a node supports is said as a stream opens, and 
 ## Crates
 
 - **`minicbor` for CBOR.** It was last released in October 2026, against January 2024 for `ciborium`, and maps with integer keys and byte strings borrowed from the input are what it is built around. `ciborium` goes through `serde`, which suits neither. Checked on 25 December 2026, with no RustSec page for either. `minicbor` is under the Blue Oak licence, which is permissive but unusual.
-- **Neither crate checks that its input is in deterministic encoding.** Grove has to: each number in its shortest form, map keys in order with none repeated, and nothing after the end. This needs fuzzing, as do the certificate and the datagram filter.
+- **Neither crate checks that its input is in deterministic encoding.** Grove has to: each number in its shortest form, map keys in order with none repeated, and nothing after the end. This needs fuzzing, as do the certificate and the first packet decoder.
 - **Names.** The provider's crate is `seedling-tls`, which is free on crates.io. Grove is `crates/grove`, and stays unpublished for now: the name `grove` is taken there, so publishing needs another one, which can wait for the phones and laptops card.
 - **`rcgen` makes the certificates and `x509-parser` reads them.** Both are in the lock file already.
 - **`rustls` 0.23.48 or later**, since that is the first here that signs with ML-DSA. The tests need a second mesh key algorithm to show that two nodes pick the stronger one.
@@ -62,15 +60,14 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, the tests
 ### Proving the transport
 
 - [ ] An in-memory network for tests, as an `AsyncUdpSocket`, that can record, replay, alter, drop and delay datagrams, with time under the test's control
-- [ ] Derive the datagram key, initial connection ID, secret ID and node tag from a stealth secret, with fixed test vectors worked out by another tool
-- [ ] The disguise, over single datagrams and each segment of a batch
-- [ ] The connection ID generator with its keyed check, and `validate` always failing
-- [ ] The filter: receiving, per-connection senders, and the discarding sender
+- [ ] Derive the initial connection ID, secret ID and node tag from a stealth secret, with fixed test vectors worked out by another tool
+- [ ] A connection ID generator whose `validate` always fails
+- [ ] The socket wrapper: the discarding sender, and finding the secret of a first packet
 - [ ] The session wrapper that mixes the stealth secret into the first keys
 - [ ] Endpoint settings: QUIC version 1 only, `grease_quic_bit` off, no retry or address tokens, multipath off
-- [ ] Show that two nodes connect with throwaway certificates, that one endpoint serves two secrets at once, and that an open connection changes secret during a transfer without loss. If any of these fails, stop and rethink the shape before going on
+- [ ] Show that two nodes connect with throwaway certificates and that one endpoint serves two secrets at once. If either fails, stop and rethink the shape before going on
 - [ ] Show that a stranger gets no answer: ordinary QUIC, an unknown version, a short connection ID, random bytes, a wrong secret, a replay after the connection has ended, and a recorded first packet with each bit flipped in turn
-- [ ] Show that recordings of two connections in one mesh share no fixed bytes
+- [ ] Show that recordings of two connections in one mesh share nothing that two ordinary QUIC connections would not, and that `bes.grove/1` can't be read from either without the secret
 
 ### Keys and statements
 
@@ -108,7 +105,7 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, the tests
 - [ ] Statement streams: each end sends what it holds on connecting and passes on what is new, one bad statement does not stop the rest, and size limits hold
 - [ ] Rotation: sign the new secret, spread it, and settle two with the same number by comparing bytes. Only a host signer's is accepted
 - [ ] Announcements, with the addresses given by the surrounding program
-- [ ] Open connections moving to the latest secret the other end is known to hold
+- [ ] Show that a transfer carries on through a rotation and the retiring of the secret its connection began under
 - [ ] A signer retiring a former secret once every node it trusts holds a later one, telling its members, and saying which nodes it still waits for
 
 ### Keeping keys in Seedling
@@ -119,7 +116,7 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, the tests
 
 ### Finishing
 
-- [ ] A fuzz crate for grove covering statements, certificates, streams and the filter, and run by `fuzz.yml` beside the existing one
+- [ ] A fuzz crate for grove covering statements, certificates, streams and the first packet decoder, and run by `fuzz.yml` beside the existing one
 - [ ] An example program that connects two machines and rotates their secret, for trying it on a real network and later for the FortiGate card
 - [ ] Bring `docs/threat-model.md` and MWIR in line with whatever the build changed
 - [ ] Check every section of MWIR for a citation in the code
@@ -143,13 +140,13 @@ R10's test cases list twelve under Identity and connections. This card automates
 
 ## Settled elsewhere
 
-Nothing is open on this card. What follows is decided or decided elsewhere, and bears on the build.
+R10 has been asked to bring MCON in line with dropping the disguise, which Félix decided on this card. Nothing else is open, and the build doesn't wait for it. What follows is decided or decided elsewhere, and bears on the build.
 
 R10 has settled the node tag in a caller's first packet, and set a rule beside it that holds for everything added later, beacons included: what a node sends outside encryption must not let someone holding a stealth secret learn a node ID they do not already hold. Naming the wanted identity in the clear under the stealth secret would break that, which is why the tag is derived rather than carried.
 
 Not this card's, but it bears on the build: the certificate extension uses 32473, which RFC 5612 sets aside for examples, because BES has no private enterprise number that could be found in IANA's list on 25 December 2026. Félix expects the real one in the week of 28 December 2026, and R10 has planned the card that swaps it in, next after this one. Keep the number in one constant. Nodes with different numbers can't connect, so there is no migration and the swap lands before any mesh is in use.
 
-Settled by R10: beacons belong to the membership card, and this card only leaves room for them in the datagram format; what a leaked stealth secret shows is acceptable, including the permanent recognition the certificate brings, and MCON's notes now say so.
+Settled by R10: beacons belong to the membership card, and this card only leaves room for them, by the QUIC bit; what a leaked stealth secret shows is acceptable, including the permanent recognition the certificate brings, and MCON's notes now say so.
 
 The threat model's entry on a leaked secret now rests on two things, which R10 asked be made sure of and later cards have to keep true: a recorded handshake gives up no identity, and nothing outside the encryption carries a node ID or mesh ID, so the exposure takes an active connection. The beacon format is where that could be lost.
 
