@@ -213,8 +213,8 @@ async fn the_fault_says_what_fails_what_it_stops_and_the_likely_cause() {
         description(),
         "the proxy cannot reach the certificate endpoint at [fd5e:1234:5678:ff00::1]:7892 \
          through the host interface sdl-proxy (TCP failed: refused); until it can be reached, \
-         apps do not answer over HTTPS. The runtime is listening there, so the host's firewall \
-         is likely to be dropping what arrives on sdl-proxy."
+         apps do not answer over HTTPS unless the proxy already holds their certificate. The \
+         runtime is listening there, so the host's firewall is likely to be dropping what arrives on sdl-proxy."
     );
 
     // The text follows a cause that changes while the fault stays active.

@@ -430,6 +430,7 @@ async fn main() {
         );
         (args.dns_upstreams.clone(), None)
     };
+
     let journal = Arc::new(seedling_linux::journal::Journal);
     seedling_core::system::journal::install_sink(journal.clone());
     let storage = Arc::new(seedling_linux::volume_storage::HostVolumeStorage::new(

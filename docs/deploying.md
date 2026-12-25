@@ -75,7 +75,7 @@ adds these rules on install and on every upgrade, whether or not ufw is enabled:
 
 | Rule | For | Without it |
 | --- | --- | --- |
-| `ufw allow in on sdl-proxy to any port 7892 proto tcp` | certificates for the proxy | apps do not answer over HTTPS |
+| `ufw allow in on sdl-proxy to any port 7892 proto tcp` | certificates for the proxy | apps do not answer over HTTPS unless the proxy already holds their certificate |
 | `ufw allow in on sdl-resolver to any port 53` | DNS for the resolver | containers cannot resolve names outside the host |
 | `ufw allow in on sdp-+ to any port 80 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
 

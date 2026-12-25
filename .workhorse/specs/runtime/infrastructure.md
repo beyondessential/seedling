@@ -300,5 +300,5 @@ The runtime MUST NOT hold back or stop a workload because a check fails.
 > [!NOTE]
 > A connection to the metadata endpoint is attributed to the pod whose network it arrives on, so a request made by a check would be taken for the app's.
 > A check from the host itself proves nothing, as the host's own traffic to its addresses does not pass the rules that apply to a container's network.
-> The proxy asks the certificate endpoint about every hostname it terminates TLS for, so while that is unreachable no app answers over HTTPS, whichever way its certificate is obtained.
+> The proxy asks the certificate endpoint about each hostname it does not hold a certificate for, whichever way that certificate is obtained, so while the endpoint is unreachable an app answers over HTTPS only if the proxy already holds its certificate.
 > Other apps keep working, so the fault reports the block without stopping anything.

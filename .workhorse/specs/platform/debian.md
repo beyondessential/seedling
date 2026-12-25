@@ -88,7 +88,8 @@ A failure to add a rule MUST NOT fail the install or upgrade, and a failure to d
 In either case the package MUST print a warning naming the rule.
 
 > [!NOTE]
-> A firewall that denies incoming traffic otherwise drops these connections, and apps then do not answer over HTTPS and containers do not resolve outside names.
+> A firewall that denies incoming traffic otherwise drops these connections.
+> Containers then do not resolve outside names, and an app does not answer over HTTPS unless the proxy already holds its certificate.
 > The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules open nothing to the network.
 > ufw treats an allow and a deny of the same traffic as one rule, so adding an allow replaces an operator's deny.
 > A rule of the package's that an operator deletes returns with the next upgrade, while a deny put in its place stays.

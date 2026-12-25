@@ -139,7 +139,9 @@ impl Endpoint {
 
     fn effect(self) -> &'static str {
         match self {
-            Self::Certificates => "apps do not answer over HTTPS",
+            Self::Certificates => {
+                "apps do not answer over HTTPS unless the proxy already holds their certificate"
+            }
             Self::Dns => "containers cannot resolve names outside the host",
             Self::Metadata => "apps cannot use the metadata endpoint",
         }
