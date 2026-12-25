@@ -111,13 +111,14 @@ A node that passes on a signed statement MUST pass on the bytes it received.
 
 ### Unknown fields
 
-A node MUST accept a signed statement that has a field with a positive key it does not know, and MUST ignore the field.
-A node MUST disregard a signed statement that has a field with a negative key it does not know.
+A node MUST accept a signed statement that has a field it does not know with a key of 0 or more, and MUST ignore the field.
+A node MUST disregard a signed statement that has a field it does not know with a negative key, but MUST still keep it and pass it on wherever it would otherwise.
 A field that changes what the rest of a statement means MUST be given a negative key.
 
 > [!NOTE]
 > Statements last for years and are read by nodes older and newer than the one that signed them.
 > A field that only adds something can be missed safely, while one that limits a statement cannot.
+> An older node cannot act on a statement so limited, and still has to carry it to newer ones.
 
 ### Mesh key statements
 
