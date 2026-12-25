@@ -74,6 +74,7 @@ Each instance is an object with these members.
 | `started_at` | string or null | when the instance started, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 
 `web` MUST have one instance for each connected web interface, described as that web interface [reports itself](#web-interface-listeners).
+Connections that carry the same report MUST be taken as one web interface's.
 
 An instance running its component's image MUST be given the component's version.
 

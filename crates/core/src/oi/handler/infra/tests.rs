@@ -148,6 +148,8 @@ fn each_connected_web_interface_is_an_instance_as_it_reports_itself() {
     for (connection, version, started_at) in [
         (1, "0.27.0", "2026-12-02T00:00:00Z"),
         (2, "0.26.0", "2026-12-01T00:00:00Z"),
+        // The second one's connection for a stream it relays.
+        (3, "0.26.0", "2026-12-01T00:00:00Z"),
     ] {
         let actor = Actor {
             kind: Some("web".into()),

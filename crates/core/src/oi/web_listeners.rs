@@ -13,7 +13,7 @@ pub type ConnectionId = usize;
 
 /// A web interface, as it reports itself.
 // spec: STS#web-interface-listeners
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebInterface {
     /// The socket addresses its HTTP listener binds.
     pub addresses: Vec<SocketAddr>,
@@ -58,9 +58,17 @@ impl WebListeners {
     }
 
     /// Every web interface currently connected, the longest running first.
+    ///
+    /// One opens a connection for each stream it relays, and reports itself
+    /// alike over them all.
     // spec: STS#infrastructure-status
     pub fn interfaces(&self) -> Vec<WebInterface> {
-        let mut interfaces: Vec<_> = self.by_connection.lock().values().cloned().collect();
+        let mut interfaces: Vec<WebInterface> = Vec::new();
+        for interface in self.by_connection.lock().values() {
+            if !interfaces.contains(interface) {
+                interfaces.push(interface.clone());
+            }
+        }
         interfaces.sort_by_key(|interface| interface.started_at);
         interfaces
     }

@@ -274,4 +274,4 @@ A client joins the history to the feed by subscribing first and then listing, an
 | member | type | meaning |
 | --- | --- | --- |
 | `apps` | array of string | each distinct `app` the event history's events carry, in ascending order |
-| `actors` | array of object | each distinct actor the event history's events carry, with its `kind`, its `id`, and the `display` of the most recent event that gave one |
+| `actors` | array of object | each distinct actor with both a `kind` and an `id` that the event history's events carry, with those and the `display` of the most recent event that gave one |
