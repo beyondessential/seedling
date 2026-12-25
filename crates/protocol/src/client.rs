@@ -5,7 +5,7 @@ use crate::OI_ALPN;
 use crate::actor::Actor;
 use crate::tls;
 
-use quinn::{ClientConfig, Connection, Endpoint, RecvStream, TransportConfig};
+use noq::{ClientConfig, Connection, Endpoint, RecvStream, TransportConfig};
 use rustls::{
     ClientConfig as TlsClientConfig, DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -295,7 +295,7 @@ impl OiClient {
         };
 
         let tls_config = client_tls_config(verifier, identity);
-        let quic_config = quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
+        let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)
             .map_err(|e| ClientError::Connect(Box::new(e)))?;
 
         let mut transport = TransportConfig::default();
@@ -307,7 +307,7 @@ impl OiClient {
         let mut client_cfg = ClientConfig::new(Arc::new(quic_config));
         client_cfg.transport_config(Arc::new(transport));
 
-        let mut endpoint = Endpoint::client(bind).map_err(|e| ClientError::Connect(Box::new(e)))?;
+        let endpoint = Endpoint::client(bind).map_err(|e| ClientError::Connect(Box::new(e)))?;
         endpoint.set_default_client_config(client_cfg);
 
         let conn = tokio::time::timeout(
@@ -327,7 +327,7 @@ impl OiClient {
         &self.actor
     }
 
-    pub fn connection(&self) -> &quinn::Connection {
+    pub fn connection(&self) -> &noq::Connection {
         &self.conn
     }
 
@@ -335,7 +335,7 @@ impl OiClient {
     ///
     /// Used for shell sessions where the stream protocol differs from the
     /// standard request/response cycle of `request()`.
-    pub async fn open_bi(&self) -> Result<(quinn::SendStream, quinn::RecvStream), ClientError> {
+    pub async fn open_bi(&self) -> Result<(noq::SendStream, noq::RecvStream), ClientError> {
         self.conn
             .open_bi()
             .await
@@ -346,7 +346,7 @@ impl OiClient {
     ///
     /// Used to receive the stdout and stderr streams opened by the server
     /// during a `/shells/start` session.
-    pub async fn accept_uni(&self) -> Result<quinn::RecvStream, ClientError> {
+    pub async fn accept_uni(&self) -> Result<noq::RecvStream, ClientError> {
         self.conn
             .accept_uni()
             .await
@@ -446,12 +446,12 @@ impl OiClient {
     ///
     /// Used for UDP port-forward relay; the caller is responsible for prepending
     /// the 2-byte big-endian `forward_key` prefix.
-    /// Returns quinn's error unboxed, because the caller must distinguish
+    /// Returns noq's error unboxed, because the caller must distinguish
     /// `TooLarge` — which concerns one datagram — from `ConnectionLost`,
     /// which concerns the forward. Flattening them into one opaque error is
     /// what let a single oversized datagram terminate a forward.
     // spec: FWD#udp-tunnelling
-    pub fn send_datagram(&self, data: Vec<u8>) -> Result<(), quinn::SendDatagramError> {
+    pub fn send_datagram(&self, data: Vec<u8>) -> Result<(), noq::SendDatagramError> {
         self.conn.send_datagram(data.into())
     }
 
@@ -554,7 +554,7 @@ impl OiClient {
         // spec: TRN#fingerprint-probe
         let ephemeral = super::keys::ClientIdentity::ephemeral();
         let tls_config = client_tls_config(verifier, &ephemeral);
-        let quic_config = quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
+        let quic_config = noq::crypto::rustls::QuicClientConfig::try_from(tls_config)
             .map_err(|e| ClientError::Connect(Box::new(e)))?;
 
         let mut transport = TransportConfig::default();
@@ -566,7 +566,7 @@ impl OiClient {
         let mut client_cfg = ClientConfig::new(Arc::new(quic_config));
         client_cfg.transport_config(Arc::new(transport));
 
-        let mut endpoint = Endpoint::client("[::]:0".parse().unwrap())
+        let endpoint = Endpoint::client("[::]:0".parse().unwrap())
             .map_err(|e| ClientError::Connect(Box::new(e)))?;
         endpoint.set_default_client_config(client_cfg);
 
@@ -585,9 +585,9 @@ impl OiClient {
 
         // Tear down the probe endpoint regardless of outcome.
         if let Ok(Ok(ref conn)) = result {
-            conn.close(quinn::VarInt::from_u32(0), b"probe");
+            conn.close(noq::VarInt::from_u32(0), b"probe");
         }
-        endpoint.close(quinn::VarInt::from_u32(0), b"probe");
+        endpoint.close(noq::VarInt::from_u32(0), b"probe");
 
         match cell.get() {
             Some(fp) => Ok(fp.clone()),
@@ -643,7 +643,7 @@ mod tests {
     }
     use std::time::Duration;
 
-    use quinn::{Endpoint, ServerConfig};
+    use noq::{Endpoint, ServerConfig};
     use rustls::{
         NamedGroup, ServerConfig as TlsServerConfig,
         crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs::kx_group},
@@ -738,7 +738,7 @@ mod tests {
             .with_client_cert_verifier(Arc::new(AcceptAnyClientKey))
             .with_cert_resolver(resolver);
         tls.alpn_protocols = vec![OI_ALPN.to_vec()];
-        let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
+        let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
         let endpoint = Endpoint::server(
             ServerConfig::with_crypto(Arc::new(quic)),
             "127.0.0.1:0".parse().unwrap(),

@@ -23,9 +23,9 @@ use crate::{
 // spec: FWD#requesting-a-forward
 // spec: FWD#udp-tunnelling
 pub(crate) async fn forward_port_session(
-    conn: quinn::Connection,
-    mut send: quinn::SendStream,
-    mut recv: quinn::RecvStream,
+    conn: noq::Connection,
+    mut send: noq::SendStream,
+    mut recv: noq::RecvStream,
     initial_line: Vec<u8>,
     state: Arc<OiState>,
     events: EventSenderWithActor,
@@ -45,7 +45,7 @@ pub(crate) async fn forward_port_session(
 
     // spec: FWD#requesting-a-forward
     // The response is a line, like the status messages that follow it.
-    async fn write_err(send: &mut quinn::SendStream, code: &str, msg: &str) {
+    async fn write_err(send: &mut noq::SendStream, code: &str, msg: &str) {
         let mut resp = serde_json::to_vec(&serde_json::json!({
             "error": { "code": code, "message": msg }
         }))
@@ -327,7 +327,7 @@ pub(crate) async fn forward_port_session(
 // spec: WIRE#port-forward-data
 // spec: FWD#tcp-tunnelling
 pub(crate) async fn handle_forward_stream(
-    (mut send, mut recv): (quinn::SendStream, quinn::RecvStream),
+    (mut send, mut recv): (noq::SendStream, noq::RecvStream),
     forward_id_str: String,
     leftover: Vec<u8>,
     state: Arc<OiState>,
@@ -431,7 +431,7 @@ async fn open_udp_relay(
 // spec: WIRE#port-forward-data
 async fn udp_relay_task(
     mut udp_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    conn: quinn::Connection,
+    conn: noq::Connection,
     forward_key: u16,
     socket: tokio::net::UdpSocket,
     status_tx: tokio::sync::mpsc::Sender<ForwardStatus>,
@@ -486,7 +486,7 @@ async fn udp_relay_task(
                         pkt.extend_from_slice(&key_bytes);
                         match conn.send_datagram(pkt.into()) {
                             Ok(()) => {}
-                            Err(quinn::SendDatagramError::ConnectionLost(_)) => break,
+                            Err(noq::SendDatagramError::ConnectionLost(_)) => break,
                             Err(e) => {
                                 tracing::warn!(key = forward_key, "send_datagram: {e}");
                             }
@@ -518,7 +518,7 @@ async fn udp_relay_task(
                         pkt.extend_from_slice(&buf[..n]);
                         match conn.send_datagram(pkt.into()) {
                             Ok(()) => {}
-                            Err(quinn::SendDatagramError::ConnectionLost(_)) => break,
+                            Err(noq::SendDatagramError::ConnectionLost(_)) => break,
                             Err(e) => {
                                 tracing::warn!(key = forward_key, "send_datagram: {e}");
                                 let _ = status_tx

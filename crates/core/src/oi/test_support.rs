@@ -902,27 +902,26 @@ mod tests {
 /// A connected QUIC pair over loopback. The server side is what a shell session
 /// runs on, the client side is the operator's end of it.
 pub(crate) struct Loopback {
-    pub(crate) server: quinn::Connection,
-    pub(crate) client: quinn::Connection,
-    _endpoints: (quinn::Endpoint, quinn::Endpoint),
+    pub(crate) server: noq::Connection,
+    pub(crate) client: noq::Connection,
+    _endpoints: (noq::Endpoint, noq::Endpoint),
 }
 
 pub(crate) async fn loopback() -> Loopback {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("cert");
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     let server_config =
-        quinn::ServerConfig::with_single_cert(vec![cert.cert.der().clone()], key.into())
+        noq::ServerConfig::with_single_cert(vec![cert.cert.der().clone()], key.into())
             .expect("server config");
     let server_endpoint =
-        quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).expect("server");
+        noq::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).expect("server");
     let addr = server_endpoint.local_addr().expect("addr");
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.cert.der().clone()).expect("root");
-    let mut client_endpoint =
-        quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client");
+    let client_endpoint = noq::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client");
     client_endpoint.set_default_client_config(
-        quinn::ClientConfig::with_root_certificates(Arc::new(roots)).expect("client config"),
+        noq::ClientConfig::with_root_certificates(Arc::new(roots)).expect("client config"),
     );
 
     let accept = {

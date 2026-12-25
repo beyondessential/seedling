@@ -14,7 +14,7 @@ publish = true
 compact_str = { version = "0.10.0", features = ["serde"] }
 dirs.workspace = true
 jiff.workspace = true
-quinn.workspace = true
+noq.workspace = true
 rcgen.workspace = true
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
 rustls.workspace = true

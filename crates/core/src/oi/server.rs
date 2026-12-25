@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
-use quinn::Endpoint;
+use noq::Endpoint;
 use rustls::ServerConfig as TlsServerConfig;
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -57,7 +57,7 @@ fn build_tls_config(key: &IdentityKey, trusted: TrustedKeys) -> TlsServerConfig 
     tls_config
 }
 
-pub(crate) fn extract_client_fp(conn: &quinn::Connection) -> Option<String> {
+pub(crate) fn extract_client_fp(conn: &noq::Connection) -> Option<String> {
     let id = conn.peer_identity()?;
     let certs = id
         .downcast::<Vec<rustls_pki_types::CertificateDer<'static>>>()
@@ -98,7 +98,7 @@ fn request_actor(request: &serde_json::Value) -> Result<Option<Actor>, OiError> 
 // spec: WIRE#actor-attribution
 fn resolve_actor(
     state: &OiState,
-    conn: &quinn::Connection,
+    conn: &noq::Connection,
     request: &serde_json::Value,
 ) -> Result<Arc<Actor>, OiError> {
     Ok(match request_actor(request)? {
@@ -185,8 +185,8 @@ pub async fn run(
     }
 
     let tls_config = build_tls_config(&key, Arc::clone(&state.trusted_keys));
-    let quic_config = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)?;
-    let mut transport = quinn::TransportConfig::default();
+    let quic_config = noq::crypto::rustls::QuicServerConfig::try_from(tls_config)?;
+    let mut transport = noq::TransportConfig::default();
     // Send PING frames every 10 s so idle connections do not trip the idle
     // timeout.  As long as seedling-ctl is alive and the network is healthy,
     // PINGs reset the idle timer and the connection stays open indefinitely.
@@ -195,14 +195,14 @@ pub async fn run(
     // connection, short enough that a genuinely dead connection is detected
     // and cleaned up promptly.
     transport.max_idle_timeout(Some(
-        quinn::VarInt::from_u32(30_000).into(), // 30 s in ms
+        noq::VarInt::from_u32(30_000).into(), // 30 s in ms
     ));
     // Enable QUIC datagrams for UDP port-forward relay.
     transport.datagram_receive_buffer_size(Some(65536));
     let transport = Arc::new(transport);
     // Build one server config and clone it per endpoint (cheap: all heavy
-    // state is behind Arcs inside quinn::ServerConfig).
-    let mut base_server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_config));
+    // state is behind Arcs inside noq::ServerConfig).
+    let mut base_server_config = noq::ServerConfig::with_crypto(Arc::new(quic_config));
     base_server_config.transport_config(Arc::clone(&transport));
 
     if std::env::var_os("SSLKEYLOGFILE").is_some() {
@@ -233,9 +233,10 @@ async fn accept_loop(endpoint: Endpoint, state: Arc<OiState>, stream_semaphore: 
         let state = Arc::clone(&state);
         let stream_semaphore = Arc::clone(&stream_semaphore);
         tokio::spawn(async move {
+            let peer = incoming.remote_address();
             match incoming.await {
                 Ok(conn) => {
-                    handle_connection(conn, state, stream_semaphore).await;
+                    handle_connection(conn, peer, state, stream_semaphore).await;
                 }
                 Err(e) => tracing::warn!("incoming connection failed: {e}"),
             }
@@ -248,12 +249,12 @@ async fn accept_loop(endpoint: Endpoint, state: Arc<OiState>, stream_semaphore: 
 // spec: WIRE#stream-limit
 // spec: WIRE#port-forward-data
 async fn handle_connection(
-    conn: quinn::Connection,
+    conn: noq::Connection,
+    peer: SocketAddr,
     state: Arc<OiState>,
     stream_semaphore: Arc<Semaphore>,
 ) {
     let conn_id = conn.stable_id();
-    let peer = conn.remote_address();
     let client_fp = extract_client_fp(&conn);
 
     let client: String = client_fp
@@ -286,7 +287,7 @@ async fn handle_connection(
                         fingerprint = %fp,
                         "closing a connection whose key was revoked"
                     );
-                    conn.close(quinn::VarInt::from_u32(0), b"key revoked");
+                    conn.close(noq::VarInt::from_u32(0), b"key revoked");
                     break;
                 }
             }
@@ -302,7 +303,7 @@ async fn handle_connection(
                                 .instrument(tracing::info_span!("oi", %peer, %client)),
                         );
                     }
-                    Err(quinn::ConnectionError::ApplicationClosed { .. }) => break,
+                    Err(noq::ConnectionError::ApplicationClosed { .. }) => break,
                     Err(e) => {
                         tracing::warn!("connection error: {e}");
                         break;
@@ -327,7 +328,7 @@ async fn handle_connection(
                     Ok(data) => {
                         tracing::debug!(len = data.len(), "datagram too short, ignoring");
                     }
-                    Err(quinn::ConnectionError::ApplicationClosed { .. }) => break,
+                    Err(noq::ConnectionError::ApplicationClosed { .. }) => break,
                     Err(e) => {
                         tracing::warn!("read_datagram error: {e}");
                         break;
@@ -348,8 +349,8 @@ async fn handle_connection(
 }
 
 async fn handle_bidi_stream(
-    (mut send, mut recv): (quinn::SendStream, quinn::RecvStream),
-    conn: quinn::Connection,
+    (mut send, mut recv): (noq::SendStream, noq::RecvStream),
+    conn: noq::Connection,
     state: Arc<OiState>,
     stream_semaphore: Arc<Semaphore>,
 ) {
@@ -595,10 +596,7 @@ async fn handle_bidi_stream(
     // spec: WIRE#control-requests
     // The opening line was read up to its first line feed or a cap, so the
     // request is only whole once the rest of the stream is read.
-    let rest = match recv
-        .read_to_end(MAX_REQUEST_SIZE.saturating_sub(line.len()))
-        .await
-    {
+    let rest = match read_rest(&mut recv, MAX_REQUEST_SIZE.saturating_sub(line.len())).await {
         Ok(rest) => rest,
         Err(e) => {
             let refusal = OiError::new(
@@ -646,9 +644,9 @@ async fn handle_bidi_stream(
 /// Returns `(line_including_newline, leftover_bytes_after_newline)`.
 /// On stream close before any data, returns `([], [])`.
 async fn read_json_line(
-    recv: &mut quinn::RecvStream,
+    recv: &mut noq::RecvStream,
     max_len: usize,
-) -> Result<(Vec<u8>, Vec<u8>), quinn::ReadError> {
+) -> Result<(Vec<u8>, Vec<u8>), noq::ReadError> {
     let mut buf = vec![0u8; max_len.min(65536)];
     let mut total = 0usize;
     loop {
@@ -671,11 +669,32 @@ async fn read_json_line(
     Ok((buf[..total].to_vec(), Vec::new()))
 }
 
+/// Reads what is left of a stream an earlier read has already taken from,
+/// which is nothing when that read reached the stream's end.
+///
+/// noq 1.7.0's own `read_to_end` fails with `ClosedStream` in that last case,
+/// which a request that arrives whole in one packet always is. Fixed upstream
+/// after 1.7.0 (<https://github.com/n0-computer/noq/pull/948>), and this can
+/// give way to it once a release carries the fix.
+async fn read_rest(
+    recv: &mut noq::RecvStream,
+    max_len: usize,
+) -> Result<Vec<u8>, noq::ReadToEndError> {
+    let mut rest = Vec::new();
+    while let Some(chunk) = recv.read_chunk(usize::MAX).await? {
+        if chunk.len() > max_len - rest.len() {
+            return Err(noq::ReadToEndError::TooLong);
+        }
+        rest.extend_from_slice(&chunk);
+    }
+    Ok(rest)
+}
+
 // spec: WIRE#subscription-requests
 // spec: EVT#ordering
 async fn event_stream_task(
     state: Arc<OiState>,
-    mut send: quinn::SendStream,
+    mut send: noq::SendStream,
     rx: tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>,
 ) {
     // spec: SEC#responses-and-events
@@ -832,7 +851,7 @@ mod connection_tests {
 
     use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-    use quinn::Endpoint;
+    use noq::Endpoint;
     use seedling_protocol::{
         actor::Actor,
         client::{ClientAuth, OiClient},
@@ -840,8 +859,14 @@ mod connection_tests {
     };
     use serde_json::json;
 
-    use super::{DEFAULT_MAX_STREAMS, MAX_REQUEST_SIZE, build_tls_config, handle_connection};
-    use crate::oi::{state::OiState, test_support::TestOi};
+    use super::{
+        DEFAULT_MAX_STREAMS, MAX_REQUEST_SIZE, build_tls_config, handle_connection, read_json_line,
+        read_rest,
+    };
+    use crate::oi::{
+        state::OiState,
+        test_support::{TestOi, loopback},
+    };
 
     /// Run the real connection handler against a real endpoint.
     fn spawn_server(state: Arc<OiState>) -> SocketAddr {
@@ -851,9 +876,9 @@ mod connection_tests {
     fn spawn_server_with_streams(state: Arc<OiState>, max_streams: usize) -> SocketAddr {
         let key = IdentityKey::generate().expect("generate server key");
         let tls = build_tls_config(&key, Arc::clone(&state.trusted_keys));
-        let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
+        let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
         let endpoint = Endpoint::server(
-            quinn::ServerConfig::with_crypto(Arc::new(quic)),
+            noq::ServerConfig::with_crypto(Arc::new(quic)),
             "127.0.0.1:0".parse().unwrap(),
         )
         .expect("endpoint");
@@ -865,8 +890,9 @@ mod connection_tests {
                 let state = Arc::clone(&state);
                 let semaphore = Arc::clone(&semaphore);
                 tokio::spawn(async move {
+                    let peer = incoming.remote_address();
                     if let Ok(conn) = incoming.await {
-                        handle_connection(conn, state, semaphore).await;
+                        handle_connection(conn, peer, state, semaphore).await;
                     }
                 });
             }
@@ -881,6 +907,50 @@ mod connection_tests {
         let _ = send.finish();
         let response = recv.read_to_end(1 << 20).await.expect("read response");
         serde_json::from_slice(&response).expect("a JSON response")
+    }
+
+    // spec: TRN#key-exchange
+    #[test]
+    fn an_operator_connection_uses_the_post_quantum_key_exchange() {
+        let oi = TestOi::new();
+        oi.block_on(async {
+            let identity = ClientIdentity::ephemeral();
+            oi.state.trusted_keys.insert(identity.fingerprint.clone());
+            let addr = spawn_server(Arc::clone(&oi.state));
+            let client = OiClient::connect(addr, ClientAuth::TrustAny, &identity, Actor::default())
+                .await
+                .expect("connect");
+
+            let handshake = client
+                .connection()
+                .handshake_data()
+                .expect("the handshake is complete")
+                .downcast::<noq::crypto::rustls::HandshakeData>()
+                .expect("a rustls handshake");
+            assert_eq!(
+                handshake.negotiated_key_exchange_group,
+                Some(rustls::NamedGroup::X25519MLKEM768)
+            );
+        });
+    }
+
+    // spec: WIRE#control-requests
+    #[tokio::test]
+    async fn a_request_that_arrives_whole_has_nothing_left_after_its_line() {
+        let link = loopback().await;
+        for request in [&b"{}\n"[..], b"{}"] {
+            let (mut send, _recv) = link.client.open_bi().await.expect("open stream");
+            send.write_all(request).await.expect("write");
+            send.finish().expect("finish");
+            // Resolves once the server's end has acknowledged everything, so
+            // the read below finds the line and the stream's end together.
+            send.stopped().await.expect("acknowledged");
+
+            let (_send, mut recv) = link.server.accept_bi().await.expect("accept");
+            let (line, _) = read_json_line(&mut recv, 1024).await.expect("opening line");
+            assert_eq!(line, request);
+            assert_eq!(read_rest(&mut recv, 1024).await.expect("rest"), b"");
+        }
     }
 
     // spec: WIRE#actor-attribution
@@ -940,8 +1010,8 @@ mod connection_tests {
                 .await
                 .expect("write the opening line");
             match recv.read_to_end(1 << 16).await {
-                Err(quinn::ReadToEndError::Read(quinn::ReadError::Reset(code))) => {
-                    assert_eq!(code, quinn::VarInt::from_u32(0));
+                Err(noq::ReadToEndError::Read(noq::ReadError::Reset(code))) => {
+                    assert_eq!(code, noq::VarInt::from_u32(0));
                 }
                 other => panic!("a forward data stream is reset, not answered: {other:?}"),
             }
@@ -1492,7 +1562,7 @@ mod auth_tests {
     use std::net::SocketAddr;
     use std::time::Duration;
 
-    use quinn::Endpoint;
+    use noq::Endpoint;
     use rustls::{
         ClientConnection, DigitallySignedStruct, NamedGroup, ServerConnection, SignatureScheme,
         client::{
@@ -1536,8 +1606,8 @@ mod auth_tests {
     /// complete the handshake. Returns the bound address.
     fn spawn_oi_server(key: &IdentityKey, trusted: TrustedKeys) -> SocketAddr {
         let tls = build_tls_config(key, trusted);
-        let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
-        let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic));
+        let quic = noq::crypto::rustls::QuicServerConfig::try_from(tls).expect("quic config");
+        let server_config = noq::ServerConfig::with_crypto(Arc::new(quic));
         let endpoint =
             Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).expect("endpoint");
         let addr = endpoint.local_addr().expect("local addr");

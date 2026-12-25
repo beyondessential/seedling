@@ -279,6 +279,11 @@ Its key MUST be an ECDSA key on the P-256 curve ([FIPS 186-5](https://csrc.nist.
 Each entry of `cert_hashes` MUST be the SHA-256 hash ([FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final)) of a certificate's DER encoding, as lowercase hexadecimal.
 `cert_hashes` MUST hold the hash of the certificate the endpoint presents, and MAY hold one more.
 
+A certificate's validity period MUST begin before the web interface first presents it.
+
+> [!NOTE]
+> A browser judges the period by its own clock, so a client running a little behind the server would reject a certificate minted the instant it was first presented.
+
 The web interface MUST stop presenting a certificate before its validity period ends, and present a new one to new sessions in its place.
 From at least 24 hours before it begins presenting a new certificate, the web interface MUST include that certificate's hash in `cert_hashes`.
 Changing the presented certificate MUST NOT release the endpoint's addresses or end established web sessions.

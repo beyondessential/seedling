@@ -15,7 +15,7 @@ futures-util.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
 parking_lot.workspace = true
-quinn.workspace = true
+noq.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 # A commit on main: 1.27.0 has an aliasing UB regression whose fix is listed
