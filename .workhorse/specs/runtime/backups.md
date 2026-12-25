@@ -206,6 +206,11 @@ It MUST start a run of a source when an operator asks for one, through [`/backup
 The runtime MUST run at most one run of each backup source at a time.
 A start of a source while a run of it is in progress MUST NOT start a second run.
 
+While the runtime reaches Canopy only [through the mesh](canopy.md#canopy-through-the-mesh), it MUST NOT start a run unless an operator asks for one, and MUST start those that fell due once it reaches Canopy itself.
+
+> [!NOTE]
+> A peer passes on calls to Canopy and nothing else, so the upload to the repository would fail.
+
 After a run of a backup source fails, the runtime MUST NOT start another run of it until a back-off has passed, which starts at one minute, doubles with each consecutive failure of that source, and is capped at one hour.
 A successful run MUST reset the back-off of its source.
 A restart MUST NOT reset a back-off.
@@ -220,7 +225,7 @@ A change while a run of `seedling-config` is in progress MUST start one further 
 The runtime MUST record durably that the configuration has changed since the last successful run of `seedling-config`, and MUST start a run for a change recorded before a restart.
 Until a run of `seedling-config` has succeeded under the registration the runtime holds, the configuration counts as changed.
 
-While the host is not enrolled, or Canopy cannot be contacted, the runtime MUST keep a change pending and start the run once it can.
+While the host is not enrolled, or Canopy cannot be contacted other than [through the mesh](canopy.md#canopy-through-the-mesh), the runtime MUST keep a change pending and start the run once it can.
 
 > [!NOTE]
 > Settling lets a burst of edits, such as installing an app and setting its parameters, make one snapshot.
