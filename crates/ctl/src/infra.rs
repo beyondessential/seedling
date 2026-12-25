@@ -100,7 +100,7 @@ fn render_instance(
         instance
             .name
             .as_deref()
-            .map_or_else(|| "instance".to_owned(), |name| one_line(name)),
+            .map_or_else(|| "instance".to_owned(), one_line),
         instance
             .version
             .as_deref()
