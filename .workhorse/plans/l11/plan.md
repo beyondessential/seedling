@@ -29,4 +29,4 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [ ] The runtime replaces a mesh process it cannot direct without asking, and DEB's reason for leaving the unit alone on upgrade is qualified to match
 - [ ] A host's address behind address translation goes only in its tickets, and is not announced
 - [x] Beacons are sent only for trusted host nodes last reached on one of the node's local networks, or for every trusted host node while connected to none, and never for devices. R10 narrowed the assumption to this, in MCON
-- [ ] "Join with a ticket" sits beside "New invite" once the mesh has several nodes
+- [x] "Join with a ticket" sits beside "New invite" once the mesh has several nodes. R10 agreed and added the button to its Mesh mockup; its dialog, and the warning on a ticket from a host that is alone, follow this card's two mockups
