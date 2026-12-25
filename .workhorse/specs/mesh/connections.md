@@ -53,7 +53,7 @@ A node MUST NOT answer a packet unless it is protected under a stealth secret th
 This includes a packet naming a QUIC version the node does not know, one naming a version it does, and one that is malformed.
 A node MUST protect its initial packets under keys that depend on the stealth secret as well as on the packet.
 A node MUST disguise the QUIC version of each packet, differently from one packet to the next.
-Nothing a node sends outside encryption MUST identify the mesh, the node, or that a mesh is in use.
+A node MUST NOT send, outside encryption, anything that identifies the mesh or the node, or that tells mesh traffic from other traffic beyond the port it uses.
 
 > [!NOTE]
 > Someone scanning the network finds nothing listening, and someone recording it finds no fixed bytes by which to tell that two connections belong to the same mesh.
@@ -92,6 +92,7 @@ The runtime MUST show the operator each node not known to hold the new secret, a
 
 A node MUST remember the addresses at which it has reached each peer it keeps a record of.
 A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do the [lists](trust.md#passing-on-the-lists).
+Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
 An operator MAY give a host further addresses for a peer.
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.

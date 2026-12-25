@@ -42,6 +42,7 @@ The default relay costs are:
 | host node | 1 |
 | device node | 100 |
 
+A node MUST count a relay's cost as no lower than the default for its kind of node, whatever that relay says.
 A direct path has no relays, so its cost before measurement is 0.
 A node MUST prefer the path of lowest cost.
 The two ends of a connection MUST agree on which paths it uses.
@@ -66,7 +67,7 @@ It MUST NOT spread traffic over a path that has a device node as a relay.
 While its traffic to a peer uses one path, a node MUST hold the next best path open as a backup where one exists.
 A node MUST notice that a path in use has stopped working, and MUST move the connections on it to the backup without closing them.
 It SHOULD do so within one second.
-A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works.
+A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works and is again the path of lowest cost.
 
 > [!NOTE]
 > An app sees a pause, not a dropped connection.

@@ -271,7 +271,6 @@ The runtime MUST file and clear the faults below against `_system`.
 
 A `mesh_identity_shared` fault MUST tell the operator to give one of the machines a new identity.
 A `mesh_confirmation_pending` fault MUST name the node or meshes concerned, what confirming does, and the node that signed the statement.
-Dismissing a statement MUST NOT withdraw it from other hosts, and an operator MAY confirm it later.
 A `mesh_distrusted` fault MUST name the signer of the entry, and say that the host can return only as a new node.
 A `mesh_port_blocked` fault MUST name the peer, the address, and the port and protocol a firewall has to allow.
 Each fault about a peer MUST give its [description](../mesh/addresses.md#descriptions) as well as its mesh name.

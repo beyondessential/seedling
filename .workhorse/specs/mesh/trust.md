@@ -64,7 +64,7 @@ A signer MUST also sign an approval of each node it trusts and connects with, wh
 An approval MUST say whether its signer admitted the node or approved it later.
 
 An approval MUST name the mesh, the node, its node type and its signer.
-Where a node joined by a [link](joining.md#links) that another signer had issued, the approval MUST name the issuer too, and the issuer is then the signer that admitted the node.
+Where a node joined by an [invite link](joining.md#invite-links) that another signer had issued, the approval MUST name the issuer too, and the issuer is then the signer that admitted the node.
 Such an approval MUST count only while the issuer is trusted as well as the approval's signer.
 A node MUST disregard an approval that names another mesh.
 
@@ -78,6 +78,7 @@ A node that hears of a distrust entry against a device node MUST apply it at onc
 A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
 Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
 An operator who asks for a distrust entry has confirmed it for their own host.
+An operator MAY instead dismiss an entry, which MUST NOT withdraw it from other hosts, and MAY confirm it later.
 A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
 A device that hears of one against itself MUST tell its holder.
 When a host applies a distrust entry against a host node, it MUST sign a statement that it has, and MUST pass it on.
@@ -93,7 +94,7 @@ A distrust entry overrides every approval of the node.
 It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer) sets out.
 A person whose device was distrusted by mistake joins again with a new identity.
 
-When a node applies a distrust entry against a peer, it MUST close every connection it has with that peer, and MUST stop every service that peer was using.
+When a node stops trusting a peer, whether by an entry against that peer or against a signer above it, it MUST close every connection it has with that peer.
 
 ### Entries by a distrusted signer
 

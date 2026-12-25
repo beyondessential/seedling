@@ -18,13 +18,13 @@ A mesh that has a single node.
 
 ### Invite
 
-What a signer issues so that one node can join: a [ticket](#ticket), a [link](#link) or an [in-person code](#in-person-code).
+What a signer issues so that one node can join: a [ticket](#ticket), an [invite link](#invite-link) or an [in-person code](#in-person-code).
 
 ### Ticket
 
 An invite for a host, which an operator copies from one host to another.
 
-### Link
+### Invite link
 
 An invite in the form of a URL, which a person opens on the device that is to join.
 
@@ -47,8 +47,8 @@ An invite MUST admit one node, once.
 It MUST be redeemable at the one signer it names, and at no other.
 An invite is used once the node it admitted has connected under the mesh's own stealth secret.
 Until then, that node MAY present the invite again to finish joining, and the signer MUST refuse it to any other.
-A ticket MUST admit only a host node, and a link or an in-person code only a device node.
-A ticket MUST expire one day after it is issued, and a link one week after, by the clock of the signer that redeems it.
+A ticket MUST admit only a host node, and an invite link or an in-person code only a device node.
+A ticket MUST expire one day after it is issued, and an invite link one week after, by the clock of the signer that redeems it.
 An in-person code MUST stop working once the signer stops showing it.
 The person who issued an invite MUST be able to cancel it.
 
@@ -57,19 +57,19 @@ The person who issued an invite MUST be able to cancel it.
 
 A node MUST NOT offer an invite that admits more than one node.
 
-### Links
+### Invite links
 
-Seedling MUST give the link to the person who asked for it, and MUST NOT send it to anyone.
-The person issuing a link MAY set a PIN, which the joining person is asked for and which MUST NOT appear in the link.
-Opening a link, or fetching its URL, MUST NOT use it up.
-The token and stealth secret in a link MUST be in a part of the URL that is not sent when the URL is fetched.
+Seedling MUST give the invite link to the person who asked for it, and MUST NOT send it to anyone.
+The person issuing an invite link MAY set a PIN, which the joining person is asked for and which MUST NOT appear in the invite link.
+Opening an invite link, or fetching its URL, MUST NOT use it up.
+The token and stealth secret in an invite link MUST be in a part of the URL that is not sent when the URL is fetched.
 
-A link issued by a device signer MUST name a host signer as the place it is redeemed, where the device can reach one that accepts it.
-Otherwise it MUST name the device signer itself, and the device MUST tell the person issuing it that the device has to be on and reachable when the link is used.
-A host signer holding a link for a device signer MUST admit only a node that the device signer may admit, and MUST cancel the link when it applies a [distrust entry](trust.md#distrust-entries) against that device signer.
+An invite link issued by a device signer MUST name a host signer as the place it is redeemed, where the device can reach one that accepts it.
+Otherwise it MUST name the device signer itself, and the device MUST tell the person issuing it that the device has to be on and reachable when the invite link is used.
+A host signer holding an invite link for a device signer MUST admit only a node that the device signer may admit, and MUST cancel the invite link when it applies a [distrust entry](trust.md#distrust-entries) against that device signer.
 
 > [!NOTE]
-> A phone is often asleep or off when someone opens its link.
+> A phone is often asleep or off when someone opens its invite link.
 
 ### In person
 

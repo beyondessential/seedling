@@ -299,7 +299,7 @@ The console MUST let the operator:
 
 | action | [safety mode](#guarded-controls) |
 | --- | --- |
-| issue a ticket or a [link](../mesh/joining.md#links), choosing the node type it admits | `write` |
+| issue a ticket or an [invite link](../mesh/joining.md#invite-links), choosing the node type it admits | `write` |
 | redeem a ticket | `write` |
 | set the host's description and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
 | expose a service, and let more nodes use one | `write` |
@@ -314,7 +314,7 @@ The console MUST let the operator:
 | [leave](../mesh/joining.md#leaving) the mesh, or give an identity up | `dangerous` |
 
 The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
-The console MUST show a ticket, link or PIN it has issued, with a control to copy it, only until the operator closes it.
+The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.
 It MUST show each statement [awaiting an operator](../mesh/trust.md#distrust-entries) above everything else in the view, with who signed it and what confirming does.
 
 Before the console distrusts a node, it MUST ask the operator to confirm, stating the consequence:

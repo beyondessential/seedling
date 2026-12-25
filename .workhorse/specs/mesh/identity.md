@@ -37,7 +37,7 @@ The one of a host's identities in a mesh that its outgoing connections use.
 
 ## Identity keys
 
-An identity key MUST be an ML-DSA-65 key.
+An identity key MUST be an ML-DSA-65 key, or a key of an algorithm the mesh has [moved to](#algorithm-changes).
 A node MUST generate its own identity key, and MUST NOT disclose the private half to any other node, to Canopy or to an operator.
 A node MUST use its identity key only to sign statements, and never to secure a connection.
 
