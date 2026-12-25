@@ -38,6 +38,13 @@ A fault is identified by its app, its kind and its subject.
 The runtime MUST NOT hold more than one active fault for a given app, kind and subject.
 Filing a fault whose key is already active MUST NOT create a second fault.
 
+A fault's description MUST describe its condition as it stands.
+Filing a fault whose key is already active, with a description that differs from the one the active fault holds, MUST replace that description.
+It MUST leave the fault otherwise as it is, its identity and the time it was filed included.
+
+> [!NOTE]
+> A condition that holds throughout is one fault however its description changes, so the time it was filed is how long the condition has held.
+
 A fault's subject MUST be the thing that is faulty, never a part of the fault's description.
 A fault about an [app](../overview.md#app) as a whole has an empty subject.
 
@@ -48,8 +55,8 @@ The runtime MUST file a fault about a [Postgres cluster](postgres/clusters.md#po
 The runtime MUST NOT pass a fault to a BSL script to handle.
 
 The runtime MUST surface every active fault through the [Operator Interface](../overview.md#operator-interface), in the [fault record](../interface/faults.md#fault-records) shape.
-The runtime MUST emit an [event](../interface/events.md) when it files a fault and when it clears one.
-The runtime SHOULD log an error when it files a fault.
+The runtime MUST emit an [event](../interface/events.md) when it files a fault, when it replaces an active fault's description, and when it clears one.
+The runtime SHOULD log an error when it files a fault or replaces its description.
 
 ## Filing and clearing
 

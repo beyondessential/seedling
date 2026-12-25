@@ -5413,10 +5413,9 @@ mod tests {
                 .unwrap_or_default()
         };
         let unloaded = described(&oi);
-        // Through a tick that clears it: an active fault keeps the
-        // description it was filed with.
-        containers.set_confinement(Ok(Confinement::Enforcing));
-        oi.block_on(reconciler.tick());
+        // Straight from the one condition to the other, without the fault
+        // clearing in between: an operator who loads the policy in complain
+        // mode is not told it is still not loaded.
         containers.set_confinement(not_enforcing());
         oi.block_on(reconciler.tick());
         let complaining = described(&oi);
