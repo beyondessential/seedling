@@ -62,7 +62,7 @@ What each type can do:
 | Use services on a device node | Yes | Yes | No | No |
 | Relay for others | Yes | Yes | Yes | Yes |
 | Admit a device member | Yes | No | Yes | No |
-| Admit a device signer **(proposed)** | Yes | No | No | No |
+| Admit a device signer | Yes | No | No | No |
 | Admit a host node | Yes | No | No | No |
 | Distrust a device node | Yes | No | Yes | No |
 | Distrust a host node | Yes, and each server's operator confirms | No | No | No |
@@ -72,7 +72,7 @@ Félix asked that whichever spec defines these terms has the first table, with i
 
 - A node that can admit others is a **signer**, and one that can't is a **member**. By default every Tamanu server is a signer, facilities included.
 - These are two separate dimensions, so there are four types of node: host signer, host member, device signer and device member. "Host node" is used in full because "host" already means the machine a Seedling daemon runs on.
-- Whether a node is a signer is part of its approval. Only a host signer can admit a signer of either kind, so that a stolen administrator's phone can let in only members **(proposed)**.
+- Whether a node is a signer is part of its approval. Only a host signer can admit a signer of either kind, so that a stolen administrator's phone can let in only members.
 - A device can't connect to another device's services. Every other combination is allowed. This is fixed for every mesh.
 - That rule covers services only. Devices still relay, gossip and admit people in person.
 - Only a host can approve another host. Canopy can also bring hosts in.
@@ -106,7 +106,10 @@ There are no bulk invites.
 - **Servers without Canopy:** an operator copies a ticket from one Seedling to another.
 - **Servers with Canopy:** Canopy tells a host which node IDs belong to the deployment, and the host admits them with an ordinary signed approval. Canopy names the mesh that they join, so that several new Seedlings don't pair off into separate meshes.
 - Canopy is fully trusted in the threat model. A deployment that doesn't want that doesn't connect to it, so there is no setting. Canopy doesn't merge meshes by itself, to avoid accidents.
-- Invites are single use, expire, are redeemed only at the signer that issued them, and carry their own stealth secret. The mesh's secret is sent only after admission **(proposed)**.
+- Invites are single use, and are redeemed only at the signer that issued them, since two signers that can't reach each other couldn't tell whether one had been used **(proposed)**.
+- Server tickets expire after a day and emailed links after a week, by the issuer's own clock **(proposed)**.
+- Invites carry their own stealth secret, so that a leaked one doesn't reveal the mesh. The mesh's secret is sent only after admission **(proposed)**.
+- Email invites are issued by a server, which a phone can ask to do it, because a link issued by a phone would fail whenever that phone is off **(proposed)**.
 
 ### Splitting and merging
 
@@ -117,7 +120,8 @@ There are no bulk invites.
 
 ### Finding peers
 
-- A node tries remembered addresses, then signed announcements gossiped by peers, then disguised beacons on the local network, then configured addresses. Canopy is an optional extra **(proposed)**.
+- A node tries every address it has at once: remembered ones, signed announcements gossiped by peers, answers from the local network, and configured ones. Canopy is an optional extra **(proposed)**.
+- A node always listens for disguised beacons on the local network, but sends them only when it needs to, such as at startup, after a network change or when peers are missing. A regular broadcast would make the mesh easy to spot **(proposed)**.
 - Addresses are only hints. The node ID is always proven.
 - This has to work with DNS and DHCP down, using link-local networking.
 
