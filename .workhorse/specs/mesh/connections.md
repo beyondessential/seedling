@@ -76,9 +76,10 @@ A node that has lost its mesh's stealth secret is given it again when it redeems
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.
-> Someone holding it can tell the mesh's traffic from other traffic, and can connect to a node to see the [mesh key](identity.md#mesh-keys) it is using, which tells that node apart from the others until it next replaces the key.
-> Answering at an address where a node expects a peer tells them that node's node ID and mesh ID as well.
-> They can neither read traffic nor have any node trust them, and a node they connect to shows them nothing else of itself, since it speaks only once the caller has proven itself.
+> Someone holding it can tell the mesh's traffic from other traffic, and can learn a node's node ID, its mesh ID and its public [identity key](identity.md#identity-keys) by connecting to it, since a node presents these before its caller has proven anything.
+> Those last for the node's life, so whoever holds the secret can find and recognise every node they can reach, and the mesh is hidden from them no longer.
+> They can neither read traffic, nor have any node trust them, nor read what is in a recording of a handshake.
+> [Rotation](#rotation) is what takes this back.
 
 ### Rotation
 
@@ -95,7 +96,7 @@ The runtime MUST show the operator which nodes are not known to hold the current
 > [!NOTE]
 > Rotation is for a secret that has leaked.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
-> A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since the secret lets whoever holds it neither read traffic nor be trusted by any node.
+> A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since whoever holds the phone holds the current secret too and the former one gives them nothing more.
 
 ## Finding peers
 
