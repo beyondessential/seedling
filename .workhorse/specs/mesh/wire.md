@@ -4,7 +4,7 @@ id: MWIR
 
 # Mesh wire formats
 
-Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and identifiers are written, how statements are signed, how a connection opens, and how every datagram is disguised.
+Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and identifiers are written, how statements are signed, how a connection opens, and how its first packets are kept from strangers.
 
 ## Borrowed terms
 
@@ -17,8 +17,7 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | CBOR | the binary data format defined in [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) |
 | deterministic encoding | the one encoding of a CBOR value that [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) section 4.2.1 allows |
 | HKDF-SHA256 | the key derivation function defined in [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869), used with SHA-256 |
-| AES-256-CTR | AES with a 256-bit key in counter mode, as defined in [NIST SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final), the counter being the whole 16-byte block as a big-endian number |
-| connection ID, long header, short header, initial packet, version negotiation packet, retry packet, stateless reset | the parts of QUIC of those names, as defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) |
+| connection ID, initial packet, version negotiation packet, retry packet, stateless reset | the parts of QUIC of those names, as defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) |
 | QUIC bit | the second-highest bit of a QUIC packet's first byte, as named in [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) |
 
 ## Terminology
@@ -182,65 +181,42 @@ A node MUST derive these values from a stealth secret with HKDF-SHA256, with an 
 
 | value | info | length in bytes |
 | --- | --- | --- |
-| datagram key | the ASCII text `grove datagram` | 32 |
 | initial connection ID | the ASCII text `grove initial`, then the connection ID the opener chose for the acceptor | 20 |
 | secret ID | the ASCII text `grove secret id` | 16 |
 | node tag | the ASCII text `grove node`, then a [node ID](identity.md#node-id), then 8 bytes that the opener draws at random | 12 |
 
-## Datagram disguise
+## Packets
 
-A node MUST disguise the payload of every UDP datagram that carries a mesh connection, a beacon or the answer to one.
-To disguise a payload, a node MUST combine all of it but the last 16 bytes, by exclusive or, with the AES-256-CTR keystream under the datagram key of the stealth secret in use, with the last 16 bytes as the first counter block.
-The last 16 bytes MUST be sent as they are.
-A datagram that carries QUIC packets MUST end with the authentication tag of the last, with any padding inside the packets.
-The same operation recovers the payload.
-
-> [!NOTE]
-> A QUIC packet ends in an authentication tag, which looks random and differs from one packet to the next, so the whole datagram does too.
-> The disguise adds no bytes, which matters where traffic is [relayed](relaying.md) over links with little room to spare.
-> It hides what the traffic is and protects nothing: the TLS connection inside does that.
-> The size and timing of datagrams are not hidden.
-
-A node MUST recover each datagram it receives under every stealth secret it [accepts](connections.md#stealth-secrets), until one gives a payload that this section allows.
-A node MUST drop, without answering, a datagram that none does.
-
-A recovered payload MUST be one of these:
-
-- a QUIC version 1 packet with a long header, for a connection the node has open;
-- a QUIC version 1 packet with a long header that [opens a connection](#first-packets);
-- a QUIC packet with a short header, naming a connection ID the node issued for a connection it has open;
-- a [beacon](connections.md#beacons) or the answer to one, in which the QUIC bit is clear.
-
+A mesh connection MUST use QUIC version 1.
 A node MUST set the QUIC bit in every QUIC packet, and MUST NOT offer to receive packets without it.
-Every connection ID a node issues MUST be at least 8 bytes long.
+A datagram whose first byte has the QUIC bit clear is a [beacon](connections.md#beacons) or the answer to one.
+A node MUST NOT put in a connection ID anything by which someone without the stealth secret could recognise the node or the mesh.
+
+A node MUST drop, without answering, a packet that neither belongs to a connection it has open nor [opens one](#first-packets).
 
 > [!NOTE]
-> A node tells which secret a datagram came under by finding a connection ID of its own in it, which a very short one would match by chance.
-
-### Choice of stealth secret
-
-Until a handshake has finished, the opener MUST disguise its datagrams under the stealth secret it is trying, and the acceptor MUST answer under the one that recovered them.
-On an open connection between two nodes of one mesh, each end MUST disguise its datagrams under the latest of the mesh's stealth secrets that it knows the other to hold, in the order [rotation](connections.md#rotation) gives them.
-A node knows that another holds a secret once it has an [announcement](#announcements) from that node with the secret's ID, or a datagram from it under the secret.
-When it learns that the other end of an open connection holds a later secret, a node MUST send it a datagram under that secret at once.
-A node MUST go on recovering the datagrams of an open connection under a former secret until the other end has sent one under a later secret.
-A connection under any other stealth secret MUST stay under it.
-
-> [!NOTE]
-> A rotation therefore interrupts nothing, and traffic already flowing stops being recognisable to whoever holds the former secret.
+> A mesh connection can be recognised as QUIC, and nothing in it that can be read from outside says whose it is.
+> The addresses, the port, and the size and timing of datagrams are not hidden.
 
 ### First packets
 
 A node MUST protect initial packets as [RFC 9001 section 5.2](https://www.rfc-editor.org/rfc/rfc9001#section-5.2) specifies for QUIC version 1, with the [initial connection ID](#keys-derived-from-a-stealth-secret) in place of the connection ID that the opener chose for the acceptor.
+The opener MUST derive it from the stealth secret it is trying, and the acceptor MUST answer under the same one.
+A connection is under the stealth secret that its initial packets are protected with, for as long as it is open.
+
+> [!NOTE]
+> QUIC encrypts its initial packets under keys that anyone can work out from the packet.
+> With the stealth secret mixed in, only a node that holds the secret can read them or make one that is accepted.
+> Every later packet is under keys from the TLS handshake alone, so [rotating](connections.md#rotation) the secret changes nothing for a connection that is open.
 
 An opener that means to reach a given node MUST choose, as the connection ID for the acceptor, 8 bytes drawn at random and then the [node tag](#keys-derived-from-a-stealth-secret) for that node and those bytes.
 An opener with no given node in mind MUST choose 20 bytes drawn at random.
 
 An acceptor MUST take a packet to open a connection only when all of these hold, and MUST otherwise drop it without answering:
 
-- it is an initial packet, in a datagram of at least 1,200 bytes;
+- it is an initial packet of QUIC version 1, in a datagram of at least 1,200 bytes;
 - the connection ID it names is at least 8 bytes long;
-- it is protected under the stealth secret that recovered the datagram.
+- it authenticates under a stealth secret the acceptor [accepts](connections.md#stealth-secrets).
 
 An acceptor with [several identities](identity.md#several-identities) MUST answer as the one that the node tag in the connection ID is for, and as its primary identity where the tag is for none of them.
 
