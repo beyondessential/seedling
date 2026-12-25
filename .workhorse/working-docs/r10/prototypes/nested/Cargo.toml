@@ -1,0 +1,14 @@
+[package]
+name="nested"
+version="0.0.0"
+edition="2024"
+[workspace]
+[dependencies]
+noq={version="=1.7.0",default-features=false,features=["aws-lc-rs","rustls-aws-lc-rs","runtime-tokio"]}
+rcgen="0.14"
+rustls={version="0.23.49",default-features=false,features=["aws-lc-rs","std"]}
+tokio={version="1",features=["full"]}
+bytes="1"
+anyhow="1"
+rand="0.9"
+tokio-stream="0.1"

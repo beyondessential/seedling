@@ -232,6 +232,15 @@ The connection survived, and moved back to the direct path with no noticeable pa
 
 **Not covered.** The tests ran in one process, with no real network, real devices, CPU limits or competing traffic. Sharing traffic across several paths wasn't tested properly. An early run that shared a direct link and a relay reached 32 Mbit/s over two 20 Mbit/s routes, which is promising. One of the 162 speed runs moved no data at all (four links, no loss, Cubic, 1 MB queue). It didn't happen again in 40 reruns and wasn't explained, so watch for it.
 
+### Prototypes
+
+The test programs are in `prototypes/` beside this doc. They are throwaway code, kept as a reference for the connection and relaying cards. Each is its own crate, outside Seedling's workspace.
+
+- `nested`: run with `cargo run --release -- <mode>`. `smoke` is a quick comparison, `fail` cuts and restores the direct link, `mtufine` finds the smallest link that works, `stall big` and `stall small` repeat the run that stalled, and `matrix` is the full speed comparison, which takes several minutes.
+- `stealth`: run with `cargo run`. It connects with ML-DSA keys and a stealth secret, and then probes the endpoint as a scanner would.
+
+This folder is emptied when R10 merges, so copy out anything worth keeping before then.
+
 ### Protocol crate
 
 The protocol goes in a standalone crate, because it has to run without Seedling in phone apps and on users' computers, Windows included.
