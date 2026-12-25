@@ -36,6 +36,12 @@ The program that runs a node on a device.
 
 An invite that a signer shows for a device beside it to scan.
 
+## Borrowed terms
+
+| Term | Meaning |
+| --- | --- |
+| environment | the machines of one Canopy group that share a rank, such as production or test, per Canopy's [groups](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/servers/groups.md) (GRP) |
+
 ## Meshes of one
 
 A node MUST begin in a mesh of one, with a mesh ID it draws from a cryptographically secure random number generator, and MUST name that mesh in the statements it signs.
@@ -53,7 +59,7 @@ A node MUST discard the mesh ID it drew once it is admitted.
 
 An invite MUST carry the [node ID](identity.md#node-id) and addresses of the signer where it is redeemed, a token, and a stealth secret made for that invite alone.
 An invite MUST NOT carry the mesh's stealth secret.
-The person issuing an invite chooses the [node type](overview.md#node-type) it admits, which MUST be one the issuing signer may admit.
+A person issuing an invite chooses the [node type](overview.md#node-type) it admits, which MUST be one the issuing signer may admit.
 
 An invite MUST admit one node, once.
 It MUST be redeemable at the one signer it names, and at no other.
@@ -144,9 +150,10 @@ A host MUST NOT issue or redeem an invite while it is changing mesh.
 ## Joining through Canopy
 
 While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST report its node ID, node type and mesh ID to Canopy, in the [Seedling detail](../runtime/canopy-reporting.md#seedling-detail).
-Canopy names the hosts that belong to one deployment, and the mesh they are to join.
+Canopy names the hosts that belong to one [environment](#borrowed-terms), and the mesh they are to join.
 
-When Canopy tells a host signer of that mesh that a node ID belongs to the deployment, the host signer MUST issue an invite for that node alone and pass it to Canopy, without an operator asking.
+When Canopy tells a host signer of that mesh that a node ID belongs to its environment, the host signer MUST issue an invite for that node alone and pass it to Canopy, without an operator asking.
+The invite MUST admit the node as a [host signer](overview.md#node-types).
 When Canopy gives the runtime an invite, the runtime MUST redeem it, without an operator asking, if the host is in a mesh of one.
 It MUST NOT leave a mesh of several nodes on Canopy's word.
 
@@ -157,6 +164,8 @@ Canopy refuses a node ID from a host that has reported another, until an adminis
 > Approvals given this way are ordinary ones, so the mesh goes on working if Canopy cannot be reached or the host is unenrolled.
 > A server that has been distrusted therefore cannot make a new identity and have itself admitted again.
 > Canopy naming the mesh keeps several new hosts from pairing off into separate ones.
+> Canopy works by environment and not by the whole group, so that it never puts a test server in a mesh with production.
+> Every host joins as a host signer so that any of them can admit the next, since a mesh with one signer could admit nobody while that host was down.
 
 ## Leaving
 

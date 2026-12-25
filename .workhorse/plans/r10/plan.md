@@ -34,8 +34,8 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 - **Three cards, created in the Canopy workspace:** node IDs, invites, and marking relayed calls. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
 - **Invites get an endpoint of their own.** Canopy keeps every status push in full as history, so an invite sent in one would leave a secret there.
-- **One mesh for each environment (assumed).** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
-- **Hosts join as host signers (assumed).** The Joining spec doesn't say which type an invite made for Canopy admits. With members only, nothing could join while the first host was down, and a type can't be changed later.
+- **One mesh for each environment.** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
+- **Hosts join as host signers.** If they joined as members, nothing could join while the first host was down, and a type can't be changed later.
 - **The calling host marks a relayed call.** The host passing it on can't add to it, since the session is end to end.
 
 ## Structure
@@ -230,8 +230,6 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
-- [ ] Is a mesh one of Canopy's environments, or a whole group? Assumed to be an environment
-- [ ] Which node type does a host get when it joins through Canopy? Assumed to be a host signer. The Joining spec needs the answer
 
 ## Trade-offs
 
