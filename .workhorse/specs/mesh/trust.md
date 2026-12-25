@@ -24,15 +24,19 @@ A statement, signed by a signer's identity key, that a node is not to be trusted
 
 The distrust entries a node holds.
 
+### Trust root
+
+A node from which another node's trust starts, with no approval of it needed.
+
 ### Departed node
 
 A node that has announced that it has left the mesh.
 
 ## Trusted nodes
 
-A node MUST start out trusting only itself and the signer that admitted it.
-A node MUST trust another node when it applies no distrust entry against that node, and holds an approval of it from a signer it also trusts.
-Trust MUST lead back, through such approvals, to the node itself or to the signer that admitted it.
+A node MUST trust its [trust roots](#trust-roots).
+A node MUST trust any other node when it applies no distrust entry against that node, and holds an approval of it from a signer it also trusts.
+Trust MUST lead back, through such approvals, to one of the node's trust roots.
 Approvals that lead back only to one another give no trust.
 
 A node MUST disregard an approval whose signer may not admit a node of the type it gives, as [node types](overview.md#node-types) sets out.
@@ -40,6 +44,18 @@ A node MUST NOT exchange anything with a node it does not trust, other than to a
 
 > [!NOTE]
 > Judging an approval by whether its signer is trusted, and not only by whether that signer has a distrust entry, means that removing a stolen signer also removes whatever it let in, however many approvals deep.
+
+### Trust roots
+
+A node's trust roots MUST start out as itself, the signer that admitted it, the signer that admitted that one, and so on up to the node that began the mesh.
+A signer admitting a node MUST give it the approvals that show this line, and the node MUST keep them.
+
+When a node applies a [distrust entry](#distrust-entries) against one of its trust roots, that node MUST stop being a trust root.
+The signer of the entry MUST become one in its place, where the node trusted that signer until then.
+
+> [!NOTE]
+> A phone that another phone admitted can reach servers this way, since a device signer cannot approve a server itself.
+> Without a new root, removing a stolen central server would leave every phone it had admitted trusting nobody.
 
 ## Approvals
 
