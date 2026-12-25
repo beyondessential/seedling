@@ -90,6 +90,9 @@ When one host redeems a ticket that another issued, the two hosts MUST settle be
 | one node | several nodes | the redeeming host's mesh, where the redeeming host is a host signer |
 | several nodes | several nodes | refused, with the operator told that the meshes have to be [merged](restructuring.md) |
 
+Where both hosts are already in the same mesh, redeeming a ticket MUST NOT change either's mesh.
+The issuing host MUST then give the redeeming one the mesh's current stealth secret, and MUST admit the [identity](identity.md#several-identities) it presents where that identity is new.
+
 The host that changes mesh MUST be admitted by the other as any joining node is, and MUST discard its former mesh ID and stealth secret.
 
 > [!NOTE]

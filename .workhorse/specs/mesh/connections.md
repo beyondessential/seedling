@@ -72,7 +72,7 @@ A node MUST accept these stealth secrets, and no others:
 
 A stealth secret MUST NOT be taken as proof that a node is trusted, nor be used to protect traffic.
 A node MUST keep a stealth secret as securely as it keeps its [identity key](identity.md#identity-keys).
-A node that has lost its mesh's stealth secret joins again with a new invite.
+A node that has lost its mesh's stealth secret is given it again when it redeems an [invite](joining.md#invites).
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.

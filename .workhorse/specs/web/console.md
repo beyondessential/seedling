@@ -300,7 +300,7 @@ The console MUST let the operator:
 | action | [safety mode](#guarded-controls) |
 | --- | --- |
 | issue a ticket or a [link](../mesh/joining.md#links), choosing the node type it admits | `write` |
-| join with a ticket, while the host is in a mesh of one | `write` |
+| redeem a ticket | `write` |
 | set the host's description and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
 | expose a service, and let more nodes use one | `write` |
 | turn relaying or a built-in service off, or let fewer nodes use a service | `dangerous` |
