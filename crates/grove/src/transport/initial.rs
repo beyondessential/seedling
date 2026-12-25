@@ -1,5 +1,5 @@
 use noq::Side;
-use rustls::quic::{HeaderProtectionKey as _, PacketKey as _, Version};
+use rustls::quic::Version;
 use winnow::{
     Parser, Result,
     binary::{be_u8, be_u32},
