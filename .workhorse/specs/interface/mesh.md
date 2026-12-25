@@ -17,6 +17,7 @@ A [node type](../mesh/overview.md#node-type) is one of `host_signer`, `host_memb
 
 An address is an IP address, or an IP address and a UDP port written as `<IPv4 address>:<port>` or `[<IPv6 address>]:<port>`.
 An address given without a port has the [mesh port](../mesh/connections.md#mesh-port).
+The server MUST refuse with `requirements_invalid` an address that a node may not [announce](../mesh/wire.md#announcements).
 
 A node summary is an object with these members, which every object below that describes a node carries:
 
@@ -34,6 +35,7 @@ While the mesh process [cannot read its keys or state](../mesh/process.md#unread
 The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
 Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, statement, invite or identity that the host does not hold.
+While the host is [changing mesh](../mesh/joining.md#joining-two-hosts), it MUST refuse with `mesh_refused` every request that would change anything but the host's description.
 
 ## Status
 
@@ -144,7 +146,7 @@ The result is an object with these members:
 | `node` | object | a node summary of the other host |
 
 The server MUST answer the request once the join has finished or failed.
-It MUST refuse a ticket it [cannot read](../mesh/wire.md#tickets) with `requirements_invalid`.
+It MUST refuse a ticket it [cannot read](../mesh/wire.md#tickets), or that names one of the host's own identities, with `requirements_invalid`.
 It MUST refuse the request with `mesh_refused` where the other host or this one [refuses the join](../mesh/wire.md#admission-request), and `message` MUST say which host refused and why.
 It MUST refuse the request with `mesh_unreachable` where no address in the ticket answers, or the exchange is cut off.
 The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and the port and protocol a firewall has to allow, and MUST say that a ticket which has expired or been used or cancelled gets no answer either.
@@ -250,7 +252,8 @@ These methods change which [identities](../mesh/identity.md#several-identities) 
 | `/mesh/identities/give-up` | `node_id`, one of the host's identities | gives that identity up |
 
 The result of `/mesh/identities/add` is `{ "node_id": <string> }`, and of the others `{}`.
-The server MUST refuse with `requirements_invalid` to give up the primary identity.
+The server MUST refuse with `requirements_invalid` to give up the primary identity, and to add one with a ticket on a host signer or without one on a host member.
+It MUST refuse a ticket given to `/mesh/identities/add` wherever [`/mesh/join`](#joining) would.
 `/mesh/identities/add` MUST refuse a ticket for another mesh with `mesh_refused`, and MUST then keep nothing of the new identity.
 
 ## Discarding an unreadable node
