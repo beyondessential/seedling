@@ -264,10 +264,14 @@ fi
 
 @FIREWALL_RULES@
 
-# Delete the rule $2 from ufw if it is there with the comment an install gives
-# it ($1). Without that comment it is the operator's.
+# Delete the rule $2 from ufw if an allow of that traffic is one of ours. ours
+# is the traffic of each allow rule ufw has that we commented, whatever we
+# worded the rest of the comment as: an earlier release may have put something
+# else where "$1" now is. A rule without that comment, and any deny, is the
+# operator's.
 delete_firewall_rule() {
-  if ! printf '%s\n' "$rules" | grep -qxF -e "ufw allow $2 comment 'Seedling: $1'"; then
+  # shellcheck disable=SC2154 # set by the caller
+  if ! printf '%s\n' "$ours" | grep -qxF -e "$2"; then
     return 0
   fi
   # shellcheck disable=SC2086
@@ -280,6 +284,7 @@ delete_firewall_rule() {
 # Here rather than in prerm, so that a removal dpkg abandons keeps the rules.
 if [ "$1" = remove ] && command -v ufw >/dev/null 2>&1; then
   if rules="$(ufw show added)"; then
+    ours="$(printf '%s\n' "$rules" | sed -nE "s/^ufw allow (.*) comment 'Seedling: .*'\$/\\1/p")"
     each_firewall_rule delete_firewall_rule
   else
     echo "WARNING: could not list ufw's rules; any commented 'Seedling:' are left in place" >&2

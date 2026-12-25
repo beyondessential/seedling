@@ -105,6 +105,18 @@ expect "an upgrade leaves the operator's rules for the same traffic" <<< "$opera
 remove_deb
 expect "a removal leaves the operator's rules for the same traffic" <<< "$operators"
 
+reset
+# A deny of the operator's that names Seedling in its comment, so only the rule
+# being an allow tells ours from theirs.
+"$real_ufw" deny in on sdp-+ to any port 80 proto tcp comment 'Seedling: blocked on purpose' > /dev/null 2>&1
+theirs="$(rules)"
+install_deb old.deb
+# The resolver rule as an earlier release worded its comment.
+"$real_ufw" delete allow in on sdl-resolver to any port 53 > /dev/null 2>&1
+"$real_ufw" allow in on sdl-resolver to any port 53 comment 'Seedling: DNS for containers' > /dev/null 2>&1
+remove_deb
+expect "a removal deletes a rule an earlier release worded differently and keeps the operator's deny" <<< "$theirs"
+
 # A ufw that fails at the command named in /tmp/ufw-fails, and works otherwise.
 cat > /usr/local/sbin/ufw << STUB
 #!/bin/sh
