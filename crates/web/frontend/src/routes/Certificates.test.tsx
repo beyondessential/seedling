@@ -6,7 +6,6 @@ import type {
   TlsDnsProvider,
   TlsHostnameView,
   TlsPolicy,
-  TlsSettings,
 } from "../lib/types";
 import Certificates from "./Certificates";
 
@@ -23,12 +22,6 @@ const policy: TlsPolicy = {
   hostname: "*.example.com",
   strategy: "acme_dns",
   dns_provider: "r53-main",
-  updated_at: now - 3600,
-};
-
-const settings: TlsSettings = {
-  contact_email: "ops@example.com",
-  cert_profile: null,
   updated_at: now - 3600,
 };
 
@@ -107,7 +100,6 @@ const CSR_PEM =
 function baseFixtures(overrides: Record<string, unknown> = {}) {
   return {
     "/tls/hostnames/list": { hostnames: [] },
-    "/tls/settings/get": settings,
     "/tls/policies/list": { policies: [policy] },
     "/tls/dns-providers/list": { providers: [provider] },
     "/tls/certificates/list": { certificates: [manualCert, pendingCsr, acmeCert] },
@@ -135,17 +127,10 @@ afterEach(() => {
 
 describe("Certificates", () => {
   // spec: UI#certificates
-  it("renders settings, policies, stored certificates, and providers", async () => {
+  it("renders policies and stored certificates", async () => {
     renderWithSession(<Certificates />, { fixtures: baseFixtures() });
 
-    // Settings.
-    expect(await screen.findByText("ops@example.com")).toBeTruthy();
-    expect(
-      screen.getByText("default (CA picks the profile, ~90 days at Let's Encrypt)"),
-    ).toBeTruthy();
-
-    // Policies.
-    expect(screen.getByText("*.example.com")).toBeTruthy();
+    expect(await screen.findByText("*.example.com")).toBeTruthy();
     expect(screen.getByText("provider: r53-main")).toBeTruthy();
     expect(screen.getByText("acme-dns")).toBeTruthy();
 
@@ -165,10 +150,6 @@ describe("Certificates", () => {
 
     // ACME-DNS-issued certs are excluded from the manual section.
     expect(screen.queryByText("auto.example.com")).toBeNull();
-
-    // Providers list shows name and kind, never credentials.
-    const providerRow = rowFor("r53-main");
-    expect(within(providerRow).getByText("route53")).toBeTruthy();
   });
 
   // spec: UI#certificates
@@ -274,41 +255,28 @@ describe("Certificates", () => {
   it("renders the empty states", async () => {
     renderWithSession(<Certificates />, {
       fixtures: baseFixtures({
-        "/tls/settings/get": { ...settings, contact_email: "" },
         "/tls/policies/list": { policies: [] },
         "/tls/dns-providers/list": { providers: [] },
         "/tls/certificates/list": { certificates: [] },
       }),
     });
 
-    expect(await screen.findByText("not set")).toBeTruthy();
     expect(
-      screen.getByText(
+      await screen.findByText(
         "No operator policies — every TLS-terminating domain follows the default chain.",
       ),
     ).toBeTruthy();
     expect(
       screen.getByText("No manual or CSR-derived certificates stored."),
     ).toBeTruthy();
-    expect(
-      screen.getByText("No DNS providers configured. Add one to enable ACME-DNS-01."),
-    ).toBeTruthy();
   });
 
   it("shows an error alert per failing section query", async () => {
     renderWithSession(<Certificates />, {
       fixtures: baseFixtures({
-        "/tls/settings/get": {
-          ok: false,
-          error: { code: "internal", message: "settings broke" },
-        },
         "/tls/policies/list": {
           ok: false,
           error: { code: "internal", message: "policies broke" },
-        },
-        "/tls/dns-providers/list": {
-          ok: false,
-          error: { code: "internal", message: "providers broke" },
         },
         "/tls/certificates/list": {
           ok: false,
@@ -317,43 +285,30 @@ describe("Certificates", () => {
       }),
     });
 
-    expect(await screen.findByText(/settings broke/)).toBeTruthy();
     expect(await screen.findByText(/policies broke/)).toBeTruthy();
-    expect(await screen.findByText(/providers broke/)).toBeTruthy();
     expect(await screen.findByText(/certs broke/)).toBeTruthy();
+  });
+
+  it("shows that the DNS providers to bind to cannot be read", async () => {
+    renderWithSession(<Certificates />, {
+      fixtures: baseFixtures({
+        "/tls/dns-providers/list": {
+          ok: false,
+          error: { code: "internal", message: "providers broke" },
+        },
+      }),
+    });
+    expect(await screen.findByText(/providers broke/)).toBeTruthy();
   });
 
   it("disables mutating buttons in read mode", async () => {
     renderWithSession(<Certificates />, { fixtures: baseFixtures() });
 
-    const edit = (await screen.findByRole("button", {
-      name: "Edit",
-    })) as HTMLButtonElement;
-    expect(edit.disabled).toBe(true);
-    for (const name of ["Bind domain", "Generate CSR", "Upload manual cert", "Add"]) {
+    await screen.findByText("*.example.com");
+    for (const name of ["Bind domain", "Generate CSR", "Upload manual cert"]) {
       const btn = screen.getByRole("button", { name }) as HTMLButtonElement;
       expect(btn.disabled).toBe(true);
     }
-  });
-
-  it("saves TLS settings with the short-lived profile", async () => {
-    const { request } = renderWithSession(<Certificates />, {
-      fixtures: baseFixtures(),
-      safetyMode: "write",
-    });
-
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    const email = await screen.findByLabelText("Contact email");
-    fireEvent.change(email, { target: { value: " new-ops@example.com " } });
-    fireEvent.click(screen.getByLabelText(/short-lived \(~6-day\) certificates/));
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(request).toHaveBeenCalledWith("/tls/settings/set", {
-        contact_email: "new-ops@example.com",
-        cert_profile: "shortlived",
-      });
-    });
   });
 
   // spec: UI#certificates
@@ -460,58 +415,6 @@ describe("Certificates", () => {
     await waitFor(() => {
       expect(request).toHaveBeenCalledWith("/tls/policies/clear", {
         hostname: "*.example.com",
-      });
-    });
-  });
-
-  // spec: UI#certificates
-  it("adds a Route 53 DNS provider", async () => {
-    const { request } = renderWithSession(<Certificates />, {
-      fixtures: baseFixtures(),
-      safetyMode: "write",
-    });
-
-    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
-    fireEvent.change(await screen.findByLabelText("Name"), {
-      target: { value: "ops-account" },
-    });
-    fireEvent.change(screen.getByLabelText("Access key ID"), {
-      target: { value: "AKIAEXAMPLE" },
-    });
-    fireEvent.change(screen.getByLabelText("Secret access key"), {
-      target: { value: "s3cr3t" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(request).toHaveBeenCalledWith("/tls/dns-providers/upsert", {
-        name: "ops-account",
-        kind: "route53",
-        config: {
-          access_key_id: "AKIAEXAMPLE",
-          secret_access_key: "s3cr3t",
-          region: "us-east-1",
-        },
-      });
-    });
-  });
-
-  // spec: UI#certificates
-  it("deletes a DNS provider after confirmation in dangerous mode", async () => {
-    const { request } = renderWithSession(<Certificates />, {
-      fixtures: baseFixtures(),
-      safetyMode: "dangerous",
-    });
-
-    await screen.findByText("r53-main");
-    fireEvent.click(within(rowFor("r53-main")).getByRole("button"));
-
-    expect(await screen.findByText("Delete DNS provider")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-
-    await waitFor(() => {
-      expect(request).toHaveBeenCalledWith("/tls/dns-providers/delete", {
-        name: "r53-main",
       });
     });
   });

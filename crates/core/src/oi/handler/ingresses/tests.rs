@@ -357,9 +357,7 @@ fn attaching_on_port_zero_is_refused() {
     );
 }
 
-fn event_types(
-    rx: &mut tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>,
-) -> Vec<serde_json::Value> {
+fn event_types(rx: &mut seedling_protocol::events::EventReceiver) -> Vec<serde_json::Value> {
     let mut events = Vec::new();
     while let Ok(e) = rx.try_recv() {
         events.push(serde_json::to_value(&e).unwrap());

@@ -7,7 +7,7 @@
 // another. If isolation matters, scope a test to its own worker via
 // `test.describe.configure({ mode: "serial" })` and reset between.
 
-import { test as base, expect } from "@playwright/test";
+import { test as base, expect, type Page } from "@playwright/test";
 
 import { startStack, type StackHandle } from "./fixture";
 
@@ -25,5 +25,10 @@ export const test = base.extend<Record<string, never>, Fixtures>({
     { scope: "worker" },
   ],
 });
+
+export async function enableWriteMode(page: Page) {
+  await page.getByText("Read-only").first().click();
+  await page.getByRole("menuitem", { name: /^Write/ }).click();
+}
 
 export { expect };

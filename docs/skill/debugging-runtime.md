@@ -28,6 +28,9 @@ Key commands:
 | `seedling-ctl faults` | List all active faults |
 | `seedling-ctl faults --app <app>` | Faults scoped to one app |
 | `seedling-ctl events` | Stream the live event feed (JSON) |
+| `seedling-ctl events list` | Past events, most recent first; narrow with `--since 2h`, `--app`, `--type`, `--actor` or `--text` |
+| `seedling-ctl events filters` | The apps and actors that past events can be narrowed by |
+| `seedling-ctl infra status` | The state, version, image and instances of the proxy, resolver, NAT64, daemon and web interface |
 | `seedling-ctl infra logs <proxy\|resolver\|daemon\|web>` | Stream infrastructure logs, the daemon's and the web interface's included |
 
 Run any command with `--help` for full usage.

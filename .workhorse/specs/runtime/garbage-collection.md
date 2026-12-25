@@ -18,6 +18,8 @@ A failure to delete one kind of record MUST NOT prevent the pass from deleting t
 | action log retention | 86400 seconds (24 hours) | `--gc-retain-action-log-secs` |
 | cleared fault retention | 604800 seconds (7 days) | `--gc-retain-cleared-faults-secs` |
 | completed autonomous operation retention | 604800 seconds (7 days) | `--gc-retain-completed-operations-secs` |
+| event retention | 7776000 seconds (90 days) | `--gc-retain-events-secs` |
+| events kept | 500000 | `--gc-retain-events` |
 | unscheduled instance retention | 600 seconds (10 minutes) | `--gc-retain-unscheduled-instances-secs` |
 | restart records kept per instance | 50 | `--gc-retain-restart-records` |
 
@@ -30,6 +32,13 @@ The runtime MUST delete each [action execution log](history.md#action-execution-
 The runtime MUST delete each [fault](../overview.md#fault) record cleared longer ago than the cleared fault retention.
 
 The runtime MUST delete each [autonomous operations log](history.md#autonomous-operations-log) entry completed longer ago than the completed autonomous operation retention.
+
+The runtime MUST delete each event recorded in the [event history](history.md#event-history) longer ago than the event retention.
+Where the event history then holds more events than the number of events kept, the runtime MUST delete the oldest until it holds that number.
+
+> [!NOTE]
+> The default matches how long the packaged log rotation keeps the [audit log](audit-log.md).
+> The number of events kept bounds the store on a host where something changes state constantly, whose history then reaches back less far.
 
 The runtime MUST delete every observation, autonomous operations log entry and [restart record](autonomous.md#restart-record) of a resource instance for which it no longer holds an instance record.
 

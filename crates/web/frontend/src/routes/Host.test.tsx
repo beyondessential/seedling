@@ -300,7 +300,7 @@ describe("Host metrics", () => {
     expect(screen.queryByText("wiki.example.internal")).toBeNull();
     expect(screen.getAllByText("nvme0n1").length).toBe(3);
     expect(screen.getByText("eth0")).toBeTruthy();
-    for (const title of ["Processor", "Memory", "Swap", "Load", "Filesystem free", "DNS latency"]) {
+    for (const title of ["Processor", "Memory", "Swap", "Load", "Filesystem free", "Reconciliation"]) {
       expect(screen.getByText(title, { selector: "p" })).toBeTruthy();
     }
   });

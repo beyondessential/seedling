@@ -77,6 +77,8 @@ pub struct ContainerState {
     pub pod_addr: Option<Ipv6Addr>,
     /// The container's IPv4 address on its pod network, if known.
     pub pod_addr_v4: Option<Ipv4Addr>,
+    /// The reference of the image the container was started from, if known.
+    pub image: Option<String>,
     /// The image ID (config digest) the container was started from, if known.
     pub image_id: Option<String>,
     /// The [`SPEC_HASH_LABEL`] value from the running container, if present.

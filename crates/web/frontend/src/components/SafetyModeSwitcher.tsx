@@ -1,9 +1,11 @@
+import ExpandLessIcon from "@mui/icons-material/ExpandLess";
 import LockIcon from "@mui/icons-material/Lock";
 import ShieldIcon from "@mui/icons-material/Shield";
 import WarningIcon from "@mui/icons-material/Warning";
 import {
   Box,
   Button,
+  ButtonBase,
   Chip,
   Dialog,
   DialogActions,
@@ -40,9 +42,9 @@ const MODE_LABEL: Record<SafetyMode, string> = {
 };
 
 const MODE_TOOLTIP: Record<SafetyMode, string> = {
-  read: "Read-only: mutating actions are disabled",
-  write: "Write: routine mutations enabled; destructive actions still blocked",
-  dangerous: "Dangerous: all actions including destructive ones are enabled",
+  read: "Mutating actions are disabled",
+  write: "Routine mutations are enabled, destructive actions are not",
+  dangerous: "All actions are enabled, destructive ones included",
 };
 
 const ELEVATION_MINUTES = Math.round(ELEVATION_DURATION_MS / 60_000);
@@ -53,11 +55,12 @@ function ModeIcon({ mode }: { mode: SafetyMode }) {
   return <WarningIcon fontSize="small" />;
 }
 
-function chipColor(mode: SafetyMode): "default" | "warning" | "error" {
-  if (mode === "read") return "default";
-  if (mode === "write") return "warning";
-  return "error";
+function paletteOf(tier: SafetyTier): "warning" | "error" {
+  return tier === "write" ? "warning" : "error";
 }
+
+const peerFlag = (tier: SafetyTier) =>
+  `Another web session is in ${MODE_LABEL[tier].toLowerCase()} mode`;
 
 function formatRemaining(ms: number): string {
   if (ms <= 0) return "0s";
@@ -76,16 +79,25 @@ function useRemaining(until: number | null): number | null {
   return until === null ? null : Math.max(0, until - now);
 }
 
-export function SafetyModeSwitcher({ peerElevation }: { peerElevation?: PeerElevation }) {
+/** The console's safety mode and the control that changes it: a band across the
+ *  foot of the sidebar, or part of the narrow screen's bar. */
+// spec: UI#guarded-controls
+export function SafetyModeSwitcher({
+  peerElevation,
+  placement = "sidebar",
+}: {
+  peerElevation?: PeerElevation;
+  placement?: "sidebar" | "bar";
+}) {
+  const inBar = placement === "bar";
   const { mode, setMode, elevatedUntil } = useSafetyMode();
   const remaining = useRemaining(elevatedUntil);
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const [pendingDangerous, setPendingDangerous] = useState(false);
 
   // spec: UI#guarded-controls
-  // Per-tier peer counts drive the inline indicator on the matching menu
-  // item. The mode chip itself is flagged, in the colour of the highest tier
-  // any other web session is in, whatever this console's own mode.
+  // The control is flagged in the colour of the highest tier any other web
+  // session is in, whatever this console's own mode.
   const peerTier = peerElevation?.tier ?? null;
   const peerCountAt = (tier: SafetyTier): number =>
     tier === "dangerous"
@@ -110,124 +122,144 @@ export function SafetyModeSwitcher({ peerElevation }: { peerElevation?: PeerElev
   };
 
   const remainingText = remaining !== null ? formatRemaining(remaining) : null;
-  const chipLabel =
+  const label =
     remainingText !== null && mode !== "read"
       ? `${MODE_LABEL[mode]} · ${remainingText}`
       : MODE_LABEL[mode];
   const tooltip =
-    remainingText !== null && mode !== "read"
-      ? `${MODE_TOOLTIP[mode]}. Auto-reverts to read-only in ${remainingText}.`
-      : MODE_TOOLTIP[mode];
+    peerTier !== null && inBar
+      ? `${MODE_TOOLTIP[mode]}. ${peerFlag(peerTier)}.`
+      : `${MODE_TOOLTIP[mode]}.`;
 
   return (
     <>
-      {peerTier !== null && (
-        <Tooltip
-          title={`Another web session is in ${MODE_LABEL[peerTier].toLowerCase()} mode`}
-        >
-          <Chip
-            data-testid="peer-mode-flag"
-            data-peer-mode={peerTier}
-            icon={<ModeIcon mode={peerTier} />}
-            label={`Others: ${MODE_LABEL[peerTier]}`}
-            size="small"
-            color={chipColor(peerTier)}
-            variant="outlined"
-            sx={{ mr: 0.5, fontFamily: "monospace" }}
-          />
-        </Tooltip>
+      {peerTier !== null && !inBar && (
+        <Box sx={{ px: 3, pt: 1, pb: 1.5 }}>
+          <Tooltip title={peerFlag(peerTier)}>
+            <Chip
+              data-testid="peer-mode-flag"
+              data-peer-mode={peerTier}
+              icon={<ModeIcon mode={peerTier} />}
+              label={`Others: ${MODE_LABEL[peerTier]}`}
+              size="small"
+              color={paletteOf(peerTier)}
+              variant="outlined"
+              sx={{ fontFamily: "monospace" }}
+            />
+          </Tooltip>
+        </Box>
       )}
-      <Tooltip title={tooltip}>
-        <Chip
-          icon={<ModeIcon mode={mode} />}
-          label={chipLabel}
-          size="small"
-          color={chipColor(mode)}
+      <Tooltip title={tooltip} placement={inBar ? "bottom" : "right"}>
+        <ButtonBase
           onClick={openMenu}
-          clickable
-          variant={mode === "read" ? "outlined" : "filled"}
+          aria-haspopup="menu"
+          aria-expanded={!!anchorEl}
+          data-testid="safety-mode"
+          data-mode={mode}
+          data-peer-mode={peerTier ?? undefined}
           sx={(theme) => ({
-            mr: 1,
-            pl: "0.5em",
+            display: "flex",
+            justifyContent: "flex-start",
+            alignItems: "center",
+            gap: 1,
+            flexShrink: 0,
             fontFamily: "monospace",
+            fontSize: "0.875rem",
+            borderColor: "divider",
+            borderStyle: "solid",
+            ...(inBar
+              ? { height: "100%", px: 1.5, borderWidth: "0 0 0 1px" }
+              : {
+                  width: "100%",
+                  minHeight: 48,
+                  pl: 3,
+                  pr: 2,
+                  borderWidth: "1px 0 0 0",
+                }),
             ...(peerTier !== null && {
-              outline: `2px solid ${theme.palette[peerTier === "write" ? "warning" : "error"].light}`,
-              outlineOffset: 1,
+              outline: `2px solid ${theme.palette[paletteOf(peerTier)].light}`,
+              outlineOffset: -2,
             }),
-            ...(mode === "read" && {
-              color: "common.white",
-              borderColor: "rgba(255,255,255,0.5)",
-              "& .MuiChip-icon": { color: "common.white" },
-            }),
-            // The active-tier indicator wears the same stripe pattern as the
-            // dropdown items, but with stronger alpha so the stripes read
-            // against the chip's already-coloured fill rather than washing
-            // out into it.
-            ...(mode !== "read" && {
-              backgroundImage: safetyStripeBackground(theme, mode, {
-                stripeAlpha: 0.5,
-                gapAlpha: 0,
-              }),
-            }),
+            ...(mode === "read"
+              ? { color: "text.secondary", "&:hover": { bgcolor: "action.hover" } }
+              : {
+                  color: "common.white",
+                  borderColor: `${paletteOf(mode)}.main`,
+                  bgcolor: `${paletteOf(mode)}.main`,
+                  // Stronger than the options' stripes, to read against the fill.
+                  backgroundImage: safetyStripeBackground(theme, mode, {
+                    stripeAlpha: 0.5,
+                    gapAlpha: 0,
+                  }),
+                }),
           })}
-        />
+        >
+          <ModeIcon mode={mode} />
+          {label}
+          {!inBar && (
+            <ExpandLessIcon
+              sx={{
+                fontSize: 20,
+                ml: "auto",
+                transform: anchorEl ? "rotate(180deg)" : "none",
+              }}
+            />
+          )}
+        </ButtonBase>
       </Tooltip>
       <Menu
         anchorEl={anchorEl}
         open={!!anchorEl}
         onClose={closeMenu}
-        slotProps={{ list: { disablePadding: true } }}
+        anchorOrigin={{ vertical: inBar ? "bottom" : "top", horizontal: "left" }}
+        transformOrigin={{ vertical: inBar ? "top" : "bottom", horizontal: "left" }}
+        marginThreshold={0}
+        slotProps={{
+          list: { disablePadding: true },
+          paper: {
+            square: true,
+            sx: inBar ? {} : { width: anchorEl?.offsetWidth, maxWidth: "none" },
+          },
+        }}
       >
         {(["read", "write", "dangerous"] as const).map((m) => {
-          const secondary =
-            m !== "read" && m === mode && remainingText !== null
-              ? `${MODE_TOOLTIP[m]} · reverts in ${remainingText}`
-              : m !== "read"
-                ? `${MODE_TOOLTIP[m]} · auto-reverts after ${ELEVATION_MINUTES} min`
-                : MODE_TOOLTIP[m];
           // spec: UI#guarded-controls
-          const peerCount = m !== "read" ? peerCountAt(m) : 0;
+          const peers = m === "read" ? 0 : peerCountAt(m);
+          const secondary = [
+            m === "read"
+              ? MODE_TOOLTIP.read
+              : m === mode && remainingText !== null
+                ? `Reverts in ${remainingText}`
+                : `Reverts after ${ELEVATION_MINUTES} min`,
+            peers > 0 && `${peers} other operator${peers === 1 ? "" : "s"} already here`,
+          ].filter(Boolean);
           return (
             <MenuItem
               key={m}
               selected={m === mode}
               onClick={() => pick(m)}
-              sx={(theme) =>
-                m === "read"
-                  ? {}
-                  : {
-                      backgroundImage: safetyStripeBackground(theme, m),
-                      filter: "grayscale(0.8)",
-                      transition: theme.transitions.create("filter", {
-                        duration: theme.transitions.duration.shortest,
-                      }),
-                      "&:hover, &.Mui-selected, &.Mui-selected:hover": {
-                        filter: "grayscale(0)",
-                      },
-                    }
-              }
+              sx={(theme) => ({
+                alignItems: "flex-start",
+                py: 1,
+                pl: 3,
+                pr: 2,
+                whiteSpace: "normal",
+                ...(m !== "read" && {
+                  backgroundImage: safetyStripeBackground(theme, m),
+                  filter: "grayscale(0.8)",
+                  transition: theme.transitions.create("filter", {
+                    duration: theme.transitions.duration.shortest,
+                  }),
+                  "&:hover, &.Mui-selected, &.Mui-selected:hover": {
+                    filter: "grayscale(0)",
+                  },
+                }),
+              })}
             >
-              <ListItemIcon>
+              <ListItemIcon sx={{ mt: 0.5, "&&&": { minWidth: 32 } }}>
                 <ModeIcon mode={m} />
               </ListItemIcon>
-              <ListItemText
-                primary={
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                    <span>{MODE_LABEL[m]}</span>
-                    {peerCount > 0 && (
-                      <Chip
-                        label={`${peerCount} other operator${
-                          peerCount === 1 ? "" : "s"
-                        } already at this level`}
-                        size="small"
-                        color={m === "dangerous" ? "error" : "warning"}
-                        sx={{ fontFamily: "monospace" }}
-                      />
-                    )}
-                  </Box>
-                }
-                secondary={secondary}
-              />
+              <ListItemText sx={{ my: 0 }} primary={MODE_LABEL[m]} secondary={secondary.join(". ")} />
             </MenuItem>
           );
         })}

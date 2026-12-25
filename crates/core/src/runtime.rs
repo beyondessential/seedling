@@ -16,6 +16,7 @@ pub mod definition;
 pub mod desired;
 pub mod dynamic_cleanup;
 pub mod dynamic_teardown;
+pub mod event_history;
 pub mod external_service_mappings;
 pub mod external_volume_mappings;
 pub mod faults;

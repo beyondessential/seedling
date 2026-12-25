@@ -121,7 +121,7 @@ never held the key unsealed, a copy of the disk is useless on any other
 machine. Without a TPM, or when started with
 `--without-tpm`, the key is kept unsealed in `/var/lib/seedling/seedling.db.key`.
 The daemon converts between the two at start to match, and `seedling-ctl
-status` and the web interface's Host page show which form the key is in.
+status` and the web interface's Metrics page show which form the key is in.
 
 The seal is not tied to boot state, so firmware, bootloader and kernel updates
 never lock the key out. It guards against a copied disk, not a stolen machine.
@@ -146,9 +146,13 @@ The daemon deletes stale operational records, and removes images that nothing ha
 used for 30 days, once per collection interval (`--gc-interval-secs`, default
 3600). Retention is set with `--gc-retain-action-log-secs` (24 hours),
 `--gc-retain-cleared-faults-secs` (7 days), `--gc-retain-completed-operations-secs`
-(7 days), `--gc-retain-unscheduled-instances-secs` (10 minutes) and
+(7 days), `--gc-retain-unscheduled-instances-secs` (10 minutes),
 `--gc-retain-restart-records` (the 50 most recent restart records of each
-resource instance).
+resource instance), `--gc-retain-events-secs` (90 days) and
+`--gc-retain-events` (the 500,000 most recent events). Events are deleted by
+whichever of the last two limits they reach first. The web interface's Events
+page and `seedling-ctl events list` show the events kept; the audit log is
+separate, and its rotation is unaffected.
 
 ### Metrics and volume use
 
@@ -478,7 +482,7 @@ not the host is enrolled, so they can be read before enrolling:
 seedling-ctl host
 ```
 
-The web interface's host page shows them too, along with when the checks last
+The web interface's Metrics page shows them too, along with when the checks last
 ran. A fact Seedling cannot determine is left out of the host report, and shown
 as missing rather than as `no` or `0`. Only the public addresses wait for
 enrolment; once enrolled, Seedling looks each one up once an hour, over HTTPS
@@ -842,7 +846,7 @@ against the HTTPS handlers in `tailscale serve`'s configuration (a proxy target
 of `localhost` matches a loopback listener on the same port). The result, the
 console address, is reported to Canopy as `consoleUrl`, and `<console
 address>/host` is the host's `metricsUrl` fact, which links Canopy to the
-console's host page. While seedling-web is not connected, `tailscale serve`
+console's Metrics page. While seedling-web is not connected, `tailscale serve`
 does not proxy to it, or Tailscale cannot be read, both are left out. A console
 reached any other way, such as by password login on an address of your own, has
 no link.

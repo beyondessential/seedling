@@ -1,12 +1,18 @@
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Instant;
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
+    time::Instant,
+};
 
-use seedling_protocol::actor::Actor;
-use seedling_protocol::client::{ClientAuth, ClientError, OiClient};
-use seedling_protocol::keys::ClientIdentity;
+use jiff::Timestamp;
+use seedling_protocol::{
+    actor::Actor,
+    client::{ClientAuth, ClientError, OiClient},
+    infra::WebListenersParams,
+    keys::ClientIdentity,
+};
 use serde_json::json;
 use tokio::sync::{Mutex, oneshot};
 
@@ -142,11 +148,18 @@ struct FailedReconnect {
 }
 
 /// What `/server/web-listeners` is asked with: the addresses the HTTP listener
-/// binds, each as a string.
+/// binds, each as a string, with this program's version and start time.
 // spec: WEB#daemon-connection
-fn web_listeners_params(listeners: &[SocketAddr]) -> serde_json::Value {
-    json!({ "addresses": listeners.iter().map(ToString::to_string).collect::<Vec<_>>() })
+fn web_listeners_params(listeners: &[SocketAddr]) -> WebListenersParams {
+    WebListenersParams {
+        addresses: listeners.iter().map(ToString::to_string).collect(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        started_at: *STARTED_AT,
+    }
 }
+
+/// When this program started, as nearly as reading it first thing makes it.
+pub static STARTED_AT: LazyLock<Timestamp> = LazyLock::new(Timestamp::now);
 
 /// Report the HTTP listener's addresses over `client`.
 ///
@@ -155,7 +168,10 @@ fn web_listeners_params(listeners: &[SocketAddr]) -> serde_json::Value {
 // spec: WEB#daemon-connection
 async fn report_listeners(client: &OiClient, listeners: &[SocketAddr]) {
     if let Err(e) = client
-        .request("/server/web-listeners", web_listeners_params(listeners))
+        .request(
+            "/server/web-listeners",
+            json!(web_listeners_params(listeners)),
+        )
         .await
     {
         tracing::warn!("cannot report the HTTP listener's addresses to the daemon: {e}");
@@ -396,11 +412,18 @@ mod tests {
             "127.0.0.1:7894".parse().unwrap(),
             "[::1]:7894".parse().unwrap(),
         ];
-        assert_eq!(
-            web_listeners_params(&listeners),
-            json!({ "addresses": ["127.0.0.1:7894", "[::1]:7894"] })
-        );
-        assert_eq!(web_listeners_params(&[]), json!({ "addresses": [] }));
+        let report = web_listeners_params(&listeners);
+        assert_eq!(report.addresses, ["127.0.0.1:7894", "[::1]:7894"]);
+        assert_eq!(report.version, env!("CARGO_PKG_VERSION"));
+        assert!(web_listeners_params(&[]).addresses.is_empty());
+    }
+
+    // spec: WEB#daemon-connection
+    #[test]
+    fn every_report_gives_the_same_start_time() {
+        let first = web_listeners_params(&[]).started_at;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(web_listeners_params(&[]).started_at, first);
     }
 
     // spec: WEB#shell-relay

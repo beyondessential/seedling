@@ -66,7 +66,7 @@ const SCRIPT: &str = r#"
 
 struct Run {
     db: DbHandle,
-    events: tokio::sync::broadcast::Receiver<OiEvent>,
+    events: seedling_protocol::events::EventReceiver,
     ok: bool,
     operation_id: String,
 }
@@ -132,7 +132,7 @@ fn run_poke(cancel: bool, break_persistence: bool) -> Run {
     }
 }
 
-fn kinds_of(events: &mut tokio::sync::broadcast::Receiver<OiEvent>) -> Vec<String> {
+fn kinds_of(events: &mut seedling_protocol::events::EventReceiver) -> Vec<String> {
     let mut kinds = Vec::new();
     while let Ok(event) = events.try_recv() {
         kinds.push(

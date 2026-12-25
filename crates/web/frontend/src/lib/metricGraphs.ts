@@ -225,7 +225,15 @@ export const SEEDLING_GRAPHS: GraphSpec[] = [
     sources: [{ metric: "seedling_reconcile_iterations_total", color: "s1" }],
   },
   {
-    title: "Proxy requests",
+    title: "Site volumes used",
+    unit: "bytes",
+    sources: [{ metric: "seedling_site_volume_used_bytes", splitBy: "volume", mono: true }],
+  },
+];
+
+export const PROXY_GRAPHS: GraphSpec[] = [
+  {
+    title: "Requests",
     unit: "perSecond",
     sources: [
       {
@@ -238,12 +246,15 @@ export const SEEDLING_GRAPHS: GraphSpec[] = [
   },
   pair(
     "bytesPerSecond",
-    "Proxy traffic",
+    "Traffic",
     ["seedling_proxy_received_bytes_total", "received"],
     ["seedling_proxy_sent_bytes_total", "sent"],
   ),
+];
+
+export const RESOLVER_GRAPHS: GraphSpec[] = [
   {
-    title: "DNS queries",
+    title: "Queries",
     unit: "perSecond",
     sources: [
       {
@@ -262,7 +273,7 @@ export const SEEDLING_GRAPHS: GraphSpec[] = [
     ],
   },
   {
-    title: "DNS latency",
+    title: "Latency",
     unit: "seconds",
     sources: [
       {
@@ -275,14 +286,9 @@ export const SEEDLING_GRAPHS: GraphSpec[] = [
     ],
   },
   {
-    title: "DNS cache hits",
+    title: "Cache hits",
     unit: "perSecond",
     sources: [{ metric: "seedling_dns_cache_hits_total", color: "s1" }],
-  },
-  {
-    title: "Site volumes used",
-    unit: "bytes",
-    sources: [{ metric: "seedling_site_volume_used_bytes", splitBy: "volume", mono: true }],
   },
 ];
 

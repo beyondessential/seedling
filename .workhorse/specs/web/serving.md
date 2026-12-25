@@ -136,7 +136,7 @@ Requests that found the same broken connection MUST share one replacement attemp
 If that attempt fails, the web interface MUST answer each of those requests with `daemon_unavailable` at once.
 The web interface MUST NOT close any daemon connection other than the one found broken.
 
-On each connection to the daemon, the web interface MUST report the socket addresses its HTTP listener binds with [`/server/web-listeners`](../interface/status.md#web-interface-listeners), and SHOULD log a warning when the report fails.
+On each connection to the daemon, the web interface MUST report the socket addresses its HTTP listener binds, its version and when it started with [`/server/web-listeners`](../interface/status.md#web-interface-listeners), and SHOULD log a warning when the report fails.
 A failed report MUST NOT count as a failed connection attempt.
 
 Requests the web interface makes on its own behalf MUST carry its own [actor](../interface/wire.md#actor-attribution), with `kind` `web`, `id` the first eight hexadecimal digits of its client key's fingerprint, and `display` `seedling-web`.
@@ -509,7 +509,7 @@ The web interface MUST emit these events on the feed it relays.
 | `WebSessionModeChanged` | A heartbeat changes a session's recorded safety mode | `session_id`, `safety_mode` |
 | `WebSessionStopped` | A web session closes or is reaped as stale | `session_id` |
 
-Each event carries `type` and an RFC 3339 `timestamp`, and no `actor`.
+Each event carries `type` and an RFC 3339 `timestamp`, and neither `actor` nor `event_id`.
 The web interface MUST emit exactly one `WebSessionStopped` event for each web session.
 
 ## Connected clients

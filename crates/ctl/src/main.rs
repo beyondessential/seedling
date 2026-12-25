@@ -15,14 +15,17 @@ mod backups;
 mod canopy;
 mod client;
 mod definition;
+mod events;
 mod forward;
 mod host;
+mod infra;
 mod ingresses;
 mod known_hosts;
 mod logs;
 mod metrics;
 mod op;
 mod postgres;
+mod range;
 mod restarts;
 mod services;
 mod shell;
@@ -101,10 +104,10 @@ enum Command {
         #[command(subcommand)]
         command: op::DnsCommand,
     },
-    /// Infrastructure (proxy, resolver) status
+    /// The proxy, resolver, NAT64 translator, daemon and web interface
     Infra {
         #[command(subcommand)]
-        command: op::InfraCommand,
+        command: infra::InfraCommand,
     },
     /// Shell session management
     Shells {
@@ -184,8 +187,11 @@ enum Command {
         #[command(subcommand)]
         command: restarts::RestartsCommand,
     },
-    /// Subscribe to event feed (streams JSON to stdout)
-    Events,
+    /// Subscribe to event feed (streams JSON to stdout), or read back past events
+    Events {
+        #[command(subcommand)]
+        command: Option<events::EventsCommand>,
+    },
     /// Client info (fingerprint)
     Client {
         #[command(subcommand)]
@@ -442,7 +448,7 @@ async fn main() {
         Command::Ingresses { command } => ingresses::dispatch(&client, command).await,
         Command::Proxy { command } => op::dispatch_proxy(&client, command).await,
         Command::Dns { command } => op::dispatch_dns(&client, command).await,
-        Command::Infra { command } => op::dispatch_infra(&client, command).await,
+        Command::Infra { command } => exit_on_error(infra::dispatch(&client, command).await),
         Command::Shells { command } => op::dispatch_shells(&client, command).await,
         Command::Forwards { command } => op::dispatch_forwards(&client, command).await,
         Command::Registries { command } => op::dispatch_registries(&client, command).await,
@@ -475,10 +481,15 @@ async fn main() {
                     .await,
             );
         }
-        Command::Metrics { command } => metrics::dispatch(&client, command).await,
+        Command::Metrics { command } => {
+            exit_on_error(metrics::dispatch(&client, command).await);
+        }
         Command::Postgres { command } => postgres::dispatch(&client, command).await,
         Command::Restarts { command } => restarts::dispatch(&client, command).await,
-        Command::Events => {
+        Command::Events {
+            command: Some(command),
+        } => exit_on_error(events::dispatch(&client, command).await),
+        Command::Events { command: None } => {
             op::dispatch_events(
                 endpoint_addr,
                 resolved_auth,
@@ -490,6 +501,26 @@ async fn main() {
         Command::Client { .. } | Command::Definitions { .. } | Command::About { .. } => {
             unreachable!("handled before connect")
         }
+    }
+}
+
+/// Make a request of `client` whose answer is read as a `T`.
+pub(crate) async fn request<T: serde::de::DeserializeOwned>(
+    client: &OiClient,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<T, String> {
+    let value = client
+        .request(method, params)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_value(value).map_err(|e| format!("unreadable answer from the server: {e}"))
+}
+
+fn exit_on_error(result: Result<(), String>) {
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
 }
 
