@@ -36,7 +36,28 @@ When a host node has acted on it, it MUST sign a statement that it has, on which
 
 A node that moves MUST keep its [node ID](identity.md#node-id), and its [mesh address](addresses.md#mesh-addresses) changes with its mesh ID.
 The runtime MUST keep each [link](services.md#links) to a node that is in the same mesh after the move.
-Nodes that a split has put in different meshes MUST NOT trust one another, whatever approvals they hold.
+Nodes that a split has put in different meshes MUST NOT connect to one another, whatever approvals they hold.
+
+An operator who confirms one restructuring statement about a mesh dismisses every other about it, and the runtime MUST show them all together.
+A node MUST NOT act on a restructuring statement about a mesh it has left.
+
+### Trust after a move
+
+A restructuring statement MUST give the [node type](overview.md#node-type) of each node it assigns, and MUST NOT assign a node that its signer distrusts.
+Once a node has moved, it MUST count an [approval](trust.md#approval) made in its former mesh as if it named the resulting one, in either of these cases:
+
+- the statement assigns the approved node to the resulting mesh, with that type;
+- the statement does not name the approved node, and assigns the approval's signer to the resulting mesh.
+
+It MUST count them whichever mesh their signer is now in, and MUST NOT count any that a signer in another mesh makes for a node the statement does not name.
+[Distrust entries](trust.md#distrust-entries) and [trust roots](trust.md#trust-roots) MUST stay as they were.
+
+A statement that merges two meshes MUST list the trust roots of both its signers.
+Each node that acts on it MUST add those of the signer from the other mesh to its own.
+
+> [!NOTE]
+> Nobody has to approve anybody again after a split or a merge.
+> A node the statement does not name was admitted somewhere its signer had not heard from.
 
 ## Stragglers
 
