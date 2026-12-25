@@ -16,8 +16,9 @@ Timestamps are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) strings.
 A [node type](../mesh/overview.md#node-type) is one of `host_signer`, `host_member`, `device_signer` and `device_member`.
 
 An address is an IP address, or an IP address and a UDP port written as `<IPv4 address>:<port>` or `[<IPv6 address>]:<port>`.
-An address given without a port has the [mesh port](../mesh/connections.md#mesh-port).
-The server MUST refuse with `requirements_invalid` an address that a node may not [announce](../mesh/wire.md#announcements).
+Wherever a request takes an address, the server MUST also take a [DNS name](../mesh/connections.md#finding-peers), with or without a port in the same form.
+An address or name given without a port has the [mesh port](../mesh/connections.md#mesh-port).
+The server MUST refuse with `requirements_invalid` an address or name that a node may not [announce](../mesh/wire.md#announcements).
 
 A node summary is an object with these members, which every object below that describes a node carries:
 
@@ -52,6 +53,7 @@ While the host is [changing mesh](../mesh/joining.md#joining-two-hosts), it MUST
 | `node_type` | string or null | the node type of the host's primary identity |
 | `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address`, `node_type` and `primary`, a boolean |
 | `addresses` | array or null | each address the host [announces](../mesh/connections.md#finding-peers), with `address`, `learned`, a boolean that is true for a [learned address](../mesh/connections.md#learned-addresses), and `seen_at`, when a learned address was last seen, `null` for the host's own |
+| `names` | array or null | the [DNS names](../mesh/connections.md#finding-peers) an operator gave the host to announce |
 | `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
 | `former_secrets` | integer or null | how many former stealth secrets the host still accepts |
 
@@ -85,6 +87,20 @@ Each entry is a node summary that also has these members.
 The result is `{}`.
 The server MUST refuse with `requirements_invalid` a description that an [announcement](../mesh/wire.md#announcements) could not carry.
 
+## Setting the names the host announces
+
+`/mesh/names` sets the [DNS names](../mesh/connections.md#finding-peers) the host announces, replacing any given before.
+
+| member | type | required | meaning |
+| --- | --- | --- | --- |
+| `names` | array of string | yes | the names, empty for none |
+
+The result is `{}`.
+The server MUST refuse with `requirements_invalid` more than 8 names, and a name it is given an IP address for.
+
+> [!NOTE]
+> The host does not check that a name resolves to it, since it is often given before the name is pointed at the host.
+
 ## Setting a peer's addresses
 
 `/mesh/nodes/addresses` sets the further [addresses](../mesh/connections.md#finding-peers) at which the host tries a node, replacing any given before.
@@ -104,10 +120,11 @@ The result is `{}`.
 | --- | --- | --- | --- |
 | `node_type` | string | no, default `host_signer` | the node type the ticket admits, `host_signer` or `host_member` |
 | `addresses` | array of string | no | further addresses to put in the ticket, ahead of those the host [announces](../mesh/joining.md#invites) |
+| `days` | integer | no, default 1 | how many days the ticket [lasts](../mesh/joining.md#invites), from 1 to 30 |
 
 The result is an [invite entry](#listing-invites) that also has `ticket`, the [ticket's text](../mesh/wire.md#tickets), and `may_move`, a boolean that is true where the host is in a mesh of one and [may join the other host's mesh](../mesh/joining.md#joining-two-hosts).
 The server MUST NOT return the ticket's text again.
-The server MUST refuse the request with `requirements_invalid` where the ticket would have no address in it.
+The server MUST refuse the request with `requirements_invalid` where the ticket would have no address or name in it, and where `days` is outside 1 to 30.
 
 > [!NOTE]
 > A host behind address translation that has no peers and is not enrolled in Canopy has not [learned](../mesh/connections.md#learned-addresses) the address others reach it at, so the operator gives it.

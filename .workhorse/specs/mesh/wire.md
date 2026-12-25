@@ -133,6 +133,15 @@ A node that passes on a signed statement MUST pass on the bytes it received.
 > [!NOTE]
 > A statement gives only the node ID of its signer, and the public key to check it with travels [beside it](#statement-streams).
 
+### Unknown kinds
+
+A node MUST disregard a signed statement of a kind it does not know, and MUST keep it and pass it on wherever it would a [trust statement](#trust-statement) by the same signer.
+A node MUST keep at most 64 statements of a kind it does not know, and MUST discard first those it has held longest.
+
+> [!NOTE]
+> Kinds are added as the mesh gains what it does not have yet, and a node of an older version lies between two newer ones often enough that dropping what it cannot read would strand them.
+> The limit is there because a node cannot judge what it cannot read.
+
 ### Unknown fields
 
 A node MUST accept a signed statement that has a field it does not know with a key of 0 or more, and MUST ignore the field.
@@ -199,10 +208,17 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 | 7 | the secret ID of that secret | byte string |
 | 9 | the [learned addresses](connections.md#learned-addresses) | array of addresses |
 
+| 10 | the [DNS names](connections.md#finding-peers) an operator gave the node to announce | array of names |
+
 An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.
-A node MUST NOT announce a loopback address, a link-local address or a [mesh address](addresses.md#mesh-address), in either field.
+A name is an array of a text string and an unsigned integer: a DNS name of at most 253 characters, and then the UDP port.
+A node MUST NOT announce a loopback address, a link-local address or a [mesh address](addresses.md#mesh-address), in either address field.
 A learned address MUST NOT also be in field 5, and its port MUST be the [mesh port](connections.md#mesh-port).
-A node MUST disregard all but the first 8 addresses in field 9.
+A node MUST disregard all but the first 8 addresses in field 9, all but the first 8 names in field 10, and a name that is longer than that or that is not in the form of a DNS name.
+A node MUST disregard an address that a name resolves to and that the node could not itself announce.
+
+> [!NOTE]
+> A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
 
 A node that has a [description](addresses.md#descriptions) MUST give it in its announcement, as a text string with the key 8.
 A description MUST be from 1 to 128 characters long, and MUST NOT hold a control character.
@@ -216,7 +232,7 @@ Of two announcements, the higher is the one whose first part is higher, or whose
 > It is brought to a higher counter when it next connects, and its announcements then count again.
 
 > [!NOTE]
-> Learned addresses are a field of their own, so that a node of a version that does not know them goes on reading the rest of the announcement, and only misses the hints.
+> Learned addresses and names are each a field of their own, so that a node of a version that does not know them goes on reading the rest of the announcement, and only misses the hints.
 
 > [!NOTE]
 > Two rotations made on either side of a partition have the same number, and the secret ID tells which of the two secrets a node holds.
@@ -568,9 +584,10 @@ The map MUST have these fields:
 | 2 | the addresses of that signer, as [invites](joining.md#invites) sets out | array of addresses, as in an [announcement](#announcements) |
 | 3 | the token | byte string |
 | 4 | the stealth secret made for the invite | byte string |
+| 5 | the [DNS names](connections.md#finding-peers) of that signer | array of names, as in an [announcement](#announcements) |
 
 The token MUST be 32 bytes drawn from a cryptographically secure random number generator.
-The addresses MUST hold at least one address, and MUST NOT hold one that a node may not [announce](#announcements).
+A ticket MUST carry at least one address or name, and MUST NOT carry an address or a name that a node may not [announce](#announcements).
 A node reading a ticket MUST ignore white space anywhere in it.
 It MUST refuse a ticket that begins with any other text, that it cannot decode, or that has a field it does not know with a negative key, and MUST ignore any other field it does not know.
 

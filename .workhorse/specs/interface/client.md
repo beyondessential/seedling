@@ -396,7 +396,7 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 `mesh statements` MUST list the [statements](mesh.md#statements) the host holds, each with its state and signer.
 
 `mesh join [<ticket>]` MUST [redeem](mesh.md#joining) the ticket given, or the ticket read from standard input when none is.
-`mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, and when it expires and, where `may_move` is true, that this host may join the other host's mesh, to standard error.
+`mesh invite` MUST [issue a ticket](mesh.md#issuing-an-invite), writing the ticket alone to standard output, with `--days` choosing how long it lasts, and when it expires and, where `may_move` is true, that this host may join the other host's mesh, to standard error.
 
 | command | calls |
 | --- | --- |
@@ -404,7 +404,8 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 | `mesh nodes` | `/mesh/nodes/list` |
 | `mesh describe <description>`, `mesh describe --clear` | `/mesh/describe` |
 | `mesh addresses <node> [<address>...]` | `/mesh/nodes/addresses` |
-| `mesh invite [--member] [--address <address>]...` | `/mesh/invites/issue` |
+| `mesh names [<name>...]` | `/mesh/names` |
+| `mesh invite [--member] [--address <address>]... [--days <days>]` | `/mesh/invites/issue` |
 | `mesh invites list` | `/mesh/invites/list` |
 | `mesh invites cancel <id>` | `/mesh/invites/cancel` |
 | `mesh join [<ticket>] [--admit-as-member]` | `/mesh/join` |

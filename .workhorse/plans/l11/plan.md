@@ -63,6 +63,8 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - **A review's value is a hash** over the choices made and everything the review shows. Asking for the change recomputes it, which is what refuses a review that has gone stale.
 - **The unit file is written only when its text changes,** and writing it never restarts the running process.
 - **The year-long entry is read but never signed here.** Its announcement number has a negative key, so a node of this version that met one without knowing the field would apply it for good, where a later announcement is meant to undo it. Reading it correctly is what this card owes.
+- **A statement of a kind this version doesn't know is kept and passed on,** up to 64 at a time, rather than dropped. R10 expects more kinds (taking a rebuilt server over from the old one may bring one), and an older node sits between two newer ones often enough that dropping what it can't read would strand them.
+- **A DNS name is a hint like any other,** looked up afresh at each try, so nothing caches it and a name that resolves to a loopback or mesh address is ignored. This is what lets a central server change its public address without every facility being told.
 - **Two dependencies need no choosing:** `rusqlite` and `rtnetlink` are already in the tree, and grove already has `aws-lc-rs` for AES-GCM and HKDF.
 
 These parts of the specs on this branch are left to other cards:
@@ -91,7 +93,8 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 - [ ] `statement.rs`: kinds 4 to 7 (approval, distrust entry, departure, confirmation), with their fields checked as MWIR has them
 - [ ] A `StatementId` type, the hash of the body, with its text form and the 16-byte prefix used in held statements
-- [ ] Announcement keys 8 (description) and 9 (learned addresses), written by `announce()` in `node.rs` and ignored by older readers
+- [ ] Announcement keys 8 (description), 9 (learned addresses) and 10 (DNS names), written by `announce()` in `node.rs` and ignored by older readers
+- [ ] A statement of an unknown kind kept and passed on, 64 at a time, oldest out first, and never acted on
 - [ ] Mesh addresses and mesh names (proquints) computed from a node ID and mesh ID, with test vectors worked out by another tool, as F11 did for the secret's
 - [ ] The description's limits and permitted characters, checked where one is set and where one arrives
 - [ ] Extend `fuzzing.rs` and the `decode` target to the new kinds
@@ -127,8 +130,8 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Grove: tickets and admission
 
-- [ ] New `ticket.rs`: the text form, white space ignored, unknown fields by their sign, and `Debug` output that shows no secret. Add it to the fuzz target
-- [ ] Invites held as state with their token, secret, type, expiry and who holds them, each secret accepted only while its invite lasts. A used, cancelled or expired one goes unanswered
+- [ ] New `ticket.rs`: the text form, DNS names beside addresses, white space ignored, unknown fields by their sign, and `Debug` output that shows no secret. Add it to the fuzz target
+- [ ] Invites held as state with their token, secret, type, expiry from 1 to 30 days and who holds them, each secret accepted only while its invite lasts. A used, cancelled or expired one goes unanswered
 - [ ] New `node/admission.rs`: the admission stream (kind 5), refusing every other stream on a connection under an invite's secret, and giving up after 30 seconds of silence
 - [ ] The joining table of MJN, one test a row, with each of MWIR's six refusals
 - [ ] The grant: approval first, then the line of roots, the rest of the lists and the current secret. The joiner saves all of it at once before leaving its mesh
@@ -140,7 +143,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 - [ ] Turn on `noq`'s address reports for host nodes only, in `transport.rs`, and act on them only from trusted hosts on a direct connection
 - [ ] Learned addresses: the mesh port in place of the reported one, at most 8, dropped after 24 hours unseen, marked in the announcement
-- [ ] A loop that keeps a connection to every trusted peer, trying remembered, announced, learned, configured and beacon addresses at once. It backs off from seconds to a cap, never gives up, and starts again when the network changes
+- [ ] A loop that keeps a connection to every trusted peer, trying remembered, announced, learned, configured and beacon addresses at once, with DNS names looked up afresh at each try and what they resolve to checked as an announced address is. It backs off from seconds to a cap, never gives up, and starts again when the network changes
 - [ ] New `beacon.rs`: the 46 bytes sealed under the beacon key, with test vectors, and decoding added to the fuzz target
 - [ ] `HiddenSocket` hands datagrams with the QUIC bit clear to the beacon code, with the interface and address they arrived on from `RecvMeta`, and never to `noq`
 - [ ] When beacons are sent: at the start, on a network change, and while a host last met on a local network, or every host, is out of reach, dormant hosts left out. Waits of 5 seconds doubling to an hour, shortened at random. None in a mesh of one
@@ -158,7 +161,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [ ] What the runtime last told it, kept and gone by while the daemon is away
 - [ ] Reports kept in `mesh.db` until taken, in order, with taking one twice harmless
 - [ ] The UDP socket on port 6374, and a watch on addresses and interfaces through `rtnetlink`, leaving out loopback, link-local and mesh addresses and the runtime's own interfaces
-- [ ] The blocked port check: an announced address that isn't learned, belonging to a node that isn't dormant, that answers a ping or a TCP connection, and whose mesh port hasn't answered for 15 minutes
+- [ ] The blocked port check: an announced address that is neither learned nor found from a name, belonging to a node that isn't dormant, that answers a ping or a TCP connection, and whose mesh port hasn't answered for 15 minutes
 - [ ] Dormant hosts still tried at least hourly, since two servers cut off from each other are each dormant to the other, and dormant devices droppable
 - [ ] Tests with two processes on loopback: join, restart each, leave, and kill one between saving and answering
 
@@ -167,8 +170,8 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [ ] `ProcessManager` in `system.rs` gains enabling and disabling a unit file, with `backends.rs`, `systemd.rs` and the fakes to match. Nothing enables a unit today
 - [ ] The unit file for `seedling-mesh.service`: in `seedling-infra.slice`, shed last, restarted always, and not bound to the daemon's unit
 - [ ] New `crates/core/src/runtime/mesh.rs` and its modules: a supervising loop that writes and starts the unit, connects, checks the revision, tells the mesh process everything, and takes reports. It uses `RetryGate`, and reports its own exit
-- [ ] A migration for the record that a mesh of one was begun, the host's description, and each peer's further addresses
-- [ ] Add the description and further addresses to the `seedling-config` snapshot, and test that nothing secret goes in
+- [ ] A migration for the record that a mesh of one was begun, the host's description, the DNS names it announces, and each peer's further addresses
+- [ ] Add the description, the announced names and the further addresses to the `seedling-config` snapshot, and test that nothing secret goes in
 - [ ] A mesh process of a revision the daemon can't direct is replaced without asking, and any other left alone. Test with a fake of an older revision and of a newer one
 - [ ] Recording a report and taking it: faults and events written in one transaction, then the report taken. Test a crash between the two
 - [ ] The six faults, each with its subject and when it clears, and each logged as well. While the mesh process is out of reach, only `mesh_unavailable` changes
@@ -179,14 +182,14 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 - [ ] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the seventeen mesh events
 - [ ] New `crates/protocol/src/mesh.rs` with the types of MSHM, tickets kept out of `Debug`
-- [ ] New `oi/handler/mesh.rs`: status, the lists, describe and peers' addresses, and the invites
+- [ ] New `oi/handler/mesh.rs`: status, the lists, describe, the announced names, peers' addresses, and the invites with their 1 to 30 days
 - [ ] Join, review, distrust, confirm, dismiss, leave, rotate, ending the former secrets, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
 - [ ] Every refusal in MSHM, with a test for each, and one that no ticket reaches the audit log, an event, a log line or an error
 - [ ] `/infra/status` with the mesh component, its running and installed versions, and `infra: "mesh"` in the logs methods
 
 ### Command line
 
-- [ ] New `crates/ctl/src/mesh.rs` with every command in the client spec's Mesh section
+- [ ] New `crates/ctl/src/mesh.rs` with every command in the client spec's Mesh section, `mesh names` and `mesh invite --days` among them
 - [ ] `mesh join` reading a ticket from standard input, and `mesh invite` writing the ticket alone to standard output
 - [ ] `mesh distrust` and `mesh statements confirm` show the whole review, and change something only with `--yes`. `--keep-all` keeps every approval the review allows
 - [ ] `mesh end-former-secrets` reports every node not known to hold the current secret before it asks
@@ -194,10 +197,11 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Console
 
+- [ ] New invite offering how long the ticket lasts, up to 30 days, as R10's mockup shows it
 - [ ] The route, the navigation entry under Network, and the events that refresh the page, in `App.tsx`, `lib/navigation.ts`, `lib/events.ts` and `lib/types.ts`
 - [ ] New `routes/Mesh.tsx`: the host's own node and identities, host nodes, dormant nodes with when each was last heard from, the stealth secret row, invites, and requests awaiting an operator above everything else, following R10's mockups. Relaying, services and device parts are left out
 - [ ] The page in a mesh of one, and in place of everything else when the mesh is unreachable or unreadable, with Discard
-- [ ] The dialogs: New invite with its addresses, the ticket to copy, Join with a ticket with the warning for a host alone, distrust with its review and choices including Keep all, confirm and dismiss, leave, give up an identity, rotate, end the former secrets with the nodes that would need a new invite, describe and peers' addresses
+- [ ] The dialogs: New invite with its addresses, the ticket to copy, Join with a ticket with the warning for a host alone, distrust with its review and choices including Keep all, confirm and dismiss, leave, give up an identity, rotate, end the former secrets with the nodes that would need a new invite, describe, the announced names, and peers' addresses
 - [ ] The review asked for again at each choice, and once more with a word of explanation when it has gone stale
 - [ ] Leaving and giving up say who heard, and never suggest distrusting
 - [ ] Actions the host's node type doesn't allow aren't shown, and each has its safety mode from UI's table
