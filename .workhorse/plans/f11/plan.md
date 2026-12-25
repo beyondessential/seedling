@@ -155,4 +155,4 @@ The threat model's entry on a leaked secret now rests on two things, which R10 a
 
 - **The mesh key statement goes in a certificate, and not in an exchange after TLS.** Félix chose this. A connection that is open is then proven, with no stage in between for code to get wrong, and there is less protocol of our own. In exchange, someone holding the stealth secret can learn a node's ID and mesh ID by connecting to it.
 - **CBOR, and not JSON.** Statements are mostly keys and signatures, which JSON would have to carry as text.
-- **SHA-256 for node IDs,** as for operator key fingerprints. Taking over a node ID means finding a second key with the same digest, which stays out of reach of a quantum computer.
+- **SHA-256 for node IDs,** as for operator key fingerprints. Félix chose it over BLAKE3, whose speed doesn't matter for hashing one key, and which would be one more dependency to build for phones. Taking over a node ID means finding a second key with the same digest, which stays out of reach of a quantum computer.
