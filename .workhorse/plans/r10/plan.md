@@ -1,0 +1,165 @@
+# Plan: mesh and relays
+
+How the mesh gets built, and what is still undecided.
+The behaviour is in the specs under `.workhorse/specs/mesh/`, starting from the Seedling mesh spec (MESH), and the work is split into the work cards on R10.
+Each child card writes its own plan. This one holds what more than one of them needs.
+
+## Order of work
+
+The work cards are in this order. The first two land on `main` by themselves, since nothing in them is specific to the mesh. Everything after them merges into R10's branch and lands through R10's own pull requests.
+
+- [x] `aws-lc-rs` in place of `ring`, with post-quantum key exchange (#S10)
+- [ ] `noq` in place of `quinn` for operator connections
+- [ ] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
+- [ ] Hidden, encrypted connections between two nodes
+- [ ] FortiGate handling, alongside the cards after it
+- [ ] Membership, and joining by ticket
+- [ ] Services linked between hosts, with the connection log
+- [ ] Joining through Canopy
+- [ ] Relaying and several paths
+- [ ] Canopy calls through a peer, and journal copies
+- [ ] Service discovery
+- [ ] Phones and laptops
+- [ ] Follow-ups: splitting and merging, then taking over hostnames and IP addresses
+
+Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository.
+
+## Structure
+
+- **Protocol crate.** The protocol goes in a standalone crate (grove), because it has to run without Seedling in phone apps and on users' computers, Windows included. It holds no Seedling types and does no supervision, storage layout or container networking of its own.
+- **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself.
+- **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
+- **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh view needs a command as well.
+- **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to say that rebuilt hardware joins as a new node.
+
+## Transport library
+
+`noq` replaces `quinn`. It is a maintained fork with multipath. About 20 files under `crates/` mention `quinn`, which stays as a dependency of `wtransport` and `reqwest`. The swap hasn't been tried. iroh itself is out, because it can't yet do post-quantum identities.
+
+## Cryptography
+
+- The mesh uses the crypto provider that #S10 built in the protocol crate, rather than making its own, so that one place sets the algorithms. That provider names its key exchange groups, because a build feature decides the order of `aws-lc-rs`'s defaults.
+- **Key exchange:** X25519MLKEM768, required on both ends. Operator connections also accept X25519 for older clients, and the mesh has none to carry.
+- **Identity keys:** ML-DSA-65. SLH-DSA-128s was the alternative, and LMS and XMSS were ruled out.
+- **Mesh keys:** P-384 to start, and ML-DSA later. ML-DSA-65 on both sides already works in `noq` through `rustls` raw public keys, but the handshake was about 11 KB one way and 9 KB the other, which matters on poor links.
+- **Sealing:** the TPM seals the identity key where there is one, as it already does for Seedling's secret key.
+- **Avoid** `noq`'s `ring-ml-kem` feature. It uses the `ml-kem` crate, whose README says it has never been audited.
+
+ML-DSA libraries, as checked on 25 December 2026:
+
+| library | state |
+|---|---|
+| `aws-lc-rs` 1.20.0 | Chosen. Stable ML-DSA, by far the most used of these, and the default in `rustls`. C and assembly, so phone builds take more work |
+| `ml-dsa` 0.1.3 | Pure Rust. Its README says it has never been audited |
+| `libcrux-ml-dsa` 0.0.13 | Partly formally verified. Four advisories in 2026, all fixed |
+| `fips204` 0.5.2 | Pure Rust. Two advisories in December 2026, both fixed |
+
+Worth watching: Graviola, a `rustls` provider that builds without a C compiler. It has ML-KEM and no ML-DSA yet.
+
+## Staying hidden
+
+Tested on `noq` 1.7.0. It lets us supply our own keys for the first packets through public interfaces, with no fork, and a client with the wrong secret got no answer. A filter in front of `noq` has to close two gaps, and hasn't been built:
+
+- `noq` answers a packet with an unknown QUIC version by listing the versions it accepts, which gives ours away.
+- `noq` answers a packet that has our version and a connection ID that is too short.
+
+The filter also has to mask the version number differently in every packet. The prototype sends it in the clear. A fixed value derived from the stealth secret isn't enough, since it would tie together every connection of one mesh.
+
+## Nested QUIC
+
+Tested on 25 December 2026 with real `noq` 1.7.0 connections over a simulated network in one process. Nested QUIC is workable. It needs BBR3 on poor links, and the mesh has to manage paths itself.
+
+Each link had its own connection between neighbours, and the end-to-end connection travelled as datagrams inside those. "Plain" is one ordinary QUIC connection routed over the same links. Speeds are the median of three 8-second runs, in Mbit/s.
+
+| network, per link | links | plain, Cubic | nested, Cubic | plain, BBR3 | nested, BBR3 |
+|---|---|---|---|---|---|
+| 20 Mbit/s, 10 ms, no loss | 1 | 19.2 | 18.6 | 18.7 | 17.5 |
+| | 2 | 19.2 | 18.6 | 18.5 | 14.3 |
+| | 4 | 19.2 | 18.5 | 17.8 | 15.7 |
+| 20 Mbit/s, 10 ms, 1% loss | 1 | 5.9 | 5.3 | 16.1 | 15.0 |
+| | 2 | 2.1 | 2.0 | 12.4 | 11.0 |
+| | 4 | 0.6 | 0.6 | 9.3 | 4.0 |
+| 2 Mbit/s, 50 ms, 2% loss | 1 | 0.9 | 0.8 | 1.7 | 1.3 |
+| | 2 | 0.3 | 0.3 | 1.2 | 1.0 |
+| | 4 | 0.2 | 0.2 | 1.1 | 0.8 |
+
+- **Nesting costs little on a clean network,** about 3% with Cubic at one link or four.
+- **Loss matters far more than nesting.** Cubic, the default, collapses on lossy links with or without nesting. BBR3 at both layers was between about 2 and 7 times faster than nested Cubic there. BBR3 for the hops with Cubic inside gained nothing.
+- **BBR3 costs some speed when nested,** between 7% and 22% on a clean network, and more than half over four links with 1% loss. The spread between runs was wide with loss, so those figures are rough.
+- **Acknowledgements don't pile up.** Nesting raised return packets on each link by about 2 times, and by up to about 2.5. They didn't multiply with each hop.
+- **Packet size.** Each link has to carry at least 1,247 bytes of UDP payload, with 9 bytes allowed for a mesh header. That is an MTU of 1,275 over IPv4 or 1,295 over IPv6. A link with an MTU of 1,280, such as one over Tailscale or WireGuard, just fits over IPv4 and doesn't over IPv6. Near the limit, `noq`'s MTU discovery has to search in smaller steps than its default.
+- **The queue for each hop** made no clear difference between 32 KB and 1 MB.
+
+### Moving a live connection
+
+With a relay open as a backup path, the direct link was cut during a transfer and later restored.
+
+| how the dead path is dropped | longest pause |
+|---|---|
+| The mesh closes it after 400 ms of silence | 0.9 s |
+| The mesh closes it after 1 s of silence | 1.5 s |
+| `noq` closes it, with a path idle timeout of 3 s | 3.5 s |
+| Never dropped during the outage (idle timeout of 30 s) | No recovery until the direct link returned |
+
+The connection survived, and moved back to the direct path with no noticeable pause. What that asks of the relaying card:
+
+- Probe paths and close dead ones. `noq` keeps preferring a path marked available after it goes dead, and marking it as a backup isn't enough, because data already sent on it isn't resent until the path is closed.
+- Apply the same choice at each end. `noq` doesn't copy a path's status to the other end, and in an early run without this the relay path was dropped as well and the connection failed.
+- Try a closed direct path again.
+
+### Not covered
+
+The tests ran in one process, with no real network, devices, CPU limits or competing traffic. Sharing traffic across several paths wasn't tested properly. An early run that shared a direct link and a relay reached 32 Mbit/s over two 20 Mbit/s routes, which is promising. One of the 162 speed runs moved no data at all (four links, no loss, Cubic, 1 MB queue). It didn't happen again in 40 reruns and wasn't explained.
+
+## Prototypes
+
+The test programs are in `.workhorse/working-docs/r10/prototypes/`. They are throwaway code for the connection and relaying cards to refer to. Each is its own crate, outside Seedling's workspace.
+
+- `nested`: `cargo run --release -- <mode>`. `smoke` is a quick comparison, `fail` cuts and restores the direct link, `mtufine` finds the smallest link that works, `stall big` and `stall small` repeat the run that stalled, and `matrix` is the full speed comparison, which takes several minutes.
+- `stealth`: `cargo run`. It connects with ML-DSA keys and a stealth secret, and then probes the endpoint as a scanner would.
+
+- [ ] Before R10's first pull request, copy out anything from the prototypes worth keeping, since the folder is emptied when that merges
+
+## Firewalls
+
+From search summaries only, since the vendors' pages couldn't be opened:
+
+- FortiGate passes traffic it can't identify by default (FortiOS 7.2.0 and 7.4.1), and admins can change that to block. It has inspected QUIC by default since 7.4.2, and it's unclear whether that applies beyond port 443.
+- Palo Alto's advice is to block unidentified UDP.
+- WatchGuard's default wasn't found.
+
+Hidden traffic has no pattern to match, so the way to allow it is a rule by port and address, with application control and SSL inspection off for that rule. A firewall sees only the hosts' ordinary addresses, never mesh addresses.
+
+## Left to the child cards
+
+- **Connections:** the wire formats of signed statements and of the first packets, and which hash makes a node ID.
+- **Membership:** the interface between the daemon and the mesh process, and how many wrong PINs a link allows.
+- **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
+- **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
+
+## Open questions
+
+- [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card. A block may change the hiding design or bring the TCP fallback forward
+- [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
+- [ ] What fallback do users' devices need on networks we don't control?
+- [ ] How much work is the `noq` swap?
+- [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
+- [ ] Why did one nested transfer stall completely in testing?
+- [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
+- [ ] How does Canopy mark a call relayed through a peer, so that the topology isn't misread? Waits for #canopy/A9
+
+## Trade-offs
+
+- **A separate mesh process, and not part of the daemon.** It is one more thing to supervise, and versions have to be matched, but a Seedling upgrade doesn't cut off a sync, and splitting it out later would be harder.
+- **QUIC over QUIC, and not packet forwarding.** Forwarding is faster, but needs a separate plain UDP path. Nesting adds one extra layer however many hops there are. A faster path could follow.
+- **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. Keeping the identity key out of TLS also frees its algorithm from what TLS libraries support.
+- **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
+- **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
+- **No operator signatures anywhere in the mesh.** Other nodes could check them only where servers share operators, which can't be assumed.
+- **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and local IT can act without waiting for anyone.
+- **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
+- **Two lists, and not one signed member list.** A single list needs a leader or a way to agree, and neither works in a partition.
+- **No names chosen by whoever approves a node.** They go stale when a facility becomes central, and someone has to maintain them.
+- **No gossiped hostname rules.** Explicit links between hosts do the job.
+- **No attestations to start with.** Only a host can approve a host, and the launcher also checks the server's certificate, which covers most of the same risk.
+- **No bulk invites,** because they admit people nobody has confirmed.

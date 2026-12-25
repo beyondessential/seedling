@@ -178,6 +178,21 @@ The runtime MUST NOT send a Canopy request, the enrolment exchange included, ove
 
 Other than the enrolment exchange, the runtime MUST NOT contact Canopy while the host is not enrolled, and every Canopy request it would make MUST fail at once.
 
+## Canopy through the mesh
+
+While the runtime cannot reach Canopy itself, it MUST send its Canopy requests through a [host node](../mesh/overview.md#host-node-and-device-node) of its [mesh](../overview.md#mesh) that can, where there is one.
+This is a [built-in service](../mesh/services.md#built-in-services) of the mesh.
+The runtime MUST NOT do so for the enrolment exchange, and MUST return to reaching Canopy itself once it can.
+
+The [connection](#connection) MUST run from the runtime to Canopy as it would without the mesh, so that the host passing it on can neither read nor change it and Canopy authenticates the host that made the request.
+A request answered this way is [contact](#contact).
+
+A host MUST pass on its peers' connections only to the address of Canopy's API that it is itself enrolled with, and MUST refuse any other destination.
+A host that is not enrolled MUST NOT pass any on.
+
+> [!NOTE]
+> A host whose own route is down therefore stays current in Canopy through an outage, and passing calls on gives no peer a way to the internet.
+
 ## Not-enrolled fault
 
 While the host is not enrolled, the runtime MUST hold a [`canopy_not_enrolled`](faults.md#app-faults) fault against each app [relying on Canopy](canopy-reporting.md#relying-on-canopy), and MUST log each such fault when it files it.

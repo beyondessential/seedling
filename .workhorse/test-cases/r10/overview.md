@@ -1,0 +1,72 @@
+# Test cases: mesh and relays
+
+Scenarios for the whole mesh, for the child cards to automate as they build the parts each one needs.
+Scenarios that need a real firewall, site or phone are manual test cases on R10.
+
+## Identity and connections
+
+- [ ] A node whose peers have rotated their mesh keys several times while it was away reconnects to them with no operator involved (verifies spec: MIDN)
+- [ ] A node that missed a stealth secret rotation returns under the former secret, and is given the new one (verifies spec: MCON)
+- [ ] Once an operator ends a former stealth secret, a node that holds only that one gets no answer (verifies spec: MCON)
+- [ ] A node restored from an old snapshot rejoins, and files no fault (verifies spec: MIDN)
+- [ ] Two machines cloned with the same identity each file a fault, which clears once one of them has a new identity (verifies spec: MIDN)
+- [ ] A sender without the stealth secret gets no answer to any packet, including one with an unknown QUIC version and one with a short connection ID (verifies spec: MCON)
+- [ ] Packets recorded from two connections in the same mesh share no fixed bytes that would match them to each other (verifies spec: MCON)
+- [ ] A key of an algorithm outside the mesh's minimum is refused (verifies spec: MIDN)
+- [ ] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
+- [ ] A peer whose address answers while its mesh port does not gives a fault naming the port to allow (verifies spec: MCON)
+
+## Joining
+
+- [ ] A link admits one node, once, and only at the signer it names (verifies spec: MJN)
+- [ ] Fetching a link's URL does not use it up (verifies spec: MJN)
+- [ ] The secret of a used, cancelled or expired invite gets no answer (verifies spec: MJN)
+- [ ] A device signer's link can admit neither a signer nor a host node, including when a host signer redeems it (verifies spec: MJN)
+- [ ] Distrusting a device signer cancels the links that host signers hold for it (verifies spec: MJN)
+- [ ] Two hosts settle on the right mesh for each row of the joining table, and two meshes of several nodes are refused (verifies spec: MJN)
+- [ ] A host in a mesh of one redeems an invite from Canopy with no operator, and a host in a larger mesh does not (verifies spec: MJN)
+
+## Trust
+
+- [ ] A distrusted signer's approvals stop counting, including those made by signers that only it had admitted (verifies spec: MTRU)
+- [ ] A departed signer's approvals still count (verifies spec: MTRU)
+- [ ] Two nodes that only approve each other are not trusted (verifies spec: MTRU)
+- [ ] A distrust entry stays in force after the signer that made it is distrusted (verifies spec: MTRU)
+- [ ] A device signer with no server in reach distrusts a device, and the entry spreads once it next meets a peer (verifies spec: MTRU)
+- [ ] A distrust entry against a device applies at once, and closes its open connections (verifies spec: MTRU)
+- [ ] A distrust entry against a host node waits on each host for an operator, so one compromised server cannot cut the others off (verifies spec: MTRU)
+- [ ] A device signer's distrust entry against a host node is ignored by every node (verifies spec: MTRU)
+- [ ] The confirmation for distrusting a signer lists every node it let in, including one that stays trusted through another signer (verifies spec: MTRU)
+
+## Services
+
+- [ ] An app reaches a service on another host through a site service, with nothing in the app naming the mesh (verifies spec: MSVC)
+- [ ] A container cannot reach a mesh address, or a built-in service, without a link (verifies spec: MSVC)
+- [ ] A device cannot use a built-in service, nor another device's service, directly or through a relay (verifies spec: MSVC)
+- [ ] A client is refused at once when the service at the far end is down (verifies spec: MSVC)
+- [ ] The service sees the mesh address of the node that connected, including through a relay (verifies spec: MSVC)
+- [ ] A UDP packet too large for one datagram still arrives (verifies spec: MSVC)
+- [ ] A service search during a partition names the nodes that could not be asked (verifies spec: MSVC)
+- [ ] The connection log records accepted and refused connections, and nothing of their contents (verifies spec: MSVC)
+- [ ] A transfer over the mesh carries on through an upgrade of the daemon (verifies spec: MESH)
+
+## Relaying
+
+- [ ] A host with no route to another reaches it through one peer, and through several (verifies spec: MRLY)
+- [ ] A relay cannot read or change what it carries (verifies spec: MRLY)
+- [ ] A path through servers is used ahead of one through a device, and a device on mobile data does not relay unless its holder allows it (verifies spec: MRLY)
+- [ ] A live transfer moves to a relay within about a second of the direct path failing, and moves back when it returns (verifies spec: MRLY)
+- [ ] Nested transfers run for hours over lossy links without stalling (verifies spec: MRLY)
+- [ ] A host with no route to Canopy stays live in it through a peer, and the peer cannot read the calls (verifies spec: CNPY)
+- [ ] A journal reaches Canopy through a peer after the host it is from has gone for good (verifies spec: MSVC)
+
+## Splitting and merging
+
+- [ ] The halves of a split mesh do not reconnect (verifies spec: MSPL)
+- [ ] A node that was offline during a split or a merge is handed the statement when it returns, and moves once its operator confirms (verifies spec: MSPL)
+- [ ] A merge signed by a host signer on only one side is refused (verifies spec: MSPL)
+
+## Console
+
+- [ ] A host member's Mesh view offers no invites and no distrusting (verifies spec: UI)
+- [ ] A request awaiting confirmation shows above everything else, and confirming or dismissing it needs dangerous mode (verifies spec: UI)

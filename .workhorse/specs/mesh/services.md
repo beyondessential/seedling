@@ -1,0 +1,133 @@
+---
+id: MSVC
+---
+
+# Mesh services
+
+Applies to the services that [mesh nodes](overview.md#node) offer each other, the traffic to them, and who can use them.
+
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| QUIC datagram | an unreliable message within a QUIC connection, as defined in [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) |
+| echo request | the ICMPv6 message by which one address tests whether it can reach another, as defined in [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) |
+
+## Terminology
+
+### Exposed service
+
+A service a node offers to its peers.
+
+### Link
+
+A [site service](../runtime/site-resources.md#site-service) endpoint whose traffic goes to a peer's exposed service.
+
+### Built-in service
+
+A service Seedling exposes and uses itself, with no operator setting it up.
+
+### Diagnostic journal
+
+The record a host keeps of its own diagnostic observations, for Canopy.
+
+## Exposed services
+
+An exposed service has these members:
+
+| member | meaning |
+| --- | --- |
+| name | what the exposing node calls the service |
+| port | the port at which peers connect to it |
+| protocol | `tcp` or `udp` |
+| tags | words describing the service, by which peers can [search](#discovery) for it |
+| target | on a host, the [site service](../runtime/site-resources.md#site-service) or [exported](../language/service.md#export) app service that receives its traffic |
+| access | which nodes can use it: every node, every host node, or the nodes listed |
+
+A host MUST expose only the services an operator has chosen to, and its [built-in services](#built-in-services).
+A name and tags are what the exposing node says of itself, and a node MUST NOT take them as proof of what a service is.
+
+The exposing node MUST know which node opened each connection, whichever relays it passed through.
+The exposing node MUST refuse a connection from a node that the service's access leaves out, and one that [node types](overview.md#node-types) does not allow.
+A device node MUST NOT use a service of another device node, whatever its access says.
+
+## Links
+
+An operator [adds a peer's service as an endpoint](../runtime/site-resources.md#mesh-endpoints) of a site service, and [maps](../runtime/site-resources.md#external-mappings) an app's external service to that site service.
+An app MUST reach the mesh only through such a mapping.
+
+> [!NOTE]
+> An app that uses a service on another host is therefore written as if the service were anywhere else.
+> A container cannot reach a mesh address by knowing it, as [mesh addresses](../runtime/infrastructure.md#mesh-addresses) sets out.
+
+## Traffic
+
+A node MUST carry TCP and UDP traffic to an exposed service.
+The service MUST see the [mesh address](addresses.md#mesh-addresses) of the node that opened the connection as its source address.
+
+A node MUST complete a TCP connection to its client only once the target has accepted it on the exposing node, and MUST refuse it to the client where the target refuses it or cannot be reached.
+
+> [!NOTE]
+> A client finds that a server is down at once, as it would without the mesh, and not after a connection that opens and goes nowhere.
+
+A node MUST carry each UDP packet as a QUIC datagram where it fits in one, and MUST deliver a larger one by other means.
+A node MUST answer an echo request a peer sends to its mesh address, and MAY carry other ICMP messages.
+
+## Discovery
+
+A node MAY ask its peers which services they offer, by name, tag or protocol.
+A node MUST answer only with services that the asking node can use.
+Nodes MUST NOT pass on what services other nodes offer.
+
+A node MUST ask signers before it asks members.
+A node reporting what it found MUST also name the nodes that it could not ask, and MUST NOT present them as having no such service.
+
+> [!NOTE]
+> Asking signers first avoids waking every phone in the mesh for a search.
+> Links do not use discovery, since each names its node.
+
+## Built-in services
+
+Seedling's built-in services are:
+
+| service | what it is for |
+| --- | --- |
+| [journal copies](#journal-copies) | hosts keeping copies of one another's diagnostic journals |
+| [Canopy calls](../runtime/canopy.md#canopy-through-the-mesh) | a host with no route to Canopy reaching it through one that has |
+
+A host node in a mesh MUST expose each built-in service and use those of its peers without an operator linking them.
+A host node MUST refuse a built-in service to every device node.
+Built-in services MUST be recorded in the [connection log](#connection-log) as every other service is.
+An operator MAY turn each one off on their own host, which stops the host both exposing it and using its peers'.
+
+The names of built-in services begin with `seedling-`, which is a [reserved name](../runtime/identity.md#reserved-names).
+
+### Journal copies
+
+Hosts in a mesh MUST copy one another's diagnostic journals, and a host that can reach Canopy MUST upload the entries it holds that Canopy does not, whichever host they are from.
+A journal entry MUST be signed by the host it is from, and a host MUST NOT accept one whose signature does not match.
+A diagnostic journal MUST NOT hold patient data.
+
+A host MUST discard entries that Canopy has confirmed it holds.
+When it runs short of storage, a host MUST discard its peers' entries before its own.
+
+> [!NOTE]
+> The records of a host that never comes back still reach Canopy, through any peer that had copied them.
+
+## Connection log
+
+Each host MUST record every connection to a service it exposes and every connection it opens to a peer's:
+
+| recorded | meaning |
+| --- | --- |
+| node | the node ID and [description](addresses.md#descriptions) of the other node |
+| service | the service's name and port |
+| time | when the connection opened, and when it closed |
+| volume | the bytes carried each way |
+
+The connection log MUST NOT hold anything of a connection's contents.
+It MUST also record each connection the host refused.
+An operator MUST be able to read and export it.
+
+> [!NOTE]
+> Partners' firewalls cannot see into mesh connections, and this log is what their security teams are given instead.

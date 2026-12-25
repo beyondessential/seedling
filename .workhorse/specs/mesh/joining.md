@@ -1,0 +1,116 @@
+---
+id: MJN
+---
+
+# Joining a mesh
+
+Applies to how a [mesh](overview.md#mesh) begins, and to how a [node](overview.md#node) is admitted to one and leaves it.
+
+## Terminology
+
+### Mesh ID
+
+The identifier of a mesh, drawn at random.
+
+### Mesh of one
+
+A mesh that has a single node.
+
+### Invite
+
+What a signer issues so that one node can join: a [ticket](#ticket), a [link](#link) or an [in-person code](#in-person-code).
+
+### Ticket
+
+An invite for a host, which an operator copies from one host to another.
+
+### Link
+
+An invite in the form of a URL, which a person opens on the device that is to join.
+
+### In-person code
+
+An invite that a signer shows for a device beside it to scan.
+
+## Meshes of one
+
+A host MUST begin in a mesh of one, with a mesh ID and a [stealth secret](connections.md#stealth-secret) it draws from a cryptographically secure random number generator.
+A host in a mesh of one MUST NOT listen on the [mesh port](connections.md#mesh-port) until it issues or redeems an invite.
+
+## Invites
+
+An invite MUST carry the [node ID](identity.md#node-id) and addresses of the signer where it is redeemed, a token, and a stealth secret made for that invite alone.
+An invite MUST NOT carry the mesh's stealth secret.
+The person issuing an invite chooses the [node type](overview.md#node-type) it admits, which MUST be one the issuing signer may admit.
+
+An invite MUST admit one node, once.
+It MUST be redeemable at the one signer it names, and at no other.
+A ticket MUST expire one day after it is issued, and a link one week after, by the clock of the signer that redeems it.
+The person who issued an invite MUST be able to cancel it.
+
+> [!NOTE]
+> Two signers that cannot reach each other could not tell whether the other had already accepted an invite, so an invite good at both would admit two nodes.
+
+A node MUST NOT offer an invite that admits more than one node.
+
+### Links
+
+Seedling MUST give the link to the person who asked for it, and MUST NOT send it to anyone.
+The person issuing a link MAY set a PIN, which the joining person is asked for and which MUST NOT appear in the link.
+Opening a link, or fetching its URL, MUST NOT use it up.
+
+A link issued by a device signer MUST name a host signer as the place it is redeemed, where the device can reach one that accepts it.
+Otherwise it MUST name the device signer itself, and the device MUST tell the person issuing it that the device has to be on and reachable when the link is used.
+A host signer holding a link for a device signer MUST admit only a node that the device signer may admit, and MUST cancel the link when it applies a [distrust entry](trust.md#distrust-entries) against that device signer.
+
+> [!NOTE]
+> A phone is often asleep or off when someone opens its link.
+
+### In person
+
+A signer MUST admit one node for each in-person code, and only once the person holding the signer has confirmed the node that is asking.
+Joining in person MUST work with no server and no internet, between two devices that can reach each other.
+
+## Admission
+
+A joining node connects to the signer an invite names, under the invite's stealth secret, and presents the token and its own identity.
+The signer MUST refuse it when the token is not one it holds, or the invite is used, cancelled or expired, or the PIN is wrong.
+
+On admitting a node, the signer MUST sign an [approval](trust.md#approval) of it, and MUST give it the mesh ID, the mesh's stealth secret, and the trust and distrust lists the node is to keep.
+The signer MUST send these only over the encrypted connection, and only after it has accepted the invite.
+
+## Joining two hosts
+
+When one host redeems a ticket that another issued, the two hosts MUST settle between themselves which mesh results, from the number of nodes each knows of in its own mesh:
+
+| issuing host's mesh | redeeming host's mesh | result |
+| --- | --- | --- |
+| one node | one node | the issuing host's mesh |
+| several nodes | one node | the issuing host's mesh |
+| one node | several nodes | the redeeming host's mesh, where the redeeming host is a host signer |
+| several nodes | several nodes | refused, with the operator told that the meshes have to be [merged](restructuring.md) |
+
+The host that changes mesh MUST be admitted by the other as any joining node is, and MUST discard its former mesh ID and stealth secret.
+
+> [!NOTE]
+> Only the two hosts take part, because others could disagree about the sizes while they cannot reach one another.
+
+## Joining through Canopy
+
+While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST report its node ID, node type and mesh ID to Canopy.
+Canopy names the hosts that belong to one deployment, and the mesh they are to join.
+
+When Canopy tells a host signer of that mesh that a node ID belongs to the deployment, the host signer MUST issue an invite for that node alone and pass it to Canopy, without an operator asking.
+When Canopy gives the runtime an invite, the runtime MUST redeem it, without an operator asking, if the host is in a mesh of one.
+It MUST NOT leave a mesh of several nodes on Canopy's word.
+
+> [!NOTE]
+> Canopy is trusted to say which hosts belong together.
+> Approvals given this way are ordinary ones, so the mesh goes on working if Canopy cannot be reached or the host is unenrolled.
+> Canopy naming the mesh keeps several new hosts from pairing off into separate ones.
+
+## Leaving
+
+An operator MAY make a host leave its mesh.
+The host MUST announce its [departure](trust.md#departure), and MUST then begin a new mesh of one with a new mesh ID and stealth secret.
+It MUST discard the lists, addresses and stealth secrets of the mesh it left.

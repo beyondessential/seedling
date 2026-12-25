@@ -215,11 +215,25 @@ The runtime MUST NOT translate the source address of a packet arriving from the 
 The runtime MUST NOT forward a packet from one pod network to another unless it belongs to a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote, or is related to one.
 The runtime MUST keep this policy in force whenever a container on a pod network is running: before it first applies the rules it holds as absolute state, while an application of them is withheld, and across a restart of the runtime.
 
-Other than under the [pod network source](#pod-network-sources) rule, and for destinations [NAT64](nat64.md#translator) does not translate, the runtime MUST NOT drop or otherwise filter forwarded traffic addressed outside the host prefix.
+Other than under the [pod network source](#pod-network-sources) rule and the rule on [mesh addresses](#mesh-addresses), and for destinations [NAT64](nat64.md#translator) does not translate, the runtime MUST NOT drop or otherwise filter forwarded traffic addressed outside the host prefix.
 Other than under that rule, the runtime MUST NOT drop or otherwise filter forwarded packets this policy excepts from being dropped, whichever of its networks they pass between.
 
 > [!NOTE]
 > A pod still reaches another app's ingress through the proxy, by the host's own addresses, as any client on the network does.
+
+## Mesh addresses
+
+The runtime MUST drop every packet with a source or destination in the [mesh prefix](../mesh/addresses.md#mesh-addresses), whether or not the host is in a mesh, except:
+
+- packets of a connection whose destination [mount translation](#mount-endpoint-addressing) or [service translation](#service-translation) rewrote to a mesh address;
+- packets the [mesh process](../mesh/overview.md#mesh-process) delivers to an [exposed service](../mesh/services.md#exposed-services);
+- packets of a connection already accepted under either, or related to one.
+
+The runtime MUST keep this rule in force whenever a container on a pod network is running, as it does the [forwarding policy](#forwarding-policy).
+
+> [!NOTE]
+> A pod reaches a peer's service only through one it mounts, so knowing a mesh address gives a container nothing.
+> A packet arriving from the network that claims a mesh address is forged.
 
 ## Pod traffic to the host
 

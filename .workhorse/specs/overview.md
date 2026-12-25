@@ -40,11 +40,11 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html) | stop signals, under [CTR](language/container.md) |
 | [PostgreSQL 18](https://www.postgresql.org/docs/18/) | Postgres clusters, databases, roles, extensions and connection URIs, under [PGDB](language/postgres.md), [PGCL](runtime/postgres/clusters.md), [PGDA](runtime/postgres/databases.md) |
 | [CloudNativePG image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) | the layout of extension images, under [PGCL](runtime/postgres/clusters.md) |
-| [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) | QUIC, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [SHL](interface/shells.md), [FWD](interface/port-forwards.md), [PRX](runtime/proxy.md) |
-| [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md) |
-| [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md) |
-| [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md) |
-| [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) | the X25519MLKEM768 key exchange group, under [TRN](interface/transport.md), [WEB](web/serving.md) |
+| [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) | QUIC, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [SHL](interface/shells.md), [FWD](interface/port-forwards.md), [PRX](runtime/proxy.md), [MCON](mesh/connections.md) |
+| [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md), [MCON](mesh/connections.md) |
+| [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md), [MSVC](mesh/services.md) |
+| [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md), [MCON](mesh/connections.md) |
+| [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) | the X25519MLKEM768 key exchange group, under [TRN](interface/transport.md), [WEB](web/serving.md), [MCON](mesh/connections.md) |
 | [RFC 9147](https://www.rfc-editor.org/rfc/rfc9147) | DTLS 1.3, under [ING](language/ingress.md) |
 | [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) | raw public keys in TLS, under [TRN](interface/transport.md) |
 | [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) | ALPN, under [TRN](interface/transport.md) |
@@ -72,7 +72,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf) | BLAKE3, under [ENC](language/encoding.md) |
 | [A Future-Adaptable Password Scheme](https://www.usenix.org/legacy/events/usenix99/provos/provos.pdf) and [OpenBSD's crypt(3)](https://man.openbsd.org/crypt.3) | bcrypt password hashes, under [RND](language/random.md) |
 | Canopy's [application DNS addresses](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/addresses.md) (ADR) | name registrations, under [CDNS](runtime/canopy-dns.md) |
-| [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) | ECDSA P-256 and P-384, under [WEB](web/serving.md), [CNPY](runtime/canopy.md), [TRN](interface/transport.md) |
+| [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) | ECDSA P-256 and P-384, under [WEB](web/serving.md), [CNPY](runtime/canopy.md), [TRN](interface/transport.md), [MIDN](mesh/identity.md) |
+| [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) | ML-DSA signatures, under [MIDN](mesh/identity.md) |
 | [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) | Argon2 password hashes, under [WEB](web/serving.md), [RND](language/random.md) |
 | [PHC string format](https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md) | password hash encoding, under [WEB](web/serving.md), [RND](language/random.md) |
 | [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) | base64 and hex encodings, under [DEFN](interface/definitions.md), [TCAN](runtime/tls/canopy.md), [RND](language/random.md), [ENC](language/encoding.md), [CNPY](runtime/canopy.md) |
@@ -107,6 +108,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) | CIDR prefix notation, under [IP](language/ip.md) |
 | [RFC 5952](https://www.rfc-editor.org/rfc/rfc5952) | canonical IPv6 text, under [IP](language/ip.md) |
 | [RFC 4193](https://www.rfc-editor.org/rfc/rfc4193) | unique local IPv6 addresses, under [INFRA](runtime/infrastructure.md) |
+| [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443) | ICMPv6, under [MSVC](mesh/services.md) |
+| [A Proposal for Proquints](https://arxiv.org/html/0901.4016) | pronounceable identifiers, under [MADR](mesh/addresses.md) |
 | [RFC 6146](https://www.rfc-editor.org/rfc/rfc6146) | stateful NAT64, under [NAT64](runtime/nat64.md), [CONST](language/constants.md), [SITE](runtime/site-resources.md) |
 | [RFC 6147](https://www.rfc-editor.org/rfc/rfc6147) | DNS64, under [NAT64](runtime/nat64.md), [CONST](language/constants.md) |
 | [RFC 6052](https://www.rfc-editor.org/rfc/rfc6052) | IPv4-embedded IPv6 addresses, under [NAT64](runtime/nat64.md), [SITE](runtime/site-resources.md) |
@@ -160,6 +163,16 @@ Defined in [UI](web/console.md#console).
 
 The external fleet service a host reports its status to and obtains certificates from.
 Defined in [CNPY](runtime/canopy.md#canopy).
+
+### Mesh
+
+The private, encrypted network that a deployment's hosts and its users' devices form with each other.
+Defined in [MESH](mesh/overview.md#mesh).
+
+### Mesh node
+
+A participant in a mesh: a host, or a device a person uses.
+Defined in [MESH](mesh/overview.md#node).
 
 ### Actor
 

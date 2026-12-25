@@ -121,6 +121,11 @@ The runtime MUST NOT replace the host's other overlay mount options.
 > [!NOTE]
 > systemd accounts storage I/O only where asked, so a unit started without it has a group with no `io.stat`, and its use cannot be read.
 
+### Mesh process
+
+The [mesh process](../mesh/overview.md#mesh-process) MUST run as the service unit `seedling-mesh.service`, which the runtime writes as a unit file so that it starts with the host.
+Stopping, restarting or upgrading the daemon's own unit MUST NOT stop it.
+
 ### Exit status
 
 A run's exit status, as [termination](../language/rt.md#termination) and the [restart record](../runtime/autonomous.md#restart-record) use it, is the exit status systemd records for the unit's main process.

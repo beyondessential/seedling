@@ -1,0 +1,99 @@
+---
+id: MTRU
+---
+
+# Mesh trust
+
+Applies to how each [mesh node](overview.md#node) decides which other nodes it trusts, and to the lists it decides from.
+
+## Terminology
+
+### Approval
+
+A statement, signed by a [signer](overview.md#signer-and-member)'s identity key, that a node belongs to a mesh and is of a given [node type](overview.md#node-type).
+
+### Trust list
+
+The approvals a node holds.
+
+### Distrust entry
+
+A statement, signed by a signer's identity key, that a node is not to be trusted.
+
+### Distrust list
+
+The distrust entries a node holds.
+
+### Departed node
+
+A node that has announced that it has left the mesh.
+
+## Trusted nodes
+
+A node MUST start out trusting only itself and the signer that admitted it.
+A node MUST trust another node when it applies no distrust entry against that node, and holds an approval of it from a signer it also trusts.
+Trust MUST lead back, through such approvals, to the node itself or to the signer that admitted it.
+Approvals that lead back only to one another give no trust.
+
+A node MUST disregard an approval whose signer may not admit a node of the type it gives, as [node types](overview.md#node-types) sets out.
+A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to tell it a [counter](identity.md#counters), or to hand it a [split or merge statement](restructuring.md#stragglers).
+
+> [!NOTE]
+> Judging an approval by whether its signer is trusted, and not only by whether that signer has a distrust entry, means that removing a stolen signer also removes whatever it let in, however many approvals deep.
+
+## Approvals
+
+A signer MUST sign an approval of each node it admits.
+A signer MUST also sign an approval of each node it trusts and connects with, where it may admit a node of that type and has not yet approved it.
+An approval MUST say whether its signer admitted the node or approved it later.
+
+An approval MUST name the mesh, the node, its node type and its signer.
+A node MUST disregard an approval that names another mesh.
+
+## Distrust entries
+
+An operator of a host signer, or the holder of a device signer, asks for a distrust entry, which that node signs.
+A node MUST disregard a distrust entry whose signer may not distrust a node of that type, judging the signer by the [node type](overview.md#node-types) its approvals give it, whether or not it has since been distrusted itself.
+
+A node that hears of a distrust entry against a device node MUST apply it at once.
+
+A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
+Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
+An operator who asks for a distrust entry has confirmed it for their own host.
+A device node MUST apply a distrust entry against a host node once another host node, from which its own trust leads back, has applied it.
+
+> [!NOTE]
+> Losing a phone is common and urgent, and a device removed by mistake can be admitted again.
+> Removing a server is rare, and waiting for each host's operator means that one compromised server cannot cut the others off from each other.
+
+A distrust entry is permanent, and overrides every approval of the node.
+A distrust entry MUST stay in force when the signer that made it is later distrusted, or departs.
+A person whose device was distrusted by mistake joins again with a new identity.
+
+> [!NOTE]
+> If an entry lapsed along with its signer, a stolen phone would be let back in by the removal of the phone that had removed it.
+
+When a node applies a distrust entry against a peer, it MUST close every connection it has with that peer, and MUST stop every service that peer was using.
+
+### Nodes let in by a distrusted signer
+
+Before an operator or the holder of a device signer distrusts a signer, the node MUST show them each node that the signer admitted, and for each whether it will stop being trusted or stays trusted through another signer's approval.
+It MUST let them approve again a node that would stop being trusted, where the node they are using may admit it, and distrust one that would not.
+
+> [!NOTE]
+> A device let in by a thief gains the approval of each signer it later connects with, so those that stay trusted need looking at as well.
+
+## Departure
+
+A node that is being retired MUST announce its departure to its peers, in a statement signed by its identity key.
+A node MUST NOT connect to a departed node, nor accept a connection from one.
+The approvals a departed signer made MUST go on counting.
+
+## Passing on the lists
+
+Nodes MUST pass approvals, distrust entries and departures on to the peers they connect with, so that each reaches every node there is any route to, whichever node made it and whether or not that node can still be reached.
+A node MUST accept a statement by its signature, whichever peer passes it on and however long ago it was made.
+
+A signer MUST keep the whole trust list and the whole distrust list.
+A member MUST keep the whole distrust list and the approvals of every signer, and MAY discard its record of other members.
+A node MUST keep the approvals of itself, and MUST present them to a peer that does not hold them.

@@ -1,0 +1,113 @@
+---
+id: MCON
+---
+
+# Mesh connections
+
+Applies to the connections between [mesh nodes](overview.md#node): the port they use, how they are secured and hidden, and how nodes find each other.
+
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| QUIC | the transport protocol defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) |
+| QUIC version | the 32-bit field by which a QUIC packet names the version of the protocol it uses, as defined in [RFC 9000 §15](https://www.rfc-editor.org/rfc/rfc9000#section-15) |
+| initial packets | the first packets of a QUIC handshake, protected under keys derived from the packet itself, as defined in [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001#section-5.2) |
+| X25519MLKEM768 | the TLS key exchange group combining X25519 with the post-quantum ML-KEM-768, as defined in [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) |
+
+## Terminology
+
+### Mesh port
+
+The port on which a node accepts mesh connections.
+
+### Stealth secret
+
+A key shared by every node of a mesh, without which a node gives no sign of being there.
+
+### Beacon
+
+A message a node sends on its local network to find peers there.
+
+## Port reservation
+
+Nodes MUST accept mesh connections at UDP port 6374.
+The runtime MUST reserve port 6374 on both UDP and TCP, so that no ingress is served on either, as [shared ports](../runtime/proxy.md#shared-ports) sets out.
+
+> [!NOTE]
+> On a telephone keypad, 6374 spells MESH.
+> The TCP port is held for carrying the mesh at a site where UDP cannot be used, and nothing listens on it.
+
+## Transport security
+
+Mesh connections MUST run over QUIC, secured by TLS 1.3 with the [mesh keys](identity.md#mesh-keys) of both ends.
+Both ends MUST use X25519MLKEM768 for key exchange, and MUST refuse a connection that does not offer it.
+
+> [!NOTE]
+> Operator connections [fall back](../interface/transport.md#key-exchange) to X25519 for older clients.
+> Every mesh node supports the post-quantum exchange, so there is nothing to fall back for.
+
+## Hiding
+
+A node MUST NOT answer a packet unless it is protected under a stealth secret the node accepts.
+This includes a packet naming a QUIC version the node does not know, one naming a version it does, and one that is malformed.
+A node MUST protect its initial packets under keys that depend on the stealth secret as well as on the packet.
+A node MUST disguise the QUIC version of each packet, differently from one packet to the next.
+Nothing a node sends outside encryption MUST identify the mesh, the node, or that a mesh is in use.
+
+> [!NOTE]
+> Someone scanning the network finds nothing listening, and someone recording it finds no fixed bytes by which to tell that two connections belong to the same mesh.
+> Partners are told about the mesh openly: hiding is for strangers.
+
+### Stealth secrets
+
+A node MUST accept these stealth secrets, and no others:
+
+| secret | accepted |
+| --- | --- |
+| the mesh's own | always |
+| one the mesh used before a [rotation](#rotation) | until an operator ends it |
+| one an [invite](joining.md#invites) carries | by the signer the invite names, until it is used, cancelled or expires |
+| one of a mesh that has been [split or merged](restructuring.md#stragglers) | to hand stragglers the statement, until none is left |
+
+A stealth secret MUST NOT be taken as proof that a node is trusted, nor be used to protect traffic.
+A node MUST keep a stealth secret as securely as it keeps its [identity key](identity.md#identity-keys).
+A node that has lost its mesh's stealth secret joins again with a new invite.
+
+> [!NOTE]
+> Every device in a mesh holds the secret, so it can be expected to leak in time.
+> All it gives away is that the mesh is there.
+
+### Rotation
+
+A mesh's stealth secret MUST stay the same until an operator of a host signer rotates it.
+After a rotation, every node MUST be sent the new secret by the peers it connects to, and MUST go on accepting the former one until an operator ends it.
+The runtime MUST show the operator each node not known to hold the new secret, and MUST name them when the operator asks to end the former one.
+
+> [!NOTE]
+> Rotation is for a secret that has leaked.
+> It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only lock out the hosts that had been cut off the longest.
+
+## Finding peers
+
+A node MUST remember the addresses at which it has reached each peer it keeps a record of.
+A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do the [lists](trust.md#passing-on-the-lists).
+An operator MAY give a host further addresses for a peer.
+
+To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
+An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
+
+Finding peers MUST work without DNS and without DHCP, over link-local addresses where a node has no others.
+
+### Beacons
+
+A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
+A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
+A beacon and its answer MUST be protected under the stealth secret as every other packet is.
+
+> [!NOTE]
+> A broadcast at regular intervals would show that a mesh is there whatever it contained.
+
+## Blocked port
+
+When a host can reach a peer's address and the peer does not answer at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault, saying that a firewall between the two may be blocking the port.

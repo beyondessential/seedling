@@ -173,7 +173,7 @@ The runtime MUST file and clear the faults below against the app owning the ingr
 
 | kind | subject | filed when | clears when | shape |
 | --- | --- | --- | --- | --- |
-| `ingress_conflict` | the app ingress or the site ingress | an app ingress and a site ingress attachment make [conflicting claims](proxy.md#shared-ports) on a port, or a site ingress attachment is left out because another site ingress's attachment makes a conflicting claim, as [SITE](site-resources.md#ingress-conflicts) specifies, or an app ingress is left out because another app's ingress makes [a conflicting claim](../language/ingress.md#claims-across-apps) | the claims no longer conflict | condition |
+| `ingress_conflict` | the app ingress or the site ingress | an app ingress and a site ingress attachment make [conflicting claims](proxy.md#shared-ports) on a port, or a site ingress attachment is left out because another site ingress's attachment makes a conflicting claim, as [SITE](site-resources.md#ingress-conflicts) specifies, or an app ingress is left out because another app's ingress makes [a conflicting claim](../language/ingress.md#claims-across-apps), or an ingress claims the [port reserved for the mesh](../mesh/connections.md#port-reservation) | the claims no longer conflict | condition |
 | `proxy_apply_failed` | the app ingress or the site ingress | applying a proxy configuration that includes the ingress fails | a later proxy configuration is applied | condition |
 | `dtls_session_refused` | the app ingress | the proxy has refused a session of the DTLS-terminating ingress for want of a flow to its Service, as [PRX](proxy.md#dtls-terminating-ingresses) specifies, within the last five minutes | no session of the ingress has been refused for five minutes, or the ingress is [stopped](../language/ingress.md#stopped-ingresses) or no longer exists | condition |
 | `site_ingress_target_missing` | the site ingress attachment | a site ingress attachment forwards to an app service that does not exist, or that no pod of its app binds | the attachment's target exists, or the attachment is removed | condition |
@@ -186,7 +186,7 @@ An `ingress_conflict` fault MUST identify the other party, the port and transpor
 A `proxy_apply_failed` fault MUST carry the most recent apply error.
 A withheld apply, as [RCN](reconciliation.md#applying-absolute-state) specifies, MUST neither file nor clear `proxy_apply_failed`.
 The runtime MUST file `canopy_dns_failed` against each app that makes the hostname a [candidate](canopy-dns.md#candidate), and against `_system` while no app does, and MUST clear it from an app, or from `_system`, once that no longer holds.
-A site service fault MUST name the failing endpoints, and an unroutable one MUST state whether each needs NAT64 or IPv6 egress.
+A site service fault MUST name the failing endpoints, and an unroutable one MUST state whether each needs NAT64, IPv6 egress or a trusted [mesh node](../overview.md#mesh-node).
 
 ## Certificate faults
 
@@ -255,6 +255,23 @@ A `user_namespaces_unavailable` fault MUST name each missing facility, and a `us
 Either MUST state that no workloads, shell sessions, proxy or resolver will start until both facilities are established present.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
+
+## Mesh faults
+
+The runtime MUST file and clear the faults below against `_system`.
+
+| kind | subject | filed when | clears when | shape |
+| --- | --- | --- | --- | --- |
+| `mesh_unavailable` | none | the runtime cannot start or reach the [mesh process](../mesh/overview.md#mesh-process-lifetime) | the runtime next reaches it | condition |
+| `mesh_identity_shared` | the node ID of the host's identity | another machine [shares the identity](../mesh/identity.md#shared-identities) | the host gives the identity up, or no other machine has used it for 24 hours | condition |
+| `mesh_confirmation_pending` | the statement awaiting an operator | a [distrust entry against a host node](../mesh/trust.md#distrust-entries) or a [restructuring statement](../mesh/restructuring.md#moving) awaits confirmation by an operator of this host | an operator confirms or dismisses it | condition |
+| `mesh_port_blocked` | the node ID of the peer | the peer's address can be reached and its [mesh port](../mesh/connections.md#blocked-port) cannot | the peer answers at the mesh port, or its address cannot be reached either | condition |
+
+A `mesh_identity_shared` fault MUST tell the operator to give one of the machines a new identity.
+A `mesh_confirmation_pending` fault MUST name the node or meshes concerned, what confirming does, and the node that signed the statement.
+Dismissing a statement MUST NOT withdraw it from other hosts, and an operator MAY confirm it later.
+A `mesh_port_blocked` fault MUST name the peer, the address, and the port and protocol a firewall has to allow.
+Each fault about a peer MUST give its [description](../mesh/addresses.md#descriptions) as well as its mesh name.
 
 ## Reporting faults
 

@@ -1,0 +1,72 @@
+---
+id: MRLY
+---
+
+# Mesh relaying
+
+Applies to how [mesh nodes](overview.md#node) carry each other's traffic, and to how a node chooses the way its own traffic takes.
+
+## Terminology
+
+### Relay
+
+A node that carries traffic between two others.
+
+### Path
+
+A way from one node to another, either direct or through one or more relays.
+
+### Relay cost
+
+A number each node gives itself for relaying, by which paths are compared.
+
+## Relaying
+
+A node that cannot reach a peer directly MUST reach it through relays where any path exists, through as many as are needed.
+A relay MUST be able to read neither the contents of what it carries nor which [service](services.md) it is for.
+Nodes MUST tell one another which peers they can reach, for others to find paths by.
+
+Every node MUST relay by default.
+An operator, or the holder of a device, MAY turn relaying off on their own node.
+A device node MUST NOT relay over a mobile data connection unless its holder has turned that on.
+
+Each node MAY limit the rate at which it relays, and MUST enforce its own limit.
+
+## Path choice
+
+A path's cost MUST be the sum of the relay costs of the relays on it, together with what [measured quality](#measured-quality) adds.
+The default relay costs are:
+
+| node | relay cost |
+| --- | --- |
+| host node | 1 |
+| device node | 100 |
+
+A direct path has no relays, so its cost before measurement is 0.
+A node MUST prefer the path of lowest cost.
+The two ends of a connection MUST agree on which paths it uses.
+
+> [!NOTE]
+> A device is chosen only where no path of servers exists, short of a hundred of them.
+
+### Measured quality
+
+A node MUST measure the delay and loss of each path it holds open, and MUST raise the path's cost gradually as they worsen.
+
+> [!NOTE]
+> A direct link that is barely working can then lose to a good relay.
+
+### Sharing paths
+
+A node MAY spread its traffic over several paths whose costs are close to the lowest and whose delays are similar.
+It MUST NOT spread traffic over a path that has a device node as a relay.
+
+### Changing paths
+
+While its traffic to a peer uses one path, a node MUST hold the next best path open as a backup where one exists.
+A node MUST notice that a path in use has stopped working, and MUST move the connections on it to the backup without closing them.
+It SHOULD do so within one second.
+A node MUST go on trying a direct path that has failed, and MUST move connections back to it once it works.
+
+> [!NOTE]
+> An app sees a pause, not a dropped connection.

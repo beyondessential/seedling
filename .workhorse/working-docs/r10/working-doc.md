@@ -1,5 +1,5 @@
 ---
-status: draft
+status: complete
 ---
 
 # Mesh and relays
@@ -223,7 +223,7 @@ Replace `quinn` with `noq`, a maintained fork of it with multipath. About 20 fil
 
 ### Cryptography
 
-Move from `ring` to `aws-lc-rs`, as the first card. Checked on 25 December 2026:
+The first card moved Seedling from `ring` to `aws-lc-rs`. Checked on 25 December 2026:
 
 | Library | ML-DSA | State |
 |---|---|---|
@@ -231,11 +231,10 @@ Move from `ring` to `aws-lc-rs`, as the first card. Checked on 25 December 2026:
 | `ml-dsa` 0.1.3 (RustCrypto) | Yes | Pure Rust. Its README says it has never been audited |
 | `libcrux-ml-dsa` 0.0.13 | Yes | Partly formally verified. Four advisories in 2026, all fixed |
 | `fips204` 0.5.2 | Yes | Pure Rust. Two advisories in December 2026, both fixed |
-| `ring` 0.17.14 | No | Seedling's current provider |
+| `ring` 0.17.14 | No | Seedling's provider until #S10 |
 
 - **Landed in #S10 on 25 December 2026.** All of Seedling's TLS uses `aws-lc-rs`, and `ring` is out of the build on every release platform. The crypto provider is built in one place in the protocol crate, naming its key exchange groups rather than taking the provider's defaults, whose order a build feature decides. The mesh uses that same provider rather than making its own, so that one place sets the algorithms.
 - #S10 also put the key exchange rules in the operator interface's transport spec: both ends support X25519MLKEM768 and X25519, a client that has the first lists it ahead of everything else, and the server takes the first group the client lists that it supports. The mesh follows the same rules, except that it requires X25519MLKEM768 on both ends, since every node is ours and there are no older clients to carry.
-- `aws-lc-rs` is already in Seedling's dependency tree.
 - `noq`'s other route to ML-KEM, its `ring-ml-kem` feature, uses the `ml-kem` crate, whose README also says it has never been audited.
 - Identity keys: ML-DSA-65. The alternative was SLH-DSA-128s, and LMS and XMSS were ruled out.
 - Mesh keys: P-384 to start, and ML-DSA later. ML-DSA-65 on both sides already works in `noq` through `rustls` raw public keys, but the handshake was about 11 KB one way and 9 KB the other, which matters on poor links.

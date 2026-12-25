@@ -287,6 +287,47 @@ It MUST name the first five accepted names in hostname order, and how many other
 For a hostname waiting after a refusal, the console MUST offer a control, in the `write` mode, that [retries](../interface/canopy.md#retrying-a-dns-name) it.
 The console MUST keep the DNS status current from `CanopyDnsChanged` events, and SHOULD refresh the hostnames' states periodically while the view is open.
 
+## Mesh
+
+The console MUST offer a Mesh view at the path `/mesh`, reached from its navigation.
+It MUST show the host's own [node](../mesh/overview.md#node): its description, its [mesh name](../mesh/addresses.md#mesh-names), its [node type](../mesh/overview.md#node-type), and each other [identity](../mesh/identity.md#several-identities) the host holds, with which is primary.
+It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
+It MUST list the services the host exposes, with who can use each, and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
+While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the view MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
+
+The console MUST let the operator:
+
+| action | [safety mode](#guarded-controls) |
+| --- | --- |
+| issue a ticket or a [link](../mesh/joining.md#links), choosing the node type it admits | `write` |
+| join with a ticket, while the host is in a mesh of one | `write` |
+| set the host's description, turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on or off, and set how fast it relays | `write` |
+| expose a service and set who can use it | `write` |
+| add an identity, and make one primary | `write` |
+| [rotate](../mesh/connections.md#rotation) the stealth secret | `write` |
+| cancel an invite, or stop exposing a service | `dangerous` |
+| [distrust](../mesh/trust.md#distrust-entries) a node | `dangerous` |
+| confirm or dismiss a statement awaiting an operator | `dangerous` |
+| end a former stealth secret | `dangerous` |
+| [split or merge](../mesh/restructuring.md) meshes, and write off stragglers | `dangerous` |
+| [leave](../mesh/joining.md#leaving) the mesh, or give an identity up | `dangerous` |
+
+The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
+The console MUST show a ticket, link or PIN it has issued, with a control to copy it, only until the operator closes it.
+It MUST show each statement [awaiting an operator](../mesh/trust.md#distrust-entries) above everything else in the view, with who signed it and what confirming does.
+
+Before the console distrusts a node, it MUST ask the operator to confirm, stating the consequence:
+
+| node | consequence |
+| --- | --- |
+| a device node | every node stops trusting it, and it can return only as a new node |
+| a host node | this host stops trusting it at once, and each other host does once its own operator confirms |
+
+Where the node is a signer, the confirmation MUST also list [the nodes it let in](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer).
+
+The console MUST let the operator search the host's [connection log](../mesh/services.md#connection-log) by node, service and time, and export what it finds.
+Where the operator adds an endpoint to a site service, the console MUST offer the services that the host's peers offer it, and fill in the endpoint from the one chosen.
+
 ## Backups
 
 The console MUST offer a Backups view at the path `/backups`, reached from its navigation.

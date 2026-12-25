@@ -121,7 +121,7 @@ Each endpoint has these members:
 | --- | --- |
 | `service_port` | the port on which the site service exposes this endpoint |
 | `protocol` | `tcp`, `udp` or `http` |
-| `remote_host` | the address traffic is forwarded to: an IPv6 literal, an IPv4 literal, or a DNS name |
+| `remote_host` | the address traffic is forwarded to: an IPv6 literal, an IPv4 literal, a DNS name, or a [mesh name](../mesh/addresses.md#mesh-names) |
 | `remote_port` | the port traffic is forwarded to |
 
 The `(service_port, protocol)` pairs across a site service's endpoints are the ports the site service exposes.
@@ -138,6 +138,7 @@ The runtime MUST route each endpoint as follows:
 | an IPv4 literal | through NAT64 |
 | a name with AAAA records, on a host with IPv6 egress | natively, to the AAAA addresses |
 | a name with A records and no usable AAAA records | through NAT64, to the A addresses |
+| a mesh name | over the [mesh](../overview.md#mesh), as [mesh endpoints](#mesh-endpoints) specifies |
 
 On a host without IPv6 egress, AAAA records are unusable.
 The runtime MUST route through NAT64 by embedding the IPv4 address in the Well-Known Prefix.
@@ -147,8 +148,19 @@ A lookup of a name is unanswered when it returned no records from either address
 
 The runtime MUST report an endpoint as unroutable when it needs NAT64 and NAT64 is not [active](nat64.md#active-nat64), or when the host has no IPv6 egress and the endpoint is an IPv6 literal or a name with only AAAA records.
 The runtime MUST report an endpoint as unresolvable when 5 consecutive lookups of its name have been unanswered.
+The runtime MUST report an endpoint whose `remote_host` is a mesh name as unroutable when the host is not in a mesh with that node, or does not [trust](../mesh/trust.md#trusted-nodes) it.
 An unroutable or unresolvable endpoint MUST raise the [site service faults](faults.md#ingress-and-service-faults) for its site service.
 An unroutable or unresolvable endpoint MUST NOT affect the routing of other endpoints, site services or apps.
+
+### Mesh endpoints
+
+An endpoint whose `remote_host` is a [mesh name](../mesh/addresses.md#mesh-names) is a [link](../mesh/services.md#links): `remote_port` is the port of the peer's [exposed service](../mesh/services.md#exposed-services).
+When an operator adds one, the runtime MUST record with it the whole [node ID](../mesh/identity.md#node-id) of the node that the name stands for, and MUST refuse the endpoint where it knows no such node.
+The runtime MUST NOT route the endpoint to a node with any other node ID, and MUST NOT look its name up in DNS.
+A link MUST be a `tcp` or `udp` endpoint.
+
+> [!NOTE]
+> A mesh name holds only part of a node ID, so the whole of it is kept to tell a node from one made to look like it.
 
 ### Partial DNS answers
 

@@ -1,0 +1,111 @@
+---
+id: MESH
+---
+
+# Seedling mesh
+
+Applies to the private, encrypted network that the [hosts](../overview.md#host) of one deployment form with each other and with their users' devices, and to every node of it.
+
+## Terminology
+
+### Mesh
+
+A set of nodes that trust one another and carry traffic for one another, identified by a [mesh ID](joining.md#mesh-id).
+
+### Node
+
+A participant in a mesh, holding one [identity key](identity.md#identity-key).
+
+### Host node and device node
+
+A host node is a server, and a device node is something a person uses.
+
+### Signer and member
+
+A signer can admit other nodes to the mesh, and a member cannot.
+
+### Node type
+
+One of the four combinations of host node or device node with signer or member:
+
+| | **Signer**: can admit other nodes | **Member**: cannot admit other nodes |
+| --- | --- | --- |
+| **Host node**: a server | **Host signer**, such as a central or facility server | **Host member**, such as a reporting server that has no reason to admit anyone |
+| **Device node**: something a person uses | **Device signer**, such as the phone of a facility's local IT support | **Device member**, such as a clinician's phone or laptop |
+
+> [!NOTE]
+> The two halves are independent, so knowing that a node is a signer says nothing about whether it is a server.
+> "Host node" is always given in full, because a [host](../overview.md#host) is the machine a Seedling daemon runs on, and a mesh node is not one of those when it is a phone.
+
+### Mesh process
+
+The program that runs a node on a host.
+
+### Peer
+
+Another node of the same mesh.
+
+## Node types
+
+A node's type MUST be set by the [approvals](trust.md#approval) of it, and never by what the node says of itself.
+A host that joins a mesh MUST join it as a host signer unless the operator admitting it chooses host member.
+
+What each node type can do is:
+
+| | host signer | host member | device signer | device member |
+| --- | --- | --- | --- | --- |
+| use services on a host node | yes | yes | yes | yes |
+| use services on a device node | yes | yes | no | no |
+| [relay](relaying.md) for others | yes | yes | yes | yes |
+| [admit](joining.md) a device member | yes | no | yes | no |
+| admit a device signer | yes | no | no | no |
+| admit a host node | yes | no | no | no |
+| [distrust](trust.md#distrust-entries) a device node | yes | no | yes | no |
+| distrust a host node | yes, and each host's operator confirms | no | no | no |
+| sign a [split or a merge](restructuring.md) | yes, and each host's operator confirms | no | no | no |
+
+Every node MUST refuse what this table does not allow, whichever node asks for it and whichever node passes it on.
+The table is the same for every mesh, and an operator cannot change it.
+
+> [!NOTE]
+> A stolen device signer can therefore let in only device members, and can remove devices but no server.
+> A device node still relays and passes on what it hears, and a device signer admits people in person: only a device's own services are out of other devices' reach.
+
+## Operators and the mesh
+
+A node MUST sign everything it says to other nodes with its own keys.
+Nothing in the mesh is signed by an [operator](../overview.md#operator), and a node MUST NOT rely on recognising an operator of another host.
+An operator directs the node on their own host, and confirms there what this area leaves to a host's operator.
+
+> [!NOTE]
+> Hosts do not necessarily share operators, so another host has no way to check who an operator is.
+
+## Independence
+
+A mesh MUST work without [Canopy](../overview.md#canopy), without the internet, and while any of its nodes cannot reach any other.
+No node of a mesh is needed for the others to go on working with one another.
+An app MUST NOT need to know that its traffic is carried over a mesh.
+
+## Mesh process lifetime
+
+The mesh process MUST run apart from the rest of the daemon, and MUST keep its connections open while the rest of the daemon is stopped, restarted or upgraded.
+The mesh process MUST hold its own keys, its [trust and distrust lists](trust.md) and its [remembered addresses](connections.md#finding-peers), so that it can start and rejoin its peers without the rest of the daemon.
+The runtime MUST start the mesh process and keep it running, and MUST tell it which services to [expose and link](services.md).
+The mesh process MUST go on applying what it was last told until it is told otherwise.
+
+A daemon MUST be able to direct a mesh process left running by the version it was upgraded from.
+Upgrading the daemon MUST NOT restart a mesh process that the new version can direct.
+The runtime MUST show the operator when the running mesh process is older than the one installed, and MUST replace it when the operator asks.
+
+While the runtime cannot start or reach the mesh process, it MUST hold a [`mesh_unavailable`](../runtime/faults.md#mesh-faults) fault.
+
+> [!NOTE]
+> Replacing the mesh process can drop the connections passing through it, so the operator chooses when.
+
+## Confidentiality
+
+Traffic between two nodes MUST be readable only by those two nodes, whichever nodes [relay](relaying.md) it.
+
+> [!NOTE]
+> A mesh carries whatever its apps send, which can include patient data.
+> [Diagnostic journals](services.md#journal-copies) never hold any, whatever carries them.

@@ -59,6 +59,9 @@ The name MUST NOT be `localhost` or a `.localhost` name, compared case-insensiti
 > An endpoint is reached from a pod's network, where `localhost`, a `.localhost` name, a loopback address or an unspecified address would name the pod and not the operator's machine.
 > A name of digits and dots alone would be read as a malformed IPv4 address.
 
+A DNS name ending in `.mesh.internal` is a [mesh name](../mesh/addresses.md#mesh-names), and the endpoint is a [link](../mesh/services.md#links).
+The server MUST refuse such an endpoint with `requirements_invalid` where its `protocol` is `"http"`, or where the runtime knows no node of that name.
+
 How the runtime routes each form of `remote_host` is specified in [endpoint addressing](../runtime/site-resources.md#endpoint-addressing).
 
 The server MUST refuse an endpoint object that breaks any rule above with `requirements_invalid`, whose `message` names the offending member.
@@ -142,7 +145,7 @@ The server MUST then emit a `SiteServiceEndpointRemoved` event carrying the requ
 
 `/services/site/resolver-status` reports the runtime's resolution of the DNS names that site service endpoints give as their `remote_host`.
 It takes no parameters.
-Its result is `{ "entries": [ ... ] }`, with one entry for each such DNS name that the runtime has looked up at least once, ordered by `host` in ascending byte order.
+Its result is `{ "entries": [ ... ] }`, with one entry for each such DNS name, [mesh names](../mesh/addresses.md#mesh-names) apart, that the runtime has looked up at least once, ordered by `host` in ascending byte order.
 
 | member | type | meaning |
 | --- | --- | --- |
@@ -155,7 +158,7 @@ Its result is `{ "entries": [ ... ] }`, with one entry for each such DNS name th
 | `ttl_remaining_seconds` | integer | the whole seconds until the runtime's answer for the name expires and it looks the name up again |
 
 For each family `failed_families` names, `aaaa` or `a` holds that family's last answer, as [partial DNS answers](../runtime/site-resources.md#partial-dns-answers) specifies.
-A DNS name that an endpoint gives and that has no entry has not yet been looked up.
+A DNS name, other than a mesh name, that an endpoint gives and that has no entry has not yet been looked up.
 
 The method emits no event and records no audit entry.
 

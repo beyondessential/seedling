@@ -78,6 +78,7 @@ Each transport an ingress serves on its port is a claim on that port, of one of 
 
 Two claims on the same port and transport MUST be served together when both are for a hostname, both are of the same kind, and their hostnames differ.
 Any other two claims on the same port and transport conflict.
+A claim on the [port the runtime reserves for the mesh](../mesh/connections.md#port-reservation) conflicts with the runtime's own, and the runtime MUST leave its ingress out of the proxy configuration and hold an [`ingress_conflict`](faults.md#ingress-and-service-faults) fault against it.
 
 The proxy MUST route each connection or request on a shared port to the ingress whose hostname the client names: by SNI for TLS and HTTP/3, and by the request's `Host` for plaintext HTTP.
 The proxy MUST refuse a TLS handshake that carries no SNI, or whose SNI names no ingress on the port.
