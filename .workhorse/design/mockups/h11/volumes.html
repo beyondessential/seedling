@@ -144,7 +144,7 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
     <div id="root"><div class="MuiBox-root css-1jniare"><aside class="sb ">
 <div class="sb-head"><div class="sb-brandrow"><a class="sb-brand" href="#"><span>🌱</span>Seedling</a>
 <a class="sb-btn" href="#" title="1 open web session" aria-label="1 open web session"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M16.67 13.13C18.04 14.06 19 15.32 19 17v3h4v-3c0-2.18-3.57-3.47-6.33-3.87"></path><circle cx="9" cy="8" r="4" fill-rule="evenodd"></circle><path fill-rule="evenodd" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4c-.47 0-.91.1-1.33.24C14.5 5.27 15 6.58 15 8s-.5 2.73-1.33 3.76c.42.14.86.24 1.33.24m-6 1c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4"></path></svg><span class="sb-badge">1</span></a>
-<button class="sb-btn" type="button" title="Show events" aria-label="Show events"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10H7v2h10zm2-7h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m0 16H5V8h14zm-5-5H7v2h7z"></path></svg></button></div>
+</div>
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Apps</a>
@@ -153,7 +153,10 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <a class="sb-page" href="#">Restarts</a>
 <a class="sb-page" href="#">Templates</a>
 </div></details>
-<a class="sb-row" href="#">Faults<span class="sb-count">3</span></a>
+<details><summary class="sb-row">Events<span class="sb-count" title="3 active faults">3</span><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Events</a>
+<a class="sb-page" href="#">Faults<span class="sb-count" title="3 active faults">3</span></a>
+</div></details>
 <details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
@@ -168,6 +171,7 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <a class="sb-page" href="#">Canopy</a>
 <a class="sb-page" href="#">DNS providers</a>
 <a class="sb-page" href="#">Image registries</a>
+<a class="sb-page" href="#">Infrastructure</a>
 <a class="sb-page" href="#">Metrics</a>
 <a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
