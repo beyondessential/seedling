@@ -17,7 +17,7 @@ import {
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { SessionContext } from "../components/SessionProvider";
@@ -101,7 +101,9 @@ function FilterSelect({
   );
 }
 
-function Row({ ev }: { ev: SeedlingEvent }) {
+/** A row of the table, which stays as it is while later events arrive: the
+ *  table holds every event loaded, and an arrival changes none of them. */
+const Row = memo(function Row({ ev }: { ev: SeedlingEvent }) {
   const time = (
     <TableCell sx={{ color: "text.secondary", whiteSpace: "nowrap" }}>
       {new Date(ev.timestamp).toLocaleString()}
@@ -161,7 +163,7 @@ function Row({ ev }: { ev: SeedlingEvent }) {
       </TableCell>
     </TableRow>
   );
-}
+});
 
 function EventTable({
   filter,
