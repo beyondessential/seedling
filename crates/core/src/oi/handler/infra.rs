@@ -150,9 +150,14 @@ async fn proxy(state: &OiState) -> Component {
         })
         .ok()
         .flatten();
+    // A record naming a container that is not running is stale, and says
+    // nothing about the containers that are.
+    let records_one_running = serving
+        .as_ref()
+        .is_some_and(|s| found.running.iter().any(|i| i.name.as_ref() == Some(s)));
     for instance in &mut found.running {
         // spec: STS#infrastructure-status
-        instance.serving = serving.as_ref().map(|s| Some(s) == instance.name.as_ref());
+        instance.serving = records_one_running.then(|| instance.name == serving);
     }
     let component_state = if found.running.len() > 1 {
         Some(ComponentState::Upgrading)

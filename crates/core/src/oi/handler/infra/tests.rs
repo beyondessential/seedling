@@ -114,6 +114,16 @@ fn a_component_that_cannot_be_inspected_is_null_not_stopped() {
 
 // spec: STS#infrastructure-status
 #[test]
+fn which_proxy_serves_is_null_where_the_record_names_one_that_is_not_running() {
+    let oi = running_with(&[(CADDY_GREEN, CADDY_IMAGE)]);
+    direct_traffic_to(&oi, CADDY_BLUE);
+    let proxy = read(&oi).proxy;
+    assert_eq!(proxy.state, Some(ComponentState::Running));
+    assert_eq!(proxy.instances.unwrap()[0].serving, None);
+}
+
+// spec: STS#infrastructure-status
+#[test]
 fn the_one_resolver_running_serves_and_neither_of_two_is_known_to() {
     let oi = running_with(&[(RESOLVER_BLUE, RESOLVER_IMAGE)]);
     let instances = read(&oi).resolver.instances.unwrap();
