@@ -1,13 +1,16 @@
 //! The isolation table: the packet rules that keep pods apart from one another
-//! and from the host.
+//! and from the host, and that limit who reaches the runtime's own endpoints.
 //!
-//! Every rule here depends only on the host prefix (and the metadata endpoint
+//! Every rule here depends only on the host prefix (and the runtime endpoint
 //! and translator addresses derived from it), the fixed bridge and device
 //! names and the NAT64 prefix, never on what any app contributes, so the table
 //! is built from the host prefix alone. It is replaced wholesale in one batch, which the kernel applies
 //! atomically, so the rules never lapse during a replace.
 
-use std::{borrow::Cow, net::Ipv4Addr};
+use std::{
+    borrow::Cow,
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use nftables::{
@@ -21,8 +24,8 @@ use nftables::{
 use seedling_core::{
     runtime::nat64_prefix::{NAT64_PREFIX_NET, synth_v4},
     system::{
-        PROXY_BRIDGE, RESOLVER_BRIDGE,
-        resolver::resolver_addr,
+        CERTIFICATE_ENDPOINT_PORT, PROXY_BRIDGE, RESOLVER_BRIDGE, proxy_bridge_gateway,
+        resolver::{DNS_RELAY_PORT, resolver_addr, resolver_gateway_addr},
         translator::{
             POD_SOURCE_V4, TRANSLATOR_LINK, mount_source_v6, pod_source_v6, translator_network_v4,
         },
@@ -307,7 +310,41 @@ pub(super) fn forwarding_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'stat
 }
 
 pub(super) fn to_host_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {
+    // A host accepts traffic for its addresses on any interface, so what may
+    // reach an endpoint is decided by where it arrives. The host's own traffic
+    // to its addresses arrives over loopback.
+    let only_from = |bridge: &'static str, gateway: Ipv6Addr, proto: &'static str, port: u16| {
+        vec![
+            Statement::Match(Match {
+                left: meta(MetaKey::Iifname),
+                right: Expression::Named(NamedExpression::Set(vec![
+                    SetItem::Element(Expression::String(Cow::Borrowed(bridge))),
+                    SetItem::Element(Expression::String(Cow::Borrowed("lo"))),
+                ])),
+                op: Operator::NEQ,
+            }),
+            match_eq(
+                payload_expr("ip6", "daddr"),
+                Expression::String(Cow::Owned(gateway.to_string())),
+            ),
+            match_eq(
+                payload_expr(proto, "dport"),
+                Expression::Number(port.into()),
+            ),
+            Statement::Drop(None),
+        ]
+    };
+    let certificates = proxy_bridge_gateway(host_prefix);
+    let dns_relay = resolver_gateway_addr(host_prefix);
     vec![
+        // Ahead of every accept, as a mount's translated connection is
+        // accepted below wherever it leads.
+        // spec: INFRA#access-to-runtime-endpoints
+        // spec: TLS#serving
+        only_from(PROXY_BRIDGE, certificates, "tcp", CERTIFICATE_ENDPOINT_PORT),
+        // spec: INFRA#access-to-runtime-endpoints
+        only_from(RESOLVER_BRIDGE, dns_relay, "tcp", DNS_RELAY_PORT),
+        only_from(RESOLVER_BRIDGE, dns_relay, "udp", DNS_RELAY_PORT),
         // spec: INFRA#metadata-endpoint-addressing
         // Traffic from the network, and the host's own, which reaches the
         // host's addresses over loopback, never reaches the endpoint.

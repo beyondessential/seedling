@@ -31,6 +31,10 @@ The address at which a pod reaches the services it [mounts](../language/pod.md#s
 
 The address at which a pod reaches the runtime itself, to ask it for what the runtime holds on the pod's behalf, such as [identity tokens](metadata-endpoint.md#identity-tokens).
 
+### Runtime endpoint
+
+An address on the host at which containers connect to the runtime itself: the certificate endpoint, the DNS relay or the [metadata endpoint](#metadata-endpoint).
+
 ## Unavailable backends
 
 If the container runtime or the process supervisor cannot be reached when the runtime starts, the runtime MUST NOT exit or restart repeatedly.
@@ -144,6 +148,7 @@ The metadata endpoint MUST be the address `<host prefix>:fffe::2`, the same for 
 The runtime MUST resolve the hostname `localmeta` to the metadata endpoint in every pod, and in the container of every shell session.
 The runtime MUST make the metadata endpoint reachable from every pod network at TCP port 80, and from nowhere else.
 The runtime MUST have the metadata endpoint reachable from a pod network before the first container on it starts, and MUST keep it reachable while any container on it runs, including across a restart of the runtime.
+These requirements do not extend to a host firewall that blocks pods from the endpoint, which the runtime reports through its [endpoint checks](#runtime-endpoint-checks).
 
 While the runtime cannot serve the metadata endpoint, it MUST file a [`metadata_endpoint_failed`](faults.md#host-faults) fault, and MUST try again with successive attempts spaced by an increasing delay up to a fixed maximum, for as long as it cannot.
 
@@ -242,3 +247,58 @@ The runtime MUST keep this rule in force whenever a container on a pod network i
 > Replies to the host's own connections into a pod, such as its probes and port-forward relays, are packets of an accepted connection.
 > Traffic from a pod to an ingress port on one of the host's addresses is redirected to the proxy before it would reach the host, so it is forwarded rather than delivered here.
 > A mount is a grant, so a pod mounting a [site service](site-resources.md#site-service) whose endpoint is one of the host's own addresses reaches the host at that endpoint.
+
+## Runtime endpoints
+
+The runtime MUST listen at these addresses:
+
+| endpoint | connected to by | address | port |
+| --- | --- | --- | --- |
+| certificate endpoint, for [certificate lookups](tls/certificates.md#serving) | the proxy | the IPv6 host side of the [proxy network](proxy.md#proxy-addresses) | TCP 7892 |
+| DNS relay, to the [system resolver](resolver.md#upstreams) | the resolver | the IPv6 host side of the [resolver network](resolver.md#resolver-addresses), while the resolver forwards to the system resolver | TCP and UDP 53 |
+| metadata endpoint | pods | as [metadata endpoint addressing](#metadata-endpoint-addressing) sets | TCP 80 |
+
+> [!NOTE]
+> These connections end at the host, so a host firewall that denies incoming traffic drops them unless it has rules for them, whatever the runtime's own packet rules accept.
+> The [Debian package](../platform/debian.md#host-firewall) keeps such rules where the host's firewall is ufw.
+
+### Access to runtime endpoints
+
+The runtime MUST drop every packet addressed to the certificate endpoint at its port, unless it arrives from the proxy network or originates on the host.
+The runtime MUST drop every packet addressed to the DNS relay at its port, unless it arrives from the resolver network or originates on the host.
+The runtime MUST keep these rules in force whenever it is listening at either endpoint.
+[Metadata endpoint addressing](#metadata-endpoint-addressing) sets who can reach the metadata endpoint.
+
+> [!NOTE]
+> A host accepts traffic for any of its addresses on any interface, so without these rules a machine that routes the host prefix to the host could reach the private keys' endpoint or the host's own DNS.
+> They hold on a host with no firewall of its own.
+
+## Runtime endpoint checks
+
+The runtime MUST check that containers can reach each runtime endpoint, at least once a minute while the endpoint is in use:
+
+| endpoint | in use while |
+| --- | --- |
+| certificate endpoint | the proxy is running |
+| DNS relay | the resolver is running and forwards to the system resolver |
+| metadata endpoint | a workload container is running and the runtime is serving the endpoint |
+
+A check MUST connect from the network of a container that uses the endpoint, so that it meets the same packet rules as the container's own connections.
+The check of the metadata endpoint MAY connect from the pod network of any one running pod.
+The check of the DNS relay MUST cover both TCP and UDP, and fails when either does.
+The check of the metadata endpoint MUST NOT send a request over the connection it makes.
+
+A check fails when the endpoint refuses the connection or gives no answer within a bounded time.
+A check of the DNS relay MUST NOT fail because the system resolver, or a server beyond it, does not answer.
+A check that cannot be carried out MUST count as neither a success nor a failure.
+
+A check MUST NOT delay the rest of a [reconciliation](reconciliation.md#reconciliation-loop) iteration.
+
+When three consecutive checks of an endpoint have failed, the runtime MUST file a [`runtime_endpoint_unreachable`](faults.md#host-faults) fault.
+The runtime MUST NOT hold back or stop a workload because a check fails.
+
+> [!NOTE]
+> A connection to the metadata endpoint is attributed to the pod whose network it arrives on, so a request made by a check would be taken for the app's.
+> A check from the host itself proves nothing, as the host's own traffic to its addresses does not pass the rules that apply to a container's network.
+> The proxy asks the certificate endpoint about each hostname it does not hold a certificate for, whichever way that certificate is obtained, so while the endpoint is unreachable an app answers over HTTPS only if the proxy already holds its certificate.
+> Other apps keep working, so the fault reports the block without stopping anything.

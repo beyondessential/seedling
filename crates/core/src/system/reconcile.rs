@@ -1669,6 +1669,7 @@ impl Reconciler {
         // spec: INFRA#pod-network-sources
         // spec: INFRA#forwarding-policy
         // spec: INFRA#pod-traffic-to-the-host
+        // spec: INFRA#access-to-runtime-endpoints
         // No workload starts until the isolation rules are installed. The
         // install is retried here after a growing delay, and once installed
         // the rules are applied again each iteration, so rules removed by

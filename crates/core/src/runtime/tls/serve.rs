@@ -142,6 +142,7 @@ async fn handle(
     AxumPath(token): AxumPath<String>,
     Query(query): Query<ServeQuery>,
 ) -> impl IntoResponse {
+    // spec: TLS#serving
     // Constant-time compare so a probe can't time-based-distinguish a near-match.
     if token.as_bytes().ct_eq(state.token.as_bytes()).unwrap_u8() != 1 {
         return StatusCode::NOT_FOUND.into_response();
@@ -340,6 +341,7 @@ fn redact_token_in_path(path: &str) -> String {
 /// The token is defence-in-depth on top of binding to a non-routable
 /// bridge IP: it stops other host processes from harvesting private keys
 /// by SNI enumeration even when they can reach the listener.
+// spec: TLS#serving
 pub fn load_or_create_token(path: &Path) -> std::io::Result<String> {
     if path.exists() {
         if let Some(mode) = crate::runtime::private_files::exposed_mode(path)? {
@@ -560,6 +562,7 @@ mod tests {
         assert_eq!(resp.status().as_u16(), 204);
     }
 
+    // spec: TLS#serving
     #[tokio::test(flavor = "multi_thread")]
     async fn server_rejects_wrong_token() {
         let (db, cipher) = fresh().await;

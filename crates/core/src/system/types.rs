@@ -132,6 +132,9 @@ pub struct ContainerFilter<'a> {
     pub name_prefix: Option<&'a str>,
     /// Match containers connected to the network with exactly this name.
     pub network: Option<&'a str>,
+    /// Match only containers that are running, leaving every other state out
+    /// of the listing the runtime sends.
+    pub running: bool,
 }
 
 /// Returned by `ContainerRuntime::list_networks`; carries what a check of the

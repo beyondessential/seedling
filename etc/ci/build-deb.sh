@@ -60,6 +60,18 @@ cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
 /etc/apparmor.d/seedling-container
 EOF
 
+# spec: DEB#host-firewall
+# The rules the maintainer scripts keep in ufw, written into both of them, so
+# that a removal looks for exactly what an install adds.
+cat > "$work/firewall-rules" << 'EOF'
+# Runs "$1" with each rule: what it is for, then the rule as ufw lists it.
+each_firewall_rule() {
+  "$1" "certificates for the proxy" "in on sdl-proxy to any port 7892 proto tcp"
+  "$1" "DNS for the resolver" "in on sdl-resolver to any port 53"
+  "$1" "metadata endpoint for pods" "in on sdp-+ to any port 80 proto tcp"
+}
+EOF
+
 cat > "$deb_dir/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
@@ -99,6 +111,24 @@ bootstrap_identity() {
   fi
 }
 
+@FIREWALL_RULES@
+
+# Add the rule $2 to ufw, commented with what it is for ($1), unless ufw has a
+# rule for the same traffic. That one may be ours from an earlier install, or
+# the operator's: ufw takes an allow and a deny of the same traffic for one
+# rule, so adding ours would turn their deny into an allow. rule_traffic is
+# what each rule ufw has applies to.
+add_firewall_rule() {
+  # shellcheck disable=SC2154 # set by the caller
+  if printf '%s\n' "$rule_traffic" | grep -qxF -e "$2"; then
+    return 0
+  fi
+  # Unquoted, as each word of the rule is an argument.
+  # shellcheck disable=SC2086
+  ufw allow $2 comment "Seedling: $1" >/dev/null \
+    || echo "WARNING: could not add the firewall rule 'ufw allow $2'; without it, a firewall that denies incoming traffic blocks $1" >&2
+}
+
 if [ "$1" = configure ]; then
   # The web interface, so enabling its unit later needs no exchange.
   bootstrap_identity "$DATA_DIR/web.key" seedling-web
@@ -112,6 +142,20 @@ if [ "$1" = configure ]; then
   # ready for when it is.
   # spec: DEB#bestool-identity
   bootstrap_identity "$BESTOOL_KEY" bestool
+
+  # spec: DEB#host-firewall
+  # Before any unit is started or restarted below. ufw keeps rules while it is
+  # disabled, so they are there if the operator enables it later. A listing
+  # that fails is not one without rules: adding to it could replace an
+  # operator's deny, so nothing is added.
+  if command -v ufw >/dev/null 2>&1; then
+    if rules="$(ufw show added)"; then
+      rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (allow|deny|reject|limit) //p")"
+      each_firewall_rule add_firewall_rule
+    else
+      echo "WARNING: could not list ufw's rules, so none were added for Seedling's own containers; see 'Host firewall' in Seedling's deployment guide" >&2
+    fi
+  fi
 fi
 
 # spec: DEB#container-confinement
@@ -217,6 +261,36 @@ set -e
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
 fi
+
+@FIREWALL_RULES@
+
+# Delete the rule $2 from ufw if an allow of that traffic is one of ours. ours
+# is the traffic of each allow rule ufw has that we commented, whatever we
+# worded the rest of the comment as: an earlier release may have put something
+# else where "$1" now is. A rule without that comment, and any deny, is the
+# operator's.
+delete_firewall_rule() {
+  # shellcheck disable=SC2154 # set by the caller
+  if ! printf '%s\n' "$ours" | grep -qxF -e "$2"; then
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  ufw delete allow $2 >/dev/null \
+    || echo "WARNING: could not delete the firewall rule 'ufw allow $2'" >&2
+}
+
+# spec: DEB#host-firewall
+# spec: DEB#removal
+# Here rather than in prerm, so that a removal dpkg abandons keeps the rules.
+if [ "$1" = remove ] && command -v ufw >/dev/null 2>&1; then
+  if rules="$(ufw show added)"; then
+    ours="$(printf '%s\n' "$rules" | sed -nE "s/^ufw allow (.*) comment 'Seedling: .*'\$/\\1/p")"
+    each_firewall_rule delete_firewall_rule
+  else
+    echo "WARNING: could not list ufw's rules; any commented 'Seedling:' are left in place" >&2
+  fi
+fi
+
 if [ "$1" = purge ]; then
   rm -rf /var/lib/seedling /var/log/seedling
   rmdir /etc/seedling 2>/dev/null || true
@@ -227,6 +301,8 @@ fi
 exit 0
 EOF
 chmod 755 "$deb_dir/DEBIAN/postrm"
+
+sed -i -e "/^@FIREWALL_RULES@\$/{r $work/firewall-rules" -e 'd}' "$deb_dir/DEBIAN/postinst" "$deb_dir/DEBIAN/postrm"
 
 cat > "$deb_dir/DEBIAN/control" << EOF
 Package: seedling

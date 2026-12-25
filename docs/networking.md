@@ -721,6 +721,11 @@ stub". The extra stub, unlike `127.0.0.53`, accepts queries whose
 source address is not in `127.0.0.0/8`, so the host's LAN-sourced
 packets from the bridge are served normally.
 
+A UDP datagram shorter than a DNS header (12 bytes) cannot be a query.
+The forwarder sends it straight back, which lets the [endpoint
+checks](#endpoint-checks) tell a forwarder that cannot be reached from
+an upstream that does not answer.
+
 `--dns-upstreams` disables the forwarder entirely; CoreDNS then talks
 directly to the operator-supplied servers.
 
@@ -1067,6 +1072,9 @@ having already met the pod sources chain.
 
 #### Pod traffic to the host
 
+    iifname != { "sdl-proxy", "lo" } ip6 daddr <prefix>:ff00::1 tcp dport 7892 drop
+    iifname != { "sdl-resolver", "lo" } ip6 daddr <prefix>:fd00::1 tcp dport 53 drop
+    iifname != { "sdl-resolver", "lo" } ip6 daddr <prefix>:fd00::1 udp dport 53 drop
     iifname != "sdp-*" ip6 daddr <metadata endpoint> drop
     iifname "sdp-*" ct state { established, related } accept
     iifname "sdp-*" ct mark & 0x04000000 == 0x04000000 accept
@@ -1088,6 +1096,20 @@ address a pod may connect to, and nothing but a pod bridge reaches it.
 Everything else from a pod to the host is dropped, so a pod
 cannot reach its gateway, the in-process DNS forwarder, or any host
 service, nor ping the host.
+
+The first three rules keep the certificate endpoint and the [DNS
+forwarder](#host-dns-forwarder) to the container network each serves,
+and to the host itself, whose traffic to its own addresses arrives over
+loopback. The kernel accepts traffic for any of the host's addresses on
+any interface, so without them a machine that routes the host prefix
+here could reach both. They come before the accept for translated
+connections, so a mount cannot lead to either. Neither endpoint listens
+until the isolation table has been installed.
+
+An accept in this table does not stop another table dropping the same
+packet, so a host firewall still needs rules of its own for these
+connections; see [Host firewall](deploying.md#host-firewall) and
+[Endpoint checks](#endpoint-checks).
 
 The last rule catches a pod's NAT64 traffic translated to one of the
 host's IPv4 addresses: it arrives from the translator with the pod
@@ -1274,6 +1296,35 @@ subject. Each is a condition:
 
 A withheld apply neither files nor clears the empty-subject fault.
 
+### Endpoint checks
+
+Containers connect to the runtime at three addresses on the host: the
+certificate endpoint, the DNS forwarder and the metadata endpoint. A host
+firewall can drop these connections whatever the isolation table accepts,
+so the runtime checks each of them every 20 seconds
+(`system/endpoint_checks.rs`).
+
+A connection from the host arrives over loopback and meets none of the
+rules that apply to a container's, so a check connects from a container's
+own network: the proxy's, the resolver's, or that of any one running pod.
+The runtime opens the container's network namespace on a thread made for
+it, creates the sockets there, and uses them from its own.
+
+- TCP is a connection, closed as soon as it opens. No request is sent.
+- UDP, for the DNS forwarder alone, is a short datagram that comes back.
+- An endpoint is checked only while something uses it: a running proxy; a
+  running resolver, unless `--dns-upstreams` is given; or a running
+  workload container while the metadata endpoint is served.
+- A check that cannot be carried out, such as one whose container
+  restarts meanwhile, counts neither way.
+
+Three failures in a row file `runtime_endpoint_unreachable` on `_system`,
+with the subject `certificates`, `dns` or `metadata`. One success, or the
+endpoint going out of use, clears it. For the first two, the runtime also
+connects from the host, to say whether it is listening there at all. If it
+is, the host's firewall is the likely cause. The fault holds back no
+workload.
+
 ## Host service interactions
 
 ### avahi-daemon
@@ -1312,17 +1363,18 @@ Reload avahi after editing: `systemctl reload avahi-daemon`.
    at least one global unicast source). The result decides whether
    CoreDNS's DNS64 plugin should force-translate dual-stack names;
    see "Forcing translation on IPv4-only hosts" under NAT64.
-4. Start the in-process DNS forwarder (unless `--dns-upstreams` is
-   set). It retry-binds until the resolver bridge comes up on the
-   first tick.
-5. Build system-driver handles: install the isolation table and empty
+4. Build system-driver handles: install the isolation table and empty
    the sessions table (a failure is retried from the loop; see
    [Startup install and faults](#startup-install-and-faults)), connect
    to the container runtime and process manager, replace networks whose
    bridge is misnamed or whose netavark isolation is on (see [Replacing
    unfit networks](#replacing-unfit-networks)), and bring
    Caddy up best-effort.
-6. Spawn the reconciliation loop.
+5. Start the in-process DNS forwarder (unless `--dns-upstreams` is
+   set), once the isolation table is installed. It retry-binds until
+   the resolver bridge comes up on the first tick.
+6. Start the [endpoint checks](#endpoint-checks).
+7. Spawn the reconciliation loop.
 
 ### Per-tick phases
 

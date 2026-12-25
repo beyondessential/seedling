@@ -359,6 +359,9 @@ Deleting the renewed certificate while its renewal is pending MUST leave the ren
 ## Serving
 
 The runtime MUST deliver runtime-managed certificates and their keys to the ingress proxy on request, at handshake time, selected by the SNI hostname, or for an ingress terminating DTLS by the ingress's hostname, as [termination](../../language/ingress.md#termination) specifies.
+The runtime MUST answer the proxy's requests at the [certificate endpoint](../infrastructure.md#runtime-endpoints).
+The runtime MUST generate a random secret for the certificate endpoint, unique to the host, and MUST give it to the proxy.
+It MUST refuse a request that does not carry the secret, whatever hostname the request names.
 The runtime MUST NOT write private key material into the proxy's persistent configuration or any state the proxy replays on restart.
 The runtime MUST compare the SNI hostname to managed hostnames ignoring ASCII case and any trailing dot.
 

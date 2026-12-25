@@ -20,11 +20,6 @@ dropin seedling.service "/usr/bin/seedling --data-dir /var/lib/seedling --audit-
 # shellcheck disable=SC2016 # expanded by the unit's shell
 dropin seedling-web.service '/bin/sh -c "exec /usr/bin/seedling-web --config /etc/seedling/web.toml --daemon-fingerprint-file /var/lib/seedling/oi.fingerprint --key-file /var/lib/seedling/web.key --listen 0.0.0.0:7894 --wt-listen 0.0.0.0:$$(cat %d/rig.port.events 2>/dev/null || echo 7893)"'
 
-# Seedling's proxy and resolver containers connect to the daemon on the host,
-# which the image's firewall drops: without these no app answers over HTTPS and
-# no container resolves an outside name.
-sudo ufw allow in on sdl-proxy to any port 7892 proto tcp > /dev/null
-sudo ufw allow in on sdl-resolver to any port 53 > /dev/null
 # The daemon binds the address its proxy fetches certificates from once, as it
 # starts, and after a boot that address does not exist yet.
 echo "net.ipv6.ip_nonlocal_bind = 1" | sudo tee /etc/sysctl.d/90-rig.conf > /dev/null

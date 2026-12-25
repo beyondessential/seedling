@@ -273,6 +273,11 @@ impl MetadataEndpoint {
         Ok(())
     }
 
+    /// Whether the endpoint is served, as of the last attempt.
+    pub(crate) async fn is_served(&self) -> bool {
+        matches!(self.state.lock().await.standing, Standing::Served)
+    }
+
     /// Let the next attempt run at once, whatever the delay.
     #[cfg(test)]
     pub(crate) async fn retry_now(&self) {

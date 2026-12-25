@@ -131,6 +131,14 @@ state they are stuck in.
 Run `seedling-ctl faults --app <app>`. If empty, also query the DB
 directly — the CLI and DB should agree but it rules out display bugs.
 
+Where apps do not answer over HTTPS, or containers cannot resolve outside
+names, look for `runtime_endpoint_unreachable` in `seedling-ctl faults --app
+_system`. It means a container cannot reach the daemon on the host. If the
+fault says the daemon is listening, look for `[UFW BLOCK]` lines naming
+`sdl-proxy`, `sdl-resolver` or `sdp-*` in `journalctl -k`, and see "Host
+firewall" in `docs/deploying.md`. If it says the daemon is not listening, look
+for "cannot bind cert serve endpoint" in the daemon's log.
+
 ### 3. Inspect instance observations
 
 The lifecycle state is *derived* from the observation history (see

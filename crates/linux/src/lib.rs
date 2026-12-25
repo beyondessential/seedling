@@ -4,6 +4,7 @@
 mod apparmor;
 mod confined;
 pub mod connector;
+pub mod container_network;
 pub mod data_plane;
 pub mod fd_store;
 pub mod host;
