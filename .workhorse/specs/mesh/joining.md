@@ -73,6 +73,7 @@ A host signer holding an invite link for a device signer MUST admit only a node 
 
 > [!NOTE]
 > Whoever finds or intercepts an invite link cannot join with it alone, as long as the PIN is sent another way.
+> Someone standing at the screen can scan the invite link and read the PIN together, since nothing is sent.
 > A ticket has no PIN, since an operator copies it from one host to another.
 > A phone is often asleep or off when someone opens its invite link.
 

@@ -81,6 +81,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 ## Console
 
+- [ ] The QR code shown for an invite link holds that same link, without the PIN (verifies spec: UI)
 - [ ] The Mesh view lists a pair of nodes once this host starts relaying for them, and drops it once the path closes (verifies spec: UI)
 - [ ] A host member's Mesh view offers no invites and no distrusting (verifies spec: UI)
 - [ ] A request awaiting confirmation shows above everything else, and confirming or dismissing it needs dangerous mode (verifies spec: UI)

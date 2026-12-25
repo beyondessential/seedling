@@ -316,6 +316,7 @@ The console MUST let the operator:
 
 The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
 The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.
+The console MUST let the operator show an invite link as a QR code in place of its text, with the PIN beside it, for a person to scan from the screen.
 It MUST show each statement [awaiting an operator](../mesh/trust.md#distrust-entries) above everything else in the view, with who signed it and what confirming does.
 
 Before the console distrusts a node, it MUST ask the operator to confirm, stating the consequence:
