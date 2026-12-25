@@ -10,6 +10,8 @@ const PAGE_SIZE = 100;
 /** How long after a gap in the feed to read the history, by when the daemon
  *  has recorded the events the gap stands for. */
 const GAP_DELAY_MS = 1000;
+/** How long after a read of the history failed to try it again. */
+const RETRY_MS = 5000;
 
 export interface EventHistory {
   list: EventList;
@@ -54,21 +56,23 @@ export function useEventHistory(filter: EventFilter): EventHistory {
       page: { before?: number },
       onPage: (page: EventsPage) => void,
       wanted: () => boolean,
-    ) => {
-      if (!client) return;
+    ): Promise<boolean> => {
+      if (!client) return false;
       setReading((n) => n + 1);
       try {
         const params = { ...filterRef.current, ...page, limit: PAGE_SIZE };
         const result = await client.request(METHOD, params);
-        if (!wanted()) return;
+        if (!wanted()) return false;
         if (result.ok) {
           setError(null);
           onPage(result.value as EventsPage);
-        } else {
-          setError({ method: METHOD, message: `[${result.error.code}] ${result.error.message}` });
+          return true;
         }
+        setError({ method: METHOD, message: `[${result.error.code}] ${result.error.message}` });
+        return false;
       } catch (e) {
         if (wanted()) setError({ method: METHOD, message: e instanceof Error ? e.message : String(e) });
+        return false;
       } finally {
         setReading((n) => n - 1);
       }
@@ -83,16 +87,23 @@ export function useEventHistory(filter: EventFilter): EventHistory {
     if (lastClient.current !== client) dispatch({ type: "broken" });
     lastClient.current = client;
     let current = true;
-    const start = () =>
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const start = () => {
       void read(
         {},
         (page) => dispatch({ type: "newest", page }),
         () => current,
-      );
+      ).then((read) => {
+        // Nothing else reads the history again, so a read that failed leaves
+        // the page empty, or a gap unmended, until it is tried again.
+        if (!read && current) retry = setTimeout(start, RETRY_MS);
+      });
+    };
     const timer = gaps > 0 ? setTimeout(start, GAP_DELAY_MS) : undefined;
     if (gaps === 0) start();
     return () => {
       current = false;
+      clearTimeout(retry);
       clearTimeout(timer);
     };
   }, [client, gaps, read]);

@@ -157,6 +157,26 @@ describe("Events", () => {
     expect(details()).toEqual(["d4 restarted", "d3 restarted", "d2 restarted", "d1 restarted"]);
   });
 
+  // spec: UI#events-page
+  it("reads the history again after a read of it failed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let broken = true;
+      renderEvents(() =>
+        broken
+          ? { ok: false, error: { code: "internal", message: "history broke" } }
+          : { events: [event(1)], more: false },
+      );
+      await screen.findByText(/history broke/, {}, { timeout: 3000 });
+      broken = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await screen.findByText("d1 restarted", {}, { timeout: 3000 });
+      expect(screen.queryByText(/history broke/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not report an unreadable history as an empty one", async () => {
     const { deliver } = renderEvents(() => ({
       ok: false,
