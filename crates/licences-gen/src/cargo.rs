@@ -7,6 +7,7 @@ use std::{
     process::Command,
 };
 
+use saphyr::{LoadableYamlNode, Yaml};
 use serde::Deserialize;
 
 use crate::Found;
@@ -90,28 +91,44 @@ pub fn packages(root: &Path) -> Result<Vec<Found>, String> {
 /// Read from the workflow rather than written out again here, where a target
 /// or a program added to the release would be missed and the packages it
 /// carries left out of the listing with every check still passing.
-fn released(matrix: &str) -> Result<Vec<Built>, String> {
-    let mut entries: Vec<(String, Option<Vec<String>>)> = Vec::new();
-    for line in matrix.lines() {
-        let line = line.trim();
-        if let Some(target) = line.strip_prefix("- target:") {
-            entries.push((target.trim().to_owned(), None));
-        } else if let Some(programs) = line.strip_prefix("bins:")
-            && let Some(entry) = entries.last_mut()
-        {
-            entry.1 = Some(programs.split_whitespace().map(str::to_owned).collect());
-        }
-    }
-    if entries.is_empty() {
-        return Err(format!("{RELEASE_WORKFLOW} names no build targets"));
-    }
+fn released(workflow: &str) -> Result<Vec<Built>, String> {
+    let at = |what: &str| format!("{RELEASE_WORKFLOW} {what}");
+    let docs =
+        Yaml::load_from_str(workflow).map_err(|e| at(&format!("is not YAML: {e}")).to_owned())?;
+    let [doc] = docs.as_slice() else {
+        return Err(at("is not one YAML document"));
+    };
+    let include = ["jobs", "build", "strategy", "matrix", "include"]
+        .iter()
+        .try_fold(doc, |node, key| {
+            node.as_mapping_get(key)
+                .ok_or_else(|| at(&format!("has no `{key}` where the build matrix belongs")))
+        })?
+        .as_sequence()
+        .ok_or_else(|| at("gives a build matrix that is not a list"))?;
 
     let mut by_programs: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
-    for (target, programs) in entries {
-        let programs = programs
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| format!("{RELEASE_WORKFLOW} builds {target} with no programs named"))?;
-        by_programs.entry(programs).or_default().push(target);
+    for entry in include {
+        let target = entry
+            .as_mapping_get("target")
+            .and_then(Yaml::as_str)
+            .ok_or_else(|| at("builds an entry with no target named"))?;
+        // Written for the shell that loops over them, so one string of names.
+        let programs = entry
+            .as_mapping_get("bins")
+            .and_then(Yaml::as_str)
+            .ok_or_else(|| at(&format!("builds {target} with no programs named")))?;
+        let programs: Vec<String> = programs.split_whitespace().map(str::to_owned).collect();
+        if programs.is_empty() {
+            return Err(at(&format!("builds {target} with no programs named")));
+        }
+        by_programs
+            .entry(programs)
+            .or_default()
+            .push(target.to_owned());
+    }
+    if by_programs.is_empty() {
+        return Err(at("names no build targets"));
     }
     Ok(by_programs.into_iter().collect())
 }

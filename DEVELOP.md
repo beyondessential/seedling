@@ -49,7 +49,7 @@ Releases list every third-party package in them with its licence, in the web UI'
 A development build without one, or with one generated for other lockfiles, says that it carries none. A `--release` build fails instead, so `just build-release` generates it first.
 
 A dependency that declares no licence, or one that isn't an SPDX expression, fails the generation, in CI as well as in a release.
-The platforms a release is built for are listed in both `.github/workflows/release.yml` and `crates/licences-gen/src/cargo.rs`: change them together.
+The programs and platforms it covers are read from the build matrix in `.github/workflows/release.yml`, so a target added there is listed without any other change.
 
 ## Controlling
 

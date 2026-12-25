@@ -5751,6 +5751,7 @@ dependencies = [
 name = "seedling-licences-gen"
 version = "0.26.1"
 dependencies = [
+ "saphyr",
  "seedling-licences",
  "serde",
  "serde_json",

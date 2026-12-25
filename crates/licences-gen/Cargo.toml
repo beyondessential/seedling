@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+saphyr = "0.4.1"
 seedling-licences = { path = "../licences" }
 
 serde.workspace = true

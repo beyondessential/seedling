@@ -81,7 +81,9 @@ fn an_address_is_one_a_browser_can_follow() {
 // spec: LIC#package-contents
 #[test]
 fn what_a_release_builds_is_read_from_its_matrix() {
-    let matrix = "
+    let workflow = "
+jobs:
+  build:
     strategy:
       matrix:
         include:
@@ -90,14 +92,13 @@ fn what_a_release_builds_is_read_from_its_matrix() {
             os: ubuntu
             bins: one two
           - target: windows
-            os: windows
             bins: two
           - target: mac
             os: macos
             bins: one two
 ";
     assert_eq!(
-        released(matrix).unwrap(),
+        released(workflow).unwrap(),
         [
             (
                 vec!["one".to_owned(), "two".to_owned()],
@@ -109,13 +110,17 @@ fn what_a_release_builds_is_read_from_its_matrix() {
 }
 
 #[test]
-fn a_matrix_with_no_targets_or_no_programs_is_an_error() {
+fn a_workflow_without_a_matrix_or_programs_is_an_error() {
     assert!(
         released("jobs:\n  build:\n")
             .unwrap_err()
-            .contains("no build targets")
+            .contains("where the build matrix belongs")
     );
     let no_programs = "
+jobs:
+  build:
+    strategy:
+      matrix:
         include:
           - target: linux
             os: ubuntu
