@@ -32,6 +32,9 @@ parking_lot = { version = "0.13.0", features = ["deadlock_detection"] }
 #
 # Features add up, so any dependency that enables ring brings it back for the
 # whole build. `cargo tree -i ring` names the culprit, and should print nothing.
+#
+# On a version past 1.7.0, drop `read_rest` in crates/core/src/oi/server.rs for
+# noq's own `read_to_end`, which that version fixes.
 noq = { version = "1.7.0", default-features = false, features = ["aws-lc-rs", "bloom", "platform-verifier", "runtime-tokio", "rustls", "tracing-log"] }
 rand = "0.10.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
