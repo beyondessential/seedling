@@ -60,6 +60,7 @@ There are two separate properties, both set by a node's approval and never by th
 - That rule covers services only. Devices still relay, gossip and admit people in person.
 - Only a host can approve another host. Canopy can also bring hosts in.
 - There are no administrator nodes and no control plane.
+- Operators sign nothing in the mesh. They are known only on their own server, where they ask for things and confirm them, and every signature is made by a node with its own identity key.
 
 ### Trust
 
@@ -67,7 +68,7 @@ There are two separate properties, both set by a node's approval and never by th
 - The **trust list** holds approvals signed by signers. Each signer a node visits adds its own approval.
 - The **distrust list** holds node IDs of either role, and overrides any number of approvals.
 - A node is trusted if it isn't on the distrust list, and at least one signer that approved it isn't either.
-- A distrust entry is signed by the node that adds it, with its own identity key. Operators are known only on their own server, so no entry depends on recognising one.
+- A distrust entry is signed by the node that adds it, with its own identity key.
   - **Against a device node:** any signer can add one, host or device, and every node applies it as soon as it hears. The common case is local IT removing a stolen phone from their own phone, without involving the Tamanu sysadmin.
   - **Against a host node:** only a host signer can add one. It is passed on, but each server applies it only once its own operator confirms, so that one compromised server can't cut the others off. Until then, that server still trusts the node and whatever it approved.
   - Device nodes have no operator to ask, so for an entry against a host node they follow the host nodes that their approvals lead back to **(proposed)**.
@@ -76,7 +77,8 @@ There are two separate properties, both set by a node's approval and never by th
 - Every node holds and passes on the distrust list. Members can't add to either list.
 - A retired signer's approvals still count. A distrusted signer's don't.
 - Signers hold the full trust list. Members always keep the signers and the distrust list, and can forget other peers, since each node can present its own approvals **(proposed)**.
-- A node can announce its own departure. When a signer is distrusted, the operator's tool lists the nodes only it had approved, so that the good ones can be approved again **(proposed)**.
+- When a signer is distrusted, whoever removes it sees a list of the nodes that only it had approved, so that the good ones can be approved again.
+- A node can announce its own departure **(proposed)**.
 
 ### Joining
 
@@ -91,10 +93,10 @@ There are no bulk invites.
 
 ### Splitting and merging
 
-- Either is an intentional trust event, made with an operator-signed statement that assigns every node.
+- Either is an intentional trust event, made with a statement that assigns every node. Only a host signer can sign one, and each other server moves only once its own operator confirms. Device nodes follow the host nodes that their approvals lead back to.
 - A split creates a new mesh ID and stealth secret. Node IDs stay the same, and addresses change.
 - Moved nodes keep answering unmoved ones only to hand them the statement, until each has moved or an operator writes it off. Nodes that were offline during a split must not be stranded.
-- A merge needs signatures from both sides.
+- A merge needs a signature from a host signer on each side.
 
 ### Finding peers
 
@@ -289,7 +291,6 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Open questions
 
-- [ ] Who signs a split or a merge? The design says an operator does, which has the same problem that distrust entries had: servers won't necessarily share operators
 - [ ] How often does the stealth secret rotate, and how long are old ones answered for?
 - [ ] Which UDP port?
 - [ ] Final sizes for the parts of a mesh address, and the prefix
@@ -308,7 +309,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. Keeping the identity key out of TLS also frees its algorithm from what TLS libraries support.
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
 - **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
-- **No operator keys in distrust entries.** They would work only where servers share operators, which can't be assumed.
+- **No operator signatures anywhere in the mesh.** Other nodes could check them only where servers share operators, which can't be assumed.
 - **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and local IT can act without waiting for anyone.
 - **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
 - **Two lists, and not one signed member list.** A single list needs a leader or a way to agree, and neither works in a partition.
