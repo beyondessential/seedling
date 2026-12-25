@@ -25,6 +25,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [ECMA-427, 2nd edition](https://ecma-tc54.github.io/ECMA-427/) | Package URLs, under [PURL](language/purl.md) |
 | [purl specification](https://github.com/package-url/purl-spec/tree/v1.1.1/docs/specification), v1.1.1 | the lenient Package URL grammar and how to parse a Package URL, under [PURL](language/purl.md) |
 | [gitignore](https://git-scm.com/docs/gitignore) | patterns in `.seedignore` files, under [CLI](interface/client.md) |
+| [GNU General Public License, version 3](https://www.gnu.org/licenses/gpl-3.0.html) | Seedling's licence, under [LIC](licensing.md) |
+| [SPDX licence expressions](https://spdx.github.io/spdx-spec/v3.0.1/annexes/spdx-license-expressions/) and [SPDX licence list](https://spdx.org/licenses/) | the licences of third-party packages, under [LIC](licensing.md) |
 | [POSIX `crontab`](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/crontab.html), Issue 8 | schedule expressions, under [ACN](language/action.md) |
 | [POSIX Shell Command Language](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html), Issue 8 | shell words, under [QUOT](language/quoting.md) |
 | [IANA Time Zone Database](https://www.iana.org/time-zones) | time zone names, under [ACN](language/action.md), [CONST](language/constants.md) |
@@ -334,3 +336,13 @@ Defined in [FLT](runtime/faults.md#fault).
 
 A record under which the runtime does not evaluate again a script that ran out of evaluation time with the same definition and inputs.
 Defined in [LIM](runtime/engine-limits.md#breaker).
+
+### Licence notice
+
+The statement of Seedling's copyright, licence and absence of warranty.
+Defined in [LIC](licensing.md#licence-notice).
+
+### Package listing
+
+The record a Seedling release carries of the third-party packages in it and their licences.
+Defined in [LIC](licensing.md#package-listing).

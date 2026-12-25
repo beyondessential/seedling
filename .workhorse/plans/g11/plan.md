@@ -11,3 +11,5 @@
 - 25 of the 606 Rust crates ship no licence file in their published package (`age`, `governor` and the `bestool-*` crates among them), so the listing needs a fallback, such as the standard text for the declared licence.
 - Distinct Rust licence texts come to about 1 MB before compression, so identical texts are worth storing once.
 - The mockup's counts come from x86_64 Linux. Other targets may resolve to a slightly different set.
+- The listing is the union over the released architectures, so it is not generated from the build machine's target alone.
+- The page shows the web interface's own version, not the daemon's from `/server/status`: the two can run at different versions.

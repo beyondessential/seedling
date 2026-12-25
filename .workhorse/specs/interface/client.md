@@ -410,3 +410,16 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 
 `backups status` MUST show the [backup status](backups.md#status).
 `backups run <type>` MUST [start a run](backups.md#running-a-backup) of the type and report the run identifier.
+
+## About
+
+These commands MUST work without connecting to a server and without a [client identity key](#client-identity-key).
+
+| command | prints |
+| --- | --- |
+| `about` | the CLI's Seedling version, the addresses of Seedling's [source](../licensing.md#seedlings-licence) and of Beyond Essential Systems, and the [licence notice](../licensing.md#licence-notice) |
+| `about licence` | the full text of Seedling's licence |
+| `about packages` | the name, version and licence of every package of the [package listing](../licensing.md#package-listing), one package per line, in name order |
+| `about package <name>` | the whole entry of each version of the named package in the package listing |
+
+When the package listing holds no package of the name given, `about package` MUST report an error naming it and exit with a non-zero status.
