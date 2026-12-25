@@ -35,6 +35,16 @@ function merge(held: RecordedEvent[], added: SeedlingEvent[]): RecordedEvent[] {
   return [...byId.values()].sort((a, b) => b.event_id - a.event_id);
 }
 
+/** The held events with `ev` in its place among them, which for an event just
+ *  delivered is the front. Merging a whole list for each arrival would sort
+ *  every event held, however far back the operator has loaded. */
+function inserted(held: RecordedEvent[], ev: RecordedEvent): RecordedEvent[] {
+  const at = held.findIndex((h) => h.event_id <= ev.event_id);
+  if (at < 0) return [...held, ev];
+  const held_from = held.slice(held[at].event_id === ev.event_id ? at + 1 : at);
+  return [...held.slice(0, at), ev, ...held_from];
+}
+
 /** A list of what the feed has delivered, before the history has been read. */
 export function startList(delivered: SeedlingEvent[]): EventList {
   return { events: merge([], delivered), more: false, brokenAfter: 0, room: LIVE_ROOM };
@@ -43,7 +53,7 @@ export function startList(delivered: SeedlingEvent[]): EventList {
 export function updateList(list: EventList, action: EventListAction): EventList {
   switch (action.type) {
     case "arrived": {
-      const events = merge(list.events, [action.event]);
+      const events = inserted(list.events, action.event);
       return events.length > list.room
         ? { ...list, events: events.slice(0, list.room), more: true }
         : { ...list, events };
@@ -70,7 +80,14 @@ export function updateList(list: EventList, action: EventListAction): EventList 
     case "older": {
       if (list.events.at(-1)?.event_id !== action.before) return list;
       const events = merge(list.events, action.page.events);
-      return { ...list, events, more: action.page.more, room: events.length + LIVE_ROOM };
+      // Room for what was loaded, and no more than that: raising it by the
+      // room for arrivals each time would hold every event ever loaded.
+      return {
+        ...list,
+        events,
+        more: action.page.more,
+        room: list.room + action.page.events.length,
+      };
     }
   }
 }

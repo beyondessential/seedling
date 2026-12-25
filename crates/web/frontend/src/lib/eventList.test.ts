@@ -75,6 +75,24 @@ describe("event list", () => {
     expect(list.more).toBe(true);
   });
 
+  it("puts an arriving event in its place, and one it holds already over the old", () => {
+    let list = updateList(startList([]), { type: "newest", page: page([10, 8], false) });
+    list = updateList(list, { type: "arrived", event: event(9) });
+    expect(ids(list)).toEqual([10, 9, 8]);
+    list = updateList(list, { type: "arrived", event: { ...event(9), app: "alpha" } });
+    expect(ids(list)).toEqual([10, 9, 8]);
+    expect(list.events[1].app).toBe("alpha");
+  });
+
+  it("makes room for the events loaded and no more, so arrivals stay bounded", () => {
+    let list = updateList(startList([]), { type: "newest", page: page([10], true) });
+    expect(list.room).toBe(LIVE_ROOM);
+    list = updateList(list, { type: "older", before: 10, page: page([9, 8], true) });
+    expect(list.room).toBe(LIVE_ROOM + 2);
+    list = updateList(list, { type: "older", before: 8, page: page([7], false) });
+    expect(list.room).toBe(LIVE_ROOM + 3);
+  });
+
   it("puts events the history does not hold in by time, once the list reaches them", () => {
     const own = (id: number): SeedlingEvent => ({
       type: "WebSessionStarted",
