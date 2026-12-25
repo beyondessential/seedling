@@ -125,6 +125,8 @@ A node MUST disregard a signed statement when any of these holds:
 - the public key it is checked with does not have the node ID the statement gives for its signer;
 - the signature does not verify.
 
+A host with [several identities](identity.md#several-identities) MUST sign its approvals, distrust entries, confirmations and stealth secret statements with the key of its primary identity, and every other statement with the key of the identity that the statement is about.
+
 A node that passes on a signed statement MUST pass on the bytes it received.
 
 > [!NOTE]

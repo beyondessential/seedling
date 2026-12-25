@@ -31,7 +31,8 @@ A node summary is an object with these members, which every object below that de
 
 The server MUST answer every method here, other than `/mesh/status` and `/mesh/process/replace`, with `mesh_unavailable` while the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process).
 While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
-The server MUST refuse with `mesh_refused` a request for what the host's [node type](../mesh/overview.md#node-types) does not allow.
+The server MUST refuse with `mesh_refused` a request for what the [node type](../mesh/overview.md#node-types) of the host's [primary identity](../mesh/identity.md#primary-identity) does not allow.
+Wherever this spec speaks of a host signer or a host member, it is by the primary identity's type.
 It MUST refuse with `not_found` a node, statement, invite or identity that the host does not hold.
 
 ## Status
@@ -45,8 +46,8 @@ It MUST refuse with `not_found` a node, statement, invite or identity that the h
 | `mesh_id` | string or null | the [mesh ID](../mesh/joining.md#mesh-id) |
 | `alone` | boolean or null | whether the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), trusting no other node |
 | `description` | string or null | the host's description |
-| `node_type` | string or null | the host's node type |
-| `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address` and `primary`, a boolean |
+| `node_type` | string or null | the node type of the host's primary identity |
+| `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address`, `node_type` and `primary`, a boolean |
 | `addresses` | array or null | each address the host [announces](../mesh/connections.md#finding-peers), with `address`, `learned`, a boolean that is true for a [learned address](../mesh/connections.md#learned-addresses), and `seen_at`, when a learned address was last seen, `null` for the host's own |
 | `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
 
@@ -56,7 +57,7 @@ The result MUST NOT carry a stealth secret or a key.
 
 ## Listing nodes
 
-`/mesh/nodes/list` takes no parameters and returns an array of every other node the host trusts, ordered by node ID.
+`/mesh/nodes/list` takes no parameters and returns an array of every node the host trusts other than its own identities, ordered by node ID.
 Each entry is a node summary that also has these members.
 
 | member | type | meaning |
