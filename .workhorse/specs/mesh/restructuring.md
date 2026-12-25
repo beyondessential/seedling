@@ -32,7 +32,7 @@ A merge MUST keep the mesh ID and stealth secret of the larger mesh, unless the 
 
 A host node MUST pass on a restructuring statement it hears of, and MUST NOT act on it until an operator of its own host confirms it.
 Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
-A device node MUST act on it once a host node from which its [trust](trust.md#trusted-nodes) leads back has done so.
+When a host node has acted on it, it MUST sign a statement that it has, on which device nodes MUST act as they do on one about a [distrust entry](trust.md#distrust-entries).
 
 A node that moves MUST keep its [node ID](identity.md#node-id), and its [mesh address](addresses.md#mesh-addresses) changes with its mesh ID.
 The runtime MUST keep each [link](services.md#links) to a node that is in the same mesh after the move.
