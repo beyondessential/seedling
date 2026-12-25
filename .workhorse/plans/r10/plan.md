@@ -13,6 +13,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [ ] Hidden, encrypted connections between two nodes
+- [ ] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket
 - [ ] Services linked between hosts, with the connection log

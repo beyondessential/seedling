@@ -70,7 +70,7 @@ A node MUST be able to connect to a peer after either has replaced its mesh key 
 
 ### Counters
 
-A mesh key statement MUST carry a counter, which the node raises each time it signs one.
+A mesh key statement MUST carry a counter, which the node raises each time it signs a new set of them, one for each of its mesh keys.
 A node MUST remember the highest counter it has seen from each peer it remembers, and MUST refuse a mesh key statement whose counter is lower.
 A node MUST NOT refuse a mesh key statement on account of a clock.
 

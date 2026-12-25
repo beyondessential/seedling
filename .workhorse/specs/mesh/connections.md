@@ -67,6 +67,7 @@ A node MUST accept these stealth secrets, and no others:
 | --- | --- |
 | the mesh's own | always |
 | one the mesh used before a [rotation](#rotation) | until every node has a later one |
+| one a connection already open is using | for that connection, until the other end sends under a later one |
 | one an [invite](joining.md#invites) carries | by the signer the invite names, until it is used, cancelled or expires |
 | one of a mesh that has been [split or merged](restructuring.md#stragglers) | to hand stragglers the statement, until none is left |
 
@@ -96,6 +97,7 @@ The runtime MUST show the operator which nodes are not known to hold the current
 > [!NOTE]
 > Rotation is for a secret that has leaked.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
+> Traffic already flowing is not cut off, because a connection open under a former secret goes on under it until the other end moves, and a connection that is already open answers no stranger.
 > A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since whoever holds the phone holds the current secret too and the former one gives them nothing more.
 
 ## Finding peers
@@ -120,7 +122,8 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 > [!NOTE]
 > A broadcast at regular intervals would show that a mesh is there whatever it contained.
 > A beacon travels under the stealth secret alone rather than inside a connection, so whoever holds that secret reads whatever is in it by listening, and a node it named could not know they had.
-> The connection proves both ends before either says who it is.
+> A node that follows an answer to its own beacon has not chosen whom it is calling, so it shows who it is to whoever answered.
+> That gives away no more than [stealth secrets](#stealth-secrets) already concedes, since whoever holds the secret could learn as much by connecting to the node themselves.
 
 ## Blocked port
 
