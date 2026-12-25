@@ -32,6 +32,10 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh view needs a command as well.
 - **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to say that rebuilt hardware joins as a new node.
 
+## Invites before there is a mesh app
+
+The mesh app for phones and laptops doesn't exist yet, so the membership card builds only tickets. "New invite" offers the two host types and gives a ticket to copy, as in the mockups "New invite, first version for hosts only" and "New ticket for another host". Links, PINs, QR codes and the device types in the dialog come with the phones and laptops card. Nothing in the console mentions them before then.
+
 ## Transport library
 
 `noq` replaces `quinn`. It is a maintained fork with multipath. iroh itself is out, because it can't yet do post-quantum identities.
