@@ -129,7 +129,7 @@ There are no bulk invites.
 ### Staying hidden
 
 - A node ignores anyone who doesn't know the mesh's stealth secret, and no identifiers appear on the wire.
-- There is one stealth secret per mesh, rotated on a schedule. Old ones are answered for months, so that offline nodes can return. It hides the mesh and grants no trust **(proposed)**.
+- There is one stealth secret per mesh, rotated every 90 days. Old ones are answered for a year, so that offline nodes can return. A removed device could detect the mesh until then, but not connect to it. It hides the mesh and grants no trust **(proposed)**.
 - The aim is to give nothing away to strangers. Partners are told about the mesh openly, through the existing port and address requirements.
 
 ### Relaying and paths
@@ -179,7 +179,9 @@ There are three uses:
 
 ### Networks and firewalls
 
-- The mesh adds one fixed UDP port to the list partners already allow between Tamanu servers, and between users and servers. Partners are also given the addresses to allow over the internet.
+- The mesh uses UDP port 6374, which spells MESH on a phone keypad. IANA lists it as unassigned.
+- TCP port 6374 is reserved for a fallback protocol, for a site where UDP can't be used. Nothing listens on it until one exists. Seedling keeps both from being claimed by an app.
+- Both are added to the list of ports partners already allow between Tamanu servers, and between users and servers, so that turning on a fallback later doesn't need a second firewall change **(asking for TCP from the start is proposed)**. Partners are also given the addresses to allow over the internet.
 - The mesh connection can't be inspected in transit, whether by a firewall's certificate or by handing over session keys.
 - Each Seedling host keeps connection logs: which node, which service, when and how much, and never contents. These are part of the first version.
 - If a partner insists on inspecting contents, a host at their site can end the mesh connection and pass the traffic through their firewall. This is a rare exception, requested in writing, and costs end-to-end privacy.
@@ -189,7 +191,7 @@ There are three uses:
 
 - Taking over hostnames, and then IP addresses, for apps that can't be changed. This would be a local, operator-set rule saying that a destination is a given peer. IP takeover is a nice-to-have for sites with hard-coded IPs. Links should therefore point at a node and port, and never assume that the destination was a name.
 - Softening planned restarts, by starting a new process while the old one finishes its connections. Connection IDs should be chosen so that packets can be sorted between the two.
-- An HTTPS fallback for networks that block UDP, if a site needs it.
+- A fallback over TCP port 6374 for sites where UDP can't be used. It couldn't be as well hidden, because a TCP port shows that it is open before the caller has proven anything. A users' network that allows only web traffic would still need something on port 443.
 - Removing a node through Canopy.
 
 ## Implementation options
@@ -313,8 +315,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Open questions
 
-- [ ] How often does the stealth secret rotate, and how long are old ones answered for?
-- [ ] Which UDP port?
+- [ ] Is a year long enough to keep answering an old stealth secret? It should outlast the longest that a facility has been offline and still come back
 - [ ] Final sizes for the parts of a mesh address, and the prefix
 - [ ] How does a stock FortiGate treat stealth QUIC and plain QUIC, on default settings and with unknown traffic blocked?
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
