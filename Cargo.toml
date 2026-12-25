@@ -28,12 +28,12 @@ ipnet = "2.12.2"
 jiff = { version = "1.0.1", features = ["serde"] }
 lloggs = "1.4.0"
 parking_lot = { version = "0.13.0", features = ["deadlock_detection"] }
-# The default features with aws-lc-rs in place of ring, which quinn and
-# wtransport would otherwise use even with aws-lc-rs enabled beside it.
+# The default features with aws-lc-rs in place of ring, which noq and wtransport
+# would otherwise use even with aws-lc-rs enabled beside it.
 #
 # Features add up, so any dependency that enables ring brings it back for the
 # whole build. `cargo tree -i ring` names the culprit, and should print nothing.
-quinn = { version = "0.11.12", default-features = false, features = ["bloom", "log", "platform-verifier", "runtime-tokio", "rustls-aws-lc-rs"] }
+noq = { version = "1.7.0", default-features = false, features = ["aws-lc-rs", "bloom", "platform-verifier", "runtime-tokio", "rustls", "tracing-log"] }
 rand = "0.10.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13.5", features = ["json"] }

@@ -39,9 +39,9 @@ use crate::{
 /// The three streams of a shell session: the session stream the handshake and
 /// exit frame travel on, and the stdout and stderr streams.
 pub(super) struct SessionStreams {
-    pub(super) send: quinn::SendStream,
-    pub(super) stdout: quinn::SendStream,
-    pub(super) stderr: quinn::SendStream,
+    pub(super) send: noq::SendStream,
+    pub(super) stdout: noq::SendStream,
+    pub(super) stderr: noq::SendStream,
 }
 
 impl SessionStreams {
@@ -67,7 +67,7 @@ impl SessionStreams {
 /// A session's streams as a whole: the three it ends with, and the client's
 /// side of the session stream, which carries stdin while the job is attached.
 pub(super) struct SessionIo {
-    pub(super) recv: quinn::RecvStream,
+    pub(super) recv: noq::RecvStream,
     pub(super) leftover_stdin: Vec<u8>,
     pub(super) streams: SessionStreams,
 }
@@ -89,22 +89,22 @@ fn error_frame(code: &str, message: &str) -> serde_json::Value {
 }
 
 pub(super) async fn write_frame(
-    send: &mut quinn::SendStream,
+    send: &mut noq::SendStream,
     frame: &serde_json::Value,
-) -> Result<(), quinn::WriteError> {
+) -> Result<(), noq::WriteError> {
     send.write_all(&frame_bytes(frame)).await
 }
 
 /// Answers a `/shells/start` that failed before the session opened.
-pub(super) async fn reject(send: &mut quinn::SendStream, code: &str, message: impl AsRef<str>) {
+pub(super) async fn reject(send: &mut noq::SendStream, code: &str, message: impl AsRef<str>) {
     let _ = write_frame(send, &error_frame(code, message.as_ref())).await;
     let _ = send.finish();
 }
 
 pub(crate) async fn open_shell_session(
-    conn: quinn::Connection,
-    mut send: quinn::SendStream,
-    recv: quinn::RecvStream,
+    conn: noq::Connection,
+    mut send: noq::SendStream,
+    recv: noq::RecvStream,
     leftover_stdin: Vec<u8>,
     initial_line: Vec<u8>,
     state: Arc<OiState>,
@@ -494,7 +494,7 @@ impl StartupFailure {
 pub(super) async fn begin_session(
     state: &OiState,
     events: &EventSenderWithActor,
-    send: &mut quinn::SendStream,
+    send: &mut noq::SendStream,
     (session_id, app): (SessionId, &AppName),
     event_name: &ShellName,
     stdout_stream_id: u64,
@@ -1398,9 +1398,9 @@ pub(super) async fn run_to_exit(
 /// Each direction is its own future, so output the client is slow to take
 /// never stops stdin being relayed, nor the job's exit or a stop being seen.
 pub(super) async fn relay_session(
-    recv: &mut quinn::RecvStream,
+    recv: &mut noq::RecvStream,
     exec: &mut ExecHandle,
-    stdout_send: &mut quinn::SendStream,
+    stdout_send: &mut noq::SendStream,
     stop: &StopSignal,
 ) -> Option<std::io::Result<std::process::ExitStatus>> {
     let ExecHandle {

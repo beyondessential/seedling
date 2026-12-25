@@ -4,8 +4,8 @@ use tokio::io::AsyncWriteExt as _;
 use crate::proxy::PeekedRequest;
 use crate::state::AppState;
 
-/// Read a single newline-terminated line from a Quinn RecvStream.
-async fn read_shell_line(recv: &mut quinn::RecvStream) -> Result<Vec<u8>, String> {
+/// Read a single newline-terminated line from a daemon stream.
+async fn read_shell_line(recv: &mut noq::RecvStream) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     loop {

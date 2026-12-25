@@ -271,7 +271,7 @@ pub async fn forward_port(
                             // disagreed, and this end killed the forward.
                             match client.send_datagram(pkt) {
                                 Ok(()) => {}
-                                Err(quinn::SendDatagramError::ConnectionLost(e)) => {
+                                Err(noq::SendDatagramError::ConnectionLost(e)) => {
                                     tracing::error!("forward connection lost: {e}");
                                     break;
                                 }

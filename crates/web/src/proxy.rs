@@ -147,8 +147,8 @@ pub async fn peek_request(
 pub async fn proxy_from_peeked(
     wt_send: &mut wtransport::SendStream,
     peeked: PeekedRequest,
-    daemon_send: &mut quinn::SendStream,
-    daemon_recv: &mut quinn::RecvStream,
+    daemon_send: &mut noq::SendStream,
+    daemon_recv: &mut noq::RecvStream,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     daemon_send.write_all(&peeked.modified_line).await?;
     daemon_send.write_all(b"\n").await?;

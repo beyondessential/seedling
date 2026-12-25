@@ -23,9 +23,9 @@ pub struct UniRouter {
 
 struct UniRouterInner {
     /// Callers waiting for a stream by ID.
-    waiting: HashMap<u64, oneshot::Sender<quinn::RecvStream>>,
+    waiting: HashMap<u64, oneshot::Sender<noq::RecvStream>>,
     /// Streams that arrived before their handler registered.
-    parked: HashMap<u64, quinn::RecvStream>,
+    parked: HashMap<u64, noq::RecvStream>,
     /// The connection has closed, so no further streams will arrive.
     closed: bool,
 }
@@ -46,7 +46,7 @@ impl UniRouter {
     /// If the stream already arrived (parked), the returned receiver resolves
     /// immediately. Otherwise it resolves when the dispatcher delivers it, or
     /// fails once the connection has closed, including when it already has.
-    pub async fn register(&self, stream_id: u64) -> oneshot::Receiver<quinn::RecvStream> {
+    pub async fn register(&self, stream_id: u64) -> oneshot::Receiver<noq::RecvStream> {
         let (tx, rx) = oneshot::channel();
         let mut inner = self.inner.lock().await;
         if inner.closed {
@@ -60,7 +60,7 @@ impl UniRouter {
         rx
     }
 
-    async fn deliver(&self, stream_id: u64, stream: quinn::RecvStream) {
+    async fn deliver(&self, stream_id: u64, stream: noq::RecvStream) {
         let mut inner = self.inner.lock().await;
         if let Some(tx) = inner.waiting.remove(&stream_id) {
             let _ = tx.send(stream);
@@ -80,7 +80,7 @@ impl UniRouter {
 
 /// Background task that accepts all incoming daemon uni streams and routes
 /// them to registered handlers via the connection's own `UniRouter`.
-async fn run_uni_dispatcher(conn: quinn::Connection, router: Arc<UniRouter>) {
+async fn run_uni_dispatcher(conn: noq::Connection, router: Arc<UniRouter>) {
     loop {
         match conn.accept_uni().await {
             Ok(stream) => {
@@ -128,8 +128,8 @@ impl Upstream {
 /// A bidirectional stream on the shared daemon connection, with the router for
 /// uni streams the daemon opens on that same connection.
 pub struct DaemonBi {
-    pub send: quinn::SendStream,
-    pub recv: quinn::RecvStream,
+    pub send: noq::SendStream,
+    pub recv: noq::RecvStream,
     pub uni_router: Arc<UniRouter>,
 }
 
@@ -350,7 +350,7 @@ impl DaemonConn {
     pub async fn start_log_stream(
         &self,
         request_bytes: &[u8],
-    ) -> Result<(OiClient, quinn::RecvStream), ClientError> {
+    ) -> Result<(OiClient, noq::RecvStream), ClientError> {
         let client = self.new_events_client().await?;
         // The raw variant, not `open_subscription`: the request the gateway
         // relays already carries the browser session's actor, which must not
