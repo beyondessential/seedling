@@ -115,9 +115,11 @@ A journal entry MUST be signed by the host it is from, and a host MUST NOT accep
 A diagnostic journal MUST NOT hold patient data.
 
 A host MUST discard entries that Canopy has confirmed it holds.
+A host MUST hold its peers' entries within a fixed amount of storage, divided evenly between the hosts they are from, and MUST discard the oldest of a host's entries when that host's share is full.
 When it runs short of storage, a host MUST discard its peers' entries before its own.
 
 > [!NOTE]
+> A host with no word from Canopy cannot know what Canopy already holds, so the limit is what stops its copies from growing.
 > The records of a host that never comes back still reach Canopy, through any peer that had copied them.
 
 ## Connection log
