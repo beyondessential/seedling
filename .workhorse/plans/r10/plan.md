@@ -145,6 +145,20 @@ The test programs are in `.workhorse/working-docs/r10/prototypes/`. They are thr
 
 - [ ] Before R10's first pull request, copy out anything from the prototypes worth keeping, since the folder is emptied when that merges
 
+## Compression
+
+Nothing in the mesh compresses anything, and the operator interface never has, which Félix recalls was judged not worth it for operator traffic. General traffic over a mesh link is a different case, and the poor links the mesh exists for are where it would pay most.
+
+Three parts of this are settled.
+
+It is not the connections card's. Compression has to happen before encryption, so a relay sees only ciphertext and can do nothing; only the two ends can. The connections card's own traffic is handshakes and signed statements, which are keys, signatures and hashes, and those do not shrink.
+
+A node says what it supports as a stream opens, not in its mesh key statement. A mesh key lasts up to 45 days and the statement is the node's trust document, while what formats a build supports changes with an upgrade. Keeping them apart is what leaves the connections card's formats untouched.
+
+Each stream compresses by itself and shares nothing with another. Compressing before encrypting lets size hint at content: someone who can put text of their own beside a secret and watch sizes guesses the secret piece by piece, which is why TLS 1.3 dropped compression. A mesh link can carry patient data and session tokens, one connection can carry several people's requests, and relays and onlookers both see sizes.
+
+What is left is whether to build it for service links at all, and that turns on evidence we do not have. Compression only helps traffic that is not already encrypted or compressed, so a link whose target speaks HTTPS gains nothing, and the proxy's own compression does not reach a link's target, which is not behind the proxy. Journal copies are the one clear case: highly compressible, never patient data, and both ends ours. Real Tamanu sync traffic decides the rest.
+
 ## Firewalls
 
 From search summaries only, since the vendors' pages couldn't be opened:
