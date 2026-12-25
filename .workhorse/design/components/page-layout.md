@@ -3,21 +3,30 @@ title: Page layout
 ---
 # Page layout
 
-**Source:** `components/ProtectedRoute.tsx`, `components/Navbar.tsx`, `components/EventsSidebar.tsx`, `components/ShellsSidebar.tsx`, `routes/AppDetail.tsx` (`Section`)
+**Source:** `components/ProtectedRoute.tsx`, `components/Sidebar.tsx`, `components/ShellsSidebar.tsx`, `routes/AppDetail.tsx` (`Section`)
 · **Preview:** [`./page-layout.html`](./page-layout.html)
 
 ```
-AppBar position="fixed", Toolbar variant="dense"           48px; primary green (light), #121212 (dark)
- ├ 🌱 + "Seedling" (h6, 700, -0.5px)  → /
- ├ icon links, IconButton small, rgba(255,255,255,0.6), mr 0.5, tooltip only
- ├ flex spacer
- └ fault chip · reconnecting chip · safety chip · host name (body2, monospace, 0.85) · events toggle
-Body: flex row, height calc(100vh - 48px)
+flex row, height 100vh                            (a column below md, with the bar on top)
+ ├ aside           240px, grey.100 (light), grey.900 (dark), right border divider
+ │   ├ 🌱 + "Seedling" (h6, 700, -0.5px, primary.main)  → /     · sessions IconButton small → /keys
+ │   ├ host name (body2, monospace, text.secondary)
+ │   ├ nav, flex 1, overflow auto, p 1
+ │   │   └ section ButtonBase (body1, 500, min-height 36px) · count pill · ExpandMore
+ │   │       └ page links (body2, pl 1.5 + 2) · count pill at the right
+ │   ├ "counts unavailable" · "Reconnecting…" chips      (only when there is one to show)
+ │   └ safety mode band, min-height 48px, top border divider
  ├ ShellsSidebar   outlined square Paper, #1e1e1e, default 600px, drag 300–1400px   (while shells are open)
- ├ main            flex 1, overflow auto
- │   └ Box sx={{ p: 3, maxWidth: 900 | 960 | 1100 | 1400, mx: "auto" }}
- └ EventsSidebar   outlined square Paper, default 340px, drag 220–700px          (while open)
+ └ main            flex 1, overflow auto
+     └ Box sx={{ p: 3, maxWidth: 900 | 960 | 1100 | 1400, mx: "auto" }}
+
+Below md, in place of the aside
+header, 48px, same tint, bottom border divider
+ └ menu IconButton → drawer, 256px, holding the aside's content
+   wordmark · flex spacer · Faults and its count (only when there are faults) · safety mode
 ```
+
+A page added to the console goes in `src/lib/navigation.ts`, which the sidebar and its tests read.
 
 ## Page header
 
@@ -41,6 +50,7 @@ The app detail page puts the app name in `h5` on the row below, with its status 
 ## Do / don't
 
 - ✅ Choose the container width from the four in use.
+- ✅ Title a page as the sidebar names it.
 - ✅ Put the primary action last in the header row.
-- ❌ Don't add a page-level banner for state the app bar already shows (safety mode, faults, reconnecting).
+- ❌ Don't add a page-level banner for state the sidebar already shows (safety mode, faults, reconnecting).
 - ❌ Don't use `Container`; the authenticated pages centre a `Box` with a `maxWidth`.
