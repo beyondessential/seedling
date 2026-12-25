@@ -29,7 +29,7 @@ A node summary is an object with these members, which every object below that de
 
 ## Refusals
 
-The server MUST answer every method here, other than `/mesh/status`, with `mesh_unavailable` while the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process).
+The server MUST answer every method here, other than `/mesh/status` and `/mesh/process/replace`, with `mesh_unavailable` while the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process).
 While the mesh process [cannot read its keys or state](../mesh/process.md#unreadable-state), the server MUST do the same for every method but `/mesh/status`, `/mesh/discard` and `/mesh/process/replace`.
 The server MUST refuse with `mesh_refused` a request for what the host's [node type](../mesh/overview.md#node-types) does not allow.
 It MUST refuse with `not_found` a node, statement, invite or identity that the host does not hold.
@@ -261,7 +261,8 @@ The server MUST refuse the request with `requirements_invalid` unless the `state
 ## Replacing the mesh process
 
 `/mesh/process/replace` takes no parameters, and [replaces](../mesh/overview.md#mesh-process-lifetime) the running mesh process with the installed version, or starts it where it is not running.
-The server MUST answer once the new mesh process answers the runtime, or has failed to.
+The server MUST answer once the new mesh process answers the runtime.
+Where it has not answered after 30 seconds, the server MUST refuse the request with `mesh_unavailable`, and `message` MUST say why where the runtime knows.
 The result is `{ "version": <string> }`, the version now running.
 
 > [!NOTE]

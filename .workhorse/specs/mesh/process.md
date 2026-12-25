@@ -56,7 +56,7 @@ One that finds neither MUST wait to be told.
 A mesh process that cannot read its mesh state, its state key or an identity key, or that finds one missing where it is not to begin a mesh of one, MUST NOT listen on the [mesh port](connections.md#mesh-port), send a [beacon](connections.md#beacons) or connect to any peer.
 It MUST go on answering the runtime, and MUST tell it which file is missing or cannot be read.
 The runtime MUST then hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault with that file as its subject, a missing file counting as one that cannot be read, as [identity keys](identity.md#identity-keys) requires.
-It MUST begin a new mesh of one, with a new identity key, only when an operator [asks for it](../interface/mesh.md#discarding-an-unreadable-node).
+The mesh process MUST begin a new mesh of one there, with a new identity key, only when an operator [asks for it](../interface/mesh.md#discarding-an-unreadable-node).
 
 ## Direction
 
