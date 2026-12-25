@@ -66,6 +66,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 - [ ] A host with no route to another reaches it through one peer, and through several (verifies spec: MRLY)
 - [ ] A relay cannot read or change what it carries (verifies spec: MRLY)
+- [ ] A relay reports each pair of nodes it carries traffic between, with the rate and amount, and a path held only as a backup shows as one (verifies spec: MRLY)
 - [ ] A path through servers is used ahead of one through a device, and a device on mobile data does not relay unless its holder allows it (verifies spec: MRLY)
 - [ ] A live transfer moves to a relay within about a second of the direct path failing, and moves back when it returns (verifies spec: MRLY)
 - [ ] Nested transfers run for hours over lossy links without stalling (verifies spec: MRLY)
@@ -80,5 +81,6 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 ## Console
 
+- [ ] The Mesh view lists a pair of nodes once this host starts relaying for them, and drops it once the path closes (verifies spec: UI)
 - [ ] A host member's Mesh view offers no invites and no distrusting (verifies spec: UI)
 - [ ] A request awaiting confirmation shows above everything else, and confirming or dismissing it needs dangerous mode (verifies spec: UI)

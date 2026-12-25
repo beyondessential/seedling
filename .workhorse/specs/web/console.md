@@ -291,6 +291,7 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 
 The console MUST offer a Mesh view at the path `/mesh`, reached from its navigation.
 It MUST show the host's own [node](../mesh/overview.md#node): its description, its [mesh name](../mesh/addresses.md#mesh-names), its [node type](../mesh/overview.md#node-type), and each other [identity](../mesh/identity.md#several-identities) the host holds, with which is primary.
+It MUST show the rate at which the host is relaying against its limit, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the view is open.
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
 It MUST mark each node that was admitted by a node the host distrusts.
 It MUST list the services the host exposes, with who can use each, and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.

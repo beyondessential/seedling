@@ -32,6 +32,16 @@ A device node MUST NOT relay over a mobile data connection unless its holder has
 
 Each node MAY limit the rate at which it relays, and MUST enforce its own limit.
 
+### Relay activity
+
+A relay MUST know which two nodes each path through it joins, and MUST record how much it carries for each such pair.
+Two nodes that hold a path open MUST tell each relay on it whether they are using the path or holding it as a [backup](#changing-paths).
+The runtime MUST make available to operators each pair the host is relaying for, with the rate now, the amount over the last day, and whether the path is in use or a backup.
+It MUST also make available the total rate at which the host is relaying.
+
+> [!NOTE]
+> An operator can then see who would be cut off by turning relaying off, and whether the host's limit is holding traffic back.
+
 ## Path choice
 
 A path's cost MUST be the sum of the relay costs of the relays on it, together with what [measured quality](#measured-quality) adds.
