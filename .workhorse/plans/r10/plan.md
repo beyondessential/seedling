@@ -13,7 +13,6 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [ ] Hidden, encrypted connections between two nodes
-- [ ] FortiGate handling, alongside the cards after it
 - [ ] Membership, and joining by ticket
 - [ ] Services linked between hosts, with the connection log
 - [ ] Joining through Canopy, which needs Canopy to refuse a second node ID from a host until one of its administrators allows it
@@ -22,6 +21,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Service discovery
 - [ ] Phones and laptops
 - [ ] Follow-ups: splitting and merging, then taking over hostnames and IP addresses
+- [ ] FortiGate handling, last because there's no FortiGate to test with. Nothing waits for it, and it can move up once there is one
 
 Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository.
 
@@ -167,7 +167,7 @@ The specs for these are written once #X10 has landed and this branch is updated 
 
 ## Open questions
 
-- [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card. A block may change the hiding design or bring the TCP fallback forward
+- [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card, so everything before it is built without knowing. A block may change the hiding design or bring the TCP fallback forward
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
 - [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
