@@ -16,6 +16,10 @@ pub mod state;
 pub mod statement;
 pub mod trust;
 
+#[cfg(fuzzing)]
+pub mod fuzzing;
 #[cfg(test)]
 mod testing;
 mod transport;
+
+pub use noq::AsyncUdpSocket;

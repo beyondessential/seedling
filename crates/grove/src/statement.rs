@@ -472,7 +472,7 @@ fn encode_body(signer: NodeId, mesh: MeshId, content: &Content) -> Vec<u8> {
 }
 
 /// Sign a body as it is, whatever is in it.
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 pub(crate) fn sign_body(identity: &IdentityKey, body: &[u8]) -> Vec<u8> {
     let signature = identity.sign(&[CONTEXT, body].concat());
     cbor::encode(|out| {

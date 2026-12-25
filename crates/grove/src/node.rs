@@ -3,12 +3,12 @@
 use std::{
     collections::{BTreeSet, HashMap},
     io,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, SocketAddr, UdpSocket},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use noq::AsyncUdpSocket;
+use noq::{AsyncUdpSocket, Runtime, TokioRuntime};
 use rand::RngExt;
 use rustls::sign::CertifiedKey;
 use snafu::{OptionExt, ResultExt, Snafu};
@@ -34,6 +34,8 @@ use crate::{
     trust::{CannotTell, NodeType, Standing, Trust},
 };
 
+#[cfg(fuzzing)]
+pub(crate) use self::streams::{Signers, decode_retired};
 pub use self::{connection::Connection, dial::ConnectError};
 
 mod connection;
@@ -154,7 +156,14 @@ pub struct Node {
 }
 
 impl Node {
-    /// Start a node on `socket`, within a Tokio runtime.
+    /// Start a node on a UDP socket that is bound already, within a Tokio
+    /// runtime.
+    pub fn start_on(socket: UdpSocket, config: Config) -> Result<(Self, Events), NodeError> {
+        let socket = TokioRuntime.wrap_udp_socket(socket).context(SocketSnafu)?;
+        Self::start(socket, config)
+    }
+
+    /// Start a node on any socket that `noq` can use, within a Tokio runtime.
     pub fn start(
         socket: Box<dyn AsyncUdpSocket>,
         config: Config,

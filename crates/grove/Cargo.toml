@@ -34,3 +34,6 @@ features = ["aws-lc-rs", "runtime-tokio", "rustls", "tracing-log"]
 [dev-dependencies]
 hex = "0.4.3"
 tokio = { workspace = true, features = ["full", "test-util"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

@@ -882,6 +882,31 @@ async fn a_rotation_reaches_every_node_and_the_former_secret_is_retired() {
 }
 
 // spec: MCON#rotation
+// spec: MIDN#mesh-keys
+#[tokio::test(start_paused = true)]
+async fn a_node_that_was_away_returns_by_itself() {
+    let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER]);
+    let (one, two) = (mesh.node(1), mesh.node(2));
+    two.reach(&one).await.unwrap();
+    let saved = two.state.snapshot();
+    two.node.close().await;
+
+    let met = one.counter();
+    let new = one.node.rotate_secret().unwrap();
+    tokio::time::sleep(Duration::from_secs(200 * 24 * 60 * 60)).await;
+    assert!(one.counter() > met);
+    assert_eq!(one.node.accepted_secrets(), [new, first_secret().id()]);
+
+    let two = mesh.restored(2, saved);
+    assert_eq!(two.node.accepted_secrets(), [first_secret().id()]);
+    let connection = two.reach(&one).await.unwrap();
+    assert_eq!(connection.opened_under(), first_secret().id());
+    settle().await;
+    assert_eq!(two.node.accepted_secrets(), [new]);
+    assert_eq!(one.node.accepted_secrets(), [new]);
+}
+
+// spec: MCON#rotation
 #[tokio::test(start_paused = true)]
 async fn a_former_secret_is_kept_while_a_node_may_need_it() {
     let mesh = Mesh::new(&[HOST_SIGNER, HOST_MEMBER, DEVICE_MEMBER]);
@@ -1243,4 +1268,45 @@ async fn a_node_stops_when_it_is_dropped() {
     connection.closed().await;
     settle().await;
     assert!(one.node.connections().is_empty());
+}
+
+// spec: MWIR#connection-opening
+// spec: MCON#rotation
+#[tokio::test]
+async fn two_nodes_connect_over_udp() {
+    let trust = Arc::new(Roster::default());
+    let start = |seed| {
+        trust.trust(id(seed), HOST_SIGNER);
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (node, events) = Node::start_on(
+            socket,
+            Config {
+                mesh: MESH,
+                identities: vec![identity(seed)],
+                addresses: Vec::new(),
+                state: Arc::new(MemoryState::default()),
+                trust: trust.clone(),
+            },
+        )
+        .unwrap();
+        node.hold_secret(0, first_secret()).unwrap();
+        (node, events)
+    };
+    let ((one, _), (two, _)) = (start(1), start(2));
+    let connection = two
+        .connect(Some(id(1)), &[one.local_addr().unwrap()])
+        .await
+        .unwrap();
+    assert_eq!(connection.peer(), id(1));
+
+    let secret = one.rotate_secret().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while [&one, &two].map(Node::accepted_secrets) != [[secret], [secret]] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both hold the new secret and neither the former one");
+    assert!(!connection.is_closed());
+    two.close().await;
 }

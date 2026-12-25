@@ -32,6 +32,13 @@ mod tests;
 
 const QUIC_VERSION: u32 = 1;
 
+#[cfg(fuzzing)]
+pub(crate) fn inspect_first_packet(datagram: &[u8]) {
+    let door = Door::default();
+    door.accept(vec![StealthSecret::from_bytes([3; 32])]);
+    door.inspect(datagram);
+}
+
 /// Connections that have authenticated their first packet and not been taken up
 /// yet. A node takes them up as they arrive.
 const MAX_WAITING: usize = 1024;

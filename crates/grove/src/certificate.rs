@@ -46,6 +46,19 @@ pub(crate) fn make(
     identity: &PublicKey,
     statement: &Statement,
 ) -> CertificateDer<'static> {
+    holding(
+        key,
+        cbor::encode(|out| {
+            out.array(2)?.bytes(identity.encoded())?;
+            out.writer_mut().extend_from_slice(statement.encoded());
+            Ok(())
+        }),
+    )
+}
+
+/// A certificate with this in the statement extension.
+// spec: MWIR#node-certificates
+pub(crate) fn holding(key: &MeshKey, extension: Vec<u8>) -> CertificateDer<'static> {
     let mut parameters = CertificateParams::default();
     parameters.distinguished_name = DistinguishedName::new();
     parameters
@@ -56,11 +69,7 @@ pub(crate) fn make(
         rcgen::date_time_ymd(9999, 12, 31) + std::time::Duration::from_secs(24 * 60 * 60 - 1);
     parameters.custom_extensions = vec![CustomExtension::from_oid_content(
         STATEMENT_EXTENSION,
-        cbor::encode(|out| {
-            out.array(2)?.bytes(identity.encoded())?;
-            out.writer_mut().extend_from_slice(statement.encoded());
-            Ok(())
-        }),
+        extension,
     )];
     parameters
         .self_signed(&key.pair)
