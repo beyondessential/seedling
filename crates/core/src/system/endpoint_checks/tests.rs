@@ -257,6 +257,47 @@ async fn the_metadata_fault_does_not_ask_the_host() {
     assert!(description.contains("The runtime is listening there"));
 }
 
+// spec: INFRA#runtime-endpoint-checks
+#[tokio::test]
+async fn an_undetermined_check_gives_the_reason_of_every_container_it_tried() {
+    let probe = FakeProbe::answering(Probed::Reachable);
+    let names: Vec<String> = (0..MAX_CONTAINERS + 2).map(|i| format!("c{i}")).collect();
+    for (i, name) in names.iter().enumerate() {
+        probe
+            .from_containers
+            .lock()
+            .insert(name.clone(), Probed::Undetermined(format!("reason {i}")));
+    }
+    *probe.users.lock() = Some(names);
+
+    let watch = Watch::new(Endpoint::Metadata, &prefix());
+    let Checked::Undetermined(why) = watch.check(&probe).await else {
+        panic!("no container could be connected from");
+    };
+    for i in 0..MAX_CONTAINERS {
+        assert!(why.contains(&format!("c{i}: reason {i}")), "{why}");
+    }
+    assert!(!why.contains("c5"), "only the first few are tried: {why}");
+    assert!(why.contains("2 further containers were not tried"), "{why}");
+}
+
+// spec: INFRA#runtime-endpoint-checks
+#[test]
+fn an_attempt_that_could_not_be_made_over_either_protocol_keeps_both_reasons() {
+    let reason = |s: &str| Err(s.to_owned());
+    assert_eq!(
+        outcome([reason("no socket"), reason("no address")]),
+        Probed::Undetermined("no socket; no address".to_owned())
+    );
+    // A failure is what the check reports, whether or not the other protocol
+    // could be tried at all.
+    assert_eq!(
+        outcome([Ok(Some(refused(Protocol::Tcp))), reason("no address")]),
+        Probed::Unreachable(vec![refused(Protocol::Tcp)])
+    );
+    assert_eq!(outcome([Ok(None), Ok(None)]), Probed::Reachable);
+}
+
 #[tokio::test]
 async fn a_container_that_cannot_be_connected_from_is_passed_over() {
     let probe = FakeProbe::answering(Probed::Undetermined("it is not running".to_owned()));

@@ -275,9 +275,9 @@ impl Watch {
                 return Checked::Undetermined(format!("the containers could not be listed: {e}"));
             }
         };
-        let mut why = String::new();
         // One that is just starting or ending may have no network to connect
         // from, so the next is tried.
+        let mut why = Vec::new();
         for name in users.iter().take(MAX_CONTAINERS) {
             let from = Origin::Container(name);
             match probe
@@ -289,12 +289,19 @@ impl Watch {
                     let listening = self.listening(probe, &failures).await;
                     return Checked::Unreachable(self.describe(&failures, &listening));
                 }
-                Probed::Undetermined(reason) => {
-                    why = format!("could not connect from {name}: {reason}");
-                }
+                // Every container's reason. The last one tried stands for
+                // itself alone, and which it was is the listing's order.
+                Probed::Undetermined(reason) => why.push(format!("{name}: {reason}")),
             }
         }
-        Checked::Undetermined(why)
+        let mut undetermined = format!("could not connect from {}", why.join(", "));
+        let untried = users.len().saturating_sub(MAX_CONTAINERS);
+        if untried > 0 {
+            undetermined.push_str(&format!(
+                ", and {untried} further containers were not tried"
+            ));
+        }
+        Checked::Undetermined(undetermined)
     }
 
     /// Whether the runtime listens at the endpoint over each protocol that
@@ -510,12 +517,25 @@ async fn connect(sockets: NetworkSockets, addr: SocketAddr, protocols: &[Protoco
         ),
         within(Protocol::Udp, Box::pin(echo(udp, addr))),
     );
+    outcome([tcp, udp])
+}
+
+/// What the attempt over each protocol says together: every failure, or, where
+/// an attempt could not be made at all, every reason it could not.
+fn outcome(attempts: [Result<Option<Failure>, String>; 2]) -> Probed {
     let mut failures = vec![];
-    let mut undetermined = None;
-    for outcome in [tcp, udp] {
-        match outcome {
+    let mut undetermined: Option<String> = None;
+    for attempt in attempts {
+        match attempt {
             Ok(failure) => failures.extend(failure),
-            Err(reason) => undetermined = Some(reason),
+            // Both protocols' reasons: either on its own leaves out why the
+            // other could not be tried.
+            Err(reason) => {
+                undetermined = Some(match undetermined {
+                    Some(first) => format!("{first}; {reason}"),
+                    None => reason,
+                });
+            }
         }
     }
     match undetermined {
