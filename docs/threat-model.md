@@ -52,7 +52,10 @@ the web frontend's HTTP listener enforce authentication on every request.
 ### T2. Eavesdropping or tampering on OI transports
 
 A network attacker between an operator and the daemon must not be able to
-read or modify OI traffic.
+read or modify OI traffic. That includes an attacker who records traffic now
+to decrypt it once they have a quantum computer: connections between ends
+that support it use a hybrid post-quantum key exchange
+([TRN#key-exchange](../.workhorse/specs/interface/transport.md#key-exchange)).
 
 ### T3. Workloads escaping containment via a seedling bug
 
