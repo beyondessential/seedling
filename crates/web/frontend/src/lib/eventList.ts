@@ -98,11 +98,19 @@ export function withUnrecorded(list: EventList, unrecorded: SeedlingEvent[]): Se
   const time = (ev: SeedlingEvent) => new Date(ev.timestamp).getTime();
   const oldest = list.events.at(-1);
   const from = list.more && oldest ? time(oldest) : -Infinity;
-  const rest = unrecorded.filter((ev) => time(ev) >= from).sort((a, b) => time(b) - time(a));
+  // Each event's time is read once, and the rest are walked by their place:
+  // this runs again for every event that arrives while the page is open.
+  const rest = unrecorded
+    .map((ev) => ({ ev, at: time(ev) }))
+    .filter(({ at }) => at >= from)
+    .sort((a, b) => b.at - a.at);
   const out: SeedlingEvent[] = [];
+  let next = 0;
   for (const ev of list.events) {
-    while (rest.length > 0 && time(rest[0]) >= time(ev)) out.push(rest.shift()!);
+    const at = time(ev);
+    while (next < rest.length && rest[next].at >= at) out.push(rest[next++].ev);
     out.push(ev);
   }
-  return out.concat(rest);
+  for (; next < rest.length; next++) out.push(rest[next].ev);
+  return out;
 }
