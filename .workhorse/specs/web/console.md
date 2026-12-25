@@ -397,7 +397,7 @@ The console MUST let the operator:
 | --- | --- |
 | issue a ticket or an [invite link](../mesh/joining.md#invite-links), choosing the node type it admits | `write` |
 | redeem a ticket | `write` |
-| set the host's description and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
+| set the host's description, the DNS names it [announces](../mesh/connections.md#finding-peers) and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
 | expose a service, let more nodes use one, and turn its compression on or off | `write` |
 | turn relaying or a built-in service off, or let fewer nodes use a service | `dangerous` |
 | add an identity, and make one primary | `write` |
@@ -411,7 +411,7 @@ The console MUST let the operator:
 | [discard an identity](../mesh/identity.md#identity-keys) that cannot be read | `dangerous` |
 
 The console MUST show the choice of compression as the operator exposes a TCP service, with compression already chosen.
-As the operator issues a ticket, the console MUST show the addresses it will carry and let the operator add more.
+As the operator issues a ticket, the console MUST show the addresses it will carry and let the operator add more, and MUST let them choose [how long it lasts](../mesh/joining.md#invites).
 Before it discards an identity that cannot be read, the console MUST ask the operator to confirm, saying that the host begins a new mesh of one as a new node.
 The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
 The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.

@@ -99,6 +99,12 @@ That host MUST discard the shared identity without announcing its [departure](tr
 
 ## Several identities
 
+A device MAY be in several meshes at once.
+It MUST hold a separate identity in each, and MUST NOT relay from one to another, nor tell the nodes of one that it is in another.
+
+> [!NOTE]
+> Test and production are separate meshes, and a trainer or a support engineer needs both on one laptop.
+
 A host MUST be in one mesh at a time, and MAY hold several identities in it.
 Exactly one of a host's identities MUST be marked primary, and every connection the host opens MUST use it, other than one that redeems an invite for another identity.
 The first identity a host holds in its mesh is primary until an operator marks another.

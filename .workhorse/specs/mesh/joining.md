@@ -67,12 +67,13 @@ It MUST be redeemable at the one signer it names, and at no other.
 An invite is used once the node it admitted has connected under the mesh's own stealth secret.
 Until then, that node MAY present the invite again to finish joining, and the signer MUST refuse it to any other.
 A ticket MUST admit only a host node, and an invite link or an in-person code only a device node.
-A ticket MUST expire one day after it is issued, and an invite link one week after, by the clock of the signer that redeems it.
+A ticket MUST expire one day after it is issued, unless the operator issuing it chooses longer, up to 30 days, and an invite link one week after, by the clock of the signer that redeems it.
 A host signer that accepts an invite link from a [device signer](#where-an-invite-link-is-redeemed) MUST count the week from when it accepted it.
 An in-person code MUST stop working once the signer stops showing it.
 The person who issued an invite MUST be able to cancel it.
 
 > [!NOTE]
+> A server is often set up in an office and connected days later at its site, which a ticket good for only a day would not allow.
 > Two signers that cannot reach each other could not tell whether the other had already accepted an invite, so an invite good at both would admit two nodes.
 
 A node MUST NOT offer an invite that admits more than one node.
@@ -115,6 +116,7 @@ A host signer holding an invite link for a device signer MUST admit only a node 
 ### In person
 
 A signer MUST admit one node for each in-person code, and only once the person holding the signer has confirmed the node that is asking.
+Once it has admitted a node, the signer MUST show a new in-person code for the next person, until the person holding the signer stops.
 Joining in person MUST work with no server and no internet, between two devices that can reach each other.
 
 ## Admission

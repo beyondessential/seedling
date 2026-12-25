@@ -230,6 +230,24 @@ Weekly announcements are the evidence that a node is there. Each is about 3.5 KB
 
 #L11 builds dormancy, the change to when a former secret ends, ending one at once, and the fields a distrust entry needs. The year limit and offboarding matter once devices exist, and belong to the phones and laptops card. The fields come first, because a node too old to know them would cut off the people an entry keeps.
 
+### Common workflows
+
+Félix asked for the design to be checked against what people do every week, and not only against ideal cryptographic properties. Each of these was walked through the specs.
+
+| what happens | before the review |
+| --- | --- |
+| a central server's public address changes | every facility loses it until someone enters the new address at each. Fixed: servers can be found by DNS name |
+| a server is prepared in an office and connected days later | the ticket has expired. Fixed: a ticket can last up to 30 days |
+| forty people are enrolled on one day | a new code asked for each time. Fixed: the next code shows by itself, and each person is still confirmed |
+| one laptop is needed in test and in production | not said to be possible. Fixed: a device can be in several meshes |
+| a server is rebuilt on new hardware | it is a new node, so each other server's links to it and access lists have to be edited by hand |
+| the only server of a mesh dies | nobody is left who can admit a server, so every phone has to join again |
+| someone replaces their phone | a new invite from IT, and the old phone stays trusted until someone removes it or a year passes |
+| a facility and its phones set up offline are connected to central later | the ticket is refused, and merging meshes is planned after phones |
+| someone leaves, and IT looks for their phone in the list | it is listed by its model, among many the same |
+
+The last five are for Félix to decide.
+
 ### Learning a public address
 
 - Peers tell each other the address they see, which `noq` has as QUIC's address discovery extension (`send_observed_address_reports` and `receive_observed_address_reports`, both off by default). Turning it on for host nodes is the membership card's.

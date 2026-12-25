@@ -114,14 +114,18 @@ A node MUST announce its own addresses to its peers, in a statement signed by it
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
 A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
 An operator MAY give a host further addresses for a peer.
+Wherever an operator gives an address, whether for a peer or for their own host to announce, they MAY give a DNS name instead.
+A node MUST look a DNS name up afresh each time it tries the peer, and MUST treat what it finds as any other address.
 
 > [!NOTE]
+> A central server whose public address changes would otherwise be lost to every facility that knew only the old one, since none could reach it to be told the new.
+> The names are given ahead of time and announced, so nothing has to be done at each facility when the address changes.
 > The weekly announcement is how nodes that never connect to one another know that each is [still there](trust.md#nodes-not-heard-from).
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
 
-Finding peers MUST work without DNS and without DHCP, over link-local addresses where a node has no others.
+Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
 
 ### Learned addresses
 
@@ -164,4 +168,5 @@ The fault MUST say that a firewall between the two may be blocking the port, and
 
 > [!NOTE]
 > A node says nothing to those it does not answer, so the host cannot tell these apart.
-> A [learned address](#learned-addresses) does not count, since what answers there can be the site's router, with no mesh port forwarded and none needed.
+> An address found from a DNS name does not count, since the name can be out of date.
+> A [learned address](#learned-addresses) does not count either, since what answers there can be the site's router, with no mesh port forwarded and none needed.

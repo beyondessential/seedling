@@ -22,6 +22,8 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [x] A peer that claims a higher counter without a statement signed by the node's own key is disregarded (verifies spec: MIDN)
 - [x] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
 - [ ] A peer whose address answers while its mesh port does not gives a fault naming the port to allow (verifies spec: MCON)
+- [ ] A central server that announces a DNS name and then changes address is found again by facilities that knew only the old one (verifies spec: MCON)
+- [ ] With DNS down, a peer known by both a name and an address is reached at the address (verifies spec: MCON)
 - [ ] A learned address that answers while its mesh port does not gives no fault (verifies spec: MCON)
 - [ ] Hosts on a private network with no internet, DNS or Canopy join by ticket, find each other again after a restart, and relay for one another (verifies spec: MESH)
 - [ ] A host behind address translation announces the address a peer sees it at, and a host that joined through another reaches it there (verifies spec: MCON)
@@ -45,6 +47,10 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A host in a mesh of one redeems an invite from Canopy with no operator, and a host in a larger mesh does not (verifies spec: MJN)
 - [ ] A host that joined through Canopy is a host signer, and can issue the invite for the next one (verifies spec: MJN)
 - [ ] A device that has never joined presents a statement naming a mesh of its own, and the signer admits it regardless (verifies spec: MJN)
+
+- [ ] A ticket made to last 30 days is redeemed after a week, and one made with no choice is refused after a day (verifies spec: MJN)
+- [ ] Several people are enrolled in person one after another, each confirmed, with no code admitting two (verifies spec: MJN)
+- [ ] A device in two meshes uses services in both, and neither mesh's nodes learn of the other (verifies spec: MIDN)
 
 ## Trust
 
