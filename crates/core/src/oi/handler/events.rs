@@ -61,12 +61,18 @@ pub(crate) fn list(state: &OiState, query: EventsQuery) -> HandlerResult {
                 .map_err(|e| OiError::internal(format!("cannot read the event history: {e}")))?
         };
         for (event_id, event) in step.events {
-            let mut event: Value = serde_json::from_str(&event).map_err(|e| {
-                OiError::internal(format!(
-                    "event {event_id} in the history is unreadable: {e}"
-                ))
-            })?;
-            mask_response(state, &mut sensitive, &mut event)?;
+            // One event that cannot be served is left out, rather than taking
+            // the rest of the history with it.
+            let Ok(mut event) = serde_json::from_str::<Value>(&event).inspect_err(|e| {
+                tracing::error!(event_id, "an event in the history is unreadable: {e}");
+            }) else {
+                continue;
+            };
+            // spec: EVT#event-history
+            if let Err(e) = mask_response(state, &mut sensitive, &mut event) {
+                tracing::warn!(event_id, "an event is withheld: {}", e.message);
+                continue;
+            }
             let met = text
                 .as_ref()
                 .is_none_or(|text| event["type"] == GAP || contains(&event, text));

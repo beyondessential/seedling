@@ -253,10 +253,14 @@ The server MUST accept an `app` that names no registered app, and a type it does
 An event contains a text when one of its string values, at any depth, holds the text, ignoring case.
 The server MUST compare the text with the event as the response would carry it, after [masking](../runtime/secrets.md#responses-and-events).
 
+The server MUST leave out of the result an event whose app's [sensitive values](../runtime/secrets.md#sensitive-value) cannot be read, as the [event stream](#subscription) withholds such an event, and MUST return the events it can.
+
 > [!NOTE]
 > The events a gap stands for could have met any of those conditions, so a narrowed list shows the gap too.
 >
 > Matching against the unmasked event would let a client confirm a sensitive value by searching for it.
+>
+> One app whose sensitive values cannot be read would otherwise leave the whole history unreadable.
 
 The result is an object with these members.
 

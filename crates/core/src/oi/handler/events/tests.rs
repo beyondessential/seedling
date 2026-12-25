@@ -159,6 +159,31 @@ fn a_sensitive_value_is_neither_shown_nor_found() {
 
 // spec: EVT#event-history
 #[test]
+fn an_event_whose_app_cannot_be_read_is_left_out_of_a_page_it_still_gives() {
+    let oi = TestOi::new();
+    oi.call(
+        "/apps/create",
+        json!({ "app": "alpha", "script": crate::oi::test_support::PARAMS_SCRIPT }),
+    )
+    .unwrap();
+    seed(
+        &oi,
+        vec![
+            filed("the door is ajar"),
+            json!({ "type": "FaultFiled", "app": "beta", "description": "the gate is ajar" }),
+        ],
+    );
+    // As an app whose sensitive values cannot be read: alpha's are stored.
+    oi.state
+        .db
+        .call(|db| db.conn.execute_batch("DROP TABLE params"))
+        .unwrap();
+
+    assert_eq!(places(&oi, json!({})).0, [1]);
+}
+
+// spec: EVT#event-history
+#[test]
 fn conditions_that_cannot_be_read_are_refused() {
     let oi = TestOi::new();
     for params in [
