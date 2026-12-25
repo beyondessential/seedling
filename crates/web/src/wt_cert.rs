@@ -1,8 +1,10 @@
 use std::time::{Duration, SystemTime};
 
-use wtransport::Identity;
+use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use sha2::{Digest as _, Sha256};
 
-const CERT_VALIDITY_DAYS: u32 = 7;
+const CERT_VALIDITY: Duration = Duration::from_secs(7 * 86400);
 const ROTATION_LOOKAHEAD: Duration = Duration::from_secs(6 * 86400);
 /// How often the rotation task reconsiders the store.
 pub const ROTATION_TICK: Duration = Duration::from_secs(3600);
@@ -15,6 +17,42 @@ pub const ROTATION_TICK: Duration = Duration::from_secs(3600);
 /// were advertised.
 const SWAP_LOOKAHEAD: Duration = Duration::from_secs(2 * 3600);
 
+/// The WebTransport endpoint's certificate and the key it certifies.
+#[derive(Debug)]
+pub struct Identity {
+    pub certificate: CertificateDer<'static>,
+    pub key: PrivateKeyDer<'static>,
+}
+
+impl Clone for Identity {
+    fn clone(&self) -> Self {
+        Self {
+            certificate: self.certificate.clone(),
+            key: self.key.clone_key(),
+        }
+    }
+}
+
+impl Identity {
+    // spec: WEB#webtransport-certificate
+    fn self_signed(not_before: SystemTime, not_after: SystemTime) -> Self {
+        // SANs are never checked — browsers validate by hash via serverCertificateHashes.
+        let mut params =
+            CertificateParams::new(["seedling-web".to_owned()]).expect("hardcoded SAN is valid");
+        params.not_before = not_before.into();
+        params.not_after = not_after.into();
+        let key =
+            KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("the provider supports P-256");
+        let certificate = params
+            .self_signed(&key)
+            .expect("a key signs its own certificate");
+        Self {
+            certificate: certificate.into(),
+            key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        }
+    }
+}
+
 pub struct CertEntry {
     pub identity: Identity,
     pub hash: String,
@@ -23,17 +61,10 @@ pub struct CertEntry {
 
 impl CertEntry {
     fn generate() -> Self {
-        // SANs are never checked — browsers validate by hash via serverCertificateHashes.
-        let identity = Identity::self_signed_builder()
-            .subject_alt_names(["seedling-web"])
-            .from_now_utc()
-            .validity_days(CERT_VALIDITY_DAYS)
-            .build()
-            .expect("hardcoded SAN is valid");
-
+        let not_before = SystemTime::now();
+        let not_after = not_before + CERT_VALIDITY;
+        let identity = Identity::self_signed(not_before, not_after);
         let hash = cert_hash_hex(&identity);
-        let not_after =
-            SystemTime::now() + Duration::from_secs(u64::from(CERT_VALIDITY_DAYS) * 86400);
         Self {
             identity,
             hash,
@@ -43,8 +74,10 @@ impl CertEntry {
 }
 
 fn cert_hash_hex(identity: &Identity) -> String {
-    let digest = identity.certificate_chain().as_slice()[0].hash();
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(&identity.certificate)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 // spec: WEB#webtransport-certificate
@@ -114,7 +147,7 @@ impl CertStore {
     }
 
     pub fn current_identity(&self) -> Identity {
-        self.current.identity.clone_identity()
+        self.current.identity.clone()
     }
 }
 
@@ -133,6 +166,28 @@ mod tests {
             "cert hash is 32 bytes as hex"
         );
         assert!(store.next.is_none());
+    }
+
+    // spec: WEB#webtransport-certificate
+    // Browsers refuse a certificate pinned by hash whose key is not P-256 or
+    // whose validity period is longer than two weeks.
+    #[test]
+    fn the_certificate_meets_the_custom_certificate_requirements() {
+        let identity = CertStore::new().current_identity();
+        let (_, certificate) =
+            x509_parser::parse_x509_certificate(&identity.certificate).expect("a certificate");
+        assert_eq!(certificate.version(), x509_parser::x509::X509Version::V3);
+        let key = &certificate.public_key().algorithm;
+        assert_eq!(
+            key.algorithm,
+            x509_parser::oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY
+        );
+        let curve = key.parameters.as_ref().and_then(|p| p.as_oid().ok());
+        assert_eq!(curve, Some(x509_parser::oid_registry::OID_EC_P256));
+        let validity = certificate.validity();
+        assert!(validity.is_valid(), "valid from the moment it is made");
+        let days = (validity.not_after.timestamp() - validity.not_before.timestamp()) / 86400;
+        assert!(days <= 14, "{days} days");
     }
 
     // spec: WEB#webtransport-certificate
