@@ -294,4 +294,5 @@ The runtime MUST NOT hold back or stop a workload because a check fails.
 
 > [!NOTE]
 > A check from the host itself proves nothing, as the host's own traffic to its addresses does not pass the rules that apply to a container's network.
-> Apps that need neither outside names nor managed certificates keep working while an endpoint is unreachable, so the fault reports it without stopping anything.
+> The proxy asks the certificate endpoint about every hostname it terminates TLS for, so while that is unreachable no app answers over HTTPS, whichever way its certificate is obtained.
+> Other apps keep working, so the fault reports the block without stopping anything.
