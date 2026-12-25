@@ -47,11 +47,15 @@ An exposed service has these members:
 A host MUST expose only the services an operator has chosen to, and its [built-in services](#built-in-services).
 The runtime MUST refuse to expose a service whose name or port another has, those of built-in services included.
 The runtime MUST reject the deletion of a site service while it is the target of an exposed service.
+The runtime MUST refuse to expose a site service that has a [link](#links) among its endpoints, and MUST refuse to add a link to a site service that is exposed.
 A name and tags are what the exposing node says of itself, and a node MUST NOT take them as proof of what a service is.
 
 The exposing node MUST know which node opened each connection, whichever relays it passed through.
 The exposing node MUST refuse a connection from a node that the service's access leaves out, and one that [node types](overview.md#node-types) does not allow.
 A device node MUST NOT use a service of another device node, whatever its access says.
+
+> [!NOTE]
+> A node that passed on a peer's service would hide from that peer who was using it, and so get around its access.
 
 ## Links
 

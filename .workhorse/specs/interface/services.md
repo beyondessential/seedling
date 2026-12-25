@@ -60,7 +60,7 @@ The name MUST NOT be `localhost` or a `.localhost` name, compared case-insensiti
 > A name of digits and dots alone would be read as a malformed IPv4 address.
 
 A DNS name ending in `.mesh.internal` is a [mesh name](../mesh/addresses.md#mesh-names), and the endpoint is a [link](../mesh/services.md#links).
-The server MUST refuse such an endpoint with `requirements_invalid` where its `protocol` is `"http"`, or where the runtime knows no node of that name.
+The server MUST refuse such an endpoint with `requirements_invalid` where its `protocol` is `"http"`, where the runtime knows no node of that name, or where the site service is [exposed](../mesh/services.md#exposed-services).
 
 How the runtime routes each form of `remote_host` is specified in [endpoint addressing](../runtime/site-resources.md#endpoint-addressing).
 
