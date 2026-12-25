@@ -15,6 +15,7 @@ use crate::system::{
     BoxFuture, ContainerRuntime, ProcessManager, RESOLVER_BRIDGE,
     types::{
         ContainerState, ContainerStatus, SPEC_HASH_LABEL, TransientRestart, TransientUnitSpec,
+        version_label,
     },
 };
 use crate::system::{journal::INFRA_FIELD, priority::UnitStanding};
@@ -249,6 +250,9 @@ async fn start_slot(
                 resolver_ip.to_string(),
                 "--label".to_owned(),
                 format!("{SPEC_HASH_LABEL}={config_hash}"),
+                // spec: STS#infrastructure-status
+                "--label".to_owned(),
+                version_label("CoreDNS"),
                 // spec: ACTU#volume-mounts
                 "--volume".to_owned(),
                 volume_arg(&corefile_str, "/Corefile", true, true),
@@ -565,8 +569,33 @@ mod tests {
             image: None,
             image_id: image_id.map(str::to_owned),
             spec_hash: spec_hash.map(str::to_owned),
+            version: None,
             id_range: Some(RANGE),
         }
+    }
+
+    // spec: STS#infrastructure-status
+    #[tokio::test]
+    async fn a_started_resolver_records_the_version_it_runs() {
+        use std::sync::Arc;
+
+        use crate::system::{
+            ContainerRuntime,
+            stub::{StubContainerRuntime, StubProcessManager},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(StubContainerRuntime::new(dir.path().join("vols")));
+        let process = StubProcessManager::new(Arc::clone(&container));
+        let ip: Ipv6Addr = "fd5e:a5:bac1:fd00::53".parse().unwrap();
+        start_slot(RESOLVER_BLUE, &process, dir.path(), &ip, "cfg", RANGE)
+            .await
+            .unwrap();
+        let started = container.inspect(RESOLVER_BLUE).await.unwrap().unwrap();
+        assert_eq!(
+            started.version.as_deref(),
+            seedling_licences::infrastructure_version("CoreDNS")
+        );
     }
 
     // spec: DNS#resolver-replacement

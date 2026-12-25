@@ -31,7 +31,10 @@ use super::{
     ProxyConfig, ServiceRoute, SessionTable, TransientUnitSpec, UnitState, UnitSummary,
     host_report::{BTRFS_CHECK, Check, HostCheck, HostSource, btrfs},
     priority::{AppStandings, UnitStanding},
-    types::{ActiveState, Confinement, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit},
+    types::{
+        ActiveState, Confinement, ID_RANGE_LABEL, ImageUserFiles, SPEC_HASH_LABEL, UnitExit,
+        VERSION_LABEL,
+    },
     volume_store::{ConfinedEntry, ConfinedPath, ConfinedWriteError, RmdirOutcome, VolumeOwner},
 };
 
@@ -454,6 +457,7 @@ impl ContainerRuntime for StubContainerRuntime {
                 image: Some(c.spec.image.clone()),
                 image_id: Some(c.image_id.clone()),
                 spec_hash: c.spec.labels.get(SPEC_HASH_LABEL).cloned(),
+                version: c.spec.labels.get(VERSION_LABEL).cloned(),
                 id_range: c
                     .spec
                     .labels

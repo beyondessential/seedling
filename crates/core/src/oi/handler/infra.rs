@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use seedling_licences::INFRASTRUCTURE;
+use seedling_licences::infrastructure_version;
 use seedling_protocol::{
     error::OiError,
     infra::{Component, ComponentState, InfraStatus, Instance},
@@ -57,28 +57,16 @@ struct Found {
 impl Software {
     /// The version its [image](Self::image) carries.
     fn version(&self) -> &'static str {
-        INFRASTRUCTURE
-            .iter()
-            .find(|i| i.name == self.name)
-            .and_then(|i| i.version)
+        infrastructure_version(self.name)
             .expect("the runtime's own software is credited with its version")
     }
 
-    /// The version `image` carries, or `None` where it does not say.
+    /// The version an instance runs: the one recorded as the runtime started
+    /// it, or for an instance with none, its component's where it runs the
+    /// component's image.
     // spec: STS#infrastructure-status
-    fn version_in(&self, image: &str) -> Option<String> {
-        if image == self.image {
-            return Some(self.version().to_owned());
-        }
-        let (repository, tag) = split_reference(image);
-        if repository != split_reference(self.image).0 {
-            return None;
-        }
-        // A tag may end with a build serial of its own.
-        let version = tag?.split('-').next()?;
-        let numbered = version.starts_with(|c: char| c.is_ascii_digit())
-            && version.chars().all(|c| c.is_ascii_digit() || c == '.');
-        numbered.then(|| version.to_owned())
+    fn version_of(&self, recorded: Option<String>, image: Option<&str>) -> Option<String> {
+        recorded.or_else(|| (image == Some(self.image)).then(|| self.version().to_owned()))
     }
 
     async fn find(&self, state: &OiState) -> Found {
@@ -93,7 +81,7 @@ impl Software {
                         name: Some((*name).to_owned()),
                         // What traffic follows is the component's to say.
                         serving: None,
-                        version: c.image.as_deref().and_then(|i| self.version_in(i)),
+                        version: self.version_of(c.version, c.image.as_deref()),
                         image: c.image,
                         started_at: c.started_at.and_then(|t| Timestamp::try_from(t).ok()),
                     });
@@ -116,16 +104,6 @@ impl Software {
             image: Some(self.image.to_owned()),
             instances: found.whole.then_some(found.running),
         }
-    }
-}
-
-/// An image reference's repository and its tag, leaving out any digest.
-fn split_reference(image: &str) -> (&str, Option<&str>) {
-    let named = image.split_once('@').map_or(image, |(named, _)| named);
-    match named.rsplit_once(':') {
-        // A colon before the last slash is a port's.
-        Some((repository, tag)) if !tag.contains('/') => (repository, Some(tag)),
-        _ => (named, None),
     }
 }
 

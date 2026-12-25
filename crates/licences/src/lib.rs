@@ -109,6 +109,15 @@ pub const INFRASTRUCTURE: [Infrastructure; 6] = [
     },
 ];
 
+/// The version of the infrastructure software credited as `name`, where the
+/// credits give one.
+pub fn infrastructure_version(name: &str) -> Option<&'static str> {
+    INFRASTRUCTURE
+        .iter()
+        .find(|i| i.name == name)
+        .and_then(|i| i.version)
+}
+
 impl Infrastructure {
     /// The version as it is shown.
     pub fn shown_version(&self) -> &'static str {
