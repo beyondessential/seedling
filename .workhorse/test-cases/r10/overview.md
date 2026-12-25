@@ -7,12 +7,14 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 - [ ] A node whose peers have rotated their mesh keys several times while it was away reconnects to them with no operator involved (verifies spec: MIDN)
 - [ ] A node that missed a stealth secret rotation returns under the former secret, and is given the new one (verifies spec: MCON)
-- [ ] Once an operator ends a former stealth secret, a node that holds only that one gets no answer (verifies spec: MCON)
+- [ ] A former stealth secret stops being accepted by itself once every trusted node holds the new one, and not while one is still away (verifies spec: MCON)
+- [ ] Two rotations made on either side of a partition settle on the same secret everywhere once it heals (verifies spec: MCON)
 - [ ] A node restored from an old snapshot rejoins, and files no fault (verifies spec: MIDN)
 - [ ] Two machines cloned with the same identity each file a fault, which clears once one of them has a new identity (verifies spec: MIDN)
 - [ ] A sender without the stealth secret gets no answer to any packet, including one with an unknown QUIC version and one with a short connection ID (verifies spec: MCON)
 - [ ] Packets recorded from two connections in the same mesh share no fixed bytes that would match them to each other (verifies spec: MCON)
-- [ ] A key of an algorithm outside the mesh's minimum is refused (verifies spec: MIDN)
+- [ ] Two nodes that share a stronger algorithm use it, and refuse a connection that offers only a weaker one (verifies spec: MIDN)
+- [ ] A peer that claims a higher counter without a statement signed by the node's own key is disregarded (verifies spec: MIDN)
 - [ ] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
 - [ ] A peer whose address answers while its mesh port does not gives a fault naming the port to allow (verifies spec: MCON)
 
@@ -24,25 +26,33 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A device signer's link can admit neither a signer nor a host node, including when a host signer redeems it (verifies spec: MJN)
 - [ ] Distrusting a device signer cancels the links that host signers hold for it (verifies spec: MJN)
 - [ ] Two hosts settle on the right mesh for each row of the joining table, and two meshes of several nodes are refused (verifies spec: MJN)
+- [ ] A join cut off after the approval was signed finishes when the node tries again (verifies spec: MJN)
+- [ ] A host that leaves its mesh is back in a mesh of one under a new identity, and its departure means nothing in another mesh (verifies spec: MJN)
 - [ ] A host in a mesh of one redeems an invite from Canopy with no operator, and a host in a larger mesh does not (verifies spec: MJN)
 
 ## Trust
 
 - [ ] A distrusted signer's approvals stop counting, including those made by signers that only it had admitted (verifies spec: MTRU)
-- [ ] A departed signer's approvals still count (verifies spec: MTRU)
+- [ ] A device admitted by a phone that is later distrusted keeps working with every server it has connected to (verifies spec: MTRU)
+- [ ] A phone admitted by another phone reaches a server it has never met (verifies spec: MTRU)
+- [ ] A node whose admitting signer is distrusted takes the signer of the entry as a trust root (verifies spec: MTRU)
+- [ ] The approvals a departed signer listed still count, and any other made with its key does not (verifies spec: MTRU)
+- [ ] A device signer's approval of a server as a device does not let it be distrusted as one (verifies spec: MESH)
 - [ ] Two nodes that only approve each other are not trusted (verifies spec: MTRU)
-- [ ] A distrust entry stays in force after the signer that made it is distrusted (verifies spec: MTRU)
+- [ ] Once a signer is distrusted, only those of its distrust entries that the entry against it lists stay in force (verifies spec: MTRU)
+- [ ] Two signers that distrust each other are both distrusted (verifies spec: MTRU)
 - [ ] A device signer with no server in reach distrusts a device, and the entry spreads once it next meets a peer (verifies spec: MTRU)
 - [ ] A distrust entry against a device applies at once, and closes its open connections (verifies spec: MTRU)
 - [ ] A distrust entry against a host node waits on each host for an operator, so one compromised server cannot cut the others off (verifies spec: MTRU)
 - [ ] A device signer's distrust entry against a host node is ignored by every node (verifies spec: MTRU)
-- [ ] The confirmation for distrusting a signer lists every node it let in, including one that stays trusted through another signer (verifies spec: MTRU)
+- [ ] The confirmation for distrusting a signer lists every node it let in, including one that stays trusted through another signer and one that joined by its link (verifies spec: MTRU)
 
 ## Services
 
 - [ ] An app reaches a service on another host through a site service, with nothing in the app naming the mesh (verifies spec: MSVC)
 - [ ] A container cannot reach a mesh address, or a built-in service, without a link (verifies spec: MSVC)
 - [ ] A device cannot use a built-in service, nor another device's service, directly or through a relay (verifies spec: MSVC)
+- [ ] A site service with a link among its endpoints can't be exposed, and an exposed one can't be given a link (verifies spec: MSVC)
 - [ ] A client is refused at once when the service at the far end is down (verifies spec: MSVC)
 - [ ] The service sees the mesh address of the node that connected, including through a relay (verifies spec: MSVC)
 - [ ] A UDP packet too large for one datagram still arrives (verifies spec: MSVC)

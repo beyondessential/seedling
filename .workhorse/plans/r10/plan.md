@@ -15,7 +15,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] FortiGate handling, alongside the cards after it
 - [ ] Membership, and joining by ticket
 - [ ] Services linked between hosts, with the connection log
-- [ ] Joining through Canopy
+- [ ] Joining through Canopy, which needs Canopy to refuse a second node ID from a host until one of its administrators allows it
 - [ ] Relaying and several paths
 - [ ] Canopy calls through a peer, and journal copies
 - [ ] Service discovery
@@ -34,7 +34,14 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Transport library
 
-`noq` replaces `quinn`. It is a maintained fork with multipath. About 20 files under `crates/` mention `quinn`, which stays as a dependency of `wtransport` and `reqwest`. The swap hasn't been tried. iroh itself is out, because it can't yet do post-quantum identities.
+`noq` replaces `quinn`. It is a maintained fork with multipath. iroh itself is out, because it can't yet do post-quantum identities.
+
+#C11 found the swap small, and moved the web interface's WebTransport endpoint to `noq` as well, through `web-transport-noq` in place of `wtransport`. `quinn` is no longer compiled at all. It stays in `Cargo.lock` only for a feature of `reqwest` that Seedling doesn't turn on.
+
+What #C11 found in `noq` 1.7.0 that the mesh has to allow for:
+
+- `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. Mesh code that reads a header and then the rest will meet this. It is fixed upstream (pull request 948) but not released.
+- Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. The mesh uses multipath, so check that both are fixed in the release it ships with.
 
 ## Cryptography
 
@@ -134,6 +141,7 @@ Hidden traffic has no pattern to match, so the way to allow it is a rule by port
 
 - **Connections:** the wire formats of signed statements and of the first packets, and which hash makes a node ID.
 - **Membership:** the interface between the daemon and the mesh process, and how many wrong PINs a link allows.
+- **Journals:** the size limit on the copies a node keeps for its peers.
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
 
@@ -142,7 +150,6 @@ Hidden traffic has no pattern to match, so the way to allow it is a rule by port
 - [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card. A block may change the hiding design or bring the TCP fallback forward
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
-- [ ] How much work is the `noq` swap?
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
@@ -155,6 +162,10 @@ Hidden traffic has no pattern to match, so the way to allow it is a rule by port
 - **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. Keeping the identity key out of TLS also frees its algorithm from what TLS libraries support.
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
 - **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
+- **Servers go on approving whoever they meet.** Some devices let in by a stolen phone therefore stay trusted after it is removed, and a person has to pick them out of the list. The alternative is that everyone an IT phone had admitted loses access to Tamanu when that phone is replaced, which is far more common.
+- **No operator action for algorithms or old secrets.** Each node uses the strongest algorithm it shares with its peer, and drops old secrets once every node has the new one. A mesh-wide setting would let one server shut out all the others.
+- **A node's type is fixed.** Promoting a member to a signer in place may come later. Until then it joins again with a new identity.
+- **One mesh for each host.** Being in several would touch joining, leaving, Canopy, services and the console, with no need for it yet.
 - **No operator signatures anywhere in the mesh.** Other nodes could check them only where servers share operators, which can't be assumed.
 - **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and local IT can act without waiting for anyone.
 - **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
