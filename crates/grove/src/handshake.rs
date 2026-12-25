@@ -115,7 +115,14 @@ impl Handshake {
     }
 
     pub(crate) fn client(self: &Arc<Self>) -> rustls::ClientConfig {
-        let mut tls = rustls::ClientConfig::builder_with_provider(PROVIDER.clone())
+        self.client_with(PROVIDER.clone())
+    }
+
+    pub(crate) fn client_with(
+        self: &Arc<Self>,
+        provider: Arc<CryptoProvider>,
+    ) -> rustls::ClientConfig {
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .expect("the provider has TLS 1.3")
             .dangerous()

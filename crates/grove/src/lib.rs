@@ -4,11 +4,13 @@
 //! It knows nothing of the program around it, which gives it a socket, an
 //! identity key, somewhere to keep its state and the answer to who is trusted.
 
+mod book;
 mod cbor;
 mod certificate;
 mod handshake;
 pub mod id;
 pub mod key;
+pub mod node;
 pub mod secret;
 pub mod state;
 pub mod statement;

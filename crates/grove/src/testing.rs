@@ -33,14 +33,15 @@ pub(crate) enum Fate {
 
 type Rule = Box<dyn FnMut(&Datagram) -> Fate + Send>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Inbox {
     datagrams: VecDeque<Datagram>,
     reader: Option<Waker>,
 }
 
 struct State {
-    inboxes: HashMap<SocketAddr, Inbox>,
+    /// Those of the sockets last opened at each address.
+    inboxes: HashMap<SocketAddr, Arc<Mutex<Inbox>>>,
     recorded: Vec<Datagram>,
     rule: Rule,
 }
@@ -58,14 +59,16 @@ impl Network {
     }
 
     pub(crate) fn socket(&self, address: SocketAddr) -> Box<dyn AsyncUdpSocket> {
+        let inbox = Arc::new(Mutex::new(Inbox::default()));
         self.0
             .lock()
             .unwrap()
             .inboxes
-            .insert(address, Inbox::default());
+            .insert(address, inbox.clone());
         Box::new(Socket {
             network: self.clone(),
             address,
+            inbox,
         })
     }
 
@@ -111,7 +114,8 @@ impl Network {
     }
 
     fn deliver(&self, datagram: Datagram) {
-        if let Some(inbox) = self.0.lock().unwrap().inboxes.get_mut(&datagram.to) {
+        if let Some(inbox) = self.0.lock().unwrap().inboxes.get(&datagram.to) {
+            let mut inbox = inbox.lock().unwrap();
             inbox.datagrams.push_back(datagram);
             if let Some(reader) = inbox.reader.take() {
                 reader.wake();
@@ -130,6 +134,7 @@ impl fmt::Debug for Network {
 struct Socket {
     network: Network,
     address: SocketAddr,
+    inbox: Arc<Mutex<Inbox>>,
 }
 
 impl AsyncUdpSocket for Socket {
@@ -143,8 +148,7 @@ impl AsyncUdpSocket for Socket {
         buffers: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        let mut state = self.network.0.lock().unwrap();
-        let inbox = state.inboxes.get_mut(&self.address).unwrap();
+        let mut inbox = self.inbox.lock().unwrap();
         let mut received = 0;
         for (buffer, meta) in buffers.iter_mut().zip(meta) {
             let Some(datagram) = inbox.datagrams.pop_front() else {
