@@ -19,6 +19,11 @@ use crate::{
 /// Which connection something came by.
 pub(crate) type ConnectionNumber = usize;
 
+/// How many statements of a stealth secret that a node cannot act on it keeps
+/// to pass on.
+// spec: MWIR#stealth-secret-statements
+const MAX_LIMITED_SECRETS: usize = 16;
+
 #[derive(Debug, Snafu)]
 pub enum BookError {
     #[snafu(display("{source}"), context(false))]
@@ -270,8 +275,18 @@ impl Book {
         {
             return Ok(false);
         }
-        self.state.save(&Change::LimitedSecret(signed.encode()))?;
+        // spec: MWIR#stealth-secret-statements
+        let kept: Vec<_> = self
+            .limited_secrets
+            .iter()
+            .map(|held| &held.signed)
+            .chain([&signed])
+            .collect();
+        let over = kept.len().saturating_sub(MAX_LIMITED_SECRETS);
+        let encoded = kept[over..].iter().map(|held| held.encode()).collect();
+        self.state.save(&Change::LimitedSecrets(encoded))?;
         self.revision += 1;
+        self.limited_secrets.drain(..over);
         self.limited_secrets.push(Passing {
             signed,
             revision: self.revision,
@@ -470,6 +485,23 @@ mod tests {
             out.u8(5)?.array(0)?;
             out.u8(6)?.u8(0)?;
             out.u8(7)?.bytes(&[0; 16])?;
+            out.i8(-1)?.bool(true)?;
+            Ok(())
+        });
+        Signed {
+            key: signer.public().clone(),
+            statement: Statement::verify(&sign_body(signer, &body), signer.public()).unwrap(),
+        }
+    }
+
+    fn limited_secret(signer: &IdentityKey, number: u64) -> Signed {
+        let body = cbor::encode(|out| {
+            out.map(6)?;
+            out.u8(1)?.u8(2)?;
+            out.u8(2)?.bytes(MESH.as_bytes())?;
+            out.u8(3)?.bytes(signer.node_id().as_bytes())?;
+            out.u8(4)?.u64(number)?;
+            out.u8(5)?.bytes(secret(number as u8).as_bytes())?;
             out.i8(-1)?.bool(true)?;
             Ok(())
         });
@@ -680,5 +712,25 @@ mod tests {
         );
         assert!(book.announced(own.node_id()).is_none());
         assert_eq!(book.revision(), 1);
+    }
+
+    // spec: MWIR#stealth-secret-statements
+    #[test]
+    fn only_so_many_statements_of_a_secret_are_kept_to_pass_on() {
+        let (state, mut book) = book();
+        let one = identity(1);
+        let limited: Vec<_> = (0..MAX_LIMITED_SECRETS as u64 + 4)
+            .map(|number| limited_secret(&one, number))
+            .collect();
+        for signed in &limited {
+            assert!(book.hold_limited_secret(signed.clone(), None).unwrap());
+            assert!(!book.hold_limited_secret(signed.clone(), None).unwrap());
+        }
+        assert_eq!(book.limited_secrets.len(), MAX_LIMITED_SECRETS);
+
+        let kept = &limited[limited.len() - MAX_LIMITED_SECRETS..];
+        for book in [&book, &Book::open(state.clone()).unwrap()] {
+            assert_eq!(book.passing_since(0, 0), kept);
+        }
     }
 }

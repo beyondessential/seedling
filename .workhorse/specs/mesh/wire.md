@@ -157,6 +157,12 @@ A statement of a new stealth secret, made on a [rotation](connections.md#rotatio
 
 The stealth secret a mesh begins with has the number 0, and has no statement.
 
+A node MUST keep at most 16 statements of a stealth secret that it has [disregarded](#unknown-fields) for a field it does not know, and MUST discard first those it has held longest.
+
+> [!NOTE]
+> A node keeps these only to carry to newer nodes, and nothing replaces them as each announcement replaces the one before it.
+> Without a limit, a signer could have every node of the mesh keep as many as it cared to sign.
+
 ### Announcements
 
 A node's announcement of its [addresses](connections.md#finding-peers), and of the latest stealth secret it holds, MUST have these fields as well:

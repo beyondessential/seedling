@@ -62,8 +62,9 @@ pub enum Change {
     /// A stealth secret of the mesh that is no longer accepted, and is to be
     /// forgotten but for its ID.
     Retired(SecretId),
-    /// A statement of a stealth secret that is only to be passed on.
-    LimitedSecret(Vec<u8>),
+    /// The statements of stealth secrets that are only to be passed on, in
+    /// place of any kept before.
+    LimitedSecrets(Vec<Vec<u8>>),
     /// The announcements to keep for a node, in place of any kept before.
     Announcements { node: NodeId, signed: Vec<Vec<u8>> },
 }
@@ -103,7 +104,10 @@ impl fmt::Debug for Change {
                 .finish_non_exhaustive(),
             Self::Secret(saved) => f.debug_tuple("Secret").field(saved).finish(),
             Self::Retired(id) => f.debug_tuple("Retired").field(id).finish(),
-            Self::LimitedSecret(..) => f.debug_tuple("LimitedSecret").finish_non_exhaustive(),
+            Self::LimitedSecrets(kept) => f
+                .debug_struct("LimitedSecrets")
+                .field("kept", &kept.len())
+                .finish(),
             Self::Announcements { node, signed } => f
                 .debug_struct("Announcements")
                 .field("node", node)
@@ -153,7 +157,7 @@ impl Saved {
                 self.secrets.retain(|held| held.secret.id() != id);
                 self.retired.insert(id);
             }
-            Change::LimitedSecret(signed) => self.limited_secrets.push(signed),
+            Change::LimitedSecrets(signed) => self.limited_secrets = signed,
             Change::Announcements { node, signed } => {
                 self.announcements.insert(node, signed);
             }
@@ -201,7 +205,7 @@ mod tests {
         });
         let mut saved = Saved::default();
         saved.apply(&change);
-        saved.apply(&Change::LimitedSecret(vec![0xab; 64]));
+        saved.apply(&Change::LimitedSecrets(vec![vec![0xab; 64]]));
 
         for shown in [format!("{change:?}"), format!("{saved:?}")] {
             assert!(!shown.contains("171, 171"), "{shown}");
