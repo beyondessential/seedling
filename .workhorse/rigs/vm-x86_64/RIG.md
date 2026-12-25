@@ -2,8 +2,8 @@
 purpose: >-
   The commit's own .deb installed in a virtual machine on the BES Linux image, the one Seedling is
   deployed on: real podman, systemd, nftables, Caddy and btrfs. For daemon, runtime, networking,
-  packaging and sign-in work on an x86_64 machine; not for front-end work, which the app rig does
-  sooner, and which this rig's web UI has no live events for.
+  packaging and sign-in work on an x86_64 machine; not for front-end work, which the app rig is
+  quicker for.
 description: >-
   A virtual machine on the deployed Linux image, with the commit installed from its package and demo
   apps running. Slower to build than the app rig.
@@ -30,6 +30,9 @@ machine:
   memoryMb: 6144
   diskGb: 40
   forward: 7894
+ports:
+  events: { protocols: [udp] }
+  https: { guest: 443 }
 serve:
   ready: { timeoutSeconds: 300 }
 env:
@@ -57,7 +60,10 @@ Drive it with `rig exec`, which runs a command in the guest as `ubuntu`, who has
 - `workhorse-local rig exec <lease> -- sudo podman ps` lists what the daemon runs. Podman, systemd and nftables in the guest are the lease's own, so change them freely: `rig reset` puts the machine back as it was seeded.
 - `workhorse-local rig exec <lease> -- rig-curl https://hello-world.demo.internal/` reaches a demo app through the proxy, as an outside client would.
 
-The rig's port reaches the web UI's HTTP port and nothing else in the guest, because a machine rig forwards one TCP port. Live events use a UDP port, so the web UI here does not update by itself, and the demo apps cannot be opened in a browser on the host.
+From the host:
+
+- The rig's URL is the web UI, live events included.
+- The lease's `https` port is the proxy's port 443. Its number is in `ports` in what `rig lease` prints. `curl -k --connect-to '::127.0.0.1:<port>' https://hello-world.demo.internal/` reaches a demo app through it. For a browser, point the app's hostname at 127.0.0.1 in `/etc/hosts` and open `https://hello-world.demo.internal:<port>/`.
 
 What the seed changes beyond installing the package, all in `rigs/shared/vm/guest-seed`:
 
@@ -72,7 +78,5 @@ Two faults of the system under test show here:
 - `workloads-tour` is left out of the demo apps, because installing it takes every other app offline.
 
 A build takes several minutes. The compiler cache is kept between builds in `~/.cache/seedling/`, and the image (about 3.4 GB) is downloaded once per machine.
-
-The image boots only by UEFI. If a build stops waiting for SSH and the machine's console log is empty, the installed Workhorse client starts QEMU without UEFI firmware, and needs updating.
 
 The image release is pinned here, in the other architecture's recipe and in `docs/dev-vm.yaml`. `etc/ci/check-vm-image-pin.sh` checks that they agree.

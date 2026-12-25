@@ -12,10 +12,13 @@ sudo systemctl enable --now podman.socket
 # is already the one the rig needs.
 dropin() {
     sudo install -d "/etc/systemd/system/$1.d"
-    printf '[Service]\nExecStartPre=\nExecStart=\nExecStart=%s\n' "$2" | sudo tee "/etc/systemd/system/$1.d/rig.conf" > /dev/null
+    printf '[Service]\nImportCredential=rig.*\nExecStartPre=\nExecStart=\nExecStart=%s\n' "$2" | sudo tee "/etc/systemd/system/$1.d/rig.conf" > /dev/null
 }
 dropin seedling.service "/usr/bin/seedling --data-dir /var/lib/seedling --audit-log /var/log/seedling/audit.log --interface lo"
-dropin seedling-web.service "/usr/bin/seedling-web --config /etc/seedling/web.toml --daemon-fingerprint-file /var/lib/seedling/oi.fingerprint --key-file /var/lib/seedling/web.key --listen 0.0.0.0:7894 --wt-interface lo"
+# The browser is told to open live events on the port they are bound to, so that
+# is the port the lease's host forwards, which the guest is given as it boots.
+# shellcheck disable=SC2016 # expanded by the unit's shell
+dropin seedling-web.service '/bin/sh -c "exec /usr/bin/seedling-web --config /etc/seedling/web.toml --daemon-fingerprint-file /var/lib/seedling/oi.fingerprint --key-file /var/lib/seedling/web.key --listen 0.0.0.0:7894 --wt-listen 0.0.0.0:$$(cat %d/rig.port.events 2>/dev/null || echo 7893)"'
 
 # Seedling's proxy and resolver containers connect to the daemon on the host,
 # which the image's firewall drops: without these no app answers over HTTPS and
@@ -36,6 +39,9 @@ hash="$(printf %s seedling-rig | argon2 "$(head -c 16 /dev/urandom | base64)" -i
 sudo sed -i "s|^# password_hash = .*|password_hash = '$hash'|" /etc/seedling/web.toml
 sudo grep -q '^password_hash = ' /etc/seedling/web.toml || { echo "web.toml has no password_hash line to set" >&2; exit 1; }
 sudo ufw allow 7894/tcp > /dev/null
+# The live events port differs from lease to lease. Everything the host forwards
+# arrives from this address, QEMU's name for the host.
+sudo ufw allow from 10.0.2.2 proto udp > /dev/null
 sudo systemctl restart seedling-web
 
 sudo install -m 755 seedling/.workhorse/rigs/shared/vm/rig-ctl seedling/.workhorse/rigs/shared/vm/rig-curl /usr/local/bin/
