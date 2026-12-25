@@ -1,0 +1,24 @@
+# Plan: hidden, encrypted connections between two mesh nodes
+
+The behaviour is in R10's mesh specs, and the formats are in this card's own spec, Mesh wire formats (MWIR). R10's plan has the order of work, the cryptography choices and the prototypes.
+
+## Notes from drafting the spec
+
+- **`noq` answers strangers in a third way** that R10's plan doesn't list. A short-header packet with a connection ID it once issued gets a stateless reset after the connection has ended (`Endpoint::handle` in `noq-proto` 1.7.0), so a recorded packet sent again would be answered. A connection ID generator whose `validate` always fails turns this off. The same reset is sent for initial packets when the endpoint has no server config, so give every endpoint one.
+- **`grease_quic_bit` is on by default** in `EndpointConfig` and has to be turned off, since the filter tells beacons from QUIC by that bit.
+- **One `noq` endpoint for each accepted stealth secret**, all behind the filter on one socket, is the simplest fit: `noq` takes one crypto config per endpoint, and has no way to say which secret a packet came under. Not tried yet.
+- **The filter adds no bytes to a datagram.** R10's measurements leave about 5 bytes to spare on a link with an MTU of 1,280. It has to work through each segment where `noq` hands over several datagrams at once.
+- `aws-lc-rs` has AES-256-CTR with a caller's counter block (`cipher::EncryptingKey::ctr`), and makes ML-DSA keys from a 32-byte seed (`PqdsaKeyPair::from_seed`). The seed is what to keep and seal, since it is small enough for a TPM.
+- The TPM code is in `crates/linux`, behind the `KeyStore` trait in `seedling-core`, which grove can't depend on. Grove needs a trait of its own for keeping keys, which that code then serves.
+- The provider in `seedling-protocol` lists X25519 and others beside X25519MLKEM768. Grove takes that provider and narrows its groups to the one.
+
+## Open questions
+
+- [ ] Which CBOR crate? `ciborium` and `minicbor` are the candidates, and the encoding has to be deterministic
+- [ ] Does grove depend on `seedling-protocol` for the provider? That crate also brings in the operator interface's client, which a phone app has no use for
+
+## Trade-offs
+
+- **The mesh key statement goes in a greeting after TLS, and not in a certificate.** It costs a round trip when a connection opens. In exchange the node called says nothing about itself until the caller has proven who it is, a refused counter has a way to be answered, and no X.509 is involved.
+- **CBOR, and not JSON.** Statements are mostly keys and signatures, which JSON would have to carry as text.
+- **SHA-256 for node IDs,** as for operator key fingerprints. Taking over a node ID means finding a second key with the same digest, which stays out of reach of a quantum computer.

@@ -40,21 +40,22 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html) | stop signals, under [CTR](language/container.md) |
 | [PostgreSQL 18](https://www.postgresql.org/docs/18/) | Postgres clusters, databases, roles, extensions and connection URIs, under [PGDB](language/postgres.md), [PGCL](runtime/postgres/clusters.md), [PGDA](runtime/postgres/databases.md) |
 | [CloudNativePG image volume extensions](https://cloudnative-pg.io/docs/current/imagevolume_extensions) | the layout of extension images, under [PGCL](runtime/postgres/clusters.md) |
-| [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) | QUIC, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [SHL](interface/shells.md), [FWD](interface/port-forwards.md), [PRX](runtime/proxy.md), [MCON](mesh/connections.md) |
-| [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md), [MCON](mesh/connections.md) |
+| [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) | QUIC, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [SHL](interface/shells.md), [FWD](interface/port-forwards.md), [PRX](runtime/proxy.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
+| [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
 | [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md), [MSVC](mesh/services.md) |
-| [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md), [MCON](mesh/connections.md) |
+| [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) | the QUIC bit, under [MWIR](mesh/wire.md) |
+| [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md), [MCON](mesh/connections.md), [MWIR](mesh/wire.md) |
 | [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) | the X25519MLKEM768 key exchange group, under [TRN](interface/transport.md), [WEB](web/serving.md), [MCON](mesh/connections.md) |
 | [RFC 9147](https://www.rfc-editor.org/rfc/rfc9147) | DTLS 1.3, under [ING](language/ingress.md) |
-| [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) | raw public keys in TLS, under [TRN](interface/transport.md) |
-| [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) | ALPN, under [TRN](interface/transport.md) |
+| [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) | raw public keys in TLS, under [TRN](interface/transport.md), [MWIR](mesh/wire.md) |
+| [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) | ALPN, under [TRN](interface/transport.md), [MWIR](mesh/wire.md) |
 | [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066) | server name indication, under [TLS](runtime/tls/certificates.md) |
 | [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) | Ed25519, under [CLI](interface/client.md), [TRN](interface/transport.md) |
 | [RFC 8410](https://www.rfc-editor.org/rfc/rfc8410) | Ed25519 keys in PKIX, under [CLI](interface/client.md), [TRN](interface/transport.md) |
-| [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480) | elliptic-curve keys in PKIX, under [TRN](interface/transport.md) |
+| [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480) | elliptic-curve keys in PKIX, under [TRN](interface/transport.md), [MWIR](mesh/wire.md) |
 | [RFC 5915](https://www.rfc-editor.org/rfc/rfc5915) | elliptic-curve private keys, under [CLI](interface/client.md) |
 | [RFC 5958](https://www.rfc-editor.org/rfc/rfc5958) | private key encoding, under [CLI](interface/client.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md) |
-| [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) | X.509 certificates and SubjectPublicKeyInfo, under [TRN](interface/transport.md), [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md) |
+| [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) | X.509 certificates and SubjectPublicKeyInfo, under [TRN](interface/transport.md), [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md), [MWIR](mesh/wire.md) |
 | [RFC 2986](https://www.rfc-editor.org/rfc/rfc2986) | certificate signing requests, under [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [TCAN](runtime/tls/canopy.md) |
 | [RFC 7468](https://www.rfc-editor.org/rfc/rfc7468) | PEM encoding, under [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md) |
 | [RFC 9525](https://www.rfc-editor.org/rfc/rfc9525) | service identity and wildcard matching, under [TLS](runtime/tls/certificates.md) |
@@ -65,20 +66,24 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [age](https://age-encryption.org/v1) | the Canopy registration export, under [CNPY](runtime/canopy.md) |
 | Canopy's [machines, applications, and identities](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/servers/overview.md) (FLT) and [device trust model](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/private-server/device-trust.md) (DTR) | machines and devices, under [CNPY](runtime/canopy.md) |
 | Canopy's [identity tokens](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/identity-tokens.md) (IDT) | identity tokens, under [META](runtime/metadata-endpoint.md), [POD](language/pod.md) |
-| [FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) | SHA-256 and SHA-512, under [TRN](interface/transport.md), [DEFN](interface/definitions.md), [INFRA](runtime/infrastructure.md), [WEB](web/serving.md), [RND](language/random.md), [ENC](language/encoding.md) |
+| [FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) | SHA-256 and SHA-512, under [TRN](interface/transport.md), [DEFN](interface/definitions.md), [INFRA](runtime/infrastructure.md), [WEB](web/serving.md), [RND](language/random.md), [ENC](language/encoding.md), [MWIR](mesh/wire.md) |
 | [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104) | HMAC, under [RND](language/random.md), [ENC](language/encoding.md) |
+| [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) | HKDF, under [MWIR](mesh/wire.md) |
+| [NIST SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final) | AES in counter mode, under [MWIR](mesh/wire.md) |
 | [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439) | ChaCha20, under [RND](language/random.md) |
 | [RFC 7693](https://www.rfc-editor.org/rfc/rfc7693) | BLAKE2b, under [ENC](language/encoding.md) |
 | [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf) | BLAKE3, under [ENC](language/encoding.md) |
 | [A Future-Adaptable Password Scheme](https://www.usenix.org/legacy/events/usenix99/provos/provos.pdf) and [OpenBSD's crypt(3)](https://man.openbsd.org/crypt.3) | bcrypt password hashes, under [RND](language/random.md) |
 | Canopy's [application DNS addresses](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/addresses.md) (ADR) | name registrations, under [CDNS](runtime/canopy-dns.md) |
 | [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final) | ECDSA P-256 and P-384, under [WEB](web/serving.md), [CNPY](runtime/canopy.md), [TRN](interface/transport.md), [MIDN](mesh/identity.md) |
-| [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) | ML-DSA signatures, under [MIDN](mesh/identity.md) |
+| [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) | ML-DSA signatures, under [MIDN](mesh/identity.md), [MWIR](mesh/wire.md) |
+| [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) | ML-DSA keys in PKIX, under [MWIR](mesh/wire.md) |
 | [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) | Argon2 password hashes, under [WEB](web/serving.md), [RND](language/random.md) |
 | [PHC string format](https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md) | password hash encoding, under [WEB](web/serving.md), [RND](language/random.md) |
 | [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) | base64 and hex encodings, under [DEFN](interface/definitions.md), [TCAN](runtime/tls/canopy.md), [RND](language/random.md), [ENC](language/encoding.md), [CNPY](runtime/canopy.md) |
 | [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952) | gzip, under [DEFN](interface/definitions.md) |
 | [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) | JSON, under [WIRE](interface/wire.md), [AUD](runtime/audit-log.md), [WEB](web/serving.md), [FMT](language/structured-formats.md) |
+| [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) | CBOR, under [MWIR](mesh/wire.md) |
 | [JSON Lines](https://jsonlines.org/) | the audit log format, under [AUD](runtime/audit-log.md) |
 | [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) | timestamps, under [APPS](interface/apps.md), [CNPM](interface/canopy.md), [EVT](interface/events.md), [FLTS](interface/faults.md), [FWD](interface/port-forwards.md), [IMGM](interface/images.md), [INGM](interface/site-ingresses.md), [LOG](interface/logs.md), [SHL](interface/shells.md), [SVCM](interface/services.md), [TPL](interface/templates.md), [VOLM](interface/volumes.md), [WEB](web/serving.md) |
 | [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562) | UUIDs, under [IDN](runtime/identity.md), [RND](language/random.md), [ENC](language/encoding.md) |

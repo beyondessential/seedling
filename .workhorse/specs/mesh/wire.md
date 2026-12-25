@@ -1,0 +1,289 @@
+---
+id: MWIR
+---
+
+# Mesh wire formats
+
+Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and identifiers are written, how statements are signed, how a connection opens, and how every datagram is disguised.
+
+## Borrowed terms
+
+| term | meaning |
+| --- | --- |
+| SubjectPublicKeyInfo | the DER-encoded public key structure defined in [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) section 4.1 |
+| signature scheme | the 16-bit number by which TLS 1.3 names a signature algorithm, as defined in [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) and registered with IANA |
+| raw public key | a public key presented in the TLS handshake in place of a certificate, as defined in [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) |
+| ALPN identifier | an application protocol name negotiated in the TLS handshake, as defined in [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) |
+| CBOR | the binary data format defined in [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) |
+| deterministic encoding | the one encoding of a CBOR value that [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) section 4.2.1 allows |
+| HKDF-SHA256 | the key derivation function defined in [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869), used with SHA-256 |
+| AES-256-CTR | AES with a 256-bit key in counter mode, as defined in [NIST SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final), the counter being the whole 16-byte block as a big-endian number |
+| connection ID, long header, short header, stateless reset | the parts of QUIC of those names, as defined in [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) |
+| QUIC bit | the second-highest bit of a QUIC packet's first byte, as named in [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) |
+
+## Terminology
+
+### Signed statement
+
+What a node says over the signature of its [identity key](identity.md#identity-key), in a form that any node can check whoever passed it on.
+
+### Greeting
+
+The exchange at the start of a connection in which each node shows the other its [mesh key statement](identity.md#mesh-key-statement).
+
+### Opener and acceptor
+
+The opener is the node that opens a connection, and the acceptor is the node that receives it.
+
+### Secret ID
+
+A value that names a [stealth secret](connections.md#stealth-secret) without disclosing it.
+
+## Keys and identifiers
+
+Nodes MUST write these values in these forms:
+
+| value | form in messages | form as text |
+| --- | --- | --- |
+| public key of any kind | its SubjectPublicKeyInfo | none |
+| [node ID](identity.md#node-id) | the 32 bytes of the SHA-256 digest of the public identity key's SubjectPublicKeyInfo | 64 lowercase hexadecimal digits |
+| [mesh ID](joining.md#mesh-id) | 16 bytes | 32 lowercase hexadecimal digits |
+| stealth secret | 32 bytes | none |
+| [secret ID](#secret-id) | 16 bytes, [derived from the secret](#keys-derived-from-a-stealth-secret) | none |
+| algorithm | its signature scheme | none |
+
+An ML-DSA key MUST be encoded as [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) specifies, and a P-384 key as [RFC 5480](https://www.rfc-editor.org/rfc/rfc5480) specifies with its point uncompressed.
+A node MUST refuse a public key encoded in any other way.
+
+> [!NOTE]
+> A key with two accepted encodings would have two node IDs.
+> The SubjectPublicKeyInfo names the algorithm, so keys of different algorithms never share a node ID.
+
+## Algorithms
+
+These are the algorithms a node can [accept](identity.md#algorithm-changes), strongest first:
+
+| algorithm | signature scheme | used for |
+| --- | --- | --- |
+| ML-DSA-65 | `0x0905` | identity keys |
+| ECDSA P-384 | `0x0503` | mesh keys |
+
+A node MUST take an algorithm to be stronger than those below it in this table.
+A node MUST disregard an algorithm it does not know in another node's list.
+A node MUST hold a mesh key of every algorithm it says it accepts for mesh keys.
+
+ML-DSA signatures MUST be made over the message itself, with an empty context string.
+
+## Signed statements
+
+A signed statement MUST be a CBOR array of two byte strings, the body and then the signature.
+The body MUST be a CBOR map in deterministic encoding, whose keys are integers.
+The signature MUST be made by the signer's identity key over the ASCII text `bes.grove/1 statement`, a zero byte and the body, in that order.
+
+Every body MUST have these fields:
+
+| key | field | type |
+| --- | --- | --- |
+| 1 | the kind of statement | unsigned integer |
+| 2 | the mesh ID of the mesh the statement is about | byte string |
+| 3 | the node ID of the signer | byte string |
+
+The kinds are:
+
+| kind | statement |
+| --- | --- |
+| 1 | [mesh key statement](#mesh-key-statements) |
+| 2 | [stealth secret statement](#stealth-secret-statements) |
+| 3 | [announcement](#announcements) |
+
+A node MUST disregard a signed statement when any of these holds:
+
+- it is not encoded as this section requires;
+- it is of a kind the node does not know;
+- it lacks a field its kind requires, or has one of the wrong type or length;
+- the public key it is checked with does not have the node ID the statement gives for its signer;
+- the signature does not verify.
+
+A node that passes on a signed statement MUST pass on the bytes it received.
+
+### Unknown fields
+
+A node MUST accept a signed statement that has a field with a positive key it does not know, and MUST ignore the field.
+A node MUST disregard a signed statement that has a field with a negative key it does not know.
+A field that changes what the rest of a statement means MUST be given a negative key.
+
+> [!NOTE]
+> Statements last for years and are read by nodes older and newer than the one that signed them.
+> A field that only adds something can be missed safely, while one that limits a statement cannot.
+
+### Mesh key statements
+
+A [mesh key statement](identity.md#mesh-key-statement) MUST have these fields as well:
+
+| key | field | type |
+| --- | --- | --- |
+| 4 | the [counter](identity.md#counters) | unsigned integer |
+| 5 | the public mesh key | byte string |
+| 6 | the algorithms the node accepts for mesh keys | array of unsigned integers |
+| 7 | the algorithms the node accepts for identity keys | array of unsigned integers |
+
+Each time a node raises its counter, it MUST raise it by an amount drawn at random from 1 to 65,536.
+
+> [!NOTE]
+> Two machines cloned from one another start from the same counter.
+> Raising it by one on each would leave them with equal counters, which no peer refuses, and the clone would go unnoticed.
+
+### Stealth secret statements
+
+A statement of a new stealth secret, made on a [rotation](connections.md#rotation), MUST have these fields as well:
+
+| key | field | type |
+| --- | --- | --- |
+| 4 | the number of the secret | unsigned integer |
+| 5 | the secret | byte string |
+
+The stealth secret a mesh begins with has the number 0, and has no statement.
+
+### Announcements
+
+A node's announcement of its [addresses](connections.md#finding-peers), and of the latest stealth secret it holds, MUST have these fields as well:
+
+| key | field | type |
+| --- | --- | --- |
+| 4 | the number of the announcement | array of two unsigned integers |
+| 5 | the addresses | array of addresses |
+| 6 | the number of the latest stealth secret the node holds | unsigned integer |
+| 7 | the secret ID of that secret | byte string |
+
+An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.
+A node MUST NOT announce a loopback address, a link-local address or a [mesh address](addresses.md#mesh-address).
+
+The first part of an announcement's number MUST be the counter of the node's newest mesh key statement, and the second MUST be higher than in any earlier announcement with the same first part.
+Of two announcements, the higher is the one whose first part is higher, or whose second part is where the first parts are equal.
+
+> [!NOTE]
+> A node restored from an old snapshot has forgotten how far its numbers had gone.
+> It is brought to a higher counter when it next connects, and its announcements then count again.
+
+> [!NOTE]
+> Two rotations made on either side of a partition have the same number, and the secret ID tells which of the two secrets a node holds.
+
+## Keys derived from a stealth secret
+
+A node MUST derive these values from a stealth secret with HKDF-SHA256, with an empty salt, the secret as the input keying material, and this info and length:
+
+| value | info | length in bytes |
+| --- | --- | --- |
+| datagram key | the ASCII text `grove datagram` | 32 |
+| initial connection ID | the ASCII text `grove initial`, then the connection ID the opener chose for the acceptor | 20 |
+| secret ID | the ASCII text `grove secret id` | 16 |
+
+## Datagram disguise
+
+A node MUST disguise the payload of every UDP datagram it sends to another node.
+To disguise a payload, a node MUST combine all of it but the last 16 bytes, by exclusive or, with the AES-256-CTR keystream under the datagram key of the stealth secret in use, with the last 16 bytes as the first counter block.
+The last 16 bytes MUST be sent as they are.
+A datagram that carries QUIC packets MUST end with the authentication tag of the last, with any padding inside the packets.
+The same operation recovers the payload.
+
+> [!NOTE]
+> A QUIC packet ends in an authentication tag, which looks random and differs from one packet to the next, so the whole datagram does too.
+> The disguise adds no bytes, which matters where traffic is [relayed](relaying.md) over links with little room to spare.
+> It hides what the traffic is and protects nothing: the TLS connection inside does that.
+> The size and timing of datagrams are not hidden.
+
+A node MUST recover each datagram it receives under every stealth secret it [accepts](connections.md#stealth-secrets), until one gives a payload that this section allows.
+A node MUST drop, without answering, a datagram that none does.
+
+A recovered payload MUST be one of these:
+
+- a QUIC version 1 packet with a long header, for a connection the node has open;
+- a QUIC version 1 packet with a long header that [opens a connection](#first-packets);
+- a QUIC packet with a short header, naming a connection ID the node issued for a connection it has open;
+- a [beacon](connections.md#beacons) or the answer to one, in which the QUIC bit is clear.
+
+A node MUST set the QUIC bit in every QUIC packet, and MUST NOT offer to receive packets without it.
+
+### First packets
+
+A node MUST protect [initial packets](connections.md#borrowed-terms) as RFC 9001 section 5.2 specifies for QUIC version 1, with the [initial connection ID](#keys-derived-from-a-stealth-secret) in place of the connection ID that the opener chose for the acceptor.
+
+An acceptor MUST take a packet to open a connection only when all of these hold, and MUST otherwise drop it without answering:
+
+- it is an initial packet, in a datagram of at least 1,200 bytes;
+- the connection ID it names is at least 8 bytes long;
+- it is protected under the stealth secret that recovered the datagram.
+
+### Unsent packets
+
+A node MUST NOT send a version negotiation packet, a retry packet or a stateless reset.
+
+> [!NOTE]
+> QUIC sends each of these to someone who has proven nothing.
+> A stateless reset would answer anyone who recorded a packet and sent it again once its connection had ended.
+> A node that restarts is noticed by its peers when it stops answering.
+
+> [!NOTE]
+> Someone who recorded the first packet of a connection can send it again and be answered, since the packet is a real one.
+> They learn that the node is still there, which they already knew it had been.
+
+## Connection opening
+
+A connection MUST open with the TLS handshake and then the [greeting](#greeting-messages), which together are the mesh's handshake.
+
+In the TLS handshake:
+
+- both ends MUST offer the ALPN identifier `bes.grove/1`, and MUST abort the handshake if the other does not;
+- both ends MUST present their mesh key as a raw public key;
+- both ends MUST name, as the signature schemes they accept, exactly the algorithms their mesh key statement accepts for mesh keys;
+- each end MUST present its mesh key of the strongest algorithm that the other accepts;
+- the opener MUST NOT send a server name;
+- neither end MUST resume an earlier session, nor send or accept early data.
+
+A revision of this protocol that a node of the current revision cannot interoperate with MUST use a different ALPN identifier.
+
+> [!NOTE]
+> Resuming a session would let a node connect without proving again that it holds its mesh key.
+
+### Greeting messages
+
+The opener MUST open a bidirectional stream as the first of the connection, and the greeting MUST take place on it.
+Each message MUST be its length in bytes as a 32-bit big-endian number, and then a CBOR map in deterministic encoding with these fields:
+
+| key | field | in a hello | in a counter refusal |
+| --- | --- | --- | --- |
+| 1 | the kind of message | 1 | 2 |
+| 2 | a public identity key | the sender's | absent |
+| 3 | a mesh key statement | the sender's, for the mesh key it presented | the one with the highest counter that the sender has seen from the recipient |
+
+A node MUST ignore a field it does not know.
+A node MUST close a connection on which a greeting message is longer than 65,536 bytes, or on which the greeting has not finished 30 seconds after the connection opened.
+
+The opener MUST send its hello once the TLS handshake is complete.
+The acceptor MUST [check](#greeting-checks) the opener's hello before it sends its own, and the opener MUST then check the acceptor's.
+A node MUST NOT send anything else on a connection, nor act on anything else it receives there, until the other's hello has passed its checks.
+
+> [!NOTE]
+> The acceptor speaks second so that a stranger who has got hold of the stealth secret, and tries it on a node, is not told which node or mesh it has found.
+> The opener has to go first, so a stranger with the secret who answers at a node's address does learn who called.
+
+### Greeting checks
+
+A hello passes when all of these hold:
+
+- the identity key is of an algorithm the node accepts;
+- the statement is a valid [signed statement](#signed-statements), signed by that identity key;
+- the mesh key in the statement is the one the other end presented in the TLS handshake;
+- where the connection is under a stealth secret of the node's own mesh, the statement names that mesh;
+- the mesh key each end presented is of the strongest algorithm that both ends' statements accept;
+- where the opener meant to reach a given node, the acceptor is that node;
+- the other end is a node this one [trusts](trust.md#trusted-nodes), or one with which that section allows the exchange that is to follow;
+- the counter is not lower than the highest the node has seen from the other end.
+
+When only the counter fails, the node MUST send a counter refusal, and MUST close the connection once the other end has received it or the time for the greeting has run out.
+When anything else fails, the node MUST close the connection without a further message.
+A node MUST close a connection it refuses with the application error code 1 and an empty reason, whatever the cause.
+
+> [!NOTE]
+> A node that gets a counter refusal acts on it as [counters](identity.md#counters) sets out.
+> A node refused for any other cause is not told what it was, so that a stranger learns nothing from trying.
