@@ -25,7 +25,7 @@ This card reserves nothing for it. Connection IDs need no change, since only the
 - **The held statements list starts with a number, not a boolean,** so that a node can ask for the other end's approvals alone.
 - **The threat model** should say that an acceptor shows a stranger with the stealth secret no approvals, and that an opener following a beacon's answer can be asked for its own, which name signers of the mesh.
 - **A review is asked for again with each choice the operator makes,** so what each choice does is worked out in one place and not in each client.
-- **Leaving with nobody listening** goes ahead. Félix chose that over refusing or trying again later; the result says who heard it.
+- **Leaving with nobody listening** goes ahead. Félix chose that over refusing or trying again later; the result says who heard it. Nobody is told to distrust the node that left: distrust is for a node to be wary of, and would cut off whoever it had let in.
 
 ## Not covered by the drafts
 

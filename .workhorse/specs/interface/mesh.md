@@ -254,11 +254,13 @@ The result is an object with this member:
 | `told` | array or null | a node summary of each peer that received the host's [departure](../mesh/trust.md#departure), `null` where the host [announces none](../mesh/identity.md#shared-identities) |
 
 The host MUST wait for its peers to receive the departure for no more than 30 seconds before it leaves.
-Where `told` is empty, a client MUST tell the operator that the other hosts still trust the node that left, and that it has to be [distrusted](#distrusting-a-node) from one of them, giving its node ID.
+Where `told` is empty, a client MUST tell the operator that no other host knows the node has left, and that they will go on listing it as one they cannot reach.
+A client MUST NOT suggest [distrusting](#distrusting-a-node) a node because it has left.
 
 > [!NOTE]
 > The key that signed the departure is gone once the host has left, so the departure cannot be announced later.
 > One peer is enough, since each passes it on.
+> A node that has left is not a node to be wary of: its approvals [go on counting](../mesh/trust.md#departure), where distrusting it would cut off the nodes it let in, and its host can join again as a new node.
 
 The server MUST refuse the request with `requirements_invalid` while the host is in a mesh of one.
 
