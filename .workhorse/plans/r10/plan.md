@@ -14,7 +14,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [x] Hidden, encrypted connections between two nodes (#F11)
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
-- [ ] The crypto provider back in the protocol crate, before R10's first pull request
+- [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket
 - [ ] Services linked between hosts, with the connection log
@@ -31,7 +31,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 ## Structure
 
 - **Protocol crate.** The protocol goes in a standalone crate (grove), because it has to run without Seedling in phone apps and on users' computers, Windows included. It holds no Seedling types and does no supervision, storage layout or container networking of its own. It keeps no keys either: the program around it hands it an identity's 32-byte seed, and takes its state back through a trait.
-- **Crates.** #F11 split the crypto provider into a published crate, `seedling-tls`, for grove to share. It goes back into `seedling-protocol`, because grove replaces the one thing that provider sets, its key exchange groups. Grove takes `aws-lc-rs`'s default provider directly, and doesn't depend on `seedling-protocol`, so a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
+- **Crates.** The operator interface's crypto provider is in `seedling-protocol`. Grove shares nothing with it, since the key exchange groups are all that provider changes and grove replaces them. Grove takes `aws-lc-rs`'s default provider directly, and doesn't depend on `seedling-protocol`, so a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
 - **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself.
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh view needs a command as well.
