@@ -76,14 +76,16 @@ Each instance is an object with these members.
 `web` MUST have one instance for each connected web interface, described as that web interface [reports itself](#web-interface-listeners).
 Connections that carry the same report MUST be taken as one web interface's.
 
-An instance running its component's image MUST be given the component's version.
+An instance MUST be given the version of the software the runtime recorded when it started the instance.
+An instance with no version recorded that runs its component's image MUST be given the component's version.
 
 A member the server cannot determine MUST be `null`.
 A state that cannot be determined MUST NOT be reported as `"stopped"`, nor instances that cannot be determined as an empty array.
 
 > [!NOTE]
-> The server knows the version of the images it runs components from.
-> An instance left running from another image, as before an upgrade, may name no version, and its `version` is then `null`.
+> An image's tag is not read for a version, since a tag may carry more than the version.
+> The version recorded with an instance is the one the runtime started it for, so an instance left running from another image during an upgrade still names its own.
+> An instance with no version recorded that runs another image names none, and its `version` is then `null`.
 
 ## Host checks
 

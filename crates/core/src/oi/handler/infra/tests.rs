@@ -5,7 +5,7 @@ use seedling_protocol::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::oi::test_support::TestOi;
+use crate::{oi::test_support::TestOi, system::types::VERSION_LABEL};
 
 fn read(oi: &TestOi) -> InfraStatus {
     serde_json::from_value(oi.block_on(status(&oi.state)).unwrap()).unwrap()
@@ -14,9 +14,17 @@ fn read(oi: &TestOi) -> InfraStatus {
 /// A harness with a running container for each of `containers`, each a name
 /// and the image it runs.
 fn running_with(containers: &[(&str, &str)]) -> TestOi {
+    let with_none: Vec<_> = containers.iter().map(|&(n, i)| (n, i, None)).collect();
+    running_recorded(&with_none)
+}
+
+/// [`running_with`], each container also carrying the version the runtime
+/// recorded as it started it, where it did.
+fn running_recorded(containers: &[(&str, &str, Option<&str>)]) -> TestOi {
     let (oi, runtime) = TestOi::with_containers();
-    for (name, image) in containers {
+    for (name, image, version) in containers {
         runtime.seed_container_from(name, image);
+        runtime.relabel(name, VERSION_LABEL, *version);
     }
     oi
 }
@@ -66,7 +74,10 @@ fn a_running_proxy_is_given_with_what_it_runs() {
 #[test]
 fn an_upgrading_proxy_has_both_instances_and_one_serving() {
     let old = "ghcr.io/beyondessential/seedling-caddy:2.10.0-4";
-    let oi = running_with(&[(CADDY_BLUE, old), (CADDY_GREEN, CADDY_IMAGE)]);
+    let oi = running_recorded(&[
+        (CADDY_BLUE, old, Some("2.10.0")),
+        (CADDY_GREEN, CADDY_IMAGE, Some(PROXY.version())),
+    ]);
     direct_traffic_to(&oi, CADDY_BLUE);
     let proxy = read(&oi).proxy;
     assert_eq!(proxy.state, Some(ComponentState::Upgrading));
@@ -211,26 +222,25 @@ fn each_connected_web_interface_is_an_instance_as_it_reports_itself() {
 
 // spec: STS#infrastructure-status
 #[test]
-fn a_version_is_read_only_from_an_image_that_says_one() {
-    assert_eq!(
-        PROXY.version_in(CADDY_IMAGE).as_deref(),
-        Some(PROXY.version())
-    );
-    assert_eq!(
-        TRANSLATOR.version_in(TRANSLATOR_IMAGE).as_deref(),
-        Some(TRANSLATOR.version())
-    );
+fn an_instance_names_the_version_recorded_as_it_started() {
     let caddy = "ghcr.io/beyondessential/seedling-caddy";
-    for (image, version) in [
-        (format!("{caddy}:2.10.0"), Some("2.10.0")),
-        (format!("{caddy}:2.10.0-3@sha256:abcd"), Some("2.10.0")),
-        (format!("{caddy}:latest"), None),
-        (format!("{caddy}:2x"), None),
-        (format!("{caddy}@sha256:abcd"), None),
-        (caddy.to_owned(), None),
-        ("localhost:5000/caddy:2.10.0".to_owned(), None),
-        ("localhost:5000/caddy".to_owned(), None),
-    ] {
-        assert_eq!(PROXY.version_in(&image).as_deref(), version, "{image}");
-    }
+    let rc = format!("{caddy}:2.11-rc1");
+    let oi = running_recorded(&[(CADDY_BLUE, &rc, Some("2.11-rc1"))]);
+    let proxy = read(&oi).proxy;
+    assert_eq!(
+        proxy.instances.unwrap()[0].version.as_deref(),
+        Some("2.11-rc1")
+    );
+}
+
+// spec: STS#infrastructure-status
+#[test]
+fn an_instance_with_no_version_recorded_names_its_components_only_for_its_image() {
+    let oi = running_with(&[(CADDY_BLUE, CADDY_IMAGE)]);
+    let proxy = read(&oi).proxy;
+    assert_eq!(proxy.instances.unwrap()[0].version, Some(proxy.version));
+
+    // The tag is not read for a version.
+    let oi = running_with(&[(CADDY_BLUE, "ghcr.io/beyondessential/seedling-caddy:2.10.0")]);
+    assert_eq!(read(&oi).proxy.instances.unwrap()[0].version, None);
 }

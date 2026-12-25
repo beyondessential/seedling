@@ -28,7 +28,7 @@ use crate::{
         priority::UnitStanding,
         types::{
             ActiveState, ContainerState, ContainerStatus, SPEC_HASH_LABEL, TransientRestart,
-            TransientUnitSpec,
+            TransientUnitSpec, version_label,
         },
     },
 };
@@ -852,6 +852,9 @@ fn translator_command(config_path: &Path, config_hash: &str) -> Vec<String> {
         TRANSLATOR_CONTAINER.to_owned(),
         "--label".to_owned(),
         format!("{SPEC_HASH_LABEL}={config_hash}"),
+        // spec: STS#infrastructure-status
+        "--label".to_owned(),
+        version_label("Tayga"),
         TRANSLATOR_IMAGE.to_owned(),
         "--config".to_owned(),
         CONTAINER_CONFIG_PATH.to_owned(),

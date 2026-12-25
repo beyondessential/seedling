@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventFilter } from "../lib/events";
 import type { EventsPage, SeedlingEvent } from "../lib/types";
 import { renderWithSession } from "../test/harness";
@@ -50,8 +50,20 @@ const details = () =>
     .slice(1)
     .map((row) => within(row).getAllByRole("cell").at(3)?.textContent ?? row.textContent);
 
+/** A drawn row's height, and the height of what the page scrolls in. */
+const ROW = 33;
+const VIEW = 20 * ROW;
+
 // spec: UI#events-page
 describe("Events", () => {
+  // The page lays nothing out under test, so the rows and what they scroll in
+  // are given the sizes the table draws by.
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(VIEW);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(ROW);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
   it("lists the history with each event's time, type, app, details and actor", async () => {
     renderEvents(() => ({
       events: [
@@ -87,6 +99,25 @@ describe("Events", () => {
     expect(asked().at(-1)?.before).toBe(8);
     expect(details()).toEqual(["d9 restarted", "d8 restarted", "d7 restarted"]);
     expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+  });
+
+  it("draws only the rows near what is in view", async () => {
+    const many = Array.from({ length: 1000 }, (_, i) => event(1000 - i));
+    renderEvents(() => ({ events: many, more: false }));
+    await screen.findByText("d1000 restarted");
+    expect(screen.getAllByRole("row").length).toBeLessThan(50);
+    expect(screen.queryByText("d1 restarted")).toBeNull();
+
+    const scroller = document.scrollingElement ?? document.documentElement;
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 1000 * ROW - VIEW });
+    try {
+      fireEvent.scroll(scroller);
+      expect(await screen.findByText("d1 restarted")).toBeTruthy();
+      expect(screen.queryByText("d1000 restarted")).toBeNull();
+      expect(screen.getAllByRole("row").length).toBeLessThan(50);
+    } finally {
+      delete (scroller as { scrollTop?: number }).scrollTop;
+    }
   });
 
   it("opens with every kind but Sessions", async () => {

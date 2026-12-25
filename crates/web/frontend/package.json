@@ -18,6 +18,7 @@
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^9.6.0",
     "@mui/material": "^9.5.0",
+    "@tanstack/react-virtual": "^3.15.4",
     "@uiw/react-codemirror": "^4.25.14",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
