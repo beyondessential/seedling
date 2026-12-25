@@ -20,6 +20,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [x] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
 - [ ] A peer whose address answers while its mesh port does not gives a fault naming the port to allow (verifies spec: MCON)
 - [ ] A learned address that answers while its mesh port does not gives no fault (verifies spec: MCON)
+- [ ] Hosts on a private network with no internet, DNS or Canopy join by ticket, find each other again after a restart, and relay for one another (verifies spec: MESH)
 - [ ] A host behind address translation announces the address a peer sees it at, and a host that joined through another reaches it there (verifies spec: MCON)
 - [ ] A learned address that nothing has seen for 24 hours is no longer announced (verifies spec: MCON)
 - [ ] A ticket carries every address its host announces, and any its operator adds (verifies spec: MJN)
