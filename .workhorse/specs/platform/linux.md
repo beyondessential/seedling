@@ -268,6 +268,19 @@ The runtime MUST replace the whole contents of a table in one atomic change when
 > Fixed tables of its own let the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and make Seedling's rules easy to tell apart when inspecting the host.
 > The isolation rules depend on nothing an app contributes, so they live apart from the translation rules and stay in force while an apply of those is withheld.
 
+## Network interfaces
+
+The host's side of each network the runtime creates MUST be a bridge interface with the name below:
+
+| network | interface |
+| --- | --- |
+| [proxy network](../runtime/proxy.md#proxy-addresses) | `sdl-proxy` |
+| [resolver network](../runtime/resolver.md#resolver-addresses) | `sdl-resolver` |
+| [pod network](../runtime/infrastructure.md#pod-network) | `sdp-` followed by the fourth group of the network's prefix, as four hexadecimal digits |
+
+> [!NOTE]
+> Host firewall rules match these names, both an operator's and those the [Debian package](debian.md#host-firewall) adds.
+
 ## NAT64 translator
 
 The [NAT64 translator](../runtime/nat64.md#translator) MUST need only kernel modules the host's distribution provides for its kernel.

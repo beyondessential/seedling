@@ -4,7 +4,7 @@ id: DEB
 
 # Debian package
 
-Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [host](../overview.md#host): what it installs, what it does as it is installed, upgraded, removed and purged, and how it keeps bestool's daemon off the host.
+Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [host](../overview.md#host): what it installs, what it does as it is installed, upgraded, removed and purged, how it opens the host's firewall to Seedling's own containers, and how it keeps bestool's daemon off the host.
 
 ## Borrowed terms
 
@@ -15,6 +15,7 @@ Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [
 | purge | Removing a package together with its configuration files, [dpkg(1)](https://manpages.debian.org/dpkg.1). |
 | drop-in | A file that adds settings to a unit without replacing its unit file, [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). |
 | bestool | BES's deployment and host tooling, packaged as `bestool`, whose host daemon runs as the unit `bestool-alertd.service` and is also packaged on its own as `bestool-alertd`, [bestool](https://github.com/beyondessential/bestool). |
+| ufw | A front end for the Linux packet filter, which keeps an ordered list of rules and applies them while it is enabled, [ufw(8)](https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html). |
 
 ## Publication
 
@@ -66,6 +67,31 @@ The package MUST add that key's fingerprint to the bootstrap file of authorised 
 
 A failure to generate either client key or to authorise it MUST NOT fail the install.
 
+## Host firewall
+
+Where ufw is installed, the package MUST ensure on install and on every upgrade that ufw has a rule allowing incoming traffic to each [runtime endpoint](../runtime/infrastructure.md#runtime-endpoints):
+
+| endpoint | arriving on | port |
+| --- | --- | --- |
+| certificate endpoint | `sdl-proxy` | TCP 7892 |
+| DNS relay | `sdl-resolver` | TCP and UDP 53 |
+| metadata endpoint | every interface whose name begins `sdp-` | TCP 80 |
+
+The package MUST add the rules whether or not ufw is enabled, and MUST NOT enable or disable ufw.
+On a first install, the package MUST add the rules before it starts the daemon.
+Each rule the package adds MUST carry a comment that names Seedling and what the rule is for.
+
+The package MUST NOT change, remove or take precedence over a rule it did not add.
+Where ufw already has a rule for exactly the same traffic, whether it allows or denies it, the package MUST leave that rule as it is.
+
+A failure to add a rule MUST NOT fail the install, and the package MUST print a warning naming the rule.
+
+> [!NOTE]
+> A firewall that denies incoming traffic otherwise drops these connections, and apps then do not answer over HTTPS and containers do not resolve outside names.
+> The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules open nothing to the network.
+> ufw treats an allow and a deny of the same traffic as one rule, so adding an allow replaces an operator's deny.
+> A rule of the package's that an operator deletes returns with the next upgrade, while a deny put in its place stays.
+
 ## Upgrade
 
 On upgrade, the package MUST restart `seedling.service` and `seedling-web.service` where they are running, and MUST leave whether each is enabled as the operator set it.
@@ -76,6 +102,7 @@ On upgrade, the package MUST restart `seedling.service` and `seedling-web.servic
 ## Removal
 
 On removal, the package MUST stop and disable each of its units.
+On removal, the package MUST also delete the [firewall rules](#host-firewall) it added, and no others.
 On purge, the package MUST also delete `/var/lib/seedling`, `/var/log/seedling`, `/etc/seedling` and `/etc/bestool/seedling.key`.
 
 > [!NOTE]

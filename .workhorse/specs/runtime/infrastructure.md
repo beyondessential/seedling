@@ -242,3 +242,44 @@ The runtime MUST keep this rule in force whenever a container on a pod network i
 > Replies to the host's own connections into a pod, such as its probes and port-forward relays, are packets of an accepted connection.
 > Traffic from a pod to an ingress port on one of the host's addresses is redirected to the proxy before it would reach the host, so it is forwarded rather than delivered here.
 > A mount is a grant, so a pod mounting a [site service](site-resources.md#site-service) whose endpoint is one of the host's own addresses reaches the host at that endpoint.
+
+## Runtime endpoints
+
+The runtime endpoints are the addresses on the host at which containers connect to the runtime itself:
+
+| endpoint | subject | connected to by | address | port |
+| --- | --- | --- | --- | --- |
+| certificate endpoint, for [certificate lookups](tls/certificates.md#serving) | `certificates` | the proxy | the IPv6 host side of the [proxy network](proxy.md#proxy-addresses) | TCP 7892 |
+| DNS relay, to the [system resolver](resolver.md#upstreams) | `dns` | the resolver | the IPv6 host side of the [resolver network](resolver.md#resolver-addresses) | TCP and UDP 53 |
+| [metadata endpoint](#metadata-endpoint-addressing) | `metadata` | pods | `<host prefix>:fffe::2` | TCP 80 |
+
+> [!NOTE]
+> These connections end at the host, so a host firewall that denies incoming traffic drops them unless it has rules for them, whatever the runtime's own packet rules accept.
+> The [Debian package](../platform/debian.md#host-firewall) keeps such rules where the host's firewall is ufw.
+
+## Runtime endpoint checks
+
+The runtime MUST check that containers can reach each runtime endpoint, at least once a minute while the endpoint is in use:
+
+| endpoint | in use while |
+| --- | --- |
+| certificate endpoint | the proxy is running |
+| DNS relay | the resolver is running and forwards to the system resolver |
+| metadata endpoint | a workload container is running and the runtime is serving the endpoint |
+
+A check MUST connect from the network of a container that uses the endpoint, so that it meets the same packet rules as the container's own connections.
+The check of the metadata endpoint MAY connect from the pod network of any one running pod.
+The check of the DNS relay MUST cover both TCP and UDP.
+
+A check fails when the endpoint refuses the connection or gives no answer within a bounded time.
+A check of the DNS relay MUST NOT fail because the system resolver, or a server beyond it, does not answer.
+A check that cannot be carried out MUST count as neither a success nor a failure.
+
+A check MUST NOT delay the rest of a [reconciliation](reconciliation.md#reconciliation-loop) iteration.
+
+When three consecutive checks of an endpoint have failed, the runtime MUST file a [`runtime_endpoint_unreachable`](faults.md#host-faults) fault.
+The runtime MUST NOT hold back or stop a workload because a check fails.
+
+> [!NOTE]
+> A check from the host itself proves nothing, as the host's own traffic to its addresses does not pass the rules that apply to a container's network.
+> Apps that need neither outside names nor managed certificates keep working while an endpoint is unreachable, so the fault reports it without stopping anything.

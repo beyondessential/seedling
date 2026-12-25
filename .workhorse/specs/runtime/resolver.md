@@ -53,7 +53,7 @@ When the option is given, the resolver MUST forward to those servers.
 
 When the option is not given, the resolver MUST forward to the host's system resolver.
 Forwarding to the system resolver MUST work when the system resolver listens only on the host's loopback interface, out of the resolver's reach.
-The runtime MUST relay the resolver's queries to it through the host side of the resolver network, at port 53.
+The runtime MUST relay the resolver's queries to it through the [DNS relay](infrastructure.md#runtime-endpoints), on the host side of the resolver network.
 The system resolver's address is set by the [platform](../platform/linux.md#host-facilities).
 
 > [!NOTE]

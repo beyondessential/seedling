@@ -233,6 +233,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `routes_failed` | applying the host's routes fails | the routes are next applied | condition |
 | `packet_filter_failed` | applying the host's packet-filtering rules fails | the rules are next applied | condition |
 | `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
+| `runtime_endpoint_unreachable` | three consecutive [checks](infrastructure.md#runtime-endpoint-checks) of a runtime endpoint fail; the subject is the endpoint's | a check of the endpoint succeeds, or the endpoint is no longer in use | condition |
 | `proxy_failed` | applying the proxy configuration fails | a proxy configuration is next applied | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
 | `postgres_catalog_fetch_failed` | 5 consecutive fetches of the published [image catalog](postgres/clusters.md#host-catalog) fail | a fetch succeeds | condition |
@@ -255,6 +256,9 @@ A `user_namespaces_unavailable` fault MUST name each missing facility, and a `us
 Either MUST state that no workloads, shell sessions, proxy or resolver will start until both facilities are established present.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
+A `runtime_endpoint_unreachable` fault MUST name the endpoint, the containers that cannot reach it, the host network interface their connections arrive on, and the address, port and protocol that failed.
+It MUST say what stops working while the endpoint is unreachable, and whether the runtime is listening at the endpoint.
+Where the runtime is listening, the fault MUST name the host's firewall as a likely cause.
 
 ## Reporting faults
 
