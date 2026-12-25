@@ -31,7 +31,7 @@ A [pod binding](pod.md#port-bindings) MAY attach it to a pod port with a differe
 
 ## Routing
 
-The runtime MUST deliver TCP and UDP traffic for a service port to a target bound to that port, where the traffic reaches the service through a [mount](pod.md#service-mounts), an [ingress](ingress.md#declaration), or from the host, as [host infrastructure](../runtime/infrastructure.md#service-translation) admits it.
+The runtime MUST deliver TCP and UDP traffic for a service port to a target bound to that port, where the traffic reaches the service through a [mount](pod.md#service-mounts), an [ingress](ingress.md#declaration), as an [exposed service](../mesh/services.md#exposed-services) of the mesh, or from the host, as [host infrastructure](../runtime/infrastructure.md#service-translation) admits it.
 If a service port has no target, the runtime MUST drop or reject traffic addressed to it.
 While the app's [desired state](../runtime/reconciliation.md#desired-state) holds a service `Unscheduled`, none of its ports has a target.
 Where a service port has several targets, the runtime MUST distribute traffic among them round-robin.

@@ -161,7 +161,7 @@ A service's address MUST differ from every address the runtime reserves for its 
 ## Service translation
 
 The runtime MUST translate traffic addressed to a service's address and declared service port to the address and pod-side port of one of the service's backends.
-The translation MUST apply to traffic arriving from the [proxy network](proxy.md#proxy-addresses) and to traffic originating on the host.
+The translation MUST apply to traffic arriving from the [proxy network](proxy.md#proxy-addresses), to traffic originating on the host, and to traffic the [mesh process](../mesh/overview.md#mesh-process) delivers to an [exposed service](../mesh/services.md#exposed-services).
 The runtime MUST NOT translate traffic addressed to a service's address that arrives from anywhere else.
 Where a service has several backends, the runtime MUST distribute new connections across them.
 
