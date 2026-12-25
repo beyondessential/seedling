@@ -564,7 +564,7 @@ async fn a_handshake_that_lacks_something_is_broken_off() {
     let classical = open_with(&two, &one, |handshake| {
         handshake.client_with(Arc::new(rustls::crypto::CryptoProvider {
             kx_groups: vec![kx_group::X25519],
-            ..rustls::crypto::CryptoProvider::clone(&seedling_tls::provider())
+            ..rustls::crypto::aws_lc_rs::default_provider()
         }))
     });
     assert!(

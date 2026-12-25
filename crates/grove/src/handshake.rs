@@ -11,7 +11,7 @@ use rustls::{
         ResolvesClientCert, Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
-    crypto::{CryptoProvider, aws_lc_rs::kx_group},
+    crypto::{CryptoProvider, aws_lc_rs, aws_lc_rs::kx_group},
     pki_types::{CertificateDer, ServerName, UnixTime},
     server::{
         ClientHello, ResolvesServerCert,
@@ -34,7 +34,7 @@ const ALPN: &[u8] = b"bes.grove/1";
 static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     Arc::new(CryptoProvider {
         kx_groups: vec![kx_group::X25519MLKEM768],
-        ..CryptoProvider::clone(&seedling_tls::provider())
+        ..aws_lc_rs::default_provider()
     })
 });
 
