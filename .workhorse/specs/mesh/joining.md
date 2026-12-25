@@ -38,8 +38,16 @@ An invite that a signer shows for a device beside it to scan.
 
 ## Meshes of one
 
-A host MUST begin in a mesh of one, with a mesh ID and a [stealth secret](connections.md#stealth-secret) it draws from a cryptographically secure random number generator.
+A node MUST begin in a mesh of one, with a mesh ID it draws from a cryptographically secure random number generator, and MUST name that mesh in the statements it signs.
+A host MUST also draw a [stealth secret](connections.md#stealth-secret) in the same way, and a device MUST NOT.
 A host in a mesh of one MUST NOT listen on the [mesh port](connections.md#mesh-port) until it issues or redeems an invite.
+A device MUST NOT listen on the mesh port, nor issue an invite, until a signer has admitted it.
+A node MUST discard the mesh ID it drew once it is admitted.
+
+> [!NOTE]
+> A device has a mesh ID before it joins only so that the statements it signs are made the same way a host's are, and the signer [disregards](#admission) it.
+> A device needs no stealth secret of its own, since it connects under an invite's and answers nobody until it has joined.
+> A device approves nothing of its own, unlike a host, which [approves itself](overview.md#node-types) as a host signer.
 
 ## Invites
 
@@ -106,6 +114,7 @@ Joining in person MUST work with no server and no internet, between two devices 
 
 A joining node connects to the signer an invite names, under the invite's stealth secret, and presents the token and its own identity.
 The signer MUST refuse it when the token is not one it holds, or the invite is used, cancelled, expired or held for another node, or the PIN is wrong.
+The signer MUST disregard the mesh the joining node names.
 
 On admitting a node, the signer MUST sign an [approval](trust.md#approval) of it, and MUST give it the mesh ID, the mesh's stealth secret, the approvals that show its [trust roots](trust.md#trust-roots), and the trust and distrust lists it is to keep.
 The signer MUST send these only over the encrypted connection, and only after it has accepted the invite.

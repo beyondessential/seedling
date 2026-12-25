@@ -32,6 +32,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A join cut off after the approval was signed finishes when the node tries again (verifies spec: MJN)
 - [ ] A host that leaves its mesh is back in a mesh of one under a new identity, and its departure means nothing in another mesh (verifies spec: MJN)
 - [ ] A host in a mesh of one redeems an invite from Canopy with no operator, and a host in a larger mesh does not (verifies spec: MJN)
+- [ ] A device that has never joined presents a statement naming a mesh of its own, and the signer admits it regardless (verifies spec: MJN)
 
 ## Trust
 
