@@ -51,6 +51,26 @@ pub fn consume_wt_token(tokens: &WtTokens, token: &str) -> Option<Arc<Actor>> {
     Some(Arc::clone(&entry.actor))
 }
 
+#[derive(Clone)]
+pub struct AppState {
+    pub trust_tailscale: bool,
+    pub dev_no_auth: bool,
+    pub cert_store: Arc<parking_lot::RwLock<CertStore>>,
+    pub sessions: Arc<crate::auth::password::Sessions>,
+    pub wt_tokens: Arc<WtTokens>,
+    pub session_lifetime: Duration,
+    pub password_hash: Option<String>,
+    pub wt_port: u16,
+    /// When set, the SPA fallback proxies to a Vite dev server instead of serving embedded assets.
+    pub vite_port: Option<u16>,
+    pub daemon: Arc<DaemonConn>,
+    pub event_broker: Arc<EventBroker>,
+    pub web_sessions: Arc<WebSessionRegistry>,
+    pub actor_activity: Arc<ActorActivityRegistry>,
+    /// The client GitHub folders are downloaded with.
+    pub github: crate::github::Downloads,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,24 +175,4 @@ mod tests {
         let b = issue_wt_token(&t, test_actor());
         assert_ne!(a, b);
     }
-}
-
-#[derive(Clone)]
-pub struct AppState {
-    pub trust_tailscale: bool,
-    pub dev_no_auth: bool,
-    pub cert_store: Arc<parking_lot::RwLock<CertStore>>,
-    pub sessions: Arc<crate::auth::password::Sessions>,
-    pub wt_tokens: Arc<WtTokens>,
-    pub session_lifetime: Duration,
-    pub password_hash: Option<String>,
-    pub wt_port: u16,
-    /// When set, the SPA fallback proxies to a Vite dev server instead of serving embedded assets.
-    pub vite_port: Option<u16>,
-    pub daemon: Arc<DaemonConn>,
-    pub event_broker: Arc<EventBroker>,
-    pub web_sessions: Arc<WebSessionRegistry>,
-    pub actor_activity: Arc<ActorActivityRegistry>,
-    /// The client GitHub folders are downloaded with.
-    pub github: crate::github::Downloads,
 }
