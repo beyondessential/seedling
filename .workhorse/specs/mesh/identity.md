@@ -98,7 +98,7 @@ That host MUST discard the shared identity without announcing its [departure](tr
 ## Several identities
 
 A host MUST be in one mesh at a time, and MAY hold several identities in it.
-Exactly one of a host's identities MUST be marked primary, and every connection the host opens MUST use it.
+Exactly one of a host's identities MUST be marked primary, and every connection the host opens MUST use it, other than one that redeems an invite for another identity.
 The first identity a host holds in its mesh is primary until an operator marks another.
 A host signer MAY admit a further identity of its own, and a host member has one admitted by [redeeming a ticket](joining.md#joining-two-hosts) with it.
 A host MUST answer connections to each of its identities.
@@ -106,6 +106,7 @@ An operator MAY give up any identity but the primary one, and the host MUST then
 
 > [!NOTE]
 > A new identity can be admitted and linked to while the old one is still in use, and then made primary.
+> A connection that redeems an invite uses the identity being admitted, since that is the one the issuer admits.
 
 ## Algorithm changes
 
