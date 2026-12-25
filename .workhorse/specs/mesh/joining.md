@@ -45,7 +45,11 @@ The person issuing an invite chooses the [node type](overview.md#node-type) it a
 
 An invite MUST admit one node, once.
 It MUST be redeemable at the one signer it names, and at no other.
+An invite is used once the node it admitted has connected under the mesh's own stealth secret.
+Until then, that node MAY present the invite again to finish joining, and the signer MUST refuse it to any other.
+A ticket MUST admit only a host node, and a link or an in-person code only a device node.
 A ticket MUST expire one day after it is issued, and a link one week after, by the clock of the signer that redeems it.
+An in-person code MUST stop working once the signer stops showing it.
 The person who issued an invite MUST be able to cancel it.
 
 > [!NOTE]
@@ -58,6 +62,7 @@ A node MUST NOT offer an invite that admits more than one node.
 Seedling MUST give the link to the person who asked for it, and MUST NOT send it to anyone.
 The person issuing a link MAY set a PIN, which the joining person is asked for and which MUST NOT appear in the link.
 Opening a link, or fetching its URL, MUST NOT use it up.
+The token and stealth secret in a link MUST be in a part of the URL that is not sent when the URL is fetched.
 
 A link issued by a device signer MUST name a host signer as the place it is redeemed, where the device can reach one that accepts it.
 Otherwise it MUST name the device signer itself, and the device MUST tell the person issuing it that the device has to be on and reachable when the link is used.
@@ -74,7 +79,7 @@ Joining in person MUST work with no server and no internet, between two devices 
 ## Admission
 
 A joining node connects to the signer an invite names, under the invite's stealth secret, and presents the token and its own identity.
-The signer MUST refuse it when the token is not one it holds, or the invite is used, cancelled or expired, or the PIN is wrong.
+The signer MUST refuse it when the token is not one it holds, or the invite is used, cancelled, expired or held for another node, or the PIN is wrong.
 
 On admitting a node, the signer MUST sign an [approval](trust.md#approval) of it, and MUST give it the mesh ID, the mesh's stealth secret, the approvals that show its [trust roots](trust.md#trust-roots), and the trust and distrust lists it is to keep.
 The signer MUST send these only over the encrypted connection, and only after it has accepted the invite.
@@ -87,13 +92,16 @@ When one host redeems a ticket that another issued, the two hosts MUST settle be
 | --- | --- | --- |
 | one node | one node | the issuing host's mesh |
 | several nodes | one node | the issuing host's mesh |
-| one node | several nodes | the redeeming host's mesh, where the redeeming host is a host signer |
+| one node | several nodes | the redeeming host's mesh, or refused where the redeeming host is not a host signer |
 | several nodes | several nodes | refused, with the operator told that the meshes have to be [merged](restructuring.md) |
 
 Where both hosts are already in the same mesh, redeeming a ticket MUST NOT change either's mesh.
 The issuing host MUST then give the redeeming one the mesh's current stealth secret, and MUST admit the [identity](identity.md#several-identities) it presents where that identity is new.
 
 The host that changes mesh MUST be admitted by the other as any joining node is, and MUST discard its former mesh ID and stealth secret.
+Where that is the issuing host, the operator redeeming the ticket chooses its [node type](overview.md#node-type).
+The runtime MUST tell an operator who issues a ticket from a mesh of one that their host may join the other's mesh.
+A host MUST NOT issue or redeem an invite while it is changing mesh.
 
 > [!NOTE]
 > Only the two hosts take part, because others could disagree about the sizes while they cannot reach one another.
