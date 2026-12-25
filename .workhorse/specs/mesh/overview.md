@@ -90,7 +90,7 @@ An app MUST NOT need to know that its traffic is carried over a mesh.
 ## Mesh process lifetime
 
 The mesh process MUST run apart from the rest of the daemon, and MUST keep its connections open while the rest of the daemon is stopped, restarted or upgraded.
-The mesh process MUST hold its own keys, its [trust and distrust lists](trust.md) and its [remembered addresses](connections.md#finding-peers), so that it can start and rejoin its peers without the rest of the daemon.
+The mesh process MUST hold its own keys, its [trust and distrust lists](trust.md), its [remembered addresses](connections.md#finding-peers), and the services, links and settings it was last given, so that it can start and rejoin its peers without the rest of the daemon.
 The runtime MUST start the mesh process and keep it running, and MUST tell it which services to [expose and link](services.md).
 The mesh process MUST go on applying what it was last told until it is told otherwise.
 

@@ -95,5 +95,6 @@ Nodes MUST pass approvals, distrust entries and departures on to the peers they 
 A node MUST accept a statement by its signature, whichever peer passes it on and however long ago it was made.
 
 A signer MUST keep the whole trust list and the whole distrust list.
-A member MUST keep the whole distrust list and the approvals of every signer, and MAY discard its record of other members.
+A member MUST keep the whole distrust list and the approvals of every signer.
+It MAY discard its record of other members, except those it links to or gives access to a service by name.
 A node MUST keep the approvals of itself, and MUST present them to a peer that does not hold them.
