@@ -20,6 +20,7 @@ Checked with ufw 0.36.2 in an Ubuntu 26.04 container.
 ## Steps
 
 - [ ] Add the rules in the postinst in `etc/ci/build-deb.sh`, before the units start, and delete them in the prerm on removal only.
+- [ ] Add drops for the certificate endpoint and DNS relay to the isolation table's `to_host` chain, for traffic from any other interface. Loopback has to pass. `docs/networking.md` and `docs/threat-model.md` describe the rules.
 - [ ] Check the endpoints from inside the containers' networks, and file and clear `runtime_endpoint_unreachable`. A UDP check has to tell a dropped query from an upstream that does not answer.
 - [ ] `docs/deploying.md`: the rules, what to do with another firewall or with ufw installed or reset later, and site services on the host. `docs/networking.md`: the endpoints and the fault.
 - [ ] Remove the two rules from `.workhorse/rigs/shared/vm/guest-seed`, and their mentions in both VM rigs' `RIG.md` and in `docs/dev-vm.md`.

@@ -257,6 +257,17 @@ The runtime endpoints are the addresses on the host at which containers connect 
 > These connections end at the host, so a host firewall that denies incoming traffic drops them unless it has rules for them, whatever the runtime's own packet rules accept.
 > The [Debian package](../platform/debian.md#host-firewall) keeps such rules where the host's firewall is ufw.
 
+### Access to runtime endpoints
+
+The runtime MUST drop every packet addressed to the certificate endpoint at its port, unless it arrives from the proxy network or originates on the host.
+The runtime MUST drop every packet addressed to the DNS relay at its port, unless it arrives from the resolver network or originates on the host.
+The runtime MUST keep these rules in force whenever it is listening at either endpoint.
+[Metadata endpoint addressing](#metadata-endpoint-addressing) sets who can reach the metadata endpoint.
+
+> [!NOTE]
+> A host accepts traffic for any of its addresses on any interface, so without these rules a machine that routes the host prefix to the host could reach the private keys' endpoint or the host's own DNS.
+> They hold on a host with no firewall of its own.
+
 ## Runtime endpoint checks
 
 The runtime MUST check that containers can reach each runtime endpoint, at least once a minute while the endpoint is in use:
