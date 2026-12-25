@@ -157,7 +157,9 @@ A node says what it supports as a stream opens, not in its mesh key statement. A
 
 Each stream compresses by itself and shares nothing with another. Compressing before encrypting lets size hint at content: someone who can put text of their own beside a secret and watch sizes guesses the secret piece by piece, which is why TLS 1.3 dropped compression. A mesh link can carry patient data and session tokens, one connection can carry several people's requests, and relays and onlookers both see sizes.
 
-What is left is whether to build it for service links at all, and that turns on evidence we do not have. Compression only helps traffic that is not already encrypted or compressed, so a link whose target speaks HTTPS gains nothing, and the proxy's own compression does not reach a link's target, which is not behind the proxy. Journal copies are the one clear case: highly compressible, never patient data, and both ends ours. Real Tamanu sync traffic decides the rest.
+Journal copies are always compressed, and that goes with the journals card. They are highly compressible, never hold patient data, and both ends are ours, so there is nothing for an operator to weigh up.
+
+Service links are compressed too, as a setting on the exposed service, shown to the operator when the service is exposed and preselected on. It sits on the exposing end rather than on the link, because that end knows what the traffic is, and one service can be linked from several nodes. A stream that turns out not to shrink is given up on, which is what makes the default safe to leave on: compression only helps traffic that is not already encrypted or compressed, so a link whose target speaks HTTPS costs a few kilobytes of failed attempts and then stops trying. Note that the proxy's own compression does not reach a link's target, which is not behind the proxy.
 
 ## Firewalls
 
