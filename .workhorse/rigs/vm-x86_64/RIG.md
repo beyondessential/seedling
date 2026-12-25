@@ -68,14 +68,11 @@ From the host:
 What the seed changes beyond installing the package, all in `rigs/shared/vm/guest-seed`:
 
 - The guest is not logged in to Tailscale, so the daemon listens on loopback alone, and the web UI signs in by password and listens on every address of the guest.
-- `podman.socket` is enabled, the firewall lets Seedling's proxy and resolver containers reach the daemon, and `net.ipv6.ip_nonlocal_bind` is on. Each makes up for something the image, the package or the daemon does not do, so a problem in one of those areas may be hidden here.
+- `podman.socket` is enabled, and `net.ipv6.ip_nonlocal_bind` is on. Each makes up for something the image, the package or the daemon does not do, so a problem in one of those areas may be hidden here.
 
 The binaries are a debug build, so timings say nothing about a release.
 
-Two faults of the system under test show here:
-
-- AppArmor denies signals between processes in the containers the daemon starts, which hangs PostgreSQL among others. `docs/dev-vm.md` has the remedy.
-- `workloads-tour` is left out of the demo apps, because installing it takes every other app offline.
+One fault of the system under test shows here: `workloads-tour` is left out of the demo apps, because installing it takes every other app offline.
 
 A build takes several minutes. The compiler cache is kept between builds in `~/.cache/seedling/`, and the image (about 3.4 GB) is downloaded once per machine.
 

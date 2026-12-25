@@ -612,3 +612,77 @@ fn retiring_an_instance_clears_its_active_faults_with_their_events() {
         "expected a FaultCleared event for the retired instance's fault"
     );
 }
+
+/// The one active fault of `kind`, which the test expects to exist.
+fn active_fault(db: &Db, kind: &str) -> FaultRecord {
+    let mut found: Vec<_> = list_active_faults(db, None)
+        .expect("list")
+        .into_iter()
+        .filter(|f| f.kind == kind)
+        .collect();
+    assert_eq!(found.len(), 1, "one active fault of {kind}: {found:?}");
+    found.remove(0)
+}
+
+// spec: FLT#fault-records
+#[test]
+fn filing_an_active_fault_again_replaces_a_description_that_has_changed() {
+    let db = Db::open_in_memory().expect("open");
+    init_test_events();
+    let key = FaultKey::new(&app("myapp"), "probe_failed", "db");
+    let meta = FaultMeta::default();
+
+    assert!(
+        file_once(&db, &key, &meta, "the port is closed").expect("first"),
+        "the first filing creates the fault"
+    );
+    let first = active_fault(&db, "probe_failed");
+
+    for (description, expected) in [
+        ("the port is closed", "the port is closed"),
+        ("the name does not resolve", "the name does not resolve"),
+    ] {
+        assert!(
+            !file_once(&db, &key, &meta, description).expect("again"),
+            "filing an active key again files nothing"
+        );
+        let now = active_fault(&db, "probe_failed");
+        assert_eq!(now.description, expected);
+        assert_eq!(now.id, first.id, "the same fault, not a second");
+        assert_eq!(
+            now.timestamp, first.timestamp,
+            "the condition has held throughout"
+        );
+    }
+}
+
+// spec: FLT#fault-records
+#[test]
+fn replacing_a_description_announces_the_fault_as_it_now_stands() {
+    let db = Db::open_in_memory().expect("open");
+    init_test_events();
+    let key = FaultKey::new(&app("announced"), "probe_failed", "db");
+    let meta = FaultMeta::default();
+    file_once(&db, &key, &meta, "the port is closed").expect("first");
+
+    let mut rx = EVENT_TX.get().unwrap().subscribe();
+    file_once(&db, &key, &meta, "the port is closed").expect("same");
+    file_once(&db, &key, &meta, "the name does not resolve").expect("changed");
+
+    // Parallel tests share the global sender; drain looking for our events.
+    let mut ours = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let seedling_protocol::events::OiEvent::FaultFiled {
+            app, description, ..
+        } = event
+            && app == "announced"
+        {
+            ours.push(description);
+        }
+    }
+    assert_eq!(
+        ours,
+        ["the name does not resolve"],
+        "the changed description is announced, and the unchanged one is not"
+    );
+}

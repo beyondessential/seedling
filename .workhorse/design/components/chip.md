@@ -14,8 +14,8 @@ Every chip is `size="small"`, and its colour follows the [status vocabulary](../
 | Primary state of the thing | filled | `running`, `degraded`, `not installed`, `in use`, `active` |
 | Attribute or tag | outlined | `http`, `ro`, `lb: round_robin`, `normal priority` |
 | Count that needs attention | outlined, error | `1 fault` on an apps row |
-| Navigation | filled or outlined, `component={Link} clickable` | `3 faults` in the app bar, `logs: web` on a fault |
-| Mini | outlined, 18px high | Event types in the events sidebar, resource badges on the app detail page |
+| Navigation | filled or outlined, `component={Link} clickable` | `logs: web` on a fault |
+| Mini | outlined, 18px high | Event types on the Events page, resource badges on the app detail page |
 
 ```
 small chip   height 24px; label 13px; label padding 0 8px; radius 16px
@@ -24,7 +24,7 @@ outlined     1px border at 70% of the colour; text in the colour
 default      filled rgba(0,0,0,0.08) light, rgba(255,255,255,0.16) dark
 ```
 
-Labels are lower case for states, as the state is named (`operating: gate migrate`), and monospace in the app bar and on fault log links.
+Labels are lower case for states, as the state is named (`operating: gate migrate`), and monospace in the sidebar and on fault log links.
 
 ## Do / don't
 

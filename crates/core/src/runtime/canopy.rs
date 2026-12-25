@@ -1242,9 +1242,12 @@ mod tests {
     #[test]
     fn the_console_url_is_the_console_address_and_is_left_out_while_there_is_none() {
         let web = |oi: &TestOi| {
-            oi.state
-                .web_listeners
-                .report(1, vec!["127.0.0.1:7894".parse().unwrap()]);
+            oi.state.web_listeners.report(
+                1,
+                crate::oi::web_listeners::WebInterface::listening_on(vec![
+                    "127.0.0.1:7894".parse().unwrap(),
+                ]),
+            );
         };
 
         let linked =
@@ -1279,9 +1282,12 @@ mod tests {
         let oi = TestOi::with_console_source(Arc::new(Serving(Some(
             "https://host.tailnet.ts.net:443/console",
         ))));
-        oi.state
-            .web_listeners
-            .report(1, vec!["127.0.0.1:7894".parse().unwrap()]);
+        oi.state.web_listeners.report(
+            1,
+            crate::oi::web_listeners::WebInterface::listening_on(vec![
+                "127.0.0.1:7894".parse().unwrap(),
+            ]),
+        );
         let state = Arc::clone(&oi.state);
         let snapshot = oi.block_on(async move { host::run_tick(&state, false).await });
 

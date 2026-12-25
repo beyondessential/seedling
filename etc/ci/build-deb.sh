@@ -45,7 +45,21 @@ install -Dm644 services/seedling-web-tailscale-serve.service "$deb_dir/usr/lib/s
 install -Dm644 services/bestool-alertd-seedling.conf "$deb_dir/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf"
 install -Dm644 etc/logrotate.d/seedling      "$deb_dir/etc/logrotate.d/seedling"
 install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
+# spec: DEB#container-confinement
+install -Dm644 etc/apparmor.d/seedling-container "$deb_dir/etc/apparmor.d/seedling-container"
 install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
+
+# spec: DEB#contents
+# From the daemon being packaged, so that it lists what went into it.
+{
+  cat << 'EOF'
+On Debian systems, the full text of the GNU General Public License version 3,
+under which Seedling is distributed, is in /usr/share/common-licenses/GPL-3.
+
+EOF
+  "$d/seedling" --licences
+} > "$work/copyright"
+install -Dm644 "$work/copyright" "$deb_dir/usr/share/doc/seedling/copyright"
 
 # State directories, created empty and owned by root.
 install -dm750 "$deb_dir/var/lib/seedling"
@@ -55,6 +69,19 @@ install -dm750 "$deb_dir/var/log/seedling"
 cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
 /etc/seedling/web.toml
 /etc/logrotate.d/seedling
+/etc/apparmor.d/seedling-container
+EOF
+
+# spec: DEB#host-firewall
+# The rules the maintainer scripts keep in ufw, written into both of them, so
+# that a removal looks for exactly what an install adds.
+cat > "$work/firewall-rules" << 'EOF'
+# Runs "$1" with each rule: what it is for, then the rule as ufw lists it.
+each_firewall_rule() {
+  "$1" "certificates for the proxy" "in on sdl-proxy to any port 7892 proto tcp"
+  "$1" "DNS for the resolver" "in on sdl-resolver to any port 53"
+  "$1" "metadata endpoint for pods" "in on sdp-+ to any port 80 proto tcp"
+}
 EOF
 
 cat > "$deb_dir/DEBIAN/postinst" << 'EOF'
@@ -64,6 +91,7 @@ set -e
 DATA_DIR=/var/lib/seedling
 LOG_DIR=/var/log/seedling
 BESTOOL_KEY=/etc/bestool/seedling.key
+ENABLEMENT="$DATA_DIR/enabled-units"
 
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 chmod 750 "$DATA_DIR" "$LOG_DIR"
@@ -95,6 +123,24 @@ bootstrap_identity() {
   fi
 }
 
+@FIREWALL_RULES@
+
+# Add the rule $2 to ufw, commented with what it is for ($1), unless ufw has a
+# rule for the same traffic. That one may be ours from an earlier install, or
+# the operator's: ufw takes an allow and a deny of the same traffic for one
+# rule, so adding ours would turn their deny into an allow. rule_traffic is
+# what each rule ufw has applies to.
+add_firewall_rule() {
+  # shellcheck disable=SC2154 # set by the caller
+  if printf '%s\n' "$rule_traffic" | grep -qxF -e "$2"; then
+    return 0
+  fi
+  # Unquoted, as each word of the rule is an argument.
+  # shellcheck disable=SC2086
+  ufw allow $2 comment "Seedling: $1" >/dev/null \
+    || echo "WARNING: could not add the firewall rule 'ufw allow $2'; without it, a firewall that denies incoming traffic blocks $1" >&2
+}
+
 if [ "$1" = configure ]; then
   # The web interface, so enabling its unit later needs no exchange.
   bootstrap_identity "$DATA_DIR/web.key" seedling-web
@@ -108,6 +154,36 @@ if [ "$1" = configure ]; then
   # ready for when it is.
   # spec: DEB#bestool-identity
   bootstrap_identity "$BESTOOL_KEY" bestool
+
+  # spec: DEB#host-firewall
+  # Before any unit is started or restarted below. ufw keeps rules while it is
+  # disabled, so they are there if the operator enables it later. A listing
+  # that fails is not one without rules: adding to it could replace an
+  # operator's deny, so nothing is added.
+  if command -v ufw >/dev/null 2>&1; then
+    if rules="$(ufw show added)"; then
+      rule_traffic="$(printf '%s\n' "$rules" | sed -nE "s/ comment '.*'\$//; s/ log(-all)?( |\$)/\\2/; s/^ufw (allow|deny|reject|limit) //p")"
+      each_firewall_rule add_firewall_rule
+    else
+      echo "WARNING: could not list ufw's rules, so none were added for Seedling's own containers; see 'Host firewall' in Seedling's deployment guide" >&2
+    fi
+  fi
+fi
+
+# spec: DEB#container-confinement
+# Before the daemon is started or restarted below, so that it finds the
+# profile there. From the next boot the host loads it with its others. The
+# daemon also reports a profile it does not find, so this only warns.
+#
+# Whether AppArmor is on is read from the kernel, as the daemon reads it,
+# rather than asked of aa-enabled: the apparmor package is only recommended,
+# so a tool that is not installed would answer for the kernel, and the install
+# would neither load the profile nor say that it had not. apparmor_parser
+# missing is then one more way the load fails, and warns like any other.
+if [ "$1" = configure ] \
+  && [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
+  apparmor_parser -r -T -W /etc/apparmor.d/seedling-container \
+    || echo "WARNING: the AppArmor profile seedling-container could not be loaded; without it, containers run under Podman's default profile" >&2
 fi
 
 if [ -d /run/systemd/system ]; then
@@ -125,7 +201,21 @@ if [ -d /run/systemd/system ]; then
     systemctl stop bestool-alertd.service \
       || echo "WARNING: bestool-alertd.service is running and could not be stopped; stop it before using Seedling" >&2
   fi
-  if [ "$1" = configure ] && [ -z "$2" ]; then
+  # spec: DEB#install-after-removal
+  # dpkg hands this script the version it last configured whether the
+  # package was upgraded or removed and installed again, so the
+  # record a removal leaves is what tells the two apart. Without it a
+  # reinstall takes the upgrade branch below, whose try-restart does
+  # nothing to the units the removal disabled, and the host's apps
+  # stay stopped. An empty record is still a record: the operator had
+  # every unit disabled, and that is what is restored.
+  if [ "$1" = configure ] && [ -f "$ENABLEMENT" ]; then
+    recorded="$(cat "$ENABLEMENT")"
+    for unit in $recorded; do
+      systemctl enable --now "$unit" || true
+    done
+    rm -f "$ENABLEMENT"
+  elif [ "$1" = configure ] && [ -z "$2" ]; then
     # First install: start the daemon and the web interface. The web
     # interface authenticates via Tailscale headers and binds loopback,
     # so it is inert until the operator enables the tailscale-serve unit
@@ -147,8 +237,27 @@ chmod 755 "$deb_dir/DEBIAN/postinst"
 cat > "$deb_dir/DEBIAN/prerm" << 'EOF'
 #!/bin/sh
 set -e
+
+ENABLEMENT=/var/lib/seedling/enabled-units
+
 if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
   if [ -d /run/systemd/system ]; then
+    # spec: DEB#install-after-removal
+    # Which units the operator had enabled, before the disabling
+    # below loses that, so an install that follows restores their
+    # choice rather than this script's. The whole list is written at
+    # once, so a read never sees half of it, and it goes with the
+    # data directory on purge. A record that cannot be written is
+    # not fatal to the removal.
+    if [ -d /var/lib/seedling ]; then
+      enabled=
+      for unit in seedling.service seedling-web.service seedling-web-tailscale-serve.service; do
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+          enabled="$enabled $unit"
+        fi
+      done
+      echo "$enabled" > "$ENABLEMENT" || true
+    fi
     systemctl --no-reload disable --now seedling-web-tailscale-serve.service || true
     systemctl --no-reload disable --now seedling-web.service || true
     systemctl --no-reload disable --now seedling.service || true
@@ -164,6 +273,36 @@ set -e
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
 fi
+
+@FIREWALL_RULES@
+
+# Delete the rule $2 from ufw if an allow of that traffic is one of ours. ours
+# is the traffic of each allow rule ufw has that we commented, whatever we
+# worded the rest of the comment as: an earlier release may have put something
+# else where "$1" now is. A rule without that comment, and any deny, is the
+# operator's.
+delete_firewall_rule() {
+  # shellcheck disable=SC2154 # set by the caller
+  if ! printf '%s\n' "$ours" | grep -qxF -e "$2"; then
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  ufw delete allow $2 >/dev/null \
+    || echo "WARNING: could not delete the firewall rule 'ufw allow $2'" >&2
+}
+
+# spec: DEB#host-firewall
+# spec: DEB#removal
+# Here rather than in prerm, so that a removal dpkg abandons keeps the rules.
+if [ "$1" = remove ] && command -v ufw >/dev/null 2>&1; then
+  if rules="$(ufw show added)"; then
+    ours="$(printf '%s\n' "$rules" | sed -nE "s/^ufw allow (.*) comment 'Seedling: .*'\$/\\1/p")"
+    each_firewall_rule delete_firewall_rule
+  else
+    echo "WARNING: could not list ufw's rules; any commented 'Seedling:' are left in place" >&2
+  fi
+fi
+
 if [ "$1" = purge ]; then
   rm -rf /var/lib/seedling /var/log/seedling
   rmdir /etc/seedling 2>/dev/null || true
@@ -175,6 +314,8 @@ exit 0
 EOF
 chmod 755 "$deb_dir/DEBIAN/postrm"
 
+sed -i -e "/^@FIREWALL_RULES@\$/{r $work/firewall-rules" -e 'd}' "$deb_dir/DEBIAN/postinst" "$deb_dir/DEBIAN/postrm"
+
 cat > "$deb_dir/DEBIAN/control" << EOF
 Package: seedling
 Version: $version
@@ -182,7 +323,7 @@ Section: admin
 Priority: optional
 Architecture: $arch
 Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, libnss-systemd, systemd-userdbd
-Recommends: btrfs-progs, bestool, kopia
+Recommends: apparmor, btrfs-progs, bestool, kopia
 Conflicts: bestool-alertd
 Suggests: tailscale
 Maintainer: BES Developers <support@bes.au>

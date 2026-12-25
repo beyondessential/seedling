@@ -1,0 +1,227 @@
+import ArticleIcon from "@mui/icons-material/Article";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import {
+  Box,
+  Chip,
+  CircularProgress,
+  Paper,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Typography,
+} from "@mui/material";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { IconActionButton } from "../components/ActionButton";
+import { MetricGraph } from "../components/MetricGraph";
+import { MetricGroup, MetricsSection } from "../components/MetricsSection";
+import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useOiQuery } from "../hooks/useOi";
+import { PROXY_GRAPHS, RESOLVER_GRAPHS } from "../lib/metricGraphs";
+import { formatRelative } from "../lib/relative";
+import type { InfraComponent, InfraComponentKey, InfraInstance, InfraStatus } from "../lib/types";
+
+const REFRESH_MS = 10_000;
+
+const COMPONENTS: [InfraComponentKey, string][] = [
+  ["proxy", "Proxy"],
+  ["resolver", "Resolver"],
+  ["nat64", "NAT64"],
+  ["daemon", "Daemon"],
+  ["web", "Web"],
+];
+
+const STATE_COLORS: Record<
+  NonNullable<InfraComponent["state"]>,
+  "success" | "info" | "warning" | "default"
+> = {
+  running: "success",
+  upgrading: "info",
+  stopped: "warning",
+  inactive: "default",
+  disconnected: "warning",
+};
+
+const secondary = { color: "text.secondary" };
+const mono = { fontFamily: "monospace" };
+const startedCell = { ...secondary, whiteSpace: "nowrap" };
+const softwareCell = { minWidth: 240 };
+const imageLine = { ...secondary, ...mono, display: "block", overflowWrap: "anywhere" } as const;
+
+// What the daemon could not determine reads as that, never as stopped or none.
+// spec: UI#infrastructure
+const UNKNOWN = <Chip size="small" label="unknown" />;
+
+/** An image reference with its digest shortened, as other digests are shown. */
+function shortImage(image: string): string {
+  return image.replace(/(@sha256:[0-9a-f]{12})[0-9a-f]+$/, "$1");
+}
+
+function StateChip({ state }: { state: InfraComponent["state"] }) {
+  if (state === null) return UNKNOWN;
+  return <Chip size="small" label={state} color={STATE_COLORS[state]} />;
+}
+
+function ServingChip({ component, instance }: { component: InfraComponent; instance: InfraInstance }) {
+  if (instance.serving === null) return UNKNOWN;
+  if (instance.serving) return <Chip size="small" label="serving" color="success" />;
+  // An upgrade ends on the component's own image, so an instance of it that is
+  // not serving is the replacement.
+  return instance.image === component.image ? (
+    <Chip size="small" label="starting" color="info" />
+  ) : (
+    <Chip size="small" label="not serving" />
+  );
+}
+
+/** What an instance runs, which can be another version or image than its
+ *  component's. */
+function InstanceSoftware({ component, instance }: { component: InfraComponent; instance?: InfraInstance }) {
+  const { version, image } = instance ?? component;
+  return (
+    <>
+      {component.software} {version ?? "of an unknown version"}
+      {image && (
+        <Typography component="span" variant="caption" sx={imageLine} title={image}>
+          {shortImage(image)}
+        </Typography>
+      )}
+    </>
+  );
+}
+
+function Started({ instance }: { instance: InfraInstance }) {
+  const at = instance.started_at;
+  if (at === null) return <>unknown</>;
+  return <span title={new Date(at).toLocaleString()}>{formatRelative(at)}</span>;
+}
+
+// spec: UI#infrastructure
+function ComponentRows({ id, label, component }: { id: InfraComponentKey; label: string; component: InfraComponent }) {
+  const navigate = useNavigate();
+  const { instances } = component;
+  const several = instances !== null && instances.length > 1;
+  const only = instances?.length === 1 ? instances[0] : undefined;
+  const from = instances?.find((i) => i.serving && i.version !== component.version)?.version;
+  const absent = instances === null ? "unknown" : "—";
+
+  return (
+    <>
+      <TableRow>
+        <TableCell>{label}</TableCell>
+        <TableCell>
+          <StateChip state={component.state} />
+        </TableCell>
+        <TableCell sx={softwareCell}>
+          {several ? (
+            <>
+              {component.software} {from && `${from} → `}
+              {component.version}
+            </>
+          ) : (
+            <InstanceSoftware component={component} instance={only} />
+          )}
+        </TableCell>
+        <TableCell sx={only?.name ? mono : secondary}>{only ? (only.name ?? "—") : absent}</TableCell>
+        <TableCell sx={startedCell}>{only ? <Started instance={only} /> : absent}</TableCell>
+        <TableCell align="right">
+          <IconActionButton
+            safety="read"
+            tooltip={`View ${label} logs`}
+            onClick={() => navigate(`/infra/${id}/logs`)}
+          >
+            <ArticleIcon fontSize="small" />
+          </IconActionButton>
+        </TableCell>
+      </TableRow>
+      {several &&
+        instances.map((instance, i) => (
+          <TableRow key={instance.name ?? i}>
+            <TableCell sx={{ ...mono, pl: 5 }}>{instance.name ?? i + 1}</TableCell>
+            <TableCell>
+              <ServingChip component={component} instance={instance} />
+            </TableCell>
+            <TableCell sx={softwareCell}>
+              <InstanceSoftware component={component} instance={instance} />
+            </TableCell>
+            <TableCell />
+            <TableCell sx={startedCell}>
+              <Started instance={instance} />
+            </TableCell>
+            <TableCell />
+          </TableRow>
+        ))}
+    </>
+  );
+}
+
+// spec: UI#infrastructure
+export default function Infrastructure() {
+  const { data, loading, error, refetch } = useOiQuery<InfraStatus>("/infra/status", {});
+  const [metricsRefresh, setMetricsRefresh] = useState(0);
+
+  const refresh = useCallback(() => {
+    refetch();
+    setMetricsRefresh((n) => n + 1);
+  }, [refetch]);
+
+  useEffect(() => {
+    const id = setInterval(refresh, REFRESH_MS);
+    return () => clearInterval(id);
+  }, [refresh]);
+
+  return (
+    <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
+      <Box sx={{ display: "flex", alignItems: "center", mb: 2, gap: 1 }}>
+        <Typography variant="h5" sx={{ flexGrow: 1 }}>
+          Infrastructure
+        </Typography>
+        <IconActionButton safety="read" tooltip="Refresh" onClick={refresh}>
+          <RefreshIcon />
+        </IconActionButton>
+      </Box>
+      {error && <OiErrorAlert error={error} />}
+      {loading && !data && (
+        <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
+          <CircularProgress />
+        </Box>
+      )}
+      {data && (
+        <TableContainer component={Paper} variant="outlined">
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>Component</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell>Software</TableCell>
+                <TableCell>Instance</TableCell>
+                <TableCell>Started</TableCell>
+                <TableCell />
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {COMPONENTS.map(([id, label]) => (
+                <ComponentRows key={id} id={id} label={label} component={data[id]} />
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+      <MetricsSection refreshKey={metricsRefresh} variant="subtitle1" sx={{ mt: 4 }}>
+        <MetricGroup heading="Proxy">
+          {PROXY_GRAPHS.map((g) => (
+            <MetricGraph key={g.title} {...g} />
+          ))}
+        </MetricGroup>
+        <MetricGroup heading="Resolver">
+          {RESOLVER_GRAPHS.map((g) => (
+            <MetricGraph key={g.title} {...g} />
+          ))}
+        </MetricGroup>
+      </MetricsSection>
+    </Box>
+  );
+}

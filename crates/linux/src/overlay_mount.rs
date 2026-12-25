@@ -83,16 +83,6 @@ pub(crate) async fn podman_global_args() -> Result<Vec<String>, String> {
     })
 }
 
-/// `argv`, a command line with the program first, with `global` placed straight
-/// after the program.
-pub(crate) fn with_global_args(argv: &[String], global: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(argv.len() + global.len());
-    out.extend(argv.first().cloned());
-    out.extend_from_slice(global);
-    out.extend(argv.iter().skip(1).cloned());
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,16 +104,5 @@ mod tests {
             merged_mount_options("nodev,index=on,metacopy=on,nfs_export=on"),
             "nodev,metacopy=on,index=off,nfs_export=off"
         );
-    }
-
-    #[test]
-    fn global_arguments_follow_the_program() {
-        let argv = ["podman", "run", "--rm"].map(str::to_owned);
-        let global = ["--storage-opt", "x"].map(str::to_owned);
-        assert_eq!(
-            with_global_args(&argv, &global),
-            ["podman", "--storage-opt", "x", "run", "--rm"]
-        );
-        assert_eq!(with_global_args(&argv, &[]), argv);
     }
 }

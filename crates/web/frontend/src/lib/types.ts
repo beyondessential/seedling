@@ -454,70 +454,128 @@ export interface ParamChangeEntry {
  *  unsets it. */
 export type ParamChanges = Record<string, string | null>;
 
+/** An event as the feed and the event history carry it. Which members one has
+ *  follows from its `type`. */
 export interface SeedlingEvent {
   type: string;
   timestamp: string;
+  /** Assigned by the daemon as it publishes; absent from the events the web
+   *  interface originates. */
+  event_id?: number;
   actor?: Actor;
-  // App-scoped events
   app?: string;
-  // AppRegistered / AppUpdated
+  name?: string;
+  kind?: string;
+  description?: string;
+  // App events
   generation?: number;
   previous_generation?: number;
-  // AppPhaseChanged
   phase?: string;
-  // ParamsChanged / AppUpdated
-  changes?: ParamChangeEntry[];
-  // ResourceStopped / ResourceUnstopped
-  name?: string;
-  // OperationStarted / OperationCompleted / OperationFailed / OperationCancelled
-  action_name?: string;
-  gate?: string;
-  operation_id?: string;
-  operation_generation?: number;
-  trigger?: string;
-  error?: string;
-  // FaultFiled / FaultCleared
-  id?: string;
-  kind?: string;
-  resource_type?: string;
-  resource_name?: string;
-  instance_id?: string;
-  description?: string;
-  // ResourceStateChanged / GateStateChanged
-  state?: string;
-  previous_state?: string;
-  // ScaleChanged
+  /** Param changes in `ParamsChanged` and `AppUpdated`; the settings changed,
+   *  by name, in the Postgres events. */
+  changes?: ParamChangeEntry[] | Record<string, unknown>;
   deployment?: string;
   scale?: number;
   previous_scale?: number | null;
   bounds_low?: number;
   bounds_high?: number;
-  // AppPriorityChanged
   priority?: AppPriority;
   previous_priority?: AppPriority;
-  // ShellStarted / ShellExited
+  gate?: string;
+  state?: string;
+  previous_state?: string;
+  // Operation events
+  action_name?: string;
+  operation_id?: string;
+  operation_generation?: number;
+  trigger?: string;
+  error?: string;
+  // Fault and resource events
+  id?: string;
+  resource_type?: string;
+  resource_name?: string | null;
+  instance_id?: string;
+  health?: string | null;
+  // Session events
   session_id?: string;
   exit_code?: number;
-  // ForwardStarted / ForwardStopped
   forward_id?: string;
   service?: string;
   port?: number;
-  // WebSessionStarted / WebSessionStopped / WebSessionModeChanged (web-layer events)
   safety_mode?: SafetyMode;
-  // ServerBusy
-  reason?: string;
-  // EventsDropped
-  skipped?: number;
-  // HeldVolumeCreated / HeldVolumeDeleted / HeldVolumeRestored
+  // Site resource events
   held_id?: string;
   volume_name?: string;
-  // HeldVolumeRestored
   site_name?: string;
-  // PostgresCluster* / PostgresDatabase*
+  external_name?: string;
+  source?: string | VolumeRef;
+  target?: VolumeRef | ServiceRef;
+  read_only?: boolean;
+  host_path?: string;
+  hostname?: string;
+  tls_provider?: string;
+  service_port?: number;
+  protocol?: string;
+  remote_host?: string;
+  remote_port?: number;
+  target_kind?: string;
+  target_app?: string;
+  target_service?: string;
+  redirect_url?: string;
+  template?: string;
+  // Postgres events
   cluster?: string;
   previous_cluster?: string;
   database?: string;
+  major?: number;
+  previous_major?: number;
+  image?: string;
+  restored?: string;
+  held_database_id?: string;
+  // Server events
+  reason?: string;
+  /** Absent where the server could not tell how many it skipped. */
+  skipped?: number;
+  via?: string;
+  enabled?: boolean;
+  backup_type?: string;
+  outcome?: string;
+  instance?: string;
 }
+
+/** `/events/list`. */
+export interface EventsPage {
+  events: SeedlingEvent[];
+  more: boolean;
+}
+
+/** `/events/filters`. */
+export interface EventFilters {
+  apps: string[];
+  actors: { kind: string; id: string; display: string | null }[];
+}
+
+export type InfraComponentKey = "proxy" | "resolver" | "nat64" | "daemon" | "web";
+
+export interface InfraInstance {
+  name: string | null;
+  serving: boolean | null;
+  version: string | null;
+  image: string | null;
+  started_at: string | null;
+}
+
+/** A `null` member is one the daemon could not determine. */
+export interface InfraComponent {
+  state: "running" | "upgrading" | "stopped" | "inactive" | "disconnected" | null;
+  software: string;
+  version: string;
+  image: string | null;
+  instances: InfraInstance[] | null;
+}
+
+/** `/infra/status`. */
+export type InfraStatus = Record<InfraComponentKey, InfraComponent>;
 
 export interface Actor {
   kind?: string;
@@ -1555,4 +1613,38 @@ export interface PostgresCatalogEntry {
 export interface PostgresCatalog {
   fetched_at: string | null;
   entries: PostgresCatalogEntry[];
+}
+
+// spec: WEB#about
+export interface AboutResult {
+  version: string;
+  source: string;
+  publisher: string;
+  notice: string;
+  licence: string;
+  infrastructure: InfrastructureSoftware[];
+  /** Null in a development build made without one. */
+  listing: PackageListing | null;
+}
+
+export interface InfrastructureSoftware {
+  name: string;
+  /** Null where the host decides it. */
+  version: string | null;
+  licence: string;
+  address: string;
+}
+
+export interface PackageListing {
+  packages: LicensedPackage[];
+  texts: string[];
+}
+
+export interface LicensedPackage {
+  name: string;
+  version: string;
+  licence: string;
+  address: string;
+  /** Positions in the listing's `texts`. */
+  texts: number[];
 }

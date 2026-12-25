@@ -10,5 +10,5 @@ pub mod state;
 pub(crate) mod test_support;
 pub mod web_listeners;
 
-pub use redaction::audit_entries;
+pub use redaction::event_entries;
 pub use server::{DEFAULT_PORT, run};

@@ -38,6 +38,13 @@ A fault is identified by its app, its kind and its subject.
 The runtime MUST NOT hold more than one active fault for a given app, kind and subject.
 Filing a fault whose key is already active MUST NOT create a second fault.
 
+A fault's description MUST describe its condition as it stands.
+Filing a fault whose key is already active, with a description that differs from the one the active fault holds, MUST replace that description.
+It MUST leave the fault otherwise as it is, its identity and the time it was filed included.
+
+> [!NOTE]
+> A condition that holds throughout is one fault however its description changes, so the time it was filed is how long the condition has held.
+
 A fault's subject MUST be the thing that is faulty, never a part of the fault's description.
 A fault about an [app](../overview.md#app) as a whole has an empty subject.
 
@@ -48,8 +55,8 @@ The runtime MUST file a fault about a [Postgres cluster](postgres/clusters.md#po
 The runtime MUST NOT pass a fault to a BSL script to handle.
 
 The runtime MUST surface every active fault through the [Operator Interface](../overview.md#operator-interface), in the [fault record](../interface/faults.md#fault-records) shape.
-The runtime MUST emit an [event](../interface/events.md) when it files a fault and when it clears one.
-The runtime SHOULD log an error when it files a fault.
+The runtime MUST emit an [event](../interface/events.md) when it files a fault, when it replaces an active fault's description, and when it clears one.
+The runtime SHOULD log an error when it files a fault or replaces its description.
 
 ## Filing and clearing
 
@@ -210,6 +217,8 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `container_runtime_unavailable` | the runtime is running without a working container runtime or process supervisor | a [probe](infrastructure.md#unavailable-backends) finds both reachable | condition |
 | `user_namespaces_unavailable` | a [user namespace facility](actuation.md#user-namespace-facilities) is found missing | a determination finds neither facility missing | condition |
 | `user_namespaces_undetermined` | neither user namespace facility is found missing, and either cannot be established | a determination establishes both | condition |
+| `confinement_policy_missing` | the host enforces a mandatory access control policy and the runtime's own [confinement policy](actuation.md#container-confinement) is not confining containers | a determination finds the policy confining containers, or the host enforcing none | condition |
+| `confinement_policy_undetermined` | whether the host enforces such a policy, or whether the runtime's own is loaded, cannot be established | a determination establishes both | condition |
 | `id_ranges_unpublished` | the runtime cannot publish an [ID range](actuation.md#id-range) it holds, or cannot remove the publication of one it has released | every range it holds is published, and no publication it made remains for a released range | condition |
 | `app_priorities_unreadable` | the runtime cannot read the stored [app priorities](priority.md#unreadable-priorities), or any one app's stored priority | the runtime next reads every stored priority | condition |
 | `scaling_decisions_unreadable` | the runtime cannot read the stored operator scaling decisions | the runtime next reads them | condition |
@@ -233,6 +242,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `routes_failed` | applying the host's routes fails | the routes are next applied | condition |
 | `packet_filter_failed` | applying the host's packet-filtering rules fails | the rules are next applied | condition |
 | `metadata_endpoint_failed` | the runtime cannot serve the [metadata endpoint](infrastructure.md#metadata-endpoint-addressing) | the runtime next serves it | condition |
+| `runtime_endpoint_unreachable` | three consecutive [checks](infrastructure.md#runtime-endpoint-checks) of a [runtime endpoint](infrastructure.md#runtime-endpoint) fail; the subject is the endpoint | a check of the endpoint succeeds, or the endpoint is no longer in use | condition |
 | `proxy_failed` | applying the proxy configuration fails | a proxy configuration is next applied | condition |
 | `tailscale_unreachable` | the Tailscale discovery provider has failed 5 consecutive polls | a poll succeeds | condition |
 | `postgres_catalog_fetch_failed` | 5 consecutive fetches of the published [image catalog](postgres/clusters.md#host-catalog) fail | a fetch succeeds | condition |
@@ -245,7 +255,7 @@ The runtime MUST file `app_priorities_unreadable` and `scaling_decisions_unreada
 
 A withheld apply MUST neither file nor clear `routes_failed`, `packet_filter_failed` or `proxy_failed`.
 
-When installing the rules that keep pod networks apart, as [pod network sources](infrastructure.md#pod-network-sources), the [forwarding policy](infrastructure.md#forwarding-policy), [mesh addresses](infrastructure.md#mesh-addresses) and [pod traffic to the host](infrastructure.md#pod-traffic-to-the-host) set out, fails, the runtime MUST file `packet_filter_failed` with the subject `isolation`, and MUST clear it once those rules are installed.
+When installing the rules that keep pod networks apart and limit who reaches the runtime endpoints, as [pod network sources](infrastructure.md#pod-network-sources), the [forwarding policy](infrastructure.md#forwarding-policy), [mesh addresses](infrastructure.md#mesh-addresses), [pod traffic to the host](infrastructure.md#pod-traffic-to-the-host) and [access to runtime endpoints](infrastructure.md#access-to-runtime-endpoints) set out, fails, the runtime MUST file `packet_filter_failed` with the subject `isolation`, and MUST clear it once those rules are installed.
 Such a fault MUST state that no workloads or shell sessions will start until the rules are installed.
 When following changes to the host's IPv4 addresses into the redirection of [pod traffic to the host](infrastructure.md#pod-traffic-to-the-host) fails, the runtime MUST file `packet_filter_failed` with the subject `host_addresses`, and MUST clear it once it follows them again.
 When writing the translations of [shell sessions' mounts](infrastructure.md#mount-endpoint-addressing) fails other than while a session starts, the runtime MUST file `packet_filter_failed` with the subject `sessions`, and MUST clear it once the translations it holds are those the live sessions need.
@@ -253,8 +263,15 @@ A `metadata_endpoint_failed` fault MUST name the failure, and MUST state that no
 A `container_runtime_unavailable` fault MUST name the unavailable backend and state that no workloads will be actuated until it is reachable.
 A `user_namespaces_unavailable` fault MUST name each missing facility, and a `user_namespaces_undetermined` fault each facility that could not be established and why.
 Either MUST state that no workloads, shell sessions, proxy or resolver will start until both facilities are established present.
+A `confinement_policy_missing` fault MUST name the policy, and MUST say whether it is not loaded or loaded in a mode that denies containers nothing.
+A `confinement_policy_undetermined` fault MUST say what could not be established and why.
+Either MUST state what confines containers meanwhile: the container runtime's default policy, under which programs whose processes signal each other can hang, or the runtime's own policy denying them nothing.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
+The subject of a `runtime_endpoint_unreachable` fault MUST be `certificates` for the certificate endpoint, `dns` for the DNS relay, and `metadata` for the metadata endpoint.
+The fault MUST name the endpoint, the containers that cannot reach it, the host network interface their connections arrive on, and the address, port and protocol that failed.
+It MUST say what stops working while the endpoint is unreachable, and whether the runtime is listening at the endpoint.
+Where the runtime is listening, the fault MUST name the host's firewall as a likely cause.
 
 ## Mesh faults
 
@@ -290,6 +307,7 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 | `logs_culled` | journal log entries are lost before a backup holds them: disk pressure [removes staged entries](backups.md#staging-retention) no successful run's snapshot holds, or the journal [no longer holds](backups.md#journal-log-files) entries not yet staged | an operator clears it | event |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
 | `audit_log_unavailable` | the runtime cannot open the [audit log](audit-log.md#write-failures), or cannot write an entry to it | the runtime next writes an entry | condition |
+| `event_history_unavailable` | the runtime cannot record an event in the [event history](history.md#published-events) | the runtime next records an event | condition |
 
 The runtime MUST file `canopy_report_failed` with the subject `seedling` for the Seedling report, `host` for the host report, and `source/` followed by the source for a [source report](canopy-reporting.md#source-reports).
 A `canopy_report_failed` fault MUST carry the latest failure.
@@ -301,3 +319,4 @@ An `audit_lag` fault MUST state how many events were dropped.
 A `log_staging_failed` fault MUST carry the latest failure.
 A `logs_culled` fault MUST state, for each loss while it was active, the timestamps of the oldest and newest entries removed, or of the entries either side of a gap in the journal.
 An `audit_log_unavailable` fault MUST state how many events went unwritten while it was active.
+An `event_history_unavailable` fault MUST state how many events went unrecorded while it was active.

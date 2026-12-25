@@ -139,7 +139,7 @@ The runtime MUST determine the host facts on each [report tick](canopy-reporting
 | `wanIpv6` | string | the host's [public](#public-addresses) IPv6 address |
 | `instanceTags` | object | the tags of the cloud instance the host runs as, where its provider's instance metadata gives them, as strings keyed by tag name |
 | `munin` | boolean | whether Munin's node agent is installed on the host |
-| `metricsUrl` | string | the URL of the console's host page, where the host's [metrics](metrics.md) are graphed: the [console address](#console-address) followed by `/host` |
+| `metricsUrl` | string | the URL of the console's [Metrics page](../web/console.md#navigation), where the host's [metrics](metrics.md) are graphed: the [console address](#console-address) followed by `/host` |
 
 The `filesystems` fact MUST list each filesystem once, at the mount point that would key its instance.
 

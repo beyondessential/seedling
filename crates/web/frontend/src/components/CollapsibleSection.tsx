@@ -11,6 +11,7 @@ export function CollapsibleSection({
   action,
   hideActionWhenCollapsed = false,
   variant = "h6",
+  onExpandedChange,
   sx,
   children,
 }: {
@@ -18,11 +19,19 @@ export function CollapsibleSection({
   action?: ReactNode;
   hideActionWhenCollapsed?: boolean;
   variant?: "h6" | "subtitle1";
+  /** Told when the operator opens or closes the section, for a section whose
+   *  contents would otherwise keep working while nothing shows them. */
+  onExpandedChange?: (expanded: boolean) => void;
   sx?: SxProps<Theme>;
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(true);
   const bodyId = useId();
+  const toggle = () => {
+    const next = !expanded;
+    setExpanded(next);
+    onExpandedChange?.(next);
+  };
 
   return (
     <Box sx={sx}>
@@ -38,7 +47,7 @@ export function CollapsibleSection({
       >
         <Typography variant={variant} sx={variant === "subtitle1" ? { fontWeight: 600 } : undefined}>
           <ButtonBase
-            onClick={() => setExpanded((e) => !e)}
+            onClick={toggle}
             aria-expanded={expanded}
             aria-controls={bodyId}
             sx={{

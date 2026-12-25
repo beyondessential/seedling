@@ -5,7 +5,7 @@
 // client answers `request(method, params)` from a fixture map. SafetyMode is
 // controlled by seeding sessionStorage before mounting the real
 // SafetyModeProvider, since its context is module-local.
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { vi } from "vitest";
@@ -121,6 +121,10 @@ export function renderWithSession(ui: ReactElement, options: RenderWithSessionOp
     wt: { close: () => undefined } as unknown as WebTransport,
   };
 
+  const listeners = new Set<(ev: SeedlingEvent) => void>();
+  /** Delivers an event as the feed would. */
+  const deliver = (ev: SeedlingEvent) => act(() => listeners.forEach((l) => l(ev)));
+
   const openShell = vi.fn();
   const openVolumeShell = vi.fn();
   const closeShell = vi.fn();
@@ -133,10 +137,12 @@ export function renderWithSession(ui: ReactElement, options: RenderWithSessionOp
     signInUnavailable: false,
     setSession: vi.fn(),
     events,
-    sidebarOpen: false,
-    setSidebarOpen: vi.fn(),
-    sidebarWidth: 340,
-    setSidebarWidth: vi.fn(),
+    onEvent: (listener: (ev: SeedlingEvent) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     uniRouter: null,
     shellTabs: [],
     activeShellId: null,
@@ -165,5 +171,5 @@ export function renderWithSession(ui: ReactElement, options: RenderWithSessionOp
     </MemoryRouter>,
   );
 
-  return { ...result, client, request, streamLogs, openShell, openVolumeShell, closeShell };
+  return { ...result, client, request, streamLogs, deliver, openShell, openVolumeShell, closeShell };
 }

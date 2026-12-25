@@ -324,45 +324,6 @@ pub(super) async fn dispatch_proxy(client: &OiClient, cmd: ProxyCommand) {
     }
 }
 
-#[derive(Subcommand)]
-pub(super) enum InfraCommand {
-    /// Show infrastructure component status (proxy, resolver, nat64)
-    Status,
-    /// Stream an infrastructure component's logs
-    Logs {
-        /// The component: proxy, resolver, nat64, daemon or web
-        component: String,
-        #[arg(short, long)]
-        follow: bool,
-        #[arg(short = 'n', long = "lines", default_value = "10")]
-        tail: u64,
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-pub(super) async fn dispatch_infra(client: &OiClient, cmd: InfraCommand) {
-    match cmd {
-        InfraCommand::Status => {
-            print_result(client.request("/infra/status", serde_json::json!({})).await);
-        }
-        // spec: LOG#log-stream-request
-        InfraCommand::Logs {
-            component,
-            follow,
-            tail,
-            json,
-        } => {
-            let params = serde_json::json!({
-                "infra": component,
-                "follow": follow,
-                "tail": tail,
-            });
-            super::logs::stream_logs(client, params, json, follow).await;
-        }
-    }
-}
-
 pub(super) async fn dispatch_dns(client: &OiClient, cmd: DnsCommand) {
     match cmd {
         DnsCommand::Logs { follow, tail, json } => {

@@ -118,7 +118,10 @@ fn caddy_db_open(data_dir: &std::path::Path) -> Result<rusqlite::Connection, rus
     Ok(conn)
 }
 
-fn read_active_container(conn: &rusqlite::Connection) -> rusqlite::Result<Option<String>> {
+/// The proxy container traffic is directed to, if one has been.
+pub(crate) fn read_active_container(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT active_container FROM caddy_state WHERE singleton = 1",
         [],
@@ -785,6 +788,7 @@ mod addr_tests {
             finished_at: None,
             pod_addr: v6,
             pod_addr_v4: v4,
+            image: None,
             image_id: None,
             spec_hash: None,
             id_range: None,

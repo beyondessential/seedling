@@ -72,6 +72,11 @@ jobs:
         # Build it here, then pass SKIP_FRONTEND_BUILD to the cargo step so
         # build.rs reuses this dist instead of running its own npm install.
         run: npm run build
+      # Fails on a dependency whose licence is not known, which would
+      # otherwise stop the release.
+      - name: Generate the package listing
+        run: cargo run --locked -p seedling-licences-gen
+        working-directory: ${{ github.workspace }}
       - name: Build daemon + web + ctl
         # SKIP_FRONTEND_BUILD avoids the redundant npm install + vite build
         # that crates/web/build.rs would otherwise run; we just produced

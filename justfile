@@ -6,8 +6,13 @@ build:
     SKIP_FRONTEND_BUILD=1 cargo build
 
 # Build with the frontend fully embedded (production)
-build-release:
+build-release: frontend-install licences
     cargo build --release
+
+# Generate the listing of third-party packages and their licences that the
+# next build embeds (needs frontend-install to have run)
+licences:
+    cargo run -p seedling-licences-gen
 
 # Run cargo fmt
 fmt:

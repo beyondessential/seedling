@@ -562,6 +562,7 @@ mod tests {
             finished_at: None,
             pod_addr: None,
             pod_addr_v4: None,
+            image: None,
             image_id: image_id.map(str::to_owned),
             spec_hash: spec_hash.map(str::to_owned),
             id_range: Some(RANGE),

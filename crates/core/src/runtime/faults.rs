@@ -191,19 +191,50 @@ fn file_keyed(
         // The row that won the conflict can be cleared before this reads it,
         // in which case the key is free again and the caller's fault should
         // be filed rather than reported as a duplicate.
-        let existing: Option<String> = db
+        let existing = db
             .conn
             .query_row(
-                "SELECT id FROM faults
-                 WHERE app = ?1 AND kind = ?2 AND subject = ?3 AND cleared_at IS NULL",
+                &format!(
+                    "SELECT {RECORD_COLUMNS} FROM faults
+                     WHERE app = ?1 AND kind = ?2 AND subject = ?3 AND cleared_at IS NULL"
+                ),
                 rusqlite::params![app, kind, key.subject],
-                |row| row.get(0),
+                row_to_record,
             )
             .optional()?;
-        match existing {
-            Some(id) => return Ok((id, false)),
-            None => return file_keyed(db, key, meta, description),
+        let Some(held) = existing else {
+            return file_keyed(db, key, meta, description);
+        };
+        if held.description == description {
+            return Ok((held.id, false));
         }
+        // The same condition, holding differently: a profile that was not
+        // loaded is now loaded and denying nothing, a second facility has
+        // gone missing. The fault says what it now is, and keeps the time it
+        // was filed, which is how long its condition has held.
+        // spec: FLT#fault-records
+        let updated = db.conn.execute(
+            "UPDATE faults SET description = ?1 WHERE id = ?2 AND cleared_at IS NULL",
+            rusqlite::params![description, held.id],
+        )?;
+        if updated == 0 {
+            // Cleared between the read and the write, so the key is free.
+            return file_keyed(db, key, meta, description);
+        }
+        warn!(
+            app = %app,
+            kind,
+            resource_type = held.resource_type.as_deref(),
+            resource_name = held.resource_name.as_deref(),
+            instance_id = held.instance_id.as_deref(),
+            "fault re-described: {description}",
+        );
+        let record = FaultRecord {
+            description: description.to_owned(),
+            ..held
+        };
+        emit_filed(&record);
+        return Ok((record.id, false));
     }
     warn!(
         app = %app,
@@ -299,6 +330,10 @@ pub fn list_active_faults(
     }
     Ok(records)
 }
+
+/// The columns [`row_to_record`] reads, in the order it reads them.
+const RECORD_COLUMNS: &str =
+    "id, app, resource_type, resource_name, instance_id, kind, timestamp, description, subject";
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FaultRecord> {
     let ts_str: String = row.get(6)?;
@@ -742,12 +777,10 @@ pub fn list_active_faults_in_scope(
     db: &crate::runtime::db::Db,
     scope: &FaultScope,
 ) -> rusqlite::Result<Vec<FaultRecord>> {
-    const COLUMNS: &str =
-        "id, app, resource_type, resource_name, instance_id, kind, timestamp, description, subject";
     match scope {
         FaultScope::Kind(kind) => {
             let mut stmt = db.conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM faults
+                "SELECT {RECORD_COLUMNS} FROM faults
                  WHERE cleared_at IS NULL AND kind = ?1
                  ORDER BY timestamp"
             ))?;
@@ -755,7 +788,7 @@ pub fn list_active_faults_in_scope(
         }
         FaultScope::AppKind(app, kind) => {
             let mut stmt = db.conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM faults
+                "SELECT {RECORD_COLUMNS} FROM faults
                  WHERE cleared_at IS NULL AND app = ?1 AND kind = ?2
                  ORDER BY timestamp"
             ))?;

@@ -61,10 +61,56 @@ running beside Seedling — see [bestool's daemon](#bestools-daemon).
   authorised with the daemon (see [Host tooling](#host-tooling-bestool)).
 - A drop-in, `/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf`,
   that stops bestool's daemon starting (see [bestool's daemon](#bestools-daemon)).
+- Three ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
+- Licences: `/usr/share/doc/seedling/copyright`, with the licence of Seedling and
+  of every third-party package in it, and the licences of the software it runs
+  in its own containers.
 
 On first install the daemon starts immediately with sensible defaults
 (`--data-dir /var/lib/seedling`). Workloads keep running while the daemon is
 restarted, so upgrades (`apt-get upgrade`) are non-disruptive.
+
+### Host firewall
+
+Seedling's own containers connect to the daemon on the host, so a firewall that
+denies incoming traffic has to let them in. Where ufw is installed, the package
+adds these rules on install and on every upgrade, whether or not ufw is enabled:
+
+| Rule | For | Without it |
+| --- | --- | --- |
+| `ufw allow in on sdl-proxy to any port 7892 proto tcp` | certificates for the proxy | apps do not answer over HTTPS unless the proxy already holds their certificate |
+| `ufw allow in on sdl-resolver to any port 53` | DNS for the resolver | containers cannot resolve names outside the host |
+| `ufw allow in on sdp-+ to any port 80 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
+
+Each carries a comment beginning `Seedling:`, which `ufw status` shows. Removing
+the package deletes them.
+
+- **After `ufw reset`, or where ufw was installed after Seedling**, run
+  `sudo dpkg-reconfigure seedling` to add them. It restarts the daemon, as an
+  upgrade does.
+- **To keep one of these paths blocked**, replace the rule with a `deny` of the
+  same traffic, such as `ufw deny in on sdl-resolver to any port 53`. The package
+  adds nothing where ufw has a rule for the same traffic, but adds back a rule
+  that is only deleted.
+- **With another firewall**, add the equivalent rules to it. All three addresses
+  are IPv6.
+- **With `IPV6=no` in `/etc/default/ufw`**, ufw drops all IPv6 but loopback, and
+  these rules have no effect. Set it to `yes`.
+
+The rules do not open these ports to anyone else. Seedling's own packet rules
+drop connections to them from any other interface, with or without a firewall on
+the host.
+
+A site service that runs on the host itself needs a rule of its own, as the
+package cannot know its port. For one on port 5432, that is
+`ufw allow in on sdp-+ to any port 5432 proto tcp`, or `in on sdl-nat64` where
+the site service's endpoint is one of the host's IPv4 addresses.
+
+The daemon checks all three paths from inside a container's network, three times
+a minute. When one fails three times in a row, it files a
+`runtime_endpoint_unreachable` fault that says which path it is and whether the
+daemon is listening. The fault clears once the path works. Dropped packets show
+as `[UFW BLOCK]` in the kernel log (`journalctl -k`).
 
 ### Secret key
 
@@ -75,7 +121,7 @@ never held the key unsealed, a copy of the disk is useless on any other
 machine. Without a TPM, or when started with
 `--without-tpm`, the key is kept unsealed in `/var/lib/seedling/seedling.db.key`.
 The daemon converts between the two at start to match, and `seedling-ctl
-status` and the web interface's Host page show which form the key is in.
+status` and the web interface's Metrics page show which form the key is in.
 
 The seal is not tied to boot state, so firmware, bootloader and kernel updates
 never lock the key out. It guards against a copied disk, not a stolen machine.
@@ -100,9 +146,13 @@ The daemon deletes stale operational records, and removes images that nothing ha
 used for 30 days, once per collection interval (`--gc-interval-secs`, default
 3600). Retention is set with `--gc-retain-action-log-secs` (24 hours),
 `--gc-retain-cleared-faults-secs` (7 days), `--gc-retain-completed-operations-secs`
-(7 days), `--gc-retain-unscheduled-instances-secs` (10 minutes) and
+(7 days), `--gc-retain-unscheduled-instances-secs` (10 minutes),
 `--gc-retain-restart-records` (the 50 most recent restart records of each
-resource instance).
+resource instance), `--gc-retain-events-secs` (90 days) and
+`--gc-retain-events` (the 500,000 most recent events). Events are deleted by
+whichever of the last two limits they reach first. The web interface's Events
+page and `seedling-ctl events list` show the events kept; the audit log is
+separate, and its rotation is unaffected.
 
 ### Metrics and volume use
 
@@ -122,38 +172,33 @@ Sampling the resolver adds CoreDNS's `prometheus` plugin to its configuration, s
 
 The `--script-max-*` options bound each evaluation of an app's script, and take 0 to remove a limit (other than the call depth). `--script-max-evaluation-time` (default 10 seconds of processor time) is the one most likely to need raising, on a slow host evaluating a large definition; a breaker tripped under the old limit is reset by the new one. See [Script engine limits](../.workhorse/specs/runtime/engine-limits.md) for the full set.
 
-## Known host issue: AppArmor denies container signals
+## AppArmor
 
-On hosts where AppArmor mediates signals between the container stack's
-profiles without matching rules (seen on Ubuntu 25.04, `apparmor
-4.1.0~beta5` with `crun 1.20` and `podman 5.4`; tracked upstream as
-[Launchpad #2040483](https://bugs.launchpad.net/bugs/2040483)), workloads
-break in two ways:
+Where the host has AppArmor enabled, Seedling runs every container under a profile of its own, `seedling-container`.
+It is Podman's default profile with one change: processes in a container can signal each other when `crun` has stacked a second profile onto it, which happens because Seedling sets `no-new-privileges` on every container.
+Under Podman's own profile those signals are denied, and programs that rely on them hang without an error: PostgreSQL never finishes its first start.
 
-- Signals between processes inside a container are denied, because
-  `no-new-privileges` (which Seedling sets on every workload container)
-  prevents the exec-time profile transition and sibling processes end up
-  under mismatched confinement. PostgreSQL 18 is a prominent casualty: its
-  latch wakeups are SIGURG between backends and io workers, so with the
-  default `io_method = worker` every connection hangs in authentication
-  until `too many clients already`. Tools that drop privileges in-process
-  (`gosu`) spin forever for the same reason.
-- Stop signals from the runtime are denied, so every container stop
-  escalates to SIGKILL after the timeout, and stateful workloads go through
-  crash recovery on each restart.
+The package installs the profile at `/etc/apparmor.d/seedling-container` and loads it, and the host loads it again at each boot.
+Two faults on `_system` say containers are not running under it:
 
-The diagnostic signature is in `dmesg`:
+- `confinement_policy_missing`: AppArmor is on and the profile is not confining containers.
+  The description says which of two things it is.
+  Not loaded: load it with `sudo apparmor_parser -r /etc/apparmor.d/seedling-container`.
+  Loaded in a mode that denies nothing, complain among them: put it back with `sudo aa-enforce /etc/apparmor.d/seedling-container`.
+- `confinement_policy_undetermined`: the daemon could not tell; the description says why.
+
+Containers still start while either is active.
+With the profile not loaded they run under Podman's default, so what hangs there hangs.
+With it loaded in a mode that denies nothing they run under it, and nothing it specifies is denied them.
+A container keeps the profile it was started with: after loading the profile, or upgrading from a Seedling without it, restart what needs it with `seedling-ctl apps restart <app> <deployment>`.
+
+Denials show in the kernel log, naming the profile:
 
 ```
-apparmor="DENIED" operation="signal" ... signal=urg peer="containers-default-..."
+apparmor="DENIED" operation="signal" ... profile="seedling-container" ...
 ```
 
-Remedies, in preference order: a distribution whose AppArmor profiles carry
-the signal rules (the Launchpad fix); otherwise disable the podman profile
-(`ln -s /etc/apparmor.d/podman /etc/apparmor.d/disable/ && apparmor_parser
--R /etc/apparmor.d/podman`) and set `runtime = "runc"` in a
-`/etc/containers/containers.conf.d/` drop-in, which restores working signal
-delivery at the cost of confining podman no further than root already is.
+An operator can instead run containers with `runc`, which does not stack a second profile: install it and set `runtime = "runc"` under `[engine]` in a drop-in in `/etc/containers/containers.conf.d/`.
 
 ## Operator access (seedling-ctl)
 
@@ -186,6 +231,14 @@ safe. The unit orders after `tailscaled` and waits (briefly, best-effort) for
 the tailnet address at startup, so a normal boot binds `tailscale0`
 automatically; if you enable Tailscale on an already-running host, `sudo
 systemctl restart seedling.service` to pick it up.
+
+`seedling-ctl about` prints the CLI's version, where Seedling's source is, and its
+licence notice, without needing a server. `about licence` prints the full licence,
+`about packages` lists the third-party packages in Seedling with their licences, and
+`about package <name>` prints one package's licence texts. `about infrastructure`
+lists the software Seedling runs in its own containers, such as Caddy and CoreDNS,
+with its versions and licences. The web interface shows the same on its About page,
+and `seedling --licences` prints it all.
 
 ## App definitions
 
@@ -429,7 +482,7 @@ not the host is enrolled, so they can be read before enrolling:
 seedling-ctl host
 ```
 
-The web interface's host page shows them too, along with when the checks last
+The web interface's Metrics page shows them too, along with when the checks last
 ran. A fact Seedling cannot determine is left out of the host report, and shown
 as missing rather than as `no` or `0`. Only the public addresses wait for
 enrolment; once enrolled, Seedling looks each one up once an hour, over HTTPS
@@ -793,7 +846,7 @@ against the HTTPS handlers in `tailscale serve`'s configuration (a proxy target
 of `localhost` matches a loopback listener on the same port). The result, the
 console address, is reported to Canopy as `consoleUrl`, and `<console
 address>/host` is the host's `metricsUrl` fact, which links Canopy to the
-console's host page. While seedling-web is not connected, `tailscale serve`
+console's Metrics page. While seedling-web is not connected, `tailscale serve`
 does not proxy to it, or Tailscale cannot be read, both are left out. A console
 reached any other way, such as by password login on an address of your own, has
 no link.

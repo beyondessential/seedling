@@ -5,11 +5,11 @@ use std::{collections::HashMap, sync::Arc};
 
 use seedling_protocol::{
     error::{HandlerResult, OiError},
-    events::OiEvent,
+    events::{EventReceiver, OiEvent, PublishedEvent},
     names::AppName,
 };
 use serde_json::Value;
-use tokio::sync::broadcast::{Receiver, error::TryRecvError};
+use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{
     oi::state::OiState,
@@ -48,14 +48,7 @@ pub(crate) fn withhold_response(
         return result;
     }
     let mut cache: HashMap<String, SensitiveValues> = HashMap::new();
-    let mut values_for = |app: &str| -> Result<SensitiveValues, OiError> {
-        if let Some(values) = cache.get(app) {
-            return Ok(values.clone());
-        }
-        let values = values_of(state, app)?;
-        cache.insert(app.to_owned(), values.clone());
-        Ok(values)
-    };
+    let mut values_for = |app: &str| cached_values(state, &mut cache, app);
     match result {
         Ok(mut value) => {
             mask_document(&mut value, app, &mut values_for)?;
@@ -71,13 +64,41 @@ pub(crate) fn withhold_response(
 }
 
 // spec: SEC#responses-and-events
+/// Mask part of a response as [`withhold_response`] will the whole, for a
+/// handler that has to know what the client will see. `sensitive` holds the
+/// values read so far.
+pub(crate) fn mask_response(
+    state: &OiState,
+    sensitive: &mut HashMap<String, SensitiveValues>,
+    value: &mut Value,
+) -> Result<(), OiError> {
+    mask_document(value, None, &mut |app: &str| {
+        cached_values(state, sensitive, app)
+    })
+}
+
+/// The sensitive values of `app`, from `cache` where it has them.
+fn cached_values(
+    state: &OiState,
+    cache: &mut HashMap<String, SensitiveValues>,
+    app: &str,
+) -> Result<SensitiveValues, OiError> {
+    if let Some(values) = cache.get(app) {
+        return Ok(values.clone());
+    }
+    let values = values_of(state, app)?;
+    cache.insert(app.to_owned(), values.clone());
+    Ok(values)
+}
+
+// spec: SEC#responses-and-events
 /// `event` as it is sent, with each sensitive value of the app it names
 /// masked, or `None` when the app's sensitive values cannot be read, so that
 /// it is not sent at all.
 pub(crate) fn withhold_event(
     sensitive: &mut SensitiveByApp,
     state: &OiState,
-    event: &OiEvent,
+    event: &PublishedEvent,
 ) -> Option<Value> {
     masked_event(sensitive, state, event)
         .inspect_err(|e| tracing::warn!("an event is withheld: {e}"))
@@ -89,7 +110,7 @@ pub(crate) fn withhold_event(
 fn masked_event(
     sensitive: &mut SensitiveByApp,
     state: &OiState,
-    event: &OiEvent,
+    event: &PublishedEvent,
 ) -> Result<Value, String> {
     let mut value =
         serde_json::to_value(event).map_err(|e| format!("event serialisation error: {e}"))?;
@@ -100,12 +121,13 @@ fn masked_event(
 }
 
 // spec: AUD#entries
+// spec: HIST#published-events
 // spec: SEC#responses-and-events
-/// The audit log's entry for each event: the event as the event feed sends
-/// it, or why it cannot be written.
-pub fn audit_entries(
+/// What the audit log and the event history keep of each event: the event as
+/// the event feed sends it, or why it cannot be kept.
+pub fn event_entries(
     state: Arc<OiState>,
-) -> impl FnMut(&OiEvent) -> Result<Value, String> + Send + 'static {
+) -> impl FnMut(&PublishedEvent) -> Result<Value, String> + Send + 'static {
     let mut sensitive = SensitiveByApp::new(&state);
     move |event| masked_event(&mut sensitive, &state, event)
 }
@@ -116,7 +138,7 @@ pub fn audit_entries(
 /// sensitive.
 pub(crate) struct SensitiveByApp {
     values: HashMap<String, SensitiveValues>,
-    changes: Receiver<OiEvent>,
+    changes: EventReceiver,
 }
 
 impl SensitiveByApp {
@@ -217,7 +239,7 @@ mod tests {
     #[test]
     fn an_audit_entry_masks_a_sensitive_value_the_event_quotes() {
         let oi = oi();
-        let mut entries = audit_entries(std::sync::Arc::clone(&oi.state));
+        let mut entries = event_entries(std::sync::Arc::clone(&oi.state));
         let event = OiEvent::FaultFiled {
             timestamp: jiff::Timestamp::now(),
             id: "f1".into(),
@@ -229,6 +251,7 @@ mod tests {
             description: "login with Hoiho-Quarry-35 refused".into(),
             actor: None,
         };
+        let event = PublishedEvent { event_id: 1, event };
         let entry = oi.block_on(async { entries(&event) }).unwrap();
         assert_eq!(entry["description"], "login with <redacted> refused");
     }

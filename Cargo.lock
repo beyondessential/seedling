@@ -2576,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "grove"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -5601,7 +5601,7 @@ dependencies = [
 
 [[package]]
 name = "seedling"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "clap",
  "futures-util",
@@ -5612,6 +5612,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rustls",
  "seedling-core",
+ "seedling-licences",
  "seedling-linux",
  "seedling-protocol",
  "serde_json",
@@ -5622,7 +5623,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-bundle"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -5643,7 +5644,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-core"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -5703,6 +5704,7 @@ dependencies = [
  "saphyr-parser",
  "secrecy",
  "seedling-bundle",
+ "seedling-licences",
  "seedling-protocol",
  "semver",
  "serde",
@@ -5735,7 +5737,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-ctl"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "algae-cli",
  "base64 0.23.1",
@@ -5754,6 +5756,7 @@ dependencies = [
  "rustls",
  "seedling-bundle",
  "seedling-core",
+ "seedling-licences",
  "seedling-protocol",
  "semver",
  "serde",
@@ -5766,8 +5769,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "seedling-licences"
+version = "0.26.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "seedling-licences-gen"
+version = "0.26.1"
+dependencies = [
+ "saphyr",
+ "seedling-licences",
+ "serde",
+ "serde_json",
+ "spdx",
+ "tempfile",
+]
+
+[[package]]
 name = "seedling-linux"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "bestool-alertd",
  "bytes",
@@ -5800,7 +5823,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-protocol"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "compact_str",
  "dirs",
@@ -5822,7 +5845,7 @@ dependencies = [
 
 [[package]]
 name = "seedling-web"
-version = "0.24.0"
+version = "0.26.1"
 dependencies = [
  "argon2",
  "axum",
@@ -5842,6 +5865,7 @@ dependencies = [
  "rust-embed",
  "rustls",
  "seedling-bundle",
+ "seedling-licences",
  "seedling-protocol",
  "serde",
  "serde_json",
@@ -6204,6 +6228,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spdx"
+version = "0.13.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25ee68a0bcb4ca2153e4ddaafe134777134e46913edbb2707e139ab5225959f6"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]

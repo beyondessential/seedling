@@ -73,9 +73,11 @@ mod apps;
 mod backups;
 mod canopy;
 mod definition;
+mod events;
 mod faults;
 mod gates;
 mod images;
+mod infra;
 mod ingresses;
 mod key_mgmt;
 mod metrics;
@@ -90,8 +92,8 @@ mod tls;
 mod volumes;
 
 pub(crate) use apps::definition_refusal;
+pub(crate) use infra::status as infra_status;
 pub(crate) use params::current_sensitive;
-pub(crate) use status::get_infra_status;
 
 /// Context derived from an incoming OI request, passed through dispatch.
 pub struct RequestCtx {
@@ -269,6 +271,10 @@ fn parse_and_dispatch(state: &Arc<OiState>, buf: &[u8], ctx: &RequestCtx) -> Han
         // spec: FLTS#clearing-faults
         "/faults/clear" => faults::clear_app_faults(state, params.parse()?, ctx),
         // spec: FLTS#listing-restarts
+        // spec: EVT#event-history
+        "/events/list" => events::list(state, params.parse()?),
+        // spec: EVT#event-filters
+        "/events/filters" => events::filters(state),
         "/restarts/list" => restarts::list_restarts(state, params.parse()?),
         // spec: FLTS#crash-loop-settings
         "/restarts/settings/get" => restarts::get_settings(state),

@@ -133,7 +133,9 @@ endpoint defined in
   them; the runtime drives ACME-DNS itself precisely so credentials
   never leave the daemon.
 - The cert-serving endpoint must restrict access by binding to a
-  non-routable bridge address and requiring a per-installation token.
+  bridge address, dropping packets that reach it from anywhere but the
+  proxy's network and the host itself, and requiring a per-installation
+  token.
 
 ### T10. Discovery, eavesdropping and tampering on the mesh
 
@@ -204,8 +206,8 @@ boundary. A determined operator can switch modes at will.
 
 If a workload exploits a CVE in the underlying container runtime to escape
 into the host, seedling cannot detect or prevent it. Mitigations like
-`--cap-drop=ALL` and `--security-opt no-new-privileges` raise the bar but
-do not eliminate the kernel attack surface. Patch the host.
+`--cap-drop=ALL`, `--security-opt no-new-privileges` and an AppArmor profile
+raise the bar but do not eliminate the kernel attack surface. Patch the host.
 
 ### N3. Compromise of the host kernel, systemd, or other daemons
 
@@ -408,6 +410,15 @@ Every container seedling launches gets a hardened argv by default — see
   A granted capability acts only within the container's namespaces;
   capabilities that only ever act on the host as a whole are refused.
 - `--security-opt no-new-privileges`.
+- On hosts with AppArmor enabled, a profile of Seedling's own on every
+  container, infrastructure included
+  ([ACTU#container-confinement](../.workhorse/specs/runtime/actuation.md#container-confinement)).
+  It denies all that Podman's default profile denies, except signals and
+  tracing between processes under the profile itself when a second profile is
+  stacked on them. As with Podman's default, containers share one profile, so
+  it does not keep one container's processes from another's; their PID and
+  user namespaces do. Where the profile is not loaded, containers get Podman's
+  default and a fault is filed. No container is started unconfined.
 - `--read-only` rootfs by default; opt-in writable rootfs via BSL.
 - `--pids-limit` (default 1024, configurable) and `nofile=65536:65536`.
 - `--cap-add=NET_BIND_SERVICE` is granted only to the network-edge
@@ -657,9 +668,12 @@ TLS handshake.
   bytes or keys, so the blue/green replay cache is safe to keep
   in plaintext ([TLS#serving](../.workhorse/specs/runtime/tls/certificates.md#serving)).
 - **Cert-serving endpoint scope.** The endpoint binds to the
-  seedling-proxy bridge gateway address (a ULA in `fd00::/8` reachable
-  only from Caddy and host processes) and requires a per-installation
-  token in the URL path. The token is stored as a 0600-permission file
+  seedling-proxy bridge gateway address, a ULA in `fd00::/8`. The kernel
+  accepts traffic for it on any interface, so the isolation table drops
+  what does not come from the proxy's network or the host itself, and the
+  endpoint does not listen until that table is installed
+  ([INFRA#access-to-runtime-endpoints](../.workhorse/specs/runtime/infrastructure.md#access-to-runtime-endpoints)).
+  It requires a per-installation token in the URL path. The token is stored as a 0600-permission file
   alongside the database secret key. Defence-in-depth against a
   non-root host process attempting to enumerate hostnames and harvest
   private keys.

@@ -195,12 +195,13 @@ mod tests {
     async fn publish_caches_and_broadcasts() {
         let broker = broker();
         let mut rx = broker.tx.subscribe();
-        broker.publish(Arc::from(r#"{"type":"Test"}"#)).await;
+        let event = r#"{"event_id":1764763200000000,"type":"Test"}"#;
+        broker.publish(Arc::from(event)).await;
 
-        assert_eq!(&*rx.recv().await.unwrap(), r#"{"type":"Test"}"#);
+        assert_eq!(&*rx.recv().await.unwrap(), event);
         let recent = broker.recent.lock().await;
         assert_eq!(recent.len(), 1);
-        assert_eq!(&*recent[0], r#"{"type":"Test"}"#);
+        assert_eq!(&*recent[0], event);
     }
 
     #[tokio::test]
@@ -283,6 +284,7 @@ mod tests {
         }
         let gap = gap.expect("a gap marker before the latest events");
         assert!(gap["skipped"].as_u64().unwrap() > 0);
+        assert!(gap.get("event_id").is_none(), "only the daemon assigns one");
 
         serving.abort();
     }

@@ -77,9 +77,9 @@ beyond the package:
 
 - It enables `podman.socket`, which neither the image nor the package does, and
   which the daemon drives Podman through.
-- It opens the image's firewall to Seedling's own proxy and resolver
-  containers, and sets `net.ipv6.ip_nonlocal_bind`. Without these, apps do not
-  answer over HTTPS and containers do not resolve outside names.
+- It sets `net.ipv6.ip_nonlocal_bind`. Without it, the daemon cannot listen
+  for its proxy's certificate lookups until the proxy's network exists, and does
+  not try again, so apps do not answer over HTTPS.
 - It overrides the two units to listen without Tailscale, in
   `/etc/systemd/system/seedling*.service.d/rig.conf`. The packaged units name
   `tailscale0`, and the daemon does not start while that interface has no
@@ -94,34 +94,12 @@ beyond the package:
   the VM.
 - It installs the [demo apps](#bringing-up-a-demo-app).
 
+The package loads the [AppArmor profile](deploying.md#apparmor) the daemon runs
+containers under. A daemon run straight from a build, on a machine without the
+package, needs it loaded by hand, or PostgreSQL and others hang.
+
 Run it once for a VM. After that, install a newer build over the old one, as an
 upgrade: `sudo cp ~/seedling.deb /var/cache/ && sudo apt-get install --reinstall /var/cache/seedling.deb`.
-
-## Container signals are denied
-
-AppArmor denies signals between processes in the containers the daemon starts.
-Workloads hang rather than failing: the stock PostgreSQL image, for one, never
-finishes its first start. The mechanism and the `dmesg` signature are in the
-"Known host issue" section of [deploying.md](deploying.md). It takes AppArmor,
-`crun` and the `no-new-privileges` option Seedling sets on every container
-together, so a machine without AppArmor runs the same workload normally. On this
-image, running containers with `runc` is enough to avoid it:
-
-```bash
-sudo apt-get install -y runc
-sudo mkdir -p /etc/containers/containers.conf.d
-sudo tee /etc/containers/containers.conf.d/50-runc.conf <<EOF
-[engine]
-runtime = "runc"
-EOF
-sudo systemctl restart podman.service
-```
-
-Then uninstall and install the app that hung.
-
-A container started by hand with `sudo podman run` does not have the problem
-unless you add `--security-opt no-new-privileges`, so a workload that runs by hand
-but hangs under the daemon is this issue, not your code.
 
 ## Bringing up a demo app
 

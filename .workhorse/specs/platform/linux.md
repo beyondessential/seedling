@@ -25,6 +25,8 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | BTRFS | A copy-on-write Linux filesystem, [BTRFS](https://btrfs.readthedocs.io/). |
 | subvolume | A part of a BTRFS filesystem that can be snapshotted on its own, [subvolumes](https://btrfs.readthedocs.io/en/latest/Subvolumes.html). |
 | nftables | The Linux kernel's packet-filtering framework, [nftables](https://wiki.nftables.org/). |
+| AppArmor | A Linux security module that confines a program by a named profile, [AppArmor](https://apparmor.net/). |
+| stacked profiles | Two or more AppArmor profiles confining one process at once, whose label joins their names with `//&`, [AppArmor stacking](https://gitlab.com/apparmor/apparmor/-/wikis/AppArmorStacking). |
 | TUN interface | A virtual network interface through which a user-space program sends and receives IP packets, [TUN/TAP](https://docs.kernel.org/networking/tuntap.html). |
 | kernel lockdown | A kernel mode that, among other restrictions, refuses to load a kernel module not signed by a key the kernel trusts, [kernel_lockdown(7)](https://man7.org/linux/man-pages/man7/kernel_lockdown.7.html). |
 | TPM | A Trusted Platform Module, a hardware security device, in its 2.0 version, [TPM 2.0 Library](https://trustedcomputinggroup.org/resource/tpm-library-specification/). |
@@ -53,6 +55,7 @@ Applies to a [host](../overview.md#host) running Linux, settling for that platfo
 | hardware key store | a TPM, as [secret key sealing](#secret-key-sealing) settles |
 | ID range | a block of the systemd container range, as [container ID ranges](#container-id-ranges) settles |
 | the host's user database | the user database |
+| confinement policy | an AppArmor profile, as [container confinement](#container-confinement) settles |
 
 The host MUST run systemd as its service manager, with the unified cgroup v2 hierarchy.
 Unless the resolver is given its upstreams, the host MUST run systemd-resolved with its extra stub listener on `127.0.0.54`, which is the resolver's [default upstream](../runtime/resolver.md#upstreams).
@@ -257,6 +260,23 @@ The runtime determines the [user namespace facilities](../runtime/actuation.md#u
 | images without copying | the container runtime stores images as overlay layers it can mount through an ID mapping |
 | the host's user database | the name service switch consults systemd's user database for users and groups, and every published range's first ID resolves to its record |
 
+## Container confinement
+
+The host enforces a [mandatory access control policy](../runtime/actuation.md#container-confinement) where its kernel reports AppArmor enabled.
+A kernel without AppArmor enforces none.
+The runtime's own confinement policy is the AppArmor profile named `seedling-container`, which is loaded where the kernel lists a profile of exactly that name.
+A loaded profile denies what it specifies in the `enforce` and `kill` modes, and the runtime MUST take a profile in any other mode, one the runtime does not recognise among them, for a profile that denies nothing.
+
+The profile MUST be Podman's default profile, with its rules for signals and process tracing between processes under the profile itself widened to processes under stacked profiles that include it.
+Those rules MUST match the profile's name wherever it falls among the names in the stack.
+
+> [!NOTE]
+> AppArmor orders the names in a stack itself, so the profile's own name can come before or after the one Podman's low-level runtime adds.
+> AppArmor gains modes over time, and a mode read as enforcement before anyone has established that it enforces would report protection the containers do not have.
+
+The [Debian package](debian.md#container-confinement) installs and loads the profile.
+Where Seedling is installed another way, loading it is the operator's.
+
 ## Packet filter
 
 The runtime MUST hold all its packet-filtering rules in the nftables tables below, each of the `inet` family, and MUST NOT alter any other table.
@@ -264,7 +284,7 @@ The runtime MUST hold all its packet-filtering rules in the nftables tables belo
 | table | holds | built from |
 | --- | --- | --- |
 | `seedling_net` | [ingress redirection](../runtime/infrastructure.md#ingress-redirection), [mount translation](../runtime/infrastructure.md#mount-endpoint-addressing) for running pods, and [service translation](../runtime/infrastructure.md#service-translation) | the rules the runtime holds as absolute state |
-| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy), [mesh addresses](../runtime/infrastructure.md#mesh-addresses) and [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host), and the source translation that gives [NAT64](../runtime/nat64.md#translator) traffic the source it is told apart by | the host prefix and the mesh prefix alone |
+| `seedling_isolation` | the rules on [pod network sources](../runtime/infrastructure.md#pod-network-sources), the [forwarding policy](../runtime/infrastructure.md#forwarding-policy), [mesh addresses](../runtime/infrastructure.md#mesh-addresses), [pod traffic to the host](../runtime/infrastructure.md#pod-traffic-to-the-host) and [access to runtime endpoints](../runtime/infrastructure.md#access-to-runtime-endpoints), and the source translation that gives [NAT64](../runtime/nat64.md#translator) traffic the source it is told apart by | the host prefix and the mesh prefix alone |
 | `seedling_sessions` | mount translation for live shell sessions | the translations of the live sessions |
 
 The runtime MUST replace the whole contents of a table in one atomic change whenever it writes that table.
@@ -272,6 +292,19 @@ The runtime MUST replace the whole contents of a table in one atomic change when
 > [!NOTE]
 > Fixed tables of its own let the runtime replace its rules atomically without flushing the host's ruleset, so an operator's firewall in other tables keeps working, and make Seedling's rules easy to tell apart when inspecting the host.
 > The isolation rules depend on nothing an app contributes, so they live apart from the translation rules and stay in force while an apply of those is withheld.
+
+## Network interfaces
+
+The host's side of each network the runtime creates MUST be a bridge interface with the name below:
+
+| network | interface |
+| --- | --- |
+| [proxy network](../runtime/proxy.md#proxy-addresses) | `sdl-proxy` |
+| [resolver network](../runtime/resolver.md#resolver-addresses) | `sdl-resolver` |
+| [pod network](../runtime/infrastructure.md#pod-network) | `sdp-` followed by the fourth group of the network's prefix, as four hexadecimal digits |
+
+> [!NOTE]
+> Host firewall rules match these names, both an operator's and those the [Debian package](debian.md#host-firewall) adds.
 
 ## NAT64 translator
 

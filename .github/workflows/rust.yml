@@ -45,6 +45,8 @@ jobs:
         run: etc/ci/check-insert-or-replace.sh
       - name: One Linux image pinned for the VM rigs and dev VM
         run: etc/ci/check-vm-image-pin.sh
+      - name: The Debian package's firewall rules
+        run: etc/ci/check-deb-firewall.sh
 
   test:
     name: Test
@@ -72,6 +74,10 @@ jobs:
       # has CAP_CHOWN over them there.
       - name: Volume ownership tests, in a user namespace
         run: podman unshare cargo test -p seedling-linux --locked --lib confined -- --ignored
+      # Container network tests make a network namespace, which takes root in
+      # the user namespace it belongs to.
+      - name: Container network tests, in a user namespace
+        run: podman unshare cargo test -p seedling-linux --locked --lib container_network -- --ignored
       - name: Check the example definitions
         run: cargo build -p seedling-ctl --locked && etc/ci/check-definitions.sh
 

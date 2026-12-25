@@ -2,10 +2,12 @@
 name = "seedling-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
 seedling-bundle = { path = "../bundle" }
+seedling-licences = { path = "../licences" }
 seedling-protocol = { path = "../protocol", features = ["rusqlite"] }
 
 arc-swap = "1.9.5"

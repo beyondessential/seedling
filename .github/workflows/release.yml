@@ -13,7 +13,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # What each build embeds, made once so that every program of the release
+  # carries the same listing. An optimised build fails without it.
+  #
+  # spec: LIC#package-contents
+  licences:
+    name: Package listing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Configure toolchain
+        run: |
+          rustup toolchain install --profile minimal --no-self-update stable
+          rustup default stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: crates/web/frontend/package-lock.json
+      - name: npm ci
+        run: npm ci
+        working-directory: crates/web/frontend
+      - name: Generate the package listing
+        run: cargo run --locked -p seedling-licences-gen
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-listing
+          path: crates/licences/generated/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: licences
     permissions:
       contents: write # attach assets to the release
       id-token: write # OIDC for AWS + attestations
@@ -85,6 +116,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+
+      - name: Take the package listing
+        uses: actions/download-artifact@v8
+        with:
+          name: package-listing
+          path: crates/licences/generated
 
       - name: Extract version
         id: version

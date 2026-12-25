@@ -13,14 +13,15 @@ use sha2::{Digest, Sha256};
 use crate::system::{
     priority::AppStandings,
     types::{
-        ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, DataPlaneRules,
-        ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary, ProxyConfig,
-        ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
+        Confinement, ContainerFilter, ContainerSpec, ContainerState, ContainerSummary,
+        DataPlaneRules, ExecHandle, ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary,
+        ProxyConfig, ServiceRoute, TransientUnitSpec, UnitState, UnitSummary,
     },
 };
 
 pub mod actuator;
 pub mod backends;
+pub mod endpoint_checks;
 pub mod host_probes;
 pub mod host_report;
 pub mod image_users;
@@ -66,7 +67,7 @@ pub fn is_infra_network(network_name: &str) -> bool {
 /// Returns the host-side bridge gateway IP for the seedling-proxy network,
 /// derived from the node's /48 prefix. The daemon binds local services that
 /// only Caddy + host processes should reach (e.g. the TLS cert endpoint) to
-/// this address so that workload pods on other /64s cannot route to them.
+/// this address, and the isolation rules drop what comes from anywhere else.
 pub fn proxy_bridge_gateway(node_prefix: &Ipv6Net) -> std::net::Ipv6Addr {
     first_host_v6(&caddy::proxy_network_prefix(node_prefix)).expect("the proxy network is a /64")
 }
@@ -96,6 +97,11 @@ pub const POD_BRIDGE_PREFIX: &str = "sdp-";
 
 /// The bridge name of the proxy network.
 pub const PROXY_BRIDGE: &str = "sdl-proxy";
+
+/// The TCP port the certificate endpoint listens at, on the proxy network's
+/// gateway ([`proxy_bridge_gateway`]).
+// spec: INFRA#runtime-endpoints
+pub const CERTIFICATE_ENDPOINT_PORT: u16 = 7892;
 
 /// The proxy network's IPv4 subnet, which it has whatever the host's uplink,
 /// so the proxy always has an IPv4 address to redirect IPv4 traffic to.
@@ -173,6 +179,11 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// is a runtime that could not say, never a "no".
     // spec: ACTU#user-namespace-facilities
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>>;
+    /// Whether the host confines containers, and whether the runtime's own
+    /// policy is confining them. An `Err` is a host whose state could not be
+    /// established, never one without the policy.
+    // spec: ACTU#container-confinement
+    fn confinement<'a>(&'a self) -> BoxFuture<'a, Result<Confinement, BoxError>>;
     /// The user the locally stored image `reference` is configured to run as,
     /// and its own user and group databases. A file the image does not have
     /// is `None`; an `Err` is a runtime that could not read the image, never
@@ -460,6 +471,31 @@ pub trait TranslatorHost: Send + Sync + 'static {
     /// Delete the device named `name`, and with it the routes through it.
     /// Deleting a device that does not exist is not an error.
     fn remove_link<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), BoxError>>;
+}
+
+/// Makes sockets in the networks of running containers.
+pub trait ContainerNetworks: Send + Sync + 'static {
+    /// Sockets in the network of the process `pid`.
+    fn sockets(&self, pid: u32) -> BoxFuture<'_, Result<NetworkSockets, BoxError>>;
+}
+
+/// Unconnected IPv6 sockets. A socket stays in the network it was made in,
+/// whichever thread goes on to use it.
+pub struct NetworkSockets {
+    pub tcp: tokio::net::TcpSocket,
+    pub udp: std::net::UdpSocket,
+}
+
+impl NetworkSockets {
+    /// Make the sockets in the network of the calling thread.
+    pub fn create() -> std::io::Result<Self> {
+        let udp = std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0))?;
+        udp.set_nonblocking(true)?;
+        Ok(Self {
+            tcp: tokio::net::TcpSocket::new_v6()?,
+            udp,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -773,6 +809,7 @@ impl System {
         // spec: INFRA#pod-network-sources
         // spec: INFRA#forwarding-policy
         // spec: INFRA#pod-traffic-to-the-host
+        // spec: INFRA#access-to-runtime-endpoints
         // Before anything that might start a container on a pod network. A
         // failure is retried from the reconciliation loop, which starts no
         // workload until an install succeeds.
@@ -1019,6 +1056,9 @@ impl System {
         }
     }
 }
+
+#[cfg(test)]
+mod infrastructure_credits_tests;
 
 #[cfg(test)]
 mod gateway_tests {

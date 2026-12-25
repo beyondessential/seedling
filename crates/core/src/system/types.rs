@@ -77,6 +77,8 @@ pub struct ContainerState {
     pub pod_addr: Option<Ipv6Addr>,
     /// The container's IPv4 address on its pod network, if known.
     pub pod_addr_v4: Option<Ipv4Addr>,
+    /// The reference of the image the container was started from, if known.
+    pub image: Option<String>,
     /// The image ID (config digest) the container was started from, if known.
     pub image_id: Option<String>,
     /// The [`SPEC_HASH_LABEL`] value from the running container, if present.
@@ -132,6 +134,9 @@ pub struct ContainerFilter<'a> {
     pub name_prefix: Option<&'a str>,
     /// Match containers connected to the network with exactly this name.
     pub network: Option<&'a str>,
+    /// Match only containers that are running, leaving every other state out
+    /// of the listing the runtime sends.
+    pub running: bool,
 }
 
 /// Returned by `ContainerRuntime::list_networks`; carries what a check of the
@@ -272,6 +277,30 @@ pub struct ContainerSpec {
     ///
     /// [ID range]: crate::runtime::id_ranges
     pub id_range: Option<u32>,
+}
+
+/// Whether the host confines its programs by a mandatory access control
+/// policy, and whether the runtime's own is confining the containers it names.
+// spec: ACTU#container-confinement
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confinement {
+    /// The host enforces no such policy.
+    NotEnforced,
+    /// The runtime's own policy is loaded, and denies what it specifies.
+    Enforcing,
+    /// The runtime's own policy is loaded, in a mode that denies containers
+    /// nothing. They are started under it all the same.
+    NotEnforcing {
+        /// The policy's own name, as an operator would look for it.
+        policy: String,
+        /// The mode it is loaded in, in the host's word for that mode.
+        mode: String,
+    },
+    /// The host enforces such a policy, and the runtime's own is not loaded.
+    NotLoaded {
+        /// The policy's own name, as an operator would look for it.
+        policy: String,
+    },
 }
 
 /// What an image says about the user its containers run as: the user its

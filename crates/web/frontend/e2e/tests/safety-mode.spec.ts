@@ -1,4 +1,4 @@
-// The safety-mode chip in the navbar gates write/dangerous actions across the
+// The safety mode band at the foot of the sidebar gates write/dangerous actions across the
 // UI. The state machine is read → write → dangerous (with a confirmation
 // dialog for dangerous), with auto-revert. We exercise the read→write hop and
 // the dangerous confirm dialog; we don't wait through the auto-revert

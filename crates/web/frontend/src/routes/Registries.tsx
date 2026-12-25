@@ -76,7 +76,7 @@ export default function Registries() {
     <Box sx={{ p: 3, maxWidth: 900, mx: "auto" }}>
       <Box sx={{ display: "flex", alignItems: "center", mb: 2, gap: 1 }}>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
-          Container Registry Allowlist
+          Image registries
         </Typography>
         <IconActionButton
           safety="read"

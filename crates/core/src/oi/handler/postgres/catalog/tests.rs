@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use seedling_protocol::events::OiEvent;
 use serde_json::{Value, json};
 
 use crate::{
@@ -81,7 +80,7 @@ fn cluster(oi: &TestOi) -> Value {
     oi.call("/postgres/clusters/list", json!({})).unwrap()[0].clone()
 }
 
-fn events_of(events: &mut tokio::sync::broadcast::Receiver<OiEvent>, kind: &str) -> Vec<Value> {
+fn events_of(events: &mut seedling_protocol::events::EventReceiver, kind: &str) -> Vec<Value> {
     std::iter::from_fn(|| events.try_recv().ok())
         .map(|e| serde_json::to_value(e).unwrap())
         .filter(|e| e["type"] == kind)

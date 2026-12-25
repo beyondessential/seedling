@@ -755,14 +755,13 @@ mod tests {
             TailscaleConfig::default(),
             events,
         );
-        let types =
-            |rx: &mut tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>| {
-                let mut out = Vec::new();
-                while let Ok(e) = rx.try_recv() {
-                    out.push(serde_json::to_value(&e).unwrap());
-                }
-                out
-            };
+        let types = |rx: &mut seedling_protocol::events::EventReceiver| {
+            let mut out = Vec::new();
+            while let Ok(e) = rx.try_recv() {
+                out.push(serde_json::to_value(&e).unwrap());
+            }
+            out
+        };
         let apply = |host: &str, node: &str| {
             for change in
                 upsert_discovered_row(&db, &fake_identity(host, node), &Timestamp::now()).unwrap()

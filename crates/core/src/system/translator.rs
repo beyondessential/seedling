@@ -41,7 +41,7 @@ use crate::{
 /// is not ours would be host-networking code of someone else's choosing. To
 /// move to a later release, read the new index digest from the registry
 /// (`podman manifest inspect ghcr.io/apalrd/tayga:<tag>`) rather than writing
-/// one from memory.
+/// one from memory, and give the release in `seedling_licences::INFRASTRUCTURE`.
 pub const TRANSLATOR_IMAGE: &str =
     "ghcr.io/apalrd/tayga@sha256:57d60923429d5ca6f488b8d6caba110cf43470bf68fade5ae442ffce2a12232d";
 

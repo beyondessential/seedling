@@ -6,7 +6,8 @@
 //! pod and the host. The first install of a run also removes the mount
 //! translations held for shell sessions of an earlier run, which could
 //! otherwise match a prefix given to a new pod and grant it that session's
-//! mounts.
+//! mounts. The runtime's own endpoints, whose access the rules limit, do not
+//! listen until then either.
 //!
 //! Once installed, the rules are applied again on each reconciliation pass,
 //! so rules something else on the host removed (a hand flush of the ruleset,
@@ -54,6 +55,8 @@ pub struct Isolation {
     // Held across an install, so concurrent callers wait for its outcome
     // rather than starting another.
     state: tokio::sync::Mutex<State>,
+    /// Whether an install has succeeded in this run.
+    installed: tokio::sync::watch::Sender<bool>,
 }
 
 struct State {
@@ -77,6 +80,7 @@ impl Default for Isolation {
                 backoff: Backoff::new(FIRST_RETRY_DELAY, MAX_RETRY_DELAY),
                 earlier_sessions_removed: false,
             }),
+            installed: tokio::sync::watch::Sender::new(false),
         }
     }
 }
@@ -101,11 +105,21 @@ impl Isolation {
     // spec: INFRA#pod-network-sources
     // spec: INFRA#forwarding-policy
     // spec: INFRA#pod-traffic-to-the-host
+    // spec: INFRA#access-to-runtime-endpoints
     pub(crate) async fn reassert(
         &self,
         data_plane: &dyn DataPlane,
     ) -> Result<(), IsolationMissing> {
         self.install(data_plane, true).await
+    }
+
+    /// Wait until an install has succeeded in this run. What the rules guard
+    /// starts listening only then.
+    // spec: INFRA#access-to-runtime-endpoints
+    pub async fn first_installed(&self) {
+        // The sender is held here, so the wait ends only when the value is
+        // true.
+        let _ = self.installed.subscribe().wait_for(|done| *done).await;
     }
 
     async fn install(
@@ -143,6 +157,7 @@ impl Isolation {
                 state.standing = Standing::Installed;
                 state.backoff.reset();
                 state.earlier_sessions_removed = true;
+                self.installed.send_replace(true);
                 if !was_installed {
                     tracing::info!("the isolation rules are installed");
                 }
@@ -179,6 +194,29 @@ impl Isolation {
 mod tests {
     use super::*;
     use crate::system::stub::StubDataPlane;
+
+    // spec: INFRA#access-to-runtime-endpoints
+    #[tokio::test]
+    async fn what_the_rules_guard_waits_for_the_first_install_and_no_later_one() {
+        let plane = StubDataPlane::default();
+        let isolation = Isolation::default();
+        plane.refuse_isolation(true);
+        assert!(isolation.ensure(&plane).await.is_err());
+        let mut waiting = std::pin::pin!(isolation.first_installed());
+        assert!(
+            futures_util::poll!(&mut waiting).is_pending(),
+            "a failed install lets nothing listen"
+        );
+
+        plane.refuse_isolation(false);
+        isolation.retry_now().await;
+        assert!(isolation.ensure(&plane).await.is_ok());
+        waiting.await;
+
+        plane.refuse_isolation(true);
+        assert!(isolation.reassert(&plane).await.is_err());
+        isolation.first_installed().await;
+    }
 
     // spec: INFRA#pod-network-sources
     #[tokio::test]

@@ -1,0 +1,37 @@
+name: AppArmor profile
+
+on:
+  pull_request:
+    paths:
+      - etc/apparmor.d/**
+      - etc/ci/check-apparmor-profile.sh
+      - .github/workflows/apparmor-profile.yml
+  push:
+    branches:
+      - main
+    paths:
+      - etc/apparmor.d/**
+      - etc/ci/check-apparmor-profile.sh
+      - .github/workflows/apparmor-profile.yml
+  schedule:
+    - cron: "0 4 * * 1" # weekly, Monday 04:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    name: Profile follows Podman's default
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Matches the Podman release it is derived from
+        run: etc/ci/check-apparmor-profile.sh
+      - name: Compiles
+        run: apparmor_parser --skip-kernel-load --skip-cache etc/apparmor.d/seedling-container
+      # A pull request cannot help what Podman has released since, so only the
+      # scheduled run looks.
+      - name: Matches the latest Podman release
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: etc/ci/check-apparmor-profile.sh latest

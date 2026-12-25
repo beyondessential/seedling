@@ -3,7 +3,7 @@ name = "grove"
 version.workspace = true
 edition.workspace = true
 description = "The mesh protocol: hidden, encrypted connections between nodes that trust one another"
-license = "GPL-3.0-or-later"
+license.workspace = true
 repository = "https://github.com/beyondessential/seedling"
 publish.workspace = true
 
