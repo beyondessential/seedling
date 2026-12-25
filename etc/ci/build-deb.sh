@@ -49,6 +49,18 @@ install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
 install -Dm644 etc/apparmor.d/seedling-container "$deb_dir/etc/apparmor.d/seedling-container"
 install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
 
+# spec: DEB#contents
+# From the daemon being packaged, so that it lists what went into it.
+{
+  cat << 'EOF'
+On Debian systems, the full text of the GNU General Public License version 3,
+under which Seedling is distributed, is in /usr/share/common-licenses/GPL-3.
+
+EOF
+  "$d/seedling" --licences
+} > "$work/copyright"
+install -Dm644 "$work/copyright" "$deb_dir/usr/share/doc/seedling/copyright"
+
 # State directories, created empty and owned by root.
 install -dm750 "$deb_dir/var/lib/seedling"
 install -dm750 "$deb_dir/var/log/seedling"

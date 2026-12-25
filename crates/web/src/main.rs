@@ -6,6 +6,7 @@ use std::time::Duration;
 use clap::Parser;
 use parking_lot::{Mutex, RwLock};
 
+mod about;
 mod actor_activity;
 mod archive;
 mod auth;

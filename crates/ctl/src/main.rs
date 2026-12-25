@@ -8,6 +8,7 @@ use seedling_protocol::{
     keys::ClientIdentity,
 };
 
+mod about;
 mod app_checks;
 mod apps;
 mod backups;
@@ -190,6 +191,12 @@ enum Command {
         #[command(subcommand)]
         command: client::ClientCommand,
     },
+    /// Seedling's version, source and licence, and the packages in it (no
+    /// server connection needed)
+    About {
+        #[command(subcommand)]
+        command: Option<about::AboutCommand>,
+    },
 }
 
 /// Resolve an `host:port` endpoint (hostname — e.g. a MagicDNS name — or a
@@ -242,6 +249,12 @@ async fn main() {
     // nor makes a client key.
     if let Some(Command::Definitions { command }) = &cli.command {
         definition::dispatch(command).await;
+        return;
+    }
+
+    // spec: CLI#about
+    if let Some(Command::About { command }) = &cli.command {
+        about::dispatch(command.as_ref());
         return;
     }
 
@@ -474,7 +487,7 @@ async fn main() {
             )
             .await;
         }
-        Command::Client { .. } | Command::Definitions { .. } => {
+        Command::Client { .. } | Command::Definitions { .. } | Command::About { .. } => {
             unreachable!("handled before connect")
         }
     }

@@ -12,6 +12,7 @@
 // spec: UI#images
 // spec: UI#certificates
 // spec: UI#volumes
+// spec: UI#about
 
 import { expect, test } from "../test-fixtures";
 
@@ -26,6 +27,7 @@ const PAGES: Array<{ tooltip: RegExp; url: string; heading: RegExp }> = [
   { tooltip: /TLS certificates/i, url: "/certificates", heading: /Certificates/i },
   { tooltip: /^Volumes(?!:)/, url: "/volumes", heading: /Volumes/i },
   { tooltip: /^Templates$/, url: "/templates", heading: /Templates/i },
+  { tooltip: /^About$/, url: "/about", heading: /^About$/ },
 ];
 
 test.describe("navigation", () => {

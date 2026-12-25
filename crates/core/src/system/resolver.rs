@@ -3,6 +3,8 @@ use std::net::Ipv6Addr;
 use ipnet::{Ipv4Net, Ipv6Net};
 
 pub use forwarder::spawn_dns_forwarder;
+#[cfg(test)]
+pub(crate) use startup::RESOLVER_IMAGE;
 pub use startup::{
     HttpResolverHealth, RESOLVER_NETWORK, ResolverAddrs, ResolverHealth, ResolverStartupError,
     ensure_resolver_running, teardown_resolver,

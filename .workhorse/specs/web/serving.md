@@ -327,6 +327,7 @@ The web interface handles these methods itself.
 | `/shells/start`, `/volumes/shell` | [Shell relay](#shell-relay) |
 | `/github/folder` | [GitHub folders](#github-folders) |
 | `/archive/unpack` | [Definition archives](#definition-archives) |
+| `/about` | [About](#about) |
 | `/forwards/start` | Refusal, below |
 
 For any other method, the web interface MUST open a bidirectional stream to the daemon on its shared connection and write the request to it, followed by a newline.
@@ -392,6 +393,43 @@ It MUST refuse the request with `bundle_invalid`, whose `message` gives the caus
 
 > [!NOTE]
 > Reading the archive with the reader the server uses for fetched definitions means a client refuses exactly the archives the server would, without an archive reader of its own.
+
+## About
+
+`/about` takes no parameters and reports what the web interface is and the licences it is distributed under.
+
+The result is an object with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `version` | string | the web interface's Seedling version |
+| `source` | string | the address of Seedling's [source](../licensing.md#seedlings-licence) |
+| `publisher` | string | the address of Beyond Essential Systems |
+| `notice` | string | the [licence notice](../licensing.md#licence-notice), its paragraphs separated by blank lines |
+| `licence` | string | the full text of Seedling's licence |
+| `infrastructure` | array of objects | the [infrastructure software](../licensing.md#infrastructure-software-credits), in name order |
+| `listing` | object or null | the [package listing](../licensing.md#package-listing), or `null` in a build that carries none |
+
+Each object of `infrastructure` has these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `name` | string | the software's name |
+| `version` | string or null | its version, or `null` where the host decides it |
+| `licence` | string | its SPDX licence expression |
+| `address` | string | the `https` address where its source is published |
+
+`listing` has the member `texts`, an array of the distinct licence texts, and the member `packages`, an array in name order of objects with these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `name` | string | the package's name |
+| `version` | string | the package's version |
+| `licence` | string | its SPDX licence expression |
+| `address` | string | the `https` or `http` address where the package or its source is published |
+| `texts` | array of integers | the position in the listing's `texts` of each text the package's entry holds |
+
+The web interface MUST answer `/about` itself, whether or not it can reach the daemon.
 
 ## Event relay
 

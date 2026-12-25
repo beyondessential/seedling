@@ -62,6 +62,9 @@ running beside Seedling — see [bestool's daemon](#bestools-daemon).
 - A drop-in, `/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf`,
   that stops bestool's daemon starting (see [bestool's daemon](#bestools-daemon)).
 - Three ufw rules, where ufw is installed (see [Host firewall](#host-firewall)).
+- Licences: `/usr/share/doc/seedling/copyright`, with the licence of Seedling and
+  of every third-party package in it, and the licences of the software it runs
+  in its own containers.
 
 On first install the daemon starts immediately with sensible defaults
 (`--data-dir /var/lib/seedling`). Workloads keep running while the daemon is
@@ -224,6 +227,14 @@ safe. The unit orders after `tailscaled` and waits (briefly, best-effort) for
 the tailnet address at startup, so a normal boot binds `tailscale0`
 automatically; if you enable Tailscale on an already-running host, `sudo
 systemctl restart seedling.service` to pick it up.
+
+`seedling-ctl about` prints the CLI's version, where Seedling's source is, and its
+licence notice, without needing a server. `about licence` prints the full licence,
+`about packages` lists the third-party packages in Seedling with their licences, and
+`about package <name>` prints one package's licence texts. `about infrastructure`
+lists the software Seedling runs in its own containers, such as Caddy and CoreDNS,
+with its versions and licences. The web interface shows the same on its About page,
+and `seedling --licences` prints it all.
 
 ## App definitions
 

@@ -1556,3 +1556,37 @@ export interface PostgresCatalog {
   fetched_at: string | null;
   entries: PostgresCatalogEntry[];
 }
+
+// spec: WEB#about
+export interface AboutResult {
+  version: string;
+  source: string;
+  publisher: string;
+  notice: string;
+  licence: string;
+  infrastructure: InfrastructureSoftware[];
+  /** Null in a development build made without one. */
+  listing: PackageListing | null;
+}
+
+export interface InfrastructureSoftware {
+  name: string;
+  /** Null where the host decides it. */
+  version: string | null;
+  licence: string;
+  address: string;
+}
+
+export interface PackageListing {
+  packages: LicensedPackage[];
+  texts: string[];
+}
+
+export interface LicensedPackage {
+  name: string;
+  version: string;
+  licence: string;
+  address: string;
+  /** Positions in the listing's `texts`. */
+  texts: number[];
+}

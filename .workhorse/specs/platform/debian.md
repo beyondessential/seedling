@@ -49,6 +49,9 @@ The package MUST install these units:
 The package MUST create `/var/lib/seedling` and `/var/log/seedling`, owned by root and closed to other users.
 The package MUST install `/etc/seedling/web.toml`, holding the web interface's [configuration](../web/serving.md#configuration) with every setting at its default, and a log rotation policy for the audit log, both as conffiles.
 
+The package MUST install a [copyright file](https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information) at `/usr/share/doc/seedling/copyright`, holding the [licence notice](../licensing.md#licence-notice), the address of Seedling's [source](../licensing.md#seedlings-licence), the [infrastructure software](../licensing.md#infrastructure-software-credits), and every entry of the [package listing](../licensing.md#package-listing) with its texts.
+For the full text of Seedling's licence, the copyright file MUST refer to the host's copy at `/usr/share/common-licenses/GPL-3`.
+
 ## Web interface bootstrap
 
 On install and on every upgrade, the package MUST ensure the web interface has a client key at `/var/lib/seedling/web.key`, generating one if it is absent and leaving an existing one alone.

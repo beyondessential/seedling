@@ -2,6 +2,7 @@
 name = "seedling-ctl"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]
@@ -36,3 +37,4 @@ pathdiff = "0.2.3"
 algae-cli = "1.2.1"
 rpassword = "7.5.5"
 bes-errors = "0.1.0"
+seedling-licences = { version = "0.26.0", path = "../licences" }

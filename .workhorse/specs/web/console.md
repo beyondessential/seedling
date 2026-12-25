@@ -327,3 +327,17 @@ Each entry MUST show its actor and when it connected or opened, with the app for
 A web session entry MUST also show its `last_seen` and its safety mode.
 The console MUST show the number of open web sessions on every view, and keep it current without a reload.
 The console MUST keep the view current from the `WebSessionStarted`, `WebSessionStopped`, `WebSessionModeChanged`, `ShellStarted`, `ShellExited`, `ForwardStarted` and `ForwardStopped` events, without polling.
+
+## About
+
+The console MUST offer an about view at the path `/about`, reached from its navigation.
+It MUST show the version of the web interface that serves the console, a link to Seedling's [source](../licensing.md#seedlings-licence), and a link to Beyond Essential Systems at `https://www.bes.au`.
+It MUST show the [licence notice](../licensing.md#licence-notice), and let the operator open the full text of Seedling's licence.
+It MUST list the [infrastructure software](../licensing.md#infrastructure-software-credits), with the name, version and licence of each and a link to its address, and MUST say where a version varies between hosts.
+
+The view MUST list every package of the [package listing](../licensing.md#package-listing), with its name, version and licence, in name order.
+It MUST let the operator open any package's licence texts and follow a link to its address.
+It MUST let the operator filter the packages by name or licence, and MUST show how many match.
+
+> [!NOTE]
+> The [host page](#operator-capabilities) shows the version of the daemon, which can differ from that of the web interface.

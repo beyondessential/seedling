@@ -3,6 +3,7 @@ import ErrorPage from "./components/ErrorPage";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { SafetyModeProvider } from "./components/SafetyModeProvider";
 import { SessionProvider } from "./components/SessionProvider";
+import About from "./routes/About";
 import AppDetail from "./routes/AppDetail";
 import Apps from "./routes/Apps";
 import Backups from "./routes/Backups";
@@ -46,6 +47,7 @@ export const routes: RouteObject[] = [
       { path: "faults", element: <Faults /> },
       { path: "restarts", element: <Restarts /> },
       { path: "host", element: <Host /> },
+      { path: "about", element: <About /> },
       { path: "volumes", element: <Volumes /> },
       { path: "services", element: <Services /> },
       { path: "ingresses", element: <Ingresses /> },

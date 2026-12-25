@@ -1058,6 +1058,9 @@ impl System {
 }
 
 #[cfg(test)]
+mod infrastructure_credits_tests;
+
+#[cfg(test)]
 mod gateway_tests {
     use super::{first_host_v4, first_host_v6};
 
