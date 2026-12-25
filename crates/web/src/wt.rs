@@ -1,27 +1,56 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use seedling_protocol::client::ClientError;
+use seedling_protocol::tls;
 use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::watch;
 use uuid::Uuid;
 use wtransport::endpoint::endpoint_side::Server;
-use wtransport::tls::server::build_default_tls_config;
-use wtransport::{Endpoint, ServerConfig};
+use wtransport::tls::WEBTRANSPORT_ALPN;
+use wtransport::{Endpoint, Identity, ServerConfig};
 
 use crate::EventBroker;
 use crate::state::AppState;
 use crate::web_sessions::{HeartbeatOutcome, SafetyMode, WebSessionEntry};
 use crate::{proxy, state};
 
+/// The TLS configuration the WebTransport endpoint serves with.
+///
+/// Assembled here, rather than taken from wtransport's own helper, so that the
+/// key exchange groups are the ones this process chose: the helper's provider
+/// is whichever its Cargo features resolve to, which would quietly settle the
+/// matter the key exchange section of the spec decides.
+// spec: WEB#webtransport-key-exchange
+fn tls_config(identity: &Identity) -> rustls::ServerConfig {
+    let certificates = identity
+        .certificate_chain()
+        .as_slice()
+        .iter()
+        .map(|certificate| CertificateDer::from(certificate.der().to_vec()))
+        .collect();
+    let key = PrivateKeyDer::try_from(identity.private_key().secret_der())
+        .expect("the identity's private key is DER")
+        .clone_key();
+
+    let mut tls = rustls::ServerConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("the provider supports TLS 1.3")
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .expect("the identity's certificate and private key go together");
+    tls.key_log = Arc::new(rustls::KeyLogFile::new());
+    tls.alpn_protocols = vec![WEBTRANSPORT_ALPN.to_vec()];
+    tls
+}
+
 fn server_config(addr: SocketAddr, state: &AppState) -> ServerConfig {
     let identity = state.cert_store.read().current_identity();
-    let mut tls = build_default_tls_config(identity);
-    tls.key_log = Arc::new(rustls::KeyLogFile::new());
     ServerConfig::builder()
         .with_bind_address(addr)
-        .with_custom_tls(tls)
+        .with_custom_tls(tls_config(&identity))
         .build()
 }
 
@@ -461,6 +490,11 @@ pub async fn run_cert_rotation(
 
 #[cfg(test)]
 mod tests {
+    use rustls::pki_types::{ServerName, UnixTime};
+    use rustls::{
+        ClientConnection, DigitallySignedStruct, NamedGroup, ProtocolVersion, ServerConnection,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    };
     use serde_json::json;
 
     use super::*;
@@ -474,5 +508,116 @@ mod tests {
         );
         assert!(listed(Ok(json!({})), "shells").is_err());
         assert!(listed(Err(ClientError::Protocol("closed".into())), "forwards").is_err());
+    }
+
+    // spec: WEB#webtransport-key-exchange
+    #[test]
+    fn the_webtransport_endpoint_supports_the_hybrid_group_and_x25519() {
+        let identity = crate::wt_cert::CertStore::new().current_identity();
+        let groups: Vec<_> = tls_config(&identity)
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        for group in [NamedGroup::X25519MLKEM768, NamedGroup::X25519] {
+            assert!(groups.contains(&group), "{group:?} missing from {groups:?}");
+        }
+    }
+
+    /// Accept whatever certificate the endpoint presents: the browser checks
+    /// it by hash, and this test is about the handshake around it.
+    #[derive(Debug)]
+    struct AcceptAnyCertificate;
+
+    impl ServerCertVerifier for AcceptAnyCertificate {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            tls::verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &tls::provider().signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            tls::signature_schemes()
+        }
+    }
+
+    // The configuration is assembled here rather than by wtransport, so a
+    // handshake against it is run in full: it proves the certificate and key
+    // go together, that the hybrid group is what a browser offering it gets,
+    // and that the WebTransport protocol name is agreed.
+    // spec: WEB#webtransport-key-exchange
+    #[test]
+    fn a_browser_handshake_settles_on_the_hybrid_group_and_the_protocol_name() {
+        let identity = crate::wt_cert::CertStore::new().current_identity();
+        let mut server =
+            ServerConnection::new(Arc::new(tls_config(&identity))).expect("server connection");
+
+        let mut client_config = rustls::ClientConfig::builder_with_provider(tls::provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("the provider supports TLS 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate))
+            .with_no_client_auth();
+        client_config.alpn_protocols = vec![WEBTRANSPORT_ALPN.to_vec()];
+        let mut client = ClientConnection::new(
+            Arc::new(client_config),
+            "seedling-web".try_into().expect("a DNS name"),
+        )
+        .expect("client connection");
+
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).expect("write to memory");
+            }
+            server.read_tls(&mut wire.as_slice()).expect("read");
+            server.process_new_packets().expect("server handshake");
+
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).expect("write to memory");
+            }
+            client.read_tls(&mut wire.as_slice()).expect("read");
+            client.process_new_packets().expect("client handshake");
+        }
+
+        assert_eq!(
+            client
+                .negotiated_key_exchange_group()
+                .expect("a group")
+                .name(),
+            NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(client.alpn_protocol(), Some(WEBTRANSPORT_ALPN.as_slice()));
+        assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
     }
 }

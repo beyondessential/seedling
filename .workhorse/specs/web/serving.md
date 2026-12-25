@@ -264,6 +264,10 @@ The web interface MUST decode a `Tailscale-User-Name` value made of encoded-word
 When `--dev-no-auth` is given, every `/connect` request MUST authenticate.
 The web interface MUST NOT start with `--dev-no-auth` if any address either listener binds is not a loopback address.
 
+## WebTransport key exchange
+
+The WebTransport endpoint MUST support the key exchange groups [X25519MLKEM768 and X25519](../interface/transport.md#borrowed-terms), and MUST use the first group the browser lists that it supports.
+
 ## WebTransport certificate
 
 The WebTransport endpoint MUST present a self-signed certificate that meets the [custom certificate requirements](https://www.w3.org/TR/webtransport/#custom-certificate-requirements) of WebTransport.

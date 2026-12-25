@@ -43,7 +43,8 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) | QUIC, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [SHL](interface/shells.md), [FWD](interface/port-forwards.md), [PRX](runtime/proxy.md) |
 | [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) | TLS over QUIC, under [TRN](interface/transport.md) |
 | [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) | QUIC datagrams, under [TRN](interface/transport.md), [WIRE](interface/wire.md), [FWD](interface/port-forwards.md) |
-| [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md) |
+| [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) | TLS 1.3, under [TRN](interface/transport.md), [ING](language/ingress.md), [WEB](web/serving.md) |
+| [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) | the X25519MLKEM768 key exchange group, under [TRN](interface/transport.md), [WEB](web/serving.md) |
 | [RFC 9147](https://www.rfc-editor.org/rfc/rfc9147) | DTLS 1.3, under [ING](language/ingress.md) |
 | [RFC 7250](https://www.rfc-editor.org/rfc/rfc7250) | raw public keys in TLS, under [TRN](interface/transport.md) |
 | [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301) | ALPN, under [TRN](interface/transport.md) |

@@ -12,6 +12,7 @@ use seedling_protocol::{
     error::{ErrorCode, OiError},
     events::EventSenderWithActor,
     keys::{self, IdentityKey},
+    tls,
 };
 
 use super::{
@@ -43,7 +44,9 @@ fn build_tls_config(key: &IdentityKey, trusted: TrustedKeys) -> TlsServerConfig 
 
     let client_verifier = Arc::new(SeedlingClientVerifier { trusted });
 
-    let mut tls_config = TlsServerConfig::builder()
+    let mut tls_config = TlsServerConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("the provider supports TLS 1.3")
         .with_client_cert_verifier(client_verifier)
         .with_cert_resolver(resolver);
 
@@ -886,7 +889,6 @@ mod connection_tests {
     fn a_malformed_actor_or_an_oversized_request_is_requirements_invalid() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server(Arc::clone(&oi.state));
@@ -923,7 +925,6 @@ mod connection_tests {
     fn at_the_stream_limit_a_forward_stream_is_reset_and_a_request_is_busy() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server_with_streams(Arc::clone(&oi.state), 0);
@@ -961,7 +962,6 @@ mod connection_tests {
             .unwrap();
         }
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
@@ -1017,7 +1017,6 @@ mod connection_tests {
             .unwrap();
         }
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server(Arc::clone(&oi.state));
@@ -1062,7 +1061,6 @@ mod connection_tests {
         let dir = tempfile::tempdir().unwrap();
         oi.seed_unmappable_site_volume(dir.path(), "share");
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let identity = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(identity.fingerprint.clone());
             let addr = spawn_server(Arc::clone(&oi.state));
@@ -1146,7 +1144,6 @@ mod connection_tests {
         .unwrap();
         oi.install("demo");
         let reason = oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image("docker.io/library/busybox:1.37")
@@ -1212,7 +1209,6 @@ mod connection_tests {
         )
         .unwrap();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
@@ -1298,7 +1294,6 @@ mod connection_tests {
         )
         .unwrap();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             oi.state
                 .container_runtime
                 .pull_image(crate::oi::shells::VOLUME_SHELL_IMAGE)
@@ -1355,8 +1350,6 @@ mod connection_tests {
     fn revoking_a_key_closes_the_connection_it_authenticated() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
             let identity = ClientIdentity::ephemeral();
             let trusted = Arc::clone(&oi.state.trusted_keys);
             oi.state.db.call({
@@ -1404,7 +1397,6 @@ mod connection_tests {
     fn a_web_interfaces_listeners_are_held_while_its_connection_is_open() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
             let addr = spawn_server(Arc::clone(&oi.state));
             let web = |id: &str| Actor {
                 kind: Some("web".to_owned()),
@@ -1475,8 +1467,6 @@ mod connection_tests {
     fn revoking_one_key_leaves_another_clients_connection_alone() {
         let oi = TestOi::new();
         oi.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
             let staying = ClientIdentity::ephemeral();
             let going = ClientIdentity::ephemeral();
             oi.state.trusted_keys.insert(staying.fingerprint.clone());
@@ -1503,10 +1493,21 @@ mod auth_tests {
     use std::time::Duration;
 
     use quinn::Endpoint;
+    use rustls::{
+        ClientConnection, DigitallySignedStruct, NamedGroup, ServerConnection, SignatureScheme,
+        client::{
+            AlwaysResolvesClientRawPublicKeys,
+            danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        },
+        crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs::kx_group},
+    };
+    use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
     use seedling_protocol::{
+        OI_ALPN,
         actor::Actor,
         client::{ClientAuth, OiClient},
         keys::{ClientIdentity, IdentityKey},
+        tls,
     };
 
     use super::{Arc, build_tls_config, publish_fingerprint};
@@ -1584,8 +1585,6 @@ mod auth_tests {
     // obtain a usable connection, while a trusted key is admitted.
     #[tokio::test]
     async fn rejects_untrusted_client_key_and_admits_trusted() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let authorized = ClientIdentity::ephemeral();
         let stranger = ClientIdentity::ephemeral();
 
@@ -1616,8 +1615,6 @@ mod auth_tests {
     // pinning the server and the server checking the client.
     #[tokio::test]
     async fn ed25519_and_p384_keys_handshake_with_each_other() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let p384 = || IdentityKey::generate().expect("generate P-384");
         for (server_key, client) in [
             (ed25519_key(), ClientIdentity::from(p384())),
@@ -1638,6 +1635,138 @@ mod auth_tests {
             assert!(
                 connection_admitted(addr, pin, &client).await,
                 "{pairing}: the handshake should complete"
+            );
+        }
+    }
+
+    /// A client configuration offering `groups`, in that order.
+    fn client_offering(
+        identity: &ClientIdentity,
+        groups: &[&'static dyn SupportedKxGroup],
+    ) -> rustls::ClientConfig {
+        #[derive(Debug)]
+        struct AcceptAnyServerKey;
+
+        impl ServerCertVerifier for AcceptAnyServerKey {
+            fn verify_server_cert(
+                &self,
+                _end_entity: &CertificateDer<'_>,
+                _intermediates: &[CertificateDer<'_>],
+                _server_name: &ServerName<'_>,
+                _ocsp_response: &[u8],
+                _now: UnixTime,
+            ) -> Result<ServerCertVerified, rustls::Error> {
+                Ok(ServerCertVerified::assertion())
+            }
+
+            fn verify_tls12_signature(
+                &self,
+                message: &[u8],
+                cert: &CertificateDer<'_>,
+                dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                tls::verify_tls12_signature(message, cert, dss)
+            }
+
+            fn verify_tls13_signature(
+                &self,
+                message: &[u8],
+                cert: &CertificateDer<'_>,
+                dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                tls::verify_tls13_raw_key_signature(message, cert, dss)
+            }
+
+            fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+                tls::signature_schemes()
+            }
+
+            fn requires_raw_public_keys(&self) -> bool {
+                true
+            }
+        }
+
+        let provider = CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..CryptoProvider::clone(&tls::provider())
+        };
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("the provider supports TLS 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerKey))
+            .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
+                identity.to_certified_key(),
+            )));
+        config.alpn_protocols = vec![OI_ALPN.to_vec()];
+        config
+    }
+
+    /// Complete a handshake in memory and return the group both ends used.
+    fn negotiate(server: rustls::ServerConfig, client: rustls::ClientConfig) -> NamedGroup {
+        let mut server = ServerConnection::new(Arc::new(server)).expect("server connection");
+        let mut client =
+            ClientConnection::new(Arc::new(client), "seedling".try_into().expect("a DNS name"))
+                .expect("client connection");
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).expect("write to memory");
+            }
+            server.read_tls(&mut wire.as_slice()).expect("read");
+            server.process_new_packets().expect("server handshake");
+
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).expect("write to memory");
+            }
+            client.read_tls(&mut wire.as_slice()).expect("read");
+            client.process_new_packets().expect("client handshake");
+        }
+        let group = client.negotiated_key_exchange_group().expect("a group");
+        assert_eq!(
+            server
+                .negotiated_key_exchange_group()
+                .expect("a group")
+                .name(),
+            group.name()
+        );
+        group.name()
+    }
+
+    // spec: TRN#key-exchange
+    #[test]
+    fn the_server_uses_the_first_group_the_client_lists_that_it_supports() {
+        let identity = ClientIdentity::ephemeral();
+        let trusted = new_trusted_keys();
+        trusted.insert(identity.fingerprint.clone());
+        let key = IdentityKey::generate().expect("server key");
+
+        let hybrid = kx_group::X25519MLKEM768;
+        let classical = kx_group::X25519;
+        for (offered, expected) in [
+            (vec![hybrid, classical], NamedGroup::X25519MLKEM768),
+            (vec![hybrid], NamedGroup::X25519MLKEM768),
+            (vec![classical, hybrid], NamedGroup::X25519),
+            // What every release before X25519MLKEM768 support offers.
+            (
+                vec![classical, kx_group::SECP256R1, kx_group::SECP384R1],
+                NamedGroup::X25519,
+            ),
+            // One the server does not support, listed first.
+            (
+                vec![kx_group::MLKEM1024, hybrid],
+                NamedGroup::X25519MLKEM768,
+            ),
+        ] {
+            let names: Vec<_> = offered.iter().map(|group| group.name()).collect();
+            assert_eq!(
+                negotiate(
+                    build_tls_config(&key, Arc::clone(&trusted)),
+                    client_offering(&identity, &offered),
+                ),
+                expected,
+                "client offering {names:?}"
             );
         }
     }

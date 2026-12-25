@@ -10,6 +10,7 @@ pub mod keys;
 pub mod metrics;
 pub mod names;
 pub mod relay;
+pub mod tls;
 
 /// Upper bound on an OI request, and on the response to one.
 ///
