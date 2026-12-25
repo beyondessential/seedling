@@ -8,17 +8,22 @@ use tokio::sync::watch;
 use uuid::Uuid;
 use wtransport::endpoint::endpoint_side::Server;
 use wtransport::tls::server::build_default_tls_config;
-use wtransport::{Endpoint, ServerConfig};
+use wtransport::{Endpoint, Identity, ServerConfig};
 
 use crate::EventBroker;
 use crate::state::AppState;
 use crate::web_sessions::{HeartbeatOutcome, SafetyMode, WebSessionEntry};
 use crate::{proxy, state};
 
-fn server_config(addr: SocketAddr, state: &AppState) -> ServerConfig {
-    let identity = state.cert_store.read().current_identity();
+// spec: WEB#webtransport-key-exchange
+fn tls_config(identity: Identity) -> rustls::ServerConfig {
     let mut tls = build_default_tls_config(identity);
     tls.key_log = Arc::new(rustls::KeyLogFile::new());
+    tls
+}
+
+fn server_config(addr: SocketAddr, state: &AppState) -> ServerConfig {
+    let tls = tls_config(state.cert_store.read().current_identity());
     ServerConfig::builder()
         .with_bind_address(addr)
         .with_custom_tls(tls)
@@ -461,6 +466,7 @@ pub async fn run_cert_rotation(
 
 #[cfg(test)]
 mod tests {
+    use rustls::NamedGroup;
     use serde_json::json;
 
     use super::*;
@@ -474,5 +480,20 @@ mod tests {
         );
         assert!(listed(Ok(json!({})), "shells").is_err());
         assert!(listed(Err(ClientError::Protocol("closed".into())), "forwards").is_err());
+    }
+
+    // spec: WEB#webtransport-key-exchange
+    #[test]
+    fn the_webtransport_endpoint_supports_the_hybrid_group_and_x25519() {
+        let identity = crate::wt_cert::CertStore::new().current_identity();
+        let groups: Vec<_> = tls_config(identity)
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        for group in [NamedGroup::X25519MLKEM768, NamedGroup::X25519] {
+            assert!(groups.contains(&group), "{group:?} missing from {groups:?}");
+        }
     }
 }

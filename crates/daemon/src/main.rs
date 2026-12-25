@@ -253,9 +253,7 @@ async fn main() {
         }
     });
 
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("ring crypto provider already installed");
+    seedling_protocol::tls::install_default_provider();
 
     let script_limits = args.script_limits;
 

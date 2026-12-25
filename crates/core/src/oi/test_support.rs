@@ -908,8 +908,6 @@ pub(crate) struct Loopback {
 }
 
 pub(crate) async fn loopback() -> Loopback {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("cert");
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     let server_config =
