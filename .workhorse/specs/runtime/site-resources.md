@@ -179,7 +179,7 @@ The [`/services/site/resolver-status`](../interface/services.md#resolver-status)
 
 The runtime MUST create and delete site services, and add and remove their endpoints, only on operator commands.
 
-The runtime MUST reject the deletion of a site service while an external service mapping targets it.
+The runtime MUST reject the deletion of a site service while an external service mapping targets it, or while it is the target of an [exposed service](../mesh/services.md#exposed-services).
 Deleting a site service MUST remove it and its endpoints.
 
 The runtime MUST emit an event and record an audit log entry when a site service is created or deleted, and when an endpoint is added or removed.

@@ -37,14 +37,16 @@ An exposed service has these members:
 
 | member | meaning |
 | --- | --- |
-| name | what the exposing node calls the service |
-| port | the port at which peers connect to it |
+| name | what the exposing node calls the service, different from that of every other service it exposes |
+| port | the port at which peers connect to it, which no other service the node exposes has with the same protocol |
 | protocol | `tcp` or `udp` |
 | tags | words describing the service, by which peers can [search](#discovery) for it |
-| target | on a host, the [site service](../runtime/site-resources.md#site-service) or [exported](../language/service.md#export) app service that receives its traffic |
-| access | which nodes can use it: every node, every host node, or the nodes listed |
+| target | on a host, the [site service](../runtime/site-resources.md#site-service) or [exported](../language/service.md#export) app service that receives its traffic, and the port of it that does |
+| access | which nodes can use it: every node, every host node, or the nodes listed; a list, which starts out empty, unless the operator chooses otherwise |
 
 A host MUST expose only the services an operator has chosen to, and its [built-in services](#built-in-services).
+The runtime MUST refuse to expose a service whose name or port another has, those of built-in services included.
+The runtime MUST reject the deletion of a site service while it is the target of an exposed service.
 A name and tags are what the exposing node says of itself, and a node MUST NOT take them as proof of what a service is.
 
 The exposing node MUST know which node opened each connection, whichever relays it passed through.
@@ -63,7 +65,11 @@ An app MUST reach the mesh only through such a mapping.
 ## Traffic
 
 A node MUST carry TCP and UDP traffic to an exposed service.
-The service MUST see the [mesh address](addresses.md#mesh-addresses) of the node that opened the connection as its source address.
+An app service MUST see the [mesh address](addresses.md#mesh-addresses) of the node that opened the connection as its source address.
+A service outside the host, reached through a site service, sees the host's own address instead.
+
+> [!NOTE]
+> A machine outside the host could not send a reply to a mesh address.
 
 A node MUST complete a TCP connection to its client only once the target has accepted it on the exposing node, and MUST refuse it to the client where the target refuses it or cannot be reached.
 
