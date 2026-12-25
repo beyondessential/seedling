@@ -1,0 +1,256 @@
+---
+status: draft
+---
+
+# Mesh and relays
+
+Seedlings in one deployment form a private, encrypted mesh, so that a site cut off from central or the internet can still get through by way of a peer that has a route. This doc holds everything settled so far, the reasoning behind it, and what is still open. It came out of a long design discussion in December 2026, which began from bestool W5.
+
+Items marked **(proposed)** were suggested and not objected to, but Félix hasn't explicitly agreed to them. Everything else has been agreed or was decided by Félix.
+
+## Background
+
+- **Why.** Networks at our sites partition in odd ways. The case where facility A can't reach central, but can reach facility B, which can, has happened in Samoa.
+- **Why Seedling and not bestool.** Seedling already controls container networking. Every managed deployment should be running Seedling by the end of 2027, with Windows servers phased out by then. bestool joining the mesh is useful only if it's cheap.
+- **Why not Tailscale.** It can't add nodes, revoke access or follow nodes that change address without reaching its control plane. It is easy to detect on a LAN, needs to be the active VPN app on a phone, and has no post-quantum key exchange.
+- **Grove.** An earlier attempt is on the `grove-as-gossip` branch (PR #34, closed unmerged on 30 July 2026). This takes its mesh and none of its application parts. Grove had one leader signing the member list, and rejected payloads more than five minutes old, which would have stopped offline nodes catching up.
+- **The original card.** Its lines on Canopy-issued certificates and on never carrying patient data no longer hold.
+
+## Behaviour
+
+### Scope
+
+- There is one mesh per deployment, and meshes don't cross between deployments.
+- A lone Seedling has no mesh. One is founded when a signer first invites another node, and the founder has no special standing. The hash of the founding record is the mesh ID **(proposed)**.
+- The mesh carries patient data, because it carries application traffic. Diagnostic data must never contain patient data. These are separate rules.
+- Tamanu's UUIDs, which appear in its URLs, aren't sensitive. Identifiers usable more widely, such as a national health number, are. If the mesh ever handles HTTP itself, it records paths but not query strings **(proposed)**.
+- The mesh must work for deployments that don't use Canopy.
+- The same design serves two servers and dozens of servers with thousands of users.
+- Tamanu doesn't know about the mesh. On a user's device, the mobile app, browser shell or a small agent does.
+
+### Identity
+
+- Each node has two keys. A long-lived **identity key**, post-quantum from the start, signs short-lived **mesh keys** that secure connections. The identity key is never used in TLS.
+- The node ID is the hash of the identity key. Identity keys don't rotate. A new key is a new node, and rules pointing at the old one stop working until someone updates them. No node can claim to be another.
+- One machine can run several identities at once, in the same mesh or different ones, so that a new identity can be set up before the old one is shut down.
+- Mesh keys rotate automatically every 7 to 45 days, jittered across nodes, with enough overlap that a node cut off for a long time isn't locked out.
+- Old mesh keys are rejected by a counter and not a clock. A node restored from a snapshot is told the latest counter its peers have seen, and signs a higher one **(proposed)**.
+- One mesh can hold several key algorithms at once. An upgrade happens in two steps: every node learns to accept the new one, then nodes start using it. Each mesh has a minimum setting, so that old algorithms can be turned off **(proposed)**.
+- The certificate in the handshake only carries the mesh key and the identity key's signature. There is no certificate authority.
+
+### Roles
+
+There are two separate properties, both set by a node's approval and never by the node itself.
+
+| | Can admit others | Can't admit others |
+|---|---|---|
+| **Host** | A typical Tamanu server | A server that shouldn't admit anyone |
+| **Device** | An administrator's phone | A user's phone or laptop |
+
+- A node that can admit others is a **signer**, and one that can't is a **member**. By default every Tamanu server is a signer, facilities included.
+- "Host" and "device" are working names. A device can't connect to another device's services. Every other combination is allowed. This is fixed for every mesh.
+- That rule covers services only. Devices still relay, gossip and admit people in person.
+- Only a host can approve another host. Canopy can also bring hosts in.
+- There are no administrator nodes and no control plane.
+
+### Trust
+
+- New nodes get no implied trust.
+- The **trust list** holds approvals signed by signers. Each signer a node visits adds its own approval.
+- The **distrust list** holds node IDs of either role, and overrides any number of approvals.
+- A node is trusted if it isn't on the distrust list, and at least one signer that approved it isn't either.
+- Distrust entries are signed by a human operator, or an agent acting for one, and added through a server. Each server applies an entry only if that operator is already authorised on it, so a server can't add entries by itself.
+- Every node holds and passes on the distrust list. Members can't add to either list, and accept distrust entries from any signer they have used.
+- A retired signer's approvals still count. A distrusted signer's don't.
+- Signers hold the full trust list. Members always keep the signers and the distrust list, and can forget other peers, since each node can present its own approvals **(proposed)**.
+- A node can announce its own departure. When a signer is distrusted, the operator's tool lists the nodes only it had approved, so that the good ones can be approved again **(proposed)**.
+
+### Joining
+
+There are no bulk invites.
+
+- **In person:** a signer, which can be a phone, admits one device at a time with a confirmation. This works with no server and no internet.
+- **By email:** a link carries a token, optionally with a PIN sent separately, and is redeemed at a signer that is reachable online. Opening the link must not use it up.
+- **Servers without Canopy:** an operator copies a ticket from one Seedling to another.
+- **Servers with Canopy:** Canopy tells a host which node IDs belong to the deployment, and the host admits them with an ordinary signed approval. For the first two Seedlings, Canopy picks which one founds the mesh.
+- Canopy is fully trusted in the threat model. A deployment that doesn't want that doesn't connect to it, so there is no setting. Canopy doesn't merge meshes by itself, to avoid accidents.
+- Invites are single use, expire, are redeemed only at the signer that issued them, and carry their own stealth secret. The mesh's secret is sent only after admission **(proposed)**.
+
+### Splitting and merging
+
+- Either is an intentional trust event, made with an operator-signed statement that assigns every node.
+- A split creates a new mesh ID and stealth secret. Node IDs stay the same, and addresses change.
+- Moved nodes keep answering unmoved ones only to hand them the statement, until each has moved or an operator writes it off. Nodes that were offline during a split must not be stranded.
+- A merge needs signatures from both sides.
+
+### Finding peers
+
+- A node tries remembered addresses, then signed announcements gossiped by peers, then disguised beacons on the local network, then configured addresses. Canopy is an optional extra **(proposed)**.
+- Addresses are only hints. The node ID is always proven.
+- This has to work with DNS and DHCP down, using link-local networking.
+
+### Staying hidden
+
+- A node ignores anyone who doesn't know the mesh's stealth secret, and no identifiers appear on the wire.
+- There is one stealth secret per mesh, rotated on a schedule. Old ones are answered for months, so that offline nodes can return. It hides the mesh and grants no trust **(proposed)**.
+- The aim is to give nothing away to strangers. Partners are told about the mesh openly, through the existing port and address requirements.
+
+### Relaying and paths
+
+- Relaying nests QUIC inside QUIC, over several hops if needed. It never opens a separate plain UDP path. A relay can't read what it carries.
+- Every node relays by default, phones included, and it can be switched off.
+- Each node has a relay cost, summed along a path to choose between paths. Direct is 0, a server is 1 and a phone is 100.
+- Each node has a rate limit it enforces itself, and the lowest on a path sets the speed.
+- Phones relay over Wi-Fi and Bluetooth by default, and over mobile data only if that is turned on.
+- A direct path's cost rises slowly with measured delay and loss, so that a bad direct link can lose to a good relay.
+- Paths close to the cheapest and similar in delay share the traffic, except that phone paths are never shared. When only one path carries traffic, the next best is kept open as a backup. Others aren't opened.
+
+### Carrying traffic
+
+- TCP travels as QUIC streams, and UDP as QUIC datagrams. A UDP packet too big for a datagram goes on a short-lived stream **(proposed)**.
+- ICMP is handled for at least some types. IP encapsulation has a frame type reserved and stays unbuilt until something needs it **(proposed)**.
+- An app's TCP connection completes only once the far end has answered, so that a server that is down looks down **(proposed)**.
+- The receiving app sees the originating node's mesh address as the source **(proposed)**.
+- Restarting the mesh may drop open TCP connections. The mesh runs as its own process, so that Seedling upgrades rarely restart it **(proposed)**.
+
+### Addresses and names
+
+- A mesh address is a fixed prefix shared by all meshes, then the mesh ID, then the node ID, so that one CIDR rule can match any mesh. Proposed sizes are 40, 24 and 64 bits, with the prefix `fd6d:6573:6800::/40` ("mesh" in ASCII).
+- Seedling drops packets that claim a mesh address and didn't arrive through the mesh.
+- Each node has a name computed from its node ID, such as `dahof-gatah-jijok-livam.mesh.internal`. There is nothing to register, claim or go stale.
+- A node also sets its own description, such as "Tamanu central". People see it in tools and logs, and it is never used to connect. Devices default to their model, so that people's names aren't spread around **(proposed)**.
+- Traffic to a mesh name always takes the mesh.
+
+### Services
+
+- Any node can expose services. Each has a port, protocols, self-reported names and tags. Names are claims, and not global names.
+- Nothing is exposed unless someone chose to. The exposing node learns who is connecting, even through relays, and does its own filtering.
+- Services aren't gossiped. A node can be asked directly, or found with a discovery query, or listed in an optional directory.
+- A query lists only what the asker may use, says which nodes it couldn't reach, and goes to signers first **(proposed)**.
+
+There are three uses:
+
+| Use | How it finds the service | What makes it safe |
+|---|---|---|
+| A facility's Tamanu reaching central | It doesn't search. An operator links it | A fixed node ID |
+| A member's app launcher listing Tamanu servers | It searches, and considers only hosts | The server's HTTPS certificate |
+| A collector fetching diagnostics | It searches for diagnostics endpoints | Each node allows only the collector |
+
+- **Linking Seedlings** uses what already exists. An operator adds a mesh peer's service as an endpoint of a site service, and maps an app's external service to it.
+- **Canopy calls and journal copies** become ordinary services on the mesh, and not features of it **(proposed)**.
+- A support person reaches a user's device through a host, and not directly.
+
+### Networks and firewalls
+
+- The mesh adds one fixed UDP port to the list partners already allow between Tamanu servers, and between users and servers. Partners are also given the addresses to allow over the internet.
+- The mesh connection can't be inspected in transit, whether by a firewall's certificate or by handing over session keys.
+- Each Seedling host keeps connection logs: which node, which service, when and how much, and never contents. These are part of the first version.
+- If a partner insists on inspecting contents, a host at their site can end the mesh connection and pass the traffic through their firewall. This is a rare exception, requested in writing, and costs end-to-end privacy.
+- When a peer's address responds and the mesh port doesn't, Seedling says that a firewall may be blocking it **(proposed)**.
+
+### Follow-ups the core must not rule out
+
+- Taking over hostnames, and then IP addresses, for apps that can't be changed. This would be a local, operator-set rule saying that a destination is a given peer. IP takeover is a nice-to-have for sites with hard-coded IPs. Links should therefore point at a node and port, and never assume that the destination was a name.
+- Softening planned restarts, by starting a new process while the old one finishes its connections. Connection IDs should be chosen so that packets can be sorted between the two.
+- An HTTPS fallback for networks that block UDP, if a site needs it.
+- Removing a node through Canopy.
+
+## Implementation options
+
+### Transport library
+
+Replace `quinn` with `noq`, a maintained fork of it with multipath. About 20 files under `crates/` mention `quinn`, and it would stay as a dependency of `wtransport` and `reqwest`. The swap hasn't been tried. iroh itself is out, because it can't yet do post-quantum identities.
+
+### Cryptography
+
+Move from `ring` to `aws-lc-rs` **(proposed)**. Checked on 25 December 2026:
+
+| Library | ML-DSA | State |
+|---|---|---|
+| `aws-lc-rs` 1.20.0 | Yes, stable | By far the most used of these with ML-DSA, and the default in `rustls`. C and assembly, so phone builds take more work |
+| `ml-dsa` 0.1.3 (RustCrypto) | Yes | Pure Rust. Its README says it has never been audited |
+| `libcrux-ml-dsa` 0.0.13 | Yes | Partly formally verified. Four advisories in 2026, all fixed |
+| `fips204` 0.5.2 | Yes | Pure Rust. Two advisories in December 2026, both fixed |
+| `ring` 0.17.14 | No | Seedling's current provider |
+
+- `aws-lc-rs` is already in Seedling's dependency tree.
+- `noq`'s other route to ML-KEM, its `ring-ml-kem` feature, uses the `ml-kem` crate, whose README also says it has never been audited.
+- Identity keys: ML-DSA-65. The alternative was SLH-DSA-128s, and LMS and XMSS were ruled out.
+- Mesh keys: P-384 to start, and ML-DSA later. ML-DSA-65 on both sides already works in `noq` through `rustls` raw public keys, but the handshake was about 11 KB one way and 9 KB the other, which matters on poor links.
+- Key exchange: X25519MLKEM768.
+- The identity key is sealed by the TPM where there is one, as Seedling already does for its secret key.
+- Worth watching: Graviola, a `rustls` provider that builds without a C compiler. It has ML-KEM and no ML-DSA yet. ISRG funds `rustls`, and no ISRG ML-DSA library was found.
+
+### Stealth in `noq`
+
+Tested on 1.7.0. It lets us supply our own keys for the first packets through public interfaces, with no fork. A client with the wrong secret got no answer. Two gaps need a filter in front of `noq`, which hasn't been built:
+
+- It answers a packet with an unknown QUIC version by listing the versions it accepts, which gives ours away.
+- It answers a packet with our version and a connection ID that is too short.
+
+Our version number is also readable on the wire, so the filter should disguise it.
+
+### Protocol crate
+
+The protocol goes in a standalone crate, because it has to run without Seedling in phone apps and on users' computers, Windows included.
+
+### Firewalls
+
+From search summaries only, since the vendors' pages couldn't be opened:
+
+- FortiGate passes traffic it can't identify by default (FortiOS 7.2.0 and 7.4.1), and admins can change that to block. It has inspected QUIC by default since 7.4.2, and it's unclear whether that applies beyond port 443.
+- Palo Alto's advice is to block unidentified UDP.
+- WatchGuard's default wasn't found.
+
+Stealth traffic has no pattern to match, so the way to allow it is a rule by port and address, with application control and SSL inspection off for that rule.
+
+## Order of work
+
+Félix put joining through Canopy ahead of relays, and expects parts of both to land together. The rest of the order was proposed and not objected to. The work cards on R10 follow it.
+
+1. Swap `quinn` for `noq`
+2. Encrypted, hidden connections between two nodes, with key rotation
+3. The two lists, and joining by ticket
+4. Linking services between Seedlings, with connection logs
+5. Joining through Canopy
+6. Relays and several paths
+7. Canopy calls and journal copies over the mesh
+8. Users' devices, and service discovery
+
+## Open questions
+
+- [ ] Which identity do an app's outgoing connections use, when a machine runs two?
+- [ ] The web console uses its own key, so distrust entries made there would apply only to that server. Is using the CLI for these enough to start with?
+- [ ] How often does the stealth secret rotate, and how long are old ones answered for?
+- [ ] Which UDP port?
+- [ ] Final sizes for the parts of a mesh address, and the prefix
+- [ ] What are the final names for "host" and "device"?
+- [ ] How does a stock FortiGate treat stealth QUIC and plain QUIC, on default settings and with unknown traffic blocked?
+- [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
+- [ ] What fallback do users' devices need on networks we don't control?
+- [ ] How much work is the `noq` swap?
+- [ ] How does Canopy mark a call relayed through a peer, so that the topology isn't misread? (canopy A9)
+
+## Trade-offs
+
+- **QUIC over QUIC, and not packet forwarding.** Forwarding is faster, but needs a separate plain UDP path and started at one hop. Nesting adds one extra layer however many hops there are. A faster path could follow.
+- **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. Keeping the identity key out of TLS also frees its algorithm from what TLS libraries support.
+- **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
+- **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
+- **Two lists, and not one signed member list.** A single list needs a leader or a way to agree, and neither works in a partition.
+- **No names chosen by whoever approves a node.** They go stale when a facility becomes central, and someone has to maintain them.
+- **No gossiped hostname rules.** Explicit links between Seedlings do the job.
+- **No attestations to start with.** Only a host can approve a host, and the launcher also checks the server's certificate, which covers most of the same risk.
+- **No bulk invites,** because they admit people nobody has confirmed.
+
+## Testing notes
+
+- A facility cut off from central keeps syncing through another facility.
+- A node offline for months returns after its peers have rotated their mesh keys and the stealth secret.
+- A node restored from an old snapshot rejoins.
+- A distrusted signer's approvals stop counting everywhere, and a retired signer's don't.
+- A server can't add a distrust entry by itself.
+- A device can't connect to another device's service, directly or through a relay.
+- A scanner without the stealth secret gets no answer to any packet, including an unknown version and a short connection ID.
+- Two cloned machines don't share an identity.
+- A discovery query during a partition says that some nodes couldn't be asked.
