@@ -61,11 +61,13 @@ The signer of the entry MUST become one in its place, where the node trusted tha
 
 A signer MUST sign an approval of each node it admits.
 A signer MUST also sign an approval of each node it trusts and connects with, where it may admit a node of that type and has not yet approved it.
-An approval MUST say whether its signer admitted the node or approved it later.
+
+> [!NOTE]
+> Someone in IT can lose their phone without everyone they had admitted losing access: each has been approved by every server they connected to since.
 
 An approval MUST name the mesh, the node, its node type and its signer.
-Where a node joined by an [invite link](joining.md#invite-links) that another signer had issued, the approval MUST name the issuer too, and the issuer is then the signer that admitted the node.
-Such an approval MUST count only while the issuer is trusted as well as the approval's signer.
+An approval MUST also name the signer that admitted the node.
+Where the node joined by an [invite link](joining.md#invite-links) that another signer had issued, that is the issuer.
 A node MUST disregard an approval that names another mesh.
 
 ## Distrust entries
@@ -115,8 +117,11 @@ A signer MUST show its operator or holder each entry it disregards under this ru
 
 ### Nodes let in by a distrusted signer
 
-Before an operator or the holder of a device signer distrusts a signer, the node MUST show them each node that the signer admitted, and for each whether it will stop being trusted or stays trusted through another signer's approval.
+Before an operator or the holder of a device signer distrusts a signer, or confirms doing so, the node MUST show them each node that the signer admitted, or that was admitted by one it had admitted, however many admissions deep.
+For each, it MUST show whether the node will stop being trusted or stays trusted through another signer's approval.
 It MUST let them approve again a node that would stop being trusted, where the node they are using may admit it, and distrust one that would not.
+
+A signer MUST go on showing which of the nodes it trusts were admitted by a signer it distrusts, including those it first hears of later.
 
 > [!NOTE]
 > A device let in by a thief gains the approval of each signer it later connects with, so those that stay trusted need looking at as well.
