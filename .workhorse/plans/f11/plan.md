@@ -45,7 +45,7 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, the tests
 
 ### Before starting
 
-- [ ] Take in R10's latest specs, with Update on the card
+- [x] Take in R10's latest specs, with Update on the card
 - [ ] Run the checks on the branch as it stands, and fix anything already failing
 
 ### Crates and CI
@@ -99,6 +99,7 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, the tests
 - [ ] Opening a connection to a peer at every address given at once, under the current secret and then each former one
 - [ ] Recovery from a counter refusal, and reporting an identity as shared when it is overtaken a second time
 - [ ] Several identities on one endpoint, with one primary
+- [ ] A node that accepts no stealth secret, which can open connections and answers nobody, as MJN requires of a device that has not joined. It names a mesh of its own in its statements
 
 ### Changing the stealth secret
 
@@ -117,13 +118,13 @@ Each section leaves the workspace passing `cargo clippy`, `cargo fmt`, the tests
 ### Finishing
 
 - [ ] A fuzz crate for grove covering statements, certificates, streams and the first packet decoder, and run by `fuzz.yml` beside the existing one
-- [ ] An example program that connects two machines and rotates their secret, for trying it on a real network and later for the FortiGate card
+- [ ] An example program that connects two machines and rotates their secret, for trying it on a real network
 - [ ] Bring `docs/threat-model.md` and MWIR in line with whatever the build changed
 - [ ] Check every section of MWIR for a citation in the code
 
 ## What this card leaves to membership
 
-R10's test cases list twelve under Identity and connections. This card automates them at the level of grove, against a stand-in for the trust list. In four places the rest is membership's, because the mesh process and its connection to the runtime are built there:
+R10's test cases list twelve under Identity and connections. This card automates them at the level of grove, against a stand-in for the trust list. In these places the rest is membership's, because the mesh process and its connection to the runtime are built there:
 
 - filing the faults for a shared or unreadable identity, and for a blocked port. Grove reports the first, and the last needs the runtime's view of a host's network
 - keeping the state on disk. Whatever does so has to protect stealth secrets as well as the identity key, and sealing one more 32-byte key and encrypting them under it is enough. That key can't be made from the identity's seed, which may only sign
@@ -149,7 +150,7 @@ Not this card's, but it bears on the build: the certificate extension uses 32473
 
 Settled by R10: beacons belong to the membership card, and this card only leaves room for them, by the QUIC bit; what a leaked stealth secret shows is acceptable, including the permanent recognition the certificate brings, and MCON's notes now say so.
 
-The threat model's entry on a leaked secret now rests on two things, which R10 asked be made sure of and later cards have to keep true: a recorded handshake gives up no identity, and nothing outside the encryption carries a node ID or mesh ID, so the exposure takes an active connection. The beacon format is where that could be lost.
+The threat model's entry on a leaked secret now rests on two things, which R10 asked be made sure of and later cards have to keep true: a recorded handshake gives up no identity, and nothing outside the encryption carries a node ID or mesh ID, so the exposure takes an active connection. MCON now requires the same of beacons.
 
 ## Trade-offs
 

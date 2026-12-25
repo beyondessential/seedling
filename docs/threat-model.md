@@ -348,11 +348,12 @@ for connections opened to that node
 ([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)). Beyond that, a
 recording tells a holder of the secret only which connections are the mesh's.
 
-The one thing carried under the stealth secret rather than inside a connection
-is a [beacon](../.workhorse/specs/mesh/connections.md#beacons) on a local network. Its
-format is settled by the work on membership, and it has to leave the paragraph
-above true: a beacon that named its node would let a holder of the secret
-gather node IDs by listening on the network, without connecting to anyone.
+Apart from the first packets of a connection, the one thing sent under the
+stealth secret alone is a
+[beacon](../.workhorse/specs/mesh/connections.md#beacons) on a local network. A beacon
+that named its node would let a holder of the secret gather node IDs by
+listening, without connecting to anyone, so neither a beacon nor its answer
+carries anything that identifies the node or the mesh.
 
 Nor is the size or timing of mesh traffic hidden. An onlooker who knows the
 mesh is there can tell a busy node from an idle one, and when a transfer
