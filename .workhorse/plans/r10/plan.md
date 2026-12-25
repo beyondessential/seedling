@@ -11,6 +11,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] `aws-lc-rs` in place of `ring`, with post-quantum key exchange (#S10)
 - [ ] `noq` in place of `quinn` for operator connections
 - [ ] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
+- [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [ ] Hidden, encrypted connections between two nodes
 - [ ] FortiGate handling, alongside the cards after it
 - [ ] Membership, and joining by ticket
@@ -141,7 +142,15 @@ From search summaries only, since the vendors' pages couldn't be opened:
 
 Hidden traffic has no pattern to match, so the way to allow it is a rule by port and address, with application control and SSL inspection off for that rule. A firewall sees only the hosts' ordinary addresses, never mesh addresses.
 
-The host's own firewall matters as well. The BES Linux image that Seedling is deployed on runs `ufw`, which drops incoming traffic it hasn't been told to allow, and accepting a packet in Seedling's own packet tables doesn't override that. The VM rigs in `.workhorse/rigs/` boot that image, and already have to open `ufw` for Seedling's proxy and resolver containers. They're the place to test the mesh against it.
+### The host's own firewall
+
+The BES Linux image that Seedling is deployed on runs `ufw`, which drops incoming traffic it hasn't been told to allow, and accepting a packet in Seedling's own packet tables doesn't override that. #X10 is fixing this for Seedling's own containers. The Debian package adds the `ufw` rules on install and upgrade, leaving any rule of the operator's alone, and the runtime checks that containers can get through. The mesh builds on that:
+
+- **UDP 6374 from the network.** The package adds a rule for it, on every interface. Unlike #X10's rules, this one does open the host to the network, so its note saying the rules don't needs changing, and `docs/threat-model.md` covers it. TCP 6374 stays closed until there is a fallback that uses it.
+- **Beacons.** If these arrive on any other port, or by multicast, they need a rule too.
+- **Containers using a link.** Their traffic goes to the mesh process on the host, so `ufw` could drop it in the same way. The services card gives it a rule and a check like #X10's.
+
+The specs for these are written once #X10 has landed and this branch is updated from `main`, since it's changing the same part of the Debian package spec. A host with a different firewall needs the port opened by hand. The VM rigs in `.workhorse/rigs/` boot the BES image, so they're the place to test this.
 
 ## Left to the child cards
 
@@ -156,7 +165,6 @@ The host's own firewall matters as well. The BES Linux image that Seedling is de
 - [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card. A block may change the hiding design or bring the TCP fallback forward
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
-- [ ] Who opens UDP 6374 on the host's own firewall: the BES Linux image, the Debian package, Seedling, or the operator? Without it, hosts on that image can't accept mesh connections. Settle it before the connections card is finished
 - [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
