@@ -43,6 +43,7 @@ An exposed service has these members:
 | tags | words describing the service, by which peers can [search](#discovery) for it |
 | target | on a host, the [site service](../runtime/site-resources.md#site-service) or [exported](../language/service.md#export) app service that receives its traffic, and the port of it that does |
 | access | which nodes can use it: every node, every host node, or the nodes listed; a list, which starts out empty, unless the operator chooses otherwise |
+| compression | for `tcp`, whether its traffic is [compressed](#compression): on, unless the operator chooses otherwise |
 
 A host MUST expose only the services an operator has chosen to, and its [built-in services](#built-in-services).
 The runtime MUST refuse to expose a service whose name or port another has, those of built-in services included.
@@ -83,6 +84,21 @@ A node MUST complete a TCP connection to its client only once the target has acc
 A node MUST carry each UDP packet as a QUIC datagram where it fits in one, and MUST deliver a larger one by other means.
 A node MUST answer an echo request a peer sends to its mesh address, and MAY carry other ICMP messages.
 
+### Compression
+
+The two nodes at the ends of a TCP connection to an exposed service MUST compress its traffic, in both directions, where the service's compression is on and they have a compression format in common.
+They MUST agree the format as the connection opens, and MUST carry the traffic uncompressed where they have none in common.
+A node MUST compress each connection by itself, using nothing from any other connection.
+A node MUST NOT hold traffic back to compress it better.
+A node MUST stop compressing a connection whose traffic is not getting smaller, and MAY try again later in the same connection.
+A change to a service's compression MUST apply to the connections opened after it.
+
+> [!NOTE]
+> A connection to an exposed service does not pass through the [proxy](../runtime/proxy.md#compression) of either host, so nothing else compresses what an app sends over it.
+> Traffic that the app has already encrypted or compressed does not get smaller, and giving up on it is what makes compression cheap to leave on.
+> The size of compressed traffic says something of what is in it, and someone who can place their own text beside a secret can learn the secret from sizes alone.
+> Compressing connections apart limits this to people who share one, and an operator can turn compression off for a service where that is still too much.
+
 ## Discovery
 
 A node MAY ask its peers which services they offer, by name, tag or protocol.
@@ -117,6 +133,7 @@ The names of built-in services begin with `seedling-`, which is a [reserved name
 Hosts in a mesh MUST copy one another's diagnostic journals, and a host that can reach Canopy MUST upload the entries it holds that Canopy does not, whichever host they are from.
 A journal entry MUST be signed by the host it is from, and a host MUST NOT accept one whose signature does not match.
 A diagnostic journal MUST NOT hold patient data.
+Hosts MUST [compress](#compression) journal copies, and compression MUST NOT be a setting of this service.
 
 A host MUST discard entries that Canopy has confirmed it holds.
 A host MUST hold its peers' entries within a fixed amount of storage, divided evenly between the hosts they are from, and MUST discard the oldest of a host's entries when that host's share is full.
@@ -135,7 +152,7 @@ Each host MUST record every connection to a service it exposes and every connect
 | node | the node ID and [description](addresses.md#descriptions) of the other node |
 | service | the service's name and port |
 | time | when the connection opened, and when it closed |
-| volume | the bytes carried each way |
+| volume | the bytes carried each way, counted before [compression](#compression) |
 
 The connection log MUST NOT hold anything of a connection's contents.
 It MUST also record each connection the host refused.

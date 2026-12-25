@@ -147,7 +147,7 @@ The test programs are in `.workhorse/working-docs/r10/prototypes/`. They are thr
 
 ## Compression
 
-Nothing in the mesh compresses anything, and the operator interface never has, which Félix recalls was judged not worth it for operator traffic. General traffic over a mesh link is a different case, and the poor links the mesh exists for are where it would pay most.
+The operator interface has no compression, which Félix recalls was judged not worth it for operator traffic. General traffic over a mesh link is a different case, and the poor links the mesh exists for are where it would pay most.
 
 Three parts of this are settled.
 
@@ -159,7 +159,13 @@ Each stream compresses by itself and shares nothing with another. Compressing be
 
 Journal copies are always compressed, and that goes with the journals card. They are highly compressible, never hold patient data, and both ends are ours, so there is nothing for an operator to weigh up.
 
-Service links are compressed too, as a setting on the exposed service, shown to the operator when the service is exposed and preselected on. It sits on the exposing end rather than on the link, because that end knows what the traffic is, and one service can be linked from several nodes. A stream that turns out not to shrink is given up on, which is what makes the default safe to leave on: compression only helps traffic that is not already encrypted or compressed, so a link whose target speaks HTTPS costs a few kilobytes of failed attempts and then stops trying. Note that the proxy's own compression does not reach a link's target, which is not behind the proxy.
+Service links are compressed too, as a setting on the exposed service, shown to the operator when the service is exposed and preselected on. It sits on the exposing end rather than on the link, because that end knows what the traffic is, and one service can be linked from several nodes. A stream that turns out not to shrink is given up on, which is what makes the default safe to leave on: compression only helps traffic that is not already encrypted or compressed, so a link whose target speaks HTTPS costs a few kilobytes of failed attempts and then stops trying.
+
+Tamanu's sync traffic is the reason to care. Félix puts its ratio at something like 10 or 12 to 1. Seedling's proxy compresses responses by default, and a link doesn't go through the proxy, so moving sync onto a link without compression could make a facility's pulls about ten times bigger than over an ordinary route through that proxy. The proxy never compresses request bodies, so pushes over a link could come out smaller than they are there.
+
+That gain is only there if the link's target is Tamanu's plain HTTP port. A target that speaks HTTPS hides it all from the mesh, so the guide for setting up a Tamanu link has to say which one to pick.
+
+The ratio also means the bytes an app sends and the bytes on the wire differ widely. The connection log counts the app's bytes, since that's what a security team asks about. Relay rates and limits count what's on the wire, which is all a relay can see.
 
 ## Firewalls
 

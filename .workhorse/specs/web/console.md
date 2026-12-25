@@ -294,7 +294,7 @@ It MUST show the host's own [node](../mesh/overview.md#node): its description, i
 It MUST show the rate at which the host is relaying against its limit, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the view is open.
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
 It MUST mark each node that was admitted by a node the host distrusts.
-It MUST list the services the host exposes, with who can use each, and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
+It MUST list the services the host exposes, with who can use each and whether its traffic is [compressed](../mesh/services.md#compression), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the view MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
 
 The console MUST let the operator:
@@ -304,7 +304,7 @@ The console MUST let the operator:
 | issue a ticket or an [invite link](../mesh/joining.md#invite-links), choosing the node type it admits | `write` |
 | redeem a ticket | `write` |
 | set the host's description and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
-| expose a service, and let more nodes use one | `write` |
+| expose a service, let more nodes use one, and turn its compression on or off | `write` |
 | turn relaying or a built-in service off, or let fewer nodes use a service | `dangerous` |
 | add an identity, and make one primary | `write` |
 | [rotate](../mesh/connections.md#rotation) the stealth secret | `write` |
@@ -314,6 +314,7 @@ The console MUST let the operator:
 | [split or merge](../mesh/restructuring.md) meshes, and write off stragglers | `dangerous` |
 | [leave](../mesh/joining.md#leaving) the mesh, or give an identity up | `dangerous` |
 
+The console MUST show the choice of compression as the operator exposes a TCP service, with compression already chosen.
 The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
 The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.
 The console MUST let the operator show an invite link as a QR code in place of its text, with the PIN beside it, for a person to scan from the screen.
