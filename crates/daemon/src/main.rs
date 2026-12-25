@@ -1279,7 +1279,7 @@ async fn main() {
 
     tracing::info!("shutting down");
     for ep in &oi_endpoints {
-        ep.close(quinn::VarInt::from_u32(0), b"shutdown");
+        ep.close(noq::VarInt::from_u32(0), b"shutdown");
     }
     for ep in oi_endpoints {
         ep.wait_idle().await;

@@ -12,7 +12,7 @@ pub struct PeekedRequest {
     /// The first JSON line with the actor field injected, ready to write.
     pub modified_line: Vec<u8>,
     /// Buffered remainder of the WT recv stream.
-    pub remaining: BufReader<wtransport::RecvStream>,
+    pub remaining: BufReader<web_transport_noq::RecvStream>,
 }
 
 /// Read one newline-terminated line, refusing to buffer more than `limit`
@@ -108,7 +108,7 @@ fn prepare_request_line(raw: &str, actor: &Actor) -> Result<(String, Vec<u8>), S
 /// field, and return the method and remaining buffered stream.
 // spec: WEB#request-relay
 pub async fn peek_request(
-    wt_recv: wtransport::RecvStream,
+    wt_recv: web_transport_noq::RecvStream,
     actor: &Actor,
 ) -> Result<PeekedRequest, PeekError> {
     let mut buf = BufReader::new(wt_recv);
@@ -145,10 +145,10 @@ pub async fn peek_request(
 // spec: WEB#session-establishment
 /// Splice a pre-peeked request through to a daemon stream.
 pub async fn proxy_from_peeked(
-    wt_send: &mut wtransport::SendStream,
+    wt_send: &mut web_transport_noq::SendStream,
     peeked: PeekedRequest,
-    daemon_send: &mut quinn::SendStream,
-    daemon_recv: &mut quinn::RecvStream,
+    daemon_send: &mut noq::SendStream,
+    daemon_recv: &mut noq::RecvStream,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     daemon_send.write_all(&peeked.modified_line).await?;
     daemon_send.write_all(b"\n").await?;

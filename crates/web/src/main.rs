@@ -484,10 +484,11 @@ async fn main() {
     // Spawn WT servers.
     for addr in wt_addrs {
         // spec: WEB#listen-addresses
-        let endpoint = wt::bind_wt_endpoint(addr, &state).unwrap_or_else(|e| {
-            eprintln!("error: WebTransport bind {addr}: {e}");
-            std::process::exit(1);
-        });
+        let endpoint = wt::bind_wt_endpoint(addr, &state.cert_store.read().current_identity())
+            .unwrap_or_else(|e| {
+                eprintln!("error: WebTransport bind {addr}: {e}");
+                std::process::exit(1);
+            });
         let state2 = state.clone();
         let rx = rotation_rx.clone();
         tokio::spawn(async move {

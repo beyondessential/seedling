@@ -57,9 +57,9 @@ fn sanitise_name(s: &str) -> String {
 
 // spec: SHL#volume-shells
 pub(crate) async fn open_volume_shell_session(
-    conn: quinn::Connection,
-    mut send: quinn::SendStream,
-    recv: quinn::RecvStream,
+    conn: noq::Connection,
+    mut send: noq::SendStream,
+    recv: noq::RecvStream,
     leftover_stdin: Vec<u8>,
     initial_line: Vec<u8>,
     state: Arc<OiState>,

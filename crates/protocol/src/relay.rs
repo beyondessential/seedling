@@ -7,7 +7,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Application error code a forward data stream is reset with when its
 /// tunneled connection fails.
-pub const FORWARD_ABORTED: quinn::VarInt = quinn::VarInt::from_u32(0);
+pub const FORWARD_ABORTED: noq::VarInt = noq::VarInt::from_u32(0);
 
 // spec: FWD#tcp-tunnelling
 // spec: WIRE#port-forward-data
@@ -18,7 +18,7 @@ pub const FORWARD_ABORTED: quinn::VarInt = quinn::VarInt::from_u32(0);
 /// that direction. On failure the stream is reset and stopped rather than
 /// finished, so the far end does not read a truncated transfer as whole.
 pub async fn relay_forward_stream<R, W>(
-    (stream_send, stream_recv): (&mut quinn::SendStream, &mut quinn::RecvStream),
+    (stream_send, stream_recv): (&mut noq::SendStream, &mut noq::RecvStream),
     (local_read, local_write): (&mut R, &mut W),
     to_stream: impl Fn(usize),
     from_stream: impl Fn(usize),
@@ -42,7 +42,7 @@ where
 
 /// Reset and stop a forward data stream whose tunneled connection failed, or
 /// could not be opened.
-pub fn abort_forward_stream(send: &mut quinn::SendStream, recv: &mut quinn::RecvStream) {
+pub fn abort_forward_stream(send: &mut noq::SendStream, recv: &mut noq::RecvStream) {
     let _ = send.reset(FORWARD_ABORTED);
     let _ = recv.stop(FORWARD_ABORTED);
 }

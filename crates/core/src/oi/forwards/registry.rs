@@ -82,7 +82,7 @@ pub enum Delivery {
 pub struct ForwardEntry {
     pub forward_id: ForwardId,
     pub forward_key: u16,
-    /// Stable connection identifier (`quinn::Connection::stable_id()`).
+    /// Stable connection identifier (`noq::Connection::stable_id()`).
     pub conn_id: usize,
     pub app: AppName,
     pub service: String,
