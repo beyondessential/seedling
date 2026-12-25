@@ -64,6 +64,8 @@ A signer MUST also sign an approval of each node it trusts and connects with, wh
 An approval MUST say whether its signer admitted the node or approved it later.
 
 An approval MUST name the mesh, the node, its node type and its signer.
+Where a node joined by a [link](joining.md#links) that another signer had issued, the approval MUST name the issuer too, and the issuer is then the signer that admitted the node.
+Such an approval MUST count only while the issuer is trusted as well as the approval's signer.
 A node MUST disregard an approval that names another mesh.
 
 ## Distrust entries
