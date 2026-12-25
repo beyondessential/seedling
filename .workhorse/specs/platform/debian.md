@@ -4,7 +4,7 @@ id: DEB
 
 # Debian package
 
-Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [host](../overview.md#host): what it installs, what it does as it is installed, upgraded, removed and purged, how it opens the host's firewall to Seedling's own containers, and how it keeps bestool's daemon off the host.
+Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [host](../overview.md#host): what it installs, what it does as it is installed, upgraded, removed and purged, how it opens the host's firewall to Seedling's own containers and to the [mesh](../overview.md#mesh), and how it keeps bestool's daemon off the host.
 
 ## Borrowed terms
 
@@ -95,6 +95,8 @@ Where ufw is installed, the package MUST ensure on install and on every upgrade 
 | DNS relay | `sdl-resolver` |
 | metadata endpoint | every interface whose name begins `sdp-` |
 
+The package MUST likewise ensure that ufw has a rule allowing incoming UDP traffic to the [mesh port](../mesh/connections.md#mesh-port), arriving on any interface.
+
 The package MUST add the rules whether or not ufw is enabled, and MUST NOT enable or disable ufw.
 On a first install, the package MUST add the rules before it starts the daemon.
 Each rule the package adds MUST carry a comment that names Seedling and what the rule is for.
@@ -107,11 +109,13 @@ In either case the package MUST print a warning naming the rule.
 
 > [!NOTE]
 > A firewall that denies incoming traffic otherwise drops these connections.
-> Containers then do not resolve outside names, and an app does not answer over HTTPS unless the proxy already holds its certificate.
-> The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules open nothing to the network.
+> Containers then do not resolve outside names, an app does not answer over HTTPS unless the proxy already holds its certificate, and other nodes of the mesh cannot connect to the host.
+> The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules for the runtime endpoints open nothing to the network.
+> The rule for the mesh does open its port to the network, since that is where other nodes connect from, and a node [answers no stranger](../mesh/connections.md#hiding) there.
 > ufw treats an allow and a deny of the same traffic as one rule, so adding an allow replaces an operator's deny.
 > A rule of the package's that an operator deletes returns with the next upgrade, while a deny put in its place stays.
-> Where ufw is installed or reset after Seedling, the rules are missing until the next upgrade, and the runtime's [endpoint checks](../runtime/infrastructure.md#runtime-endpoint-checks) report what that blocks.
+> Where ufw is installed or reset after Seedling, the rules are missing until the next upgrade, and the runtime's [endpoint checks](../runtime/infrastructure.md#runtime-endpoint-checks) report what that blocks for containers.
+> For the mesh, the other hosts report it, through their [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) faults.
 
 ## Upgrade
 

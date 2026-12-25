@@ -11,7 +11,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] `aws-lc-rs` in place of `ring`, with post-quantum key exchange (#S10)
 - [x] `noq` in place of `quinn` for operator connections (#C11)
 - [x] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
-- [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
+- [x] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [x] Hidden, encrypted connections between two nodes (#F11)
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
@@ -34,7 +34,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - **Crates.** The operator interface's crypto provider is in `seedling-protocol`. Grove shares nothing with it, since the key exchange groups are all that provider changes and grove replaces them. Grove takes `aws-lc-rs`'s default provider directly, and doesn't depend on `seedling-protocol`, so a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
 - **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself.
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
-- **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh page needs a command as well.
+- **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh page needs a command as well. Events for the mesh go in `interface/events.md`, and the console's Events page sorts every type of event into a kind, so new ones need a place in that table.
 - **The threat model.** #F11 started its mesh sections, with what the mesh defends against, what a stranger holding the stealth secret can still do, and the mitigations for identity and connections. Each says that trust, relaying and services aren't covered yet, and the cards that build those add them.
 - **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to say that rebuilt hardware joins as a new node.
 
@@ -188,17 +188,17 @@ Trying the finished mesh through a FortiGate would be nice to have. It's a check
 
 ### The host's own firewall
 
-The BES Linux image that Seedling is deployed on runs `ufw`, which drops incoming traffic it hasn't been told to allow, and accepting a packet in Seedling's own packet tables doesn't override that. #X10 is fixing this for Seedling's own containers. The Debian package adds the `ufw` rules on install and upgrade, leaving any rule of the operator's alone, and the runtime checks that containers can get through. The mesh builds on that:
+The BES Linux image that Seedling is deployed on runs `ufw`, which drops incoming traffic it hasn't been told to allow, and accepting a packet in Seedling's own packet tables doesn't override that. #X10 fixed this for Seedling's own containers. The Debian package adds `ufw` rules on install and upgrade, leaving any rule of the operator's alone, and the runtime checks that containers can get through. The mesh builds on that:
 
-- **UDP 6374 from the network.** The package adds a rule for it, on every interface. Unlike #X10's rules, this one does open the host to the network, so its note saying the rules don't needs changing, and `docs/threat-model.md` covers it. TCP 6374 stays closed until there is a fallback that uses it.
-- **Beacons.** If these arrive on any other port, or by multicast, they need a rule too.
-- **Containers using a link.** Their traffic goes to the mesh process on the host, so `ufw` could drop it in the same way. The services card gives it a rule and a check like #X10's.
+- **UDP 6374 from the network.** The package adds a rule for it, on every interface, as the Debian package spec now says under Host firewall. The membership card builds it, in the rule list of `etc/ci/build-deb.sh`, with cases in `etc/ci/check-deb-firewall.sh`. Unlike #X10's rules, this one opens the host to the network, so the deployment guide's Host firewall section and `docs/threat-model.md` have to say so. TCP 6374 stays closed until there is a fallback that uses it.
+- **Beacons.** Sent from and to port 6374, they come under the same rule. On any other port they would need their own.
+- **Containers using a link.** Their traffic goes to the mesh process on the host, so `ufw` could drop it in the same way. The services card gives it a rule and a check, on the model of the runtime endpoints and endpoint checks in the host infrastructure spec.
 
-The specs for these are written once #X10 has landed and this branch is updated from `main`, since it's changing the same part of the Debian package spec. A host with a different firewall needs the port opened by hand. The VM rigs in `.workhorse/rigs/` boot the BES image, so they're the place to test this.
+A host with a different firewall needs the port opened by hand. The VM rigs in `.workhorse/rigs/` boot the BES image, so they're the place to test this.
 
 ## Left to the child cards
 
-- **Membership:** what #F11 left to it, listed on its work card, as well as the beacon's format, the interface between the daemon and the mesh process, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
+- **Membership:** what #F11 left to it, listed on its work card, as well as the beacon's format, the interface between the daemon and the mesh process, the mesh process as a component of `/infra/status` and of the console's Infrastructure page, where it can be running a different version from the daemon, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
 - **Journals:** the size limit on the copies a node keeps for its peers.
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
