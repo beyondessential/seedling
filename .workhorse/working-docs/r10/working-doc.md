@@ -41,8 +41,9 @@ Items marked **(proposed)** were suggested and not objected to, but Félix hasn'
 - The node ID is the hash of the identity key. Identity keys don't rotate. A new key is a new node, and rules pointing at the old one stop working until someone updates them. No node can claim to be another.
 - One machine can run several identities at once, in the same mesh or different ones, so that a new identity can be set up before the old one is shut down. In each mesh one of them is marked primary, and all outgoing connections use it. An operator switches it once the new one is ready.
 - Mesh keys rotate automatically every 7 to 45 days, jittered across nodes, with enough overlap that a node cut off for a long time isn't locked out.
-- Old mesh keys are rejected by a counter and not a clock. A node restored from a snapshot is told the latest counter its peers have seen, and signs a higher one **(proposed)**.
-- One mesh can hold several key algorithms at once. An upgrade happens in two steps: every node learns to accept the new one, then nodes start using it. Each mesh has a minimum setting, so that old algorithms can be turned off **(proposed)**.
+- Old mesh keys are rejected by a counter and not a clock. A node restored from a snapshot is told the latest counter its peers have seen, and signs a higher one.
+- Two machines could share an identity only if one was cloned without a TPM, with sealing turned off, or along with a virtual TPM. Otherwise the clone can't unseal Seedling's secret key, and Seedling already refuses to start. A restored node's counter jumps once, while clones keep overtaking each other. When that happens, both machines file a fault, and the operator gives one of them a new identity. Seedling doesn't choose which.
+- One mesh can hold several key algorithms at once. An upgrade happens in two steps: every node learns to accept the new one, then nodes start using it. Each mesh has a minimum setting, so that old algorithms can be turned off.
 - The certificate in the handshake only carries the mesh key and the identity key's signature. There is no certificate authority.
 
 ### Roles
@@ -93,9 +94,9 @@ Félix asked that whichever spec defines these terms has the first table, with i
   - On a server, entries can be added from the console as well as the CLI.
 - Every node holds and passes on the distrust list. Members can't add to either list.
 - A retired signer's approvals still count. A distrusted signer's don't.
-- Signers hold the full trust list. Members always keep the signers and the distrust list, and can forget other peers, since each node can present its own approvals **(proposed)**.
+- Signers hold the full trust list. Members always keep the signers and the distrust list, and can forget other peers, since each node can present its own approvals.
 - When a signer is distrusted, whoever removes it sees a list of the nodes that only it had approved, so that the good ones can be approved again.
-- A node can announce its own departure **(proposed)**.
+- A node can announce its own departure.
 
 ### Joining
 
@@ -369,5 +370,5 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - Someone recording the network can't match two connections to the same mesh by any fixed bytes in them.
 - A used or expired invite's secret gets no answer.
 - A scanner without the stealth secret gets no answer to any packet, including an unknown version and a short connection ID.
-- Two cloned machines don't share an identity.
+- Two machines cloned without a TPM each file a fault, and it clears once one has a new identity. A restored machine files none.
 - A discovery query during a partition says that some nodes couldn't be asked.
