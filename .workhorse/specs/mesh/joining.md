@@ -58,6 +58,7 @@ A node MUST discard the mesh ID it drew once it is admitted.
 ## Invites
 
 An invite MUST carry the [node ID](identity.md#node-id) and addresses of the signer where it is redeemed, a token, and a stealth secret made for that invite alone.
+The addresses MUST be all those the signer [announces](connections.md#finding-peers), with any that the person issuing the invite adds.
 An invite MUST NOT carry the mesh's stealth secret.
 A person issuing an invite chooses the [node type](overview.md#node-type) it admits, which MUST be one the issuing signer may admit.
 

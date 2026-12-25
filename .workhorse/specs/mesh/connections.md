@@ -113,6 +113,24 @@ An address is only a hint: a node MUST NOT take having reached an address as evi
 
 Finding peers MUST work without DNS and without DHCP, over link-local addresses where a node has no others.
 
+### Learned addresses
+
+A host behind address translation does not know the address that others reach it at, and learns it from those who see it.
+
+A host MUST tell each trusted host node it has a direct connection with the address it sees that node at.
+While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, it MUST ask Canopy, over IPv4 and over IPv6, which address its request came from: when the mesh process starts, when the host's network changes, and every hour.
+It MUST ask at Canopy's API address, and neither over Canopy's tailnet nor [through a peer](../runtime/canopy.md#canopy-through-the-mesh).
+
+A host MUST announce each address it learns in these ways that is not already its own, with the [mesh port](#mesh-port), and MUST mark it in the announcement as learned.
+It MUST stop announcing a learned address once 24 hours have passed in which neither Canopy nor a node it was connected to saw it there.
+It MUST hold at most 8 learned addresses, and MUST discard first those it was told of longest ago.
+
+> [!NOTE]
+> A learned address is of use only where the site forwards the mesh port to the host, as it might for a central server, and is otherwise one more hint that leads nowhere.
+> The port a peer sees is not announced, because address translation can give each connection a different one.
+> A host that is not enrolled and has no peers yet cannot learn its address, so its operator adds it to the first [ticket](joining.md#invites).
+> Canopy is asked, and not a public service, because the host already talks to it and no one else then learns that the host is there.
+
 ### Beacons
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
@@ -130,8 +148,9 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 
 ## Blocked port
 
-When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) currently [announces](#finding-peers), and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
+When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]
 > A node says nothing to those it does not answer, so the host cannot tell these apart.
+> A [learned address](#learned-addresses) does not count, since what answers there can be the site's router, with no mesh port forwarded and none needed.

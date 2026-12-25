@@ -19,6 +19,10 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [x] A peer that claims a higher counter without a statement signed by the node's own key is disregarded (verifies spec: MIDN)
 - [x] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
 - [ ] A peer whose address answers while its mesh port does not gives a fault naming the port to allow (verifies spec: MCON)
+- [ ] A learned address that answers while its mesh port does not gives no fault (verifies spec: MCON)
+- [ ] A host behind address translation announces the address a peer sees it at, and a host that joined through another reaches it there (verifies spec: MCON)
+- [ ] A learned address that nothing has seen for 24 hours is no longer announced (verifies spec: MCON)
+- [ ] A ticket carries every address its host announces, and any its operator adds (verifies spec: MJN)
 - [ ] Installing or upgrading the package adds a ufw rule for UDP 6374 on every interface, leaves an operator's deny of the same traffic alone, and removing the package deletes only its own rule (verifies spec: DEB)
 
 ## Joining

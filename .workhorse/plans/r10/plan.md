@@ -18,7 +18,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket (#L11)
 - [ ] Services linked between hosts, with the connection log
-- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then invites passed between the hosts of an environment
+- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then invites passed between the hosts of an environment, and telling a host the address its request came from
 - [ ] Joining through Canopy
 - [ ] Relaying and several paths
 - [ ] In Canopy: marking the calls that come through a peer
@@ -32,10 +32,11 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ### Canopy's side
 
-- **Three cards, created in the Canopy workspace:** node IDs, invites, and marking relayed calls. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
+- **Four cards, created in the Canopy workspace:** node IDs, invites, the address a caller came from, and marking relayed calls. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
 - **Invites get an endpoint of their own.** Canopy keeps every status push in full as history, so an invite sent in one would leave a secret there.
 - **One mesh for each environment.** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
 - **Hosts join as host signers.** If they joined as members, nothing could join while the first host was down, and a type can't be changed later.
+- **Canopy tells a host the address it came from,** so that a host behind address translation can learn its public address with no peer to tell it.
 - **The calling host marks a relayed call.** The host passing it on can't add to it, since the session is end to end.
 
 ## Structure
@@ -212,6 +213,13 @@ A host with a different firewall needs the port opened by hand. The VM rigs in `
 - **Journals:** the size limit on the copies a node keeps for its peers.
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
+
+### Learning a public address
+
+- Peers tell each other the address they see, which `noq` has as QUIC's address discovery extension (`send_observed_address_reports` and `receive_observed_address_reports`, both off by default). Turning it on for host nodes is the membership card's.
+- Asking Canopy goes with joining through Canopy, since it needs Canopy's endpoint first.
+- An operator can also add addresses to a ticket, which is the only way for the first host of a mesh that isn't enrolled.
+- Learned addresses are marked in the announcement, so that they don't raise `mesh_port_blocked`. A facility's router answers at its public address while forwarding nothing, and two such facilities would otherwise hold a fault about each other for good.
 
 ### The beacon's format
 
