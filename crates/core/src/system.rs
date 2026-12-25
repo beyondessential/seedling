@@ -174,8 +174,8 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     // spec: ACTU#user-namespace-facilities
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>>;
     /// Whether the host confines containers, and whether the runtime's own
-    /// policy is loaded to confine them under. An `Err` is a host whose state
-    /// could not be established, never one without the policy.
+    /// policy is confining them. An `Err` is a host whose state could not be
+    /// established, never one without the policy.
     // spec: ACTU#container-confinement
     fn confinement<'a>(&'a self) -> BoxFuture<'a, Result<Confinement, BoxError>>;
     /// The user the locally stored image `reference` is configured to run as,

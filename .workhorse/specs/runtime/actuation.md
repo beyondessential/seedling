@@ -81,15 +81,17 @@ Where the host enforces no such policy, the runtime MUST start the container wit
 
 If the host enforces such a policy and the runtime's own is not loaded, or if the runtime cannot establish either, it MUST start the container under the container runtime's default policy.
 The runtime MUST NOT start a container unconfined on that account.
+Where the runtime's own policy is loaded, the runtime MUST start the container under it, including where it is loaded in a mode that denies the container nothing.
 
 > [!NOTE]
 > With privilege escalation disabled, a container can end up confined under two policies at once, and a default policy that only recognises its own name then denies the container's processes signals from each other.
 > Programs that coordinate by signals, PostgreSQL among them, hang without an error.
 > The default policy keeps the host protected and most programs working, so falling back to it and reporting it costs less than starting nothing.
+> An operator who puts the runtime's own policy in a mode that denies nothing is watching what it would otherwise deny, and the default policy denies the very signals the runtime's own exists to allow.
 
 The runtime MUST determine whether its policy is loaded each time it starts a container, and on each reconciliation iteration.
 While the container runtime is [unavailable](infrastructure.md#unavailable-backends), the runtime MUST neither file nor clear the faults below.
-While the host enforces such a policy and the runtime's own is not loaded, the runtime MUST file [`confinement_policy_missing`](faults.md#host-faults).
+While the host enforces such a policy and the runtime's own is not confining containers, whether because it is not loaded or because it is loaded in a mode that denies them nothing, the runtime MUST file [`confinement_policy_missing`](faults.md#host-faults).
 While the runtime cannot establish whether the host enforces such a policy, or whether its own is loaded, the runtime MUST file [`confinement_policy_undetermined`](faults.md#host-faults), and MUST NOT report the policy as missing.
 
 The [Linux platform](../platform/linux.md#container-confinement) settles which policy that is.

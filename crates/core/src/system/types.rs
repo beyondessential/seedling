@@ -275,17 +275,25 @@ pub struct ContainerSpec {
 }
 
 /// Whether the host confines its programs by a mandatory access control
-/// policy, and whether the runtime's own is there to confine containers under.
+/// policy, and whether the runtime's own is confining the containers it names.
 // spec: ACTU#container-confinement
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confinement {
     /// The host enforces no such policy.
     NotEnforced,
-    /// The runtime's own policy is loaded.
-    Loaded,
+    /// The runtime's own policy is loaded, and denies what it specifies.
+    Enforcing,
+    /// The runtime's own policy is loaded, in a mode that denies containers
+    /// nothing. They are started under it all the same.
+    NotEnforcing {
+        /// The policy's own name, as an operator would look for it.
+        policy: String,
+        /// The mode it is loaded in, in the host's word for that mode.
+        mode: String,
+    },
     /// The host enforces such a policy, and the runtime's own is not loaded.
-    Missing {
-        /// The runtime's policy, as an operator would look for it.
+    NotLoaded {
+        /// The policy's own name, as an operator would look for it.
         policy: String,
     },
 }

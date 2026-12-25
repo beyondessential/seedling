@@ -210,7 +210,7 @@ The runtime MUST file and clear the faults below against `_system`, with an empt
 | `container_runtime_unavailable` | the runtime is running without a working container runtime or process supervisor | a [probe](infrastructure.md#unavailable-backends) finds both reachable | condition |
 | `user_namespaces_unavailable` | a [user namespace facility](actuation.md#user-namespace-facilities) is found missing | a determination finds neither facility missing | condition |
 | `user_namespaces_undetermined` | neither user namespace facility is found missing, and either cannot be established | a determination establishes both | condition |
-| `confinement_policy_missing` | the host enforces a mandatory access control policy and the runtime's own [confinement policy](actuation.md#container-confinement) is not loaded | a determination finds the policy loaded, or the host enforcing none | condition |
+| `confinement_policy_missing` | the host enforces a mandatory access control policy and the runtime's own [confinement policy](actuation.md#container-confinement) is not confining containers | a determination finds the policy confining containers, or the host enforcing none | condition |
 | `confinement_policy_undetermined` | whether the host enforces such a policy, or whether the runtime's own is loaded, cannot be established | a determination establishes both | condition |
 | `id_ranges_unpublished` | the runtime cannot publish an [ID range](actuation.md#id-range) it holds, or cannot remove the publication of one it has released | every range it holds is published, and no publication it made remains for a released range | condition |
 | `app_priorities_unreadable` | the runtime cannot read the stored [app priorities](priority.md#unreadable-priorities), or any one app's stored priority | the runtime next reads every stored priority | condition |
@@ -255,8 +255,9 @@ A `metadata_endpoint_failed` fault MUST name the failure, and MUST state that no
 A `container_runtime_unavailable` fault MUST name the unavailable backend and state that no workloads will be actuated until it is reachable.
 A `user_namespaces_unavailable` fault MUST name each missing facility, and a `user_namespaces_undetermined` fault each facility that could not be established and why.
 Either MUST state that no workloads, shell sessions, proxy or resolver will start until both facilities are established present.
-A `confinement_policy_missing` fault MUST name the policy, and a `confinement_policy_undetermined` fault what could not be established and why.
-Either MUST state that containers start under the container runtime's default policy meanwhile, and that programs whose processes signal each other can hang under it.
+A `confinement_policy_missing` fault MUST name the policy, and MUST say whether it is not loaded or loaded in a mode that denies containers nothing.
+A `confinement_policy_undetermined` fault MUST say what could not be established and why.
+Either MUST state what confines containers meanwhile: the container runtime's default policy, under which programs whose processes signal each other can hang, or the runtime's own policy denying them nothing.
 An `id_ranges_unpublished` fault MUST name each range concerned and the container it belongs or belonged to.
 A `resolver_failed` or `caddy_failed` fault MUST name the failure.
 

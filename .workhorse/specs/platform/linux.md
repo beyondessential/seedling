@@ -260,12 +260,14 @@ The runtime determines the [user namespace facilities](../runtime/actuation.md#u
 The host enforces a [mandatory access control policy](../runtime/actuation.md#container-confinement) where its kernel reports AppArmor enabled.
 A kernel without AppArmor enforces none.
 The runtime's own confinement policy is the AppArmor profile named `seedling-container`, which is loaded where the kernel lists a profile of exactly that name.
+A loaded profile denies what it specifies in the `enforce` and `kill` modes, and the runtime MUST take a profile in any other mode, one the runtime does not recognise among them, for a profile that denies nothing.
 
 The profile MUST be Podman's default profile, with its rules for signals and process tracing between processes under the profile itself widened to processes under stacked profiles that include it.
 Those rules MUST match the profile's name wherever it falls among the names in the stack.
 
 > [!NOTE]
 > AppArmor orders the names in a stack itself, so the profile's own name can come before or after the one Podman's low-level runtime adds.
+> AppArmor gains modes over time, and a mode read as enforcement before anyone has established that it enforces would report protection the containers do not have.
 
 The [Debian package](debian.md#container-confinement) installs and loads the profile.
 Where Seedling is installed another way, loading it is the operator's.

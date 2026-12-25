@@ -131,11 +131,15 @@ Under Podman's own profile those signals are denied, and programs that rely on t
 The package installs the profile at `/etc/apparmor.d/seedling-container` and loads it, and the host loads it again at each boot.
 Two faults on `_system` say containers are not running under it:
 
-- `confinement_policy_missing`: AppArmor is on and the profile is not loaded.
-  Load it with `sudo apparmor_parser -r /etc/apparmor.d/seedling-container`.
+- `confinement_policy_missing`: AppArmor is on and the profile is not confining containers.
+  The description says which of two things it is.
+  Not loaded: load it with `sudo apparmor_parser -r /etc/apparmor.d/seedling-container`.
+  Loaded in a mode that denies nothing, complain among them: put it back with `sudo aa-enforce /etc/apparmor.d/seedling-container`.
 - `confinement_policy_undetermined`: the daemon could not tell; the description says why.
 
-Containers still start while either is active, under Podman's default profile, so what hangs there hangs.
+Containers still start while either is active.
+With the profile not loaded they run under Podman's default, so what hangs there hangs.
+With it loaded in a mode that denies nothing they run under it, and nothing it specifies is denied them.
 A container keeps the profile it was started with: after loading the profile, or upgrading from a Seedling without it, restart what needs it with `seedling-ctl apps restart <app> <deployment>`.
 
 Denials show in the kernel log, naming the profile:

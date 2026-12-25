@@ -268,14 +268,16 @@ having its signals denied:
 
 ```bash
 cat /sys/module/apparmor/parameters/enabled                    # Y where AppArmor is on
-sudo grep seedling-container /sys/kernel/security/apparmor/profiles
+sudo grep seedling-container /sys/kernel/security/apparmor/profiles   # name and mode
 sudo podman inspect <container> --format '{{.AppArmorProfile}}'
 sudo dmesg | grep 'apparmor="DENIED"'
 ```
 
-`confinement_policy_missing` means AppArmor is on without that profile, and
-`confinement_policy_undetermined` that the daemon could not tell. Neither holds
-containers back: they start under Podman's default profile, where PostgreSQL
-among others hangs. A container keeps the profile it was started with, so start
-it again once the profile is loaded. See "AppArmor" in
-[deploying.md](../deploying.md#apparmor).
+`confinement_policy_missing` means AppArmor is on and that profile is not
+confining containers, and `confinement_policy_undetermined` that the daemon
+could not tell. Neither holds containers back. With the profile not loaded,
+containers start under Podman's default, where PostgreSQL among others hangs;
+with it loaded in a mode that denies nothing, complain among them, they are
+named under it and nothing it specifies is denied them. A container keeps the
+profile it was started with, so start it again once the profile is loaded. See
+"AppArmor" in [deploying.md](../deploying.md#apparmor).

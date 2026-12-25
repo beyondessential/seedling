@@ -17,6 +17,13 @@ const ENABLED: &str = "/sys/module/apparmor/parameters/enabled";
 /// Every profile loaded, one to a line as `<name> (<mode>)`.
 const LOADED: &str = "/sys/kernel/security/apparmor/profiles";
 
+/// The modes in which a loaded profile denies what it specifies. A profile in
+/// any other mode is loaded and denies nothing, a mode not known here among
+/// them: the kernel gains modes over time, and reading an unfamiliar one as
+/// enforcement would report protection the containers do not have.
+// spec: LINUX#container-confinement
+const ENFORCING: [&str; 2] = ["enforce", "kill"];
+
 /// What `enabled` and `loaded`, the kernel's two files as they were read, say
 /// about the host.
 // spec: LINUX#container-confinement
@@ -46,16 +53,19 @@ fn confinement_from(
     let loaded = loaded.map_err(|e| {
         format!("whether the AppArmor profile {PROFILE} is loaded: cannot read {LOADED}: {e}")
     })?;
-    let present = loaded
-        .lines()
-        .filter_map(|line| line.rsplit_once(" ("))
-        .any(|(name, _)| name == PROFILE);
-    Ok(if present {
-        Confinement::Loaded
-    } else {
-        Confinement::Missing {
-            policy: format!("the AppArmor profile {PROFILE}"),
-        }
+    let mode = loaded.lines().find_map(|line| {
+        let (name, mode) = line.rsplit_once(" (")?;
+        (name == PROFILE).then(|| mode.trim_end_matches(')').to_owned())
+    });
+    Ok(match mode {
+        Some(mode) if ENFORCING.contains(&mode.as_str()) => Confinement::Enforcing,
+        Some(mode) => Confinement::NotEnforcing {
+            policy: PROFILE.to_owned(),
+            mode,
+        },
+        None => Confinement::NotLoaded {
+            policy: PROFILE.to_owned(),
+        },
     })
 }
 
@@ -70,12 +80,17 @@ pub(crate) async fn confinement() -> Result<Confinement, String> {
 
 /// The `podman run` options that confine a container on a host that stands as
 /// `found`. Naming a profile that is not loaded fails the container, so
-/// anything short of finding it leaves Podman to its default.
+/// anything short of finding it leaves Podman to its default. A profile loaded
+/// in a mode that denies nothing is named all the same: an operator who put it
+/// in that mode is watching what it would deny, and Podman's default would
+/// deny the signals this profile exists to allow.
 // spec: ACTU#container-confinement
 fn options_for(found: &Result<Confinement, String>) -> Vec<String> {
     match found {
-        Ok(Confinement::Loaded) => vec!["--security-opt".to_owned(), format!("apparmor={PROFILE}")],
-        Ok(Confinement::NotEnforced | Confinement::Missing { .. }) | Err(_) => Vec::new(),
+        Ok(Confinement::Enforcing | Confinement::NotEnforcing { .. }) => {
+            vec!["--security-opt".to_owned(), format!("apparmor={PROFILE}")]
+        }
+        Ok(Confinement::NotEnforced | Confinement::NotLoaded { .. }) | Err(_) => Vec::new(),
     }
 }
 
@@ -111,12 +126,37 @@ mod tests {
     // spec: ACTU#container-confinement
     #[test]
     fn a_loaded_profile_is_named() {
-        let found = confinement_from(read("Y\n"), read(&format!("{OTHERS}{PROFILE} (enforce)\n")));
-        assert_eq!(found, Ok(Confinement::Loaded));
-        assert_eq!(
-            options_for(&found),
-            ["--security-opt", "apparmor=seedling-container"]
-        );
+        for mode in ENFORCING {
+            let found =
+                confinement_from(read("Y\n"), read(&format!("{OTHERS}{PROFILE} ({mode})\n")));
+            assert_eq!(found, Ok(Confinement::Enforcing));
+            assert_eq!(
+                options_for(&found),
+                ["--security-opt", "apparmor=seedling-container"]
+            );
+        }
+    }
+
+    // spec: LINUX#container-confinement
+    #[test]
+    fn a_profile_in_a_mode_that_denies_nothing_is_named_and_reported() {
+        // A mode the kernel gains later counts with complain, not with enforce.
+        for mode in ["complain", "unconfined", "a-mode-from-a-later-kernel"] {
+            let found =
+                confinement_from(read("Y\n"), read(&format!("{OTHERS}{PROFILE} ({mode})\n")));
+            assert_eq!(
+                found,
+                Ok(Confinement::NotEnforcing {
+                    policy: PROFILE.to_owned(),
+                    mode: mode.to_owned(),
+                })
+            );
+            assert_eq!(
+                options_for(&found),
+                ["--security-opt", "apparmor=seedling-container"],
+                "falling back to Podman's default would deny the signals the profile allows"
+            );
+        }
     }
 
     // spec: ACTU#container-confinement
@@ -130,9 +170,11 @@ mod tests {
             ),
         ] {
             let found = confinement_from(read("Y\n"), read(&loaded));
-            assert!(
-                matches!(&found, Ok(Confinement::Missing { policy }) if policy.contains(PROFILE)),
-                "{found:?}"
+            assert_eq!(
+                found,
+                Ok(Confinement::NotLoaded {
+                    policy: PROFILE.to_owned(),
+                })
             );
             assert!(options_for(&found).is_empty());
         }

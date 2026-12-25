@@ -2647,24 +2647,35 @@ impl Reconciler {
 
     /// Settle the faults that say containers are not confined under the
     /// runtime's own policy. Neither holds anything back: a container started
-    /// meanwhile runs under the container runtime's default policy.
+    /// meanwhile runs under the container runtime's default policy, or under a
+    /// policy of the runtime's own that denies it nothing.
     // spec: ACTU#container-confinement
     // spec: FLT#host-faults
     async fn settle_confinement_faults(&self) {
         const MISSING: &str = "confinement_policy_missing";
         const UNDETERMINED: &str = "confinement_policy_undetermined";
-        const MEANWHILE: &str = "containers start under the container runtime's default policy \
+        const DEFAULTED: &str = "containers start under the container runtime's default policy \
                                  meanwhile, under which programs whose processes signal each \
                                  other, such as PostgreSQL, can hang";
 
         let (missing, undetermined) = match self.driver.container.confinement().await {
-            Ok(Confinement::NotEnforced | Confinement::Loaded) => (None, None),
-            Ok(Confinement::Missing { policy }) => {
-                (Some(format!("{policy} is not loaded; {MEANWHILE}")), None)
-            }
+            Ok(Confinement::NotEnforced | Confinement::Enforcing) => (None, None),
+            Ok(Confinement::NotEnforcing { policy, mode }) => (
+                Some(format!(
+                    "the confinement policy {policy} is loaded in {mode} mode; containers are \
+                     started under it meanwhile and nothing it specifies is denied them"
+                )),
+                None,
+            ),
+            Ok(Confinement::NotLoaded { policy }) => (
+                Some(format!(
+                    "the confinement policy {policy} is not loaded; {DEFAULTED}"
+                )),
+                None,
+            ),
             Err(e) => (
                 None,
-                Some(format!("could not be established: {e}; {MEANWHILE}")),
+                Some(format!("could not be established: {e}; {DEFAULTED}")),
             ),
         };
         for (kind, found) in [(MISSING, missing), (UNDETERMINED, undetermined)] {
@@ -5366,19 +5377,51 @@ mod tests {
             ["missing", "undetermined"]
                 .map(|kind| kinds.contains(&(format!("confinement_policy_{kind}"), String::new())))
         };
-        let missing = || {
-            Ok(Confinement::Missing {
+        let not_loaded = || {
+            Ok(Confinement::NotLoaded {
                 policy: "the profile".to_owned(),
+            })
+        };
+        let not_enforcing = || {
+            Ok(Confinement::NotEnforcing {
+                policy: "the profile".to_owned(),
+                mode: "complain".to_owned(),
             })
         };
         let unreadable = || Err("the list is unreadable".to_owned());
 
-        assert_eq!(filed(missing()), [true, false]);
+        assert_eq!(filed(not_loaded()), [true, false]);
         assert_eq!(filed(unreadable()), [false, true]);
-        assert_eq!(filed(Ok(Confinement::Loaded)), [false, false]);
-        assert_eq!(filed(missing()), [true, false]);
+        assert_eq!(filed(Ok(Confinement::Enforcing)), [false, false]);
+        assert_eq!(filed(not_loaded()), [true, false]);
         assert_eq!(filed(Ok(Confinement::NotEnforced)), [false, false]);
-        assert_eq!(filed(missing()), [true, false]);
+        // A policy loaded in a mode that denies nothing is not confinement.
+        assert_eq!(filed(not_enforcing()), [true, false]);
+        assert_eq!(filed(Ok(Confinement::Enforcing)), [false, false]);
+        assert_eq!(filed(not_loaded()), [true, false]);
+
+        // The fault says which of the two it is, since what an operator does
+        // about them differs.
+        let described = |oi: &crate::oi::test_support::TestOi| {
+            let app = AppName::new_unchecked("_system");
+            oi.state
+                .db
+                .call(move |db| crate::runtime::faults::list_active_faults(db, Some(&app)).unwrap())
+                .into_iter()
+                .find(|f| f.kind == "confinement_policy_missing")
+                .map(|f| f.description)
+                .unwrap_or_default()
+        };
+        let unloaded = described(&oi);
+        // Through a tick that clears it: an active fault keeps the
+        // description it was filed with.
+        containers.set_confinement(Ok(Confinement::Enforcing));
+        oi.block_on(reconciler.tick());
+        containers.set_confinement(not_enforcing());
+        oi.block_on(reconciler.tick());
+        let complaining = described(&oi);
+        assert!(unloaded.contains("is not loaded"), "{unloaded}");
+        assert!(complaining.contains("complain mode"), "{complaining}");
 
         let running = oi
             .block_on(crate::system::ContainerRuntime::list(
