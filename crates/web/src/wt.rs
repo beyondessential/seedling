@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
@@ -185,7 +186,7 @@ async fn handle_incoming(incoming: noq::Incoming, state: AppState) {
         let actor2 = Arc::clone(&actor);
         let conn2 = conn.clone();
         tokio::spawn(async move {
-            let peeked = match proxy::peek_request(wt_recv, &actor2).await {
+            let mut peeked = match proxy::peek_request(wt_recv, &actor2).await {
                 Ok(p) => p,
                 // spec: WEB#request-relay
                 Err(proxy::PeekError::Invalid(why)) => {
@@ -294,25 +295,40 @@ async fn handle_incoming(incoming: noq::Incoming, state: AppState) {
                 return;
             }
 
+            /// A method the web interface answers itself. Named here alone:
+            /// one added without an answer below does not compile, where a
+            /// second list of the names would have it answered as another.
+            enum Own {
+                GithubFolder,
+                ArchiveUnpack,
+                About,
+            }
+
             // spec: WEB#github-folders
             // spec: WEB#definition-archives
             // spec: WEB#about
-            if matches!(
-                peeked.method.as_str(),
-                "/github/folder" | "/archive/unpack" | "/about"
-            ) {
-                let mut remaining = peeked.remaining;
-                crate::own_method::finish_request(&mut remaining).await;
-                let response = match peeked.method.as_str() {
-                    "/github/folder" => {
-                        crate::github::folder(&state3.github, &peeked.modified_line).await
+            let own = match peeked.method.as_str() {
+                "/github/folder" => Some(Own::GithubFolder),
+                "/archive/unpack" => Some(Own::ArchiveUnpack),
+                "/about" => Some(Own::About),
+                _ => None,
+            };
+            if let Some(own) = own {
+                crate::own_method::finish_request(&mut peeked.remaining).await;
+                // Borrowed for the one whose response is the same every time.
+                let response: Cow<'static, str> = match own {
+                    Own::GithubFolder => Cow::Owned(
+                        crate::github::folder(&state3.github, &peeked.modified_line)
+                            .await
+                            .to_string(),
+                    ),
+                    Own::ArchiveUnpack => {
+                        Cow::Owned(crate::archive::unpack(&peeked.modified_line).to_string())
                     }
-                    "/archive/unpack" => crate::archive::unpack(&peeked.modified_line),
-                    _ => crate::about::about(),
+                    Own::About => Cow::Borrowed(crate::about::about()),
                 };
-                let _ = wt_send
-                    .write_all((response.to_string() + "\n").as_bytes())
-                    .await;
+                let _ = wt_send.write_all(response.as_bytes()).await;
+                let _ = wt_send.write_all(b"\n").await;
                 let _ = wt_send.shutdown().await;
                 return;
             }
