@@ -23,6 +23,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A link admits one node, once, and only at the signer it names (verifies spec: MJN)
 - [ ] Every link comes with a PIN of its own, which isn't in the link, and joining without it is refused (verifies spec: MJN)
 - [ ] A link is cancelled after too many wrong PINs, and the right one no longer works (verifies spec: MJN)
+- [ ] The invite page makes no request that holds any part of the invite (verifies spec: MJN)
 - [ ] Fetching a link's URL does not use it up (verifies spec: MJN)
 - [ ] The secret of a used, cancelled or expired invite gets no answer (verifies spec: MJN)
 - [ ] A device signer's link can admit neither a signer nor a host node, including when a host signer redeems it (verifies spec: MJN)

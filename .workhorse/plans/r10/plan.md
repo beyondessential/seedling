@@ -150,6 +150,7 @@ Hidden traffic has no pattern to match, so the way to allow it is a rule by port
 - [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card. A block may change the hiding design or bring the TCP fallback forward
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
+- [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?

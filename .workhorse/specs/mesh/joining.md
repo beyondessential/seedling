@@ -28,6 +28,10 @@ An invite for a host, which an operator copies from one host to another.
 
 An invite in the form of a URL, which a person opens on the device that is to join.
 
+### Mesh app
+
+The program that runs a node on a device.
+
 ### In-person code
 
 An invite that a signer shows for a device beside it to scan.
@@ -66,6 +70,21 @@ The joining person MUST be asked for the PIN.
 The signer MUST cancel an invite link after a fixed number of wrong PINs.
 Opening an invite link, or fetching its URL, MUST NOT use it up.
 The token and stealth secret in an invite link MUST be in a part of the URL that is not sent when the URL is fetched.
+
+#### Invite page
+
+Every invite link MUST have the same web address, whichever mesh it is for, apart from the part that is not sent.
+That address MUST serve a page that offers the [mesh app](#mesh-app) for the device it is opened on, and opens the app with the invite.
+The page MUST NOT send any part of the invite anywhere, and MUST NOT ask for the PIN.
+The mesh app MUST ask for the PIN itself.
+On a device that has the mesh app, an invite link that is opened or scanned MUST open the app without needing the page.
+
+> [!NOTE]
+> An app can take over only web addresses fixed when it is built, so a deployment cannot have an address of its own.
+> Whoever controls the page could read an invite, but could not use it without the PIN.
+> A person who had to install the app first opens the invite link again, which has not been used up.
+
+#### Where an invite link is redeemed
 
 An invite link issued by a device signer MUST name a host signer as the place it is redeemed, where the device can reach one that accepts it.
 Otherwise it MUST name the device signer itself, and the device MUST tell the person issuing it that the device has to be on and reachable when the invite link is used.
