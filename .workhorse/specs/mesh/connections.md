@@ -136,6 +136,7 @@ It MUST hold at most 8 learned addresses, and MUST discard first those it was to
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
 The peers a node expects to reach are the trusted host nodes it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
+A node in a [mesh of one](joining.md#mesh-of-one) MUST NOT send beacons or answer them.
 A beacon and its answer MUST be encrypted and authenticated under a key [derived from the stealth secret](wire.md#keys-derived-from-a-stealth-secret).
 A beacon and its answer MUST carry nothing that identifies the node or the mesh, which the nodes tell each other over the connection that follows.
 
