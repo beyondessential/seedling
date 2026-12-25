@@ -310,7 +310,6 @@ The console MUST let the operator:
 | cancel an invite, or stop exposing a service | `dangerous` |
 | [distrust](../mesh/trust.md#distrust-entries) a node | `dangerous` |
 | confirm or dismiss a statement awaiting an operator | `dangerous` |
-| end a former stealth secret | `dangerous` |
 | [split or merge](../mesh/restructuring.md) meshes, and write off stragglers | `dangerous` |
 | [leave](../mesh/joining.md#leaving) the mesh, or give an identity up | `dangerous` |
 

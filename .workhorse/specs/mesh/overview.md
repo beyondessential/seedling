@@ -62,6 +62,7 @@ What each node type can do is:
 | admit a host node | yes | no | no | no |
 | [distrust](trust.md#distrust-entries) a device node | yes | no | yes | no |
 | distrust a host node | yes, and each host's operator confirms | no | no | no |
+| [rotate](connections.md#rotation) the stealth secret | yes | no | no | no |
 | sign a [split or a merge](restructuring.md) | yes, and each host's operator confirms | no | no | no |
 
 Every node MUST refuse what this table does not allow, whichever node asks for it and whichever node passes it on.

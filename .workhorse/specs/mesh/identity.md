@@ -37,7 +37,7 @@ The one of a host's identities in a mesh that its outgoing connections use.
 
 ## Identity keys
 
-An identity key MUST be an ML-DSA-65 key, or a key of an algorithm the mesh has [moved to](#algorithm-changes).
+An identity key MUST be an ML-DSA-65 key, or a key of another algorithm its peers [accept](#algorithm-changes).
 A node MUST generate its own identity key, and MUST NOT disclose the private half to any other node, to Canopy or to an operator.
 A node MUST use its identity key only to sign statements, and never to secure a connection.
 
@@ -56,7 +56,7 @@ The daemon MUST have the mesh process [change the form](../runtime/secrets.md#ch
 
 ## Mesh keys
 
-A mesh key MUST be an ECDSA P-384 key, or a key of an algorithm the mesh has [moved to](#algorithm-changes).
+A mesh key MUST be an ECDSA P-384 key, or a key of another algorithm its peers [accept](#algorithm-changes).
 A node MUST present its mesh key and mesh key statement in every handshake.
 A node MUST refuse a connection whose mesh key statement is not signed by the identity key of the node it claims to be, or whose peer does not prove that it holds the mesh key.
 No certificate authority takes part, and a node MUST NOT accept a certificate in place of a mesh key statement.
@@ -110,8 +110,11 @@ An operator MAY give up any identity but the primary one, and the host MUST then
 ## Algorithm changes
 
 A mesh MAY hold identity keys and mesh keys of several algorithms at once.
-A node MUST tell its peers which algorithms it accepts.
-A node MUST NOT start using an algorithm in a mesh until an operator has turned it on there, and SHOULD warn that operator of each node not known to accept it.
+A node MUST name the algorithms it accepts in its mesh key statement.
+A node MAY hold a mesh key of each of several algorithms, each with its own mesh key statement.
+Two nodes MUST use the strongest algorithm that both accept, and a node MUST refuse a connection that uses a weaker one.
+Changing algorithm MUST NOT need an operator.
 
-Each mesh has a minimum, the set of algorithms its nodes still accept.
-A host signer sets the minimum when an operator asks, and every node MUST refuse keys of an algorithm outside it.
+> [!NOTE]
+> A node comes to accept a new algorithm, and stops accepting an old one, when its software is upgraded.
+> No setting covers the whole mesh, so no one node can make the others refuse each other.

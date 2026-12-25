@@ -66,7 +66,7 @@ A node MUST accept these stealth secrets, and no others:
 | secret | accepted |
 | --- | --- |
 | the mesh's own | always |
-| one the mesh used before a [rotation](#rotation) | until an operator ends it |
+| one the mesh used before a [rotation](#rotation) | until every node has a later one |
 | one an [invite](joining.md#invites) carries | by the signer the invite names, until it is used, cancelled or expires |
 | one of a mesh that has been [split or merged](restructuring.md#stragglers) | to hand stragglers the statement, until none is left |
 
@@ -81,12 +81,19 @@ A node that has lost its mesh's stealth secret is given it again when it redeems
 ### Rotation
 
 A mesh's stealth secret MUST stay the same until an operator of a host signer rotates it.
-After a rotation, every node MUST be sent the new secret by the peers it connects to, and MUST go on accepting the former one until an operator ends it.
-The runtime MUST show the operator each node not known to hold the new secret, and MUST name them when the operator asks to end the former one.
+That node MUST sign a statement of the new secret, with a number one higher than the current secret's, and nodes MUST pass it on to the peers they trust, over encrypted connections only.
+The current secret is the one with the highest number, and of two with the same number, the one that sorts first byte by byte.
+
+A node MUST connect under the current secret, and MUST also try each former secret it accepts where a peer does not answer.
+A node MUST tell its peers the number of the latest secret it holds, and nodes MUST pass this on with its [addresses](#finding-peers).
+A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts is known to hold a later one.
+A member MUST stop once a signer it trusts has.
+The runtime MUST show the operator which nodes are not known to hold the current secret.
 
 > [!NOTE]
 > Rotation is for a secret that has leaked.
-> It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only lock out the hosts that had been cut off the longest.
+> It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
+> A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since a stranger holding the secret learns only that the mesh is there.
 
 ## Finding peers
 
@@ -112,7 +119,7 @@ A beacon and its answer MUST be protected under the stealth secret as every othe
 ## Blocked port
 
 When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) currently [announces](#finding-peers), and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
-The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or [ended](#rotation) the stealth secret this host uses.
+The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]
 > A node says nothing to those it does not answer, so the host cannot tell these apart.
