@@ -285,7 +285,8 @@ The runtime MUST check that containers can reach each runtime endpoint, at least
 
 A check MUST connect from the network of a container that uses the endpoint, so that it meets the same packet rules as the container's own connections.
 The check of the metadata endpoint MAY connect from the pod network of any one running pod.
-The check of the DNS relay MUST cover both TCP and UDP.
+The check of the DNS relay MUST cover both TCP and UDP, and fails when either does.
+The check of the metadata endpoint MUST NOT send a request over the connection it makes.
 
 A check fails when the endpoint refuses the connection or gives no answer within a bounded time.
 A check of the DNS relay MUST NOT fail because the system resolver, or a server beyond it, does not answer.
@@ -297,6 +298,7 @@ When three consecutive checks of an endpoint have failed, the runtime MUST file 
 The runtime MUST NOT hold back or stop a workload because a check fails.
 
 > [!NOTE]
+> A connection to the metadata endpoint is attributed to the pod whose network it arrives on, so a request made by a check would be taken for the app's.
 > A check from the host itself proves nothing, as the host's own traffic to its addresses does not pass the rules that apply to a container's network.
 > The proxy asks the certificate endpoint about every hostname it terminates TLS for, so while that is unreachable no app answers over HTTPS, whichever way its certificate is obtained.
 > Other apps keep working, so the fault reports the block without stopping anything.
