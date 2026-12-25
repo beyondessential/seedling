@@ -20,9 +20,10 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 
 ## Open questions
 
-- [ ] Replace the stand-in enterprise number. BES has none that could be found in IANA's list on 25 December 2026, so the certificate extension uses 32473, which RFC 5612 sets aside for examples. Félix expects to get the real one in the week of 28 December 2026, and R10 has been asked for a card to swap it in. Keep the number in one constant. Nodes with different numbers can't connect, so the swap has to land before any mesh is in use
 - [ ] Which CBOR crate? `ciborium` and `minicbor` are the candidates, and the encoding has to be deterministic
 - [ ] Does grove depend on `seedling-protocol` for the provider? That crate also brings in the operator interface's client, which a phone app has no use for
+
+Not this card's, but it bears on the build: the certificate extension uses 32473, which RFC 5612 sets aside for examples, because BES has no private enterprise number that could be found in IANA's list on 25 December 2026. Félix expects the real one in the week of 28 December 2026, and R10 has planned the card that swaps it in, next after this one. Keep the number in one constant. Nodes with different numbers can't connect, so there is no migration and the swap lands before any mesh is in use.
 
 Settled by R10: beacons belong to the membership card, and this card only leaves room for them in the datagram format; what a leaked stealth secret shows is acceptable, including the permanent recognition the certificate brings, and MCON's notes now say so.
 
