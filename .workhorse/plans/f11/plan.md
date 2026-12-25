@@ -14,6 +14,12 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 
 - **Measure the handshake.** By estimate, the acceptor's certificate brings its first reply to about the three times what it has received that QUIC allows before the opener's address is proven. Going over costs a round trip.
 
+## Compression
+
+Félix raised it, and R10 settled that it is decided and built with services, with nothing for this card. Keys, signatures and hashes don't compress, so the handshake and the statements gain nothing.
+
+Where a later card adds it, what a node supports is said as a stream opens, and never in the mesh key statement: a mesh key lasts up to 45 days and its statement is the node's trust document, while what a build supports changes with an upgrade. Keeping the two apart is what leaves these formats untouched.
+
 ## Crates
 
 - **`minicbor` for CBOR.** It was last released in October 2026, against January 2024 for `ciborium`, and maps with integer keys and byte strings borrowed from the input are what it is built around. `ciborium` goes through `serde`, which suits neither. Checked on 25 December 2026, with no RustSec page for either. `minicbor` is under the Blue Oak licence, which is permissive but unusual.
@@ -24,9 +30,9 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 
 `docs/threat-model.md` had nothing on the mesh, and R10 asked that this card start that section, since the wire format is what decides what an onlooker and a secret-holder each see. It now has T10 (what the mesh defends against), N11 (what a stranger holding the stealth secret can still do) and a mitigations section on identity and connections. Each says that trust, relaying and services are not covered yet, for the later cards to fill in.
 
-## Open questions
+## Settled elsewhere
 
-- [ ] Should the mesh compress the traffic it carries? Félix raised it, and it's with R10 since it belongs with services. Nothing in this card's formats has to change for it: keys, signatures and hashes don't compress, and a node can say what it supports in a new field of its mesh key statement
+Nothing is open on this card. What follows is decided or decided elsewhere, and bears on the build.
 
 Not this card's, but it bears on the build: the certificate extension uses 32473, which RFC 5612 sets aside for examples, because BES has no private enterprise number that could be found in IANA's list on 25 December 2026. Félix expects the real one in the week of 28 December 2026, and R10 has planned the card that swaps it in, next after this one. Keep the number in one constant. Nodes with different numbers can't connect, so there is no migration and the swap lands before any mesh is in use.
 
