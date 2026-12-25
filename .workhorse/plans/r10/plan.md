@@ -141,6 +141,8 @@ From search summaries only, since the vendors' pages couldn't be opened:
 
 Hidden traffic has no pattern to match, so the way to allow it is a rule by port and address, with application control and SSL inspection off for that rule. A firewall sees only the hosts' ordinary addresses, never mesh addresses.
 
+The host's own firewall matters as well. The BES Linux image that Seedling is deployed on runs `ufw`, which drops incoming traffic it hasn't been told to allow, and accepting a packet in Seedling's own packet tables doesn't override that. The VM rigs in `.workhorse/rigs/` boot that image, and already have to open `ufw` for Seedling's proxy and resolver containers. They're the place to test the mesh against it.
+
 ## Left to the child cards
 
 - **Connections:** the wire formats of signed statements and of the first packets, and which hash makes a node ID.
@@ -154,6 +156,7 @@ Hidden traffic has no pattern to match, so the way to allow it is a rule by port
 - [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card. A block may change the hiding design or bring the TCP fallback forward
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
+- [ ] Who opens UDP 6374 on the host's own firewall: the BES Linux image, the Debian package, Seedling, or the operator? Without it, hosts on that image can't accept mesh connections. Settle it before the connections card is finished
 - [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
