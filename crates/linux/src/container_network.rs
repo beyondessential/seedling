@@ -86,10 +86,7 @@ mod tests {
         let isolated = Isolated::start();
         let before = network_of("thread-self");
 
-        let own = HostContainerNetworks
-            .sockets(std::process::id())
-            .await
-            .unwrap();
+        let own = NetworkSockets::create().unwrap();
         own.tcp.connect(addr).await.unwrap();
         own.udp.connect(addr).unwrap();
 
@@ -97,8 +94,12 @@ mod tests {
             .sockets(isolated.0.id())
             .await
             .unwrap();
-        other.tcp.connect(addr).await.unwrap_err();
-        other.udp.connect(addr).unwrap_err();
+        let no_address = io::ErrorKind::AddrNotAvailable;
+        assert_eq!(
+            other.tcp.connect(addr).await.unwrap_err().kind(),
+            no_address
+        );
+        assert_eq!(other.udp.connect(addr).unwrap_err().kind(), no_address);
 
         assert_eq!(network_of("thread-self"), before);
     }
