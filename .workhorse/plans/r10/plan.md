@@ -10,7 +10,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 
 - [x] `aws-lc-rs` in place of `ring`, with post-quantum key exchange (#S10)
 - [x] `noq` in place of `quinn` for operator connections (#C11)
-- [ ] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
+- [x] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [ ] Hidden, encrypted connections between two nodes
 - [ ] FortiGate handling, alongside the cards after it
@@ -45,8 +45,8 @@ The mesh app for phones and laptops doesn't exist yet, so the membership card bu
 
 What #C11 found in `noq` 1.7.0 that the mesh has to allow for:
 
-- `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. Mesh code that reads a header and then the rest will meet this. #C11 works around it with `read_rest` in `crates/core/src/oi/server.rs`, which the mesh can reuse. It is fixed upstream (pull request 948) but not released, and the workspace `Cargo.toml` carries a note to drop the workaround on a later version.
-- The workspace takes `noq` with `aws-lc-rs`, `bloom`, `platform-verifier`, `runtime-tokio`, `rustls` and `tracing-log`, and default features off so it doesn't pull `ring` back in. The mesh uses the same line.
+- `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. Mesh code that reads a header and then the rest will meet this. #C11 works around it with `read_rest` in `crates/core/src/oi/server.rs`. That function is private to Seedling's core crate, which grove can't depend on, so grove needs its own copy if it reads this way. It is fixed upstream (pull request 948) but not released, and the workspace `Cargo.toml` carries a note to drop the workaround on a later version.
+- The workspace takes `noq` with `aws-lc-rs`, `bloom`, `platform-verifier`, `runtime-tokio`, `rustls` and `tracing-log`, and default features off so it doesn't pull `ring` back in. Grove also has to keep default features off and use `aws-lc-rs`, and otherwise picks its own features. It has no use for `platform-verifier`, since the mesh has no certificate authorities.
 - Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. The mesh uses multipath, so check that both are fixed in the release it ships with.
 
 ## Cryptography
@@ -80,7 +80,7 @@ The filter also has to mask the version number differently in every packet. The 
 
 ### Clocks between machines
 
-#C11 found that a certificate minted the instant it was first presented was refused by a client whose clock ran a little behind, and had to backdate it by an hour. The mesh judges nothing across two clocks: a mesh key statement is ordered by a counter, and an invite's expiry is read by the clock of the signer that redeems it. Keep it that way, and don't shorten the one-day and one-week invite windows to where skew between two machines could matter.
+#C11 backdates WebTransport's certificate by an hour, because a browser whose clock ran a little behind would refuse one made that instant. The mesh avoids the problem by never comparing times from two machines. Counters order the mesh key statements, and the signer that redeems an invite times its expiry by its own clock. For a link that a phone issued and a server holds, the server counts from when it accepted the link.
 
 ## Nested QUIC
 

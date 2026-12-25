@@ -53,6 +53,7 @@ An invite is used once the node it admitted has connected under the mesh's own s
 Until then, that node MAY present the invite again to finish joining, and the signer MUST refuse it to any other.
 A ticket MUST admit only a host node, and an invite link or an in-person code only a device node.
 A ticket MUST expire one day after it is issued, and an invite link one week after, by the clock of the signer that redeems it.
+A host signer that accepts an invite link from a [device signer](#where-an-invite-link-is-redeemed) MUST count the week from when it accepted it.
 An in-person code MUST stop working once the signer stops showing it.
 The person who issued an invite MUST be able to cancel it.
 
