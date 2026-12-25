@@ -570,7 +570,7 @@ The opener MUST send a CBOR map with these fields:
 | key | field | type |
 | --- | --- | --- |
 | 1 | the token | byte string |
-| 2 | the number of nodes the opener knows of in its own mesh, itself among them | unsigned integer |
+| 2 | the number of nodes the opener [trusts](trust.md#trusted-nodes) in its own mesh, itself among them | unsigned integer |
 | 3 | whether the opener is a host signer in its own mesh | boolean |
 
 The acceptor MUST answer with a CBOR map, whose first field, with the key 1, is an unsigned integer that says what follows:
@@ -581,7 +581,7 @@ The acceptor MUST answer with a CBOR map, whose first field, with the key 1, is 
 | 2 | the acceptor is to join the opener's mesh | the opener sends the admission grant |
 | 3 | refused | nothing |
 
-Which applies is as [joining two hosts](joining.md#joining-two-hosts) sets out.
+Which applies is as [joining two hosts](joining.md#joining-two-hosts) sets out, with each end counting only the nodes it trusts.
 Where the opener's mesh key statement names the acceptor's own mesh, the answer MUST be 1 or 3.
 An acceptor that answers 2 MUST do so only after it has checked the token, and MUST treat the ticket as held for the opener.
 

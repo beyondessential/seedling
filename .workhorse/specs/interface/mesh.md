@@ -43,7 +43,7 @@ It MUST refuse with `not_found` a node, statement, invite or identity that the h
 | `state` | string | `running`, `unreadable` while the mesh process cannot read its keys or state, or `unavailable` while the runtime cannot reach it |
 | `problem` | string or null | what is wrong, naming the file where one is at fault, `null` while `state` is `running` |
 | `mesh_id` | string or null | the [mesh ID](../mesh/joining.md#mesh-id) |
-| `alone` | boolean or null | whether the host is in a [mesh of one](../mesh/joining.md#mesh-of-one) |
+| `alone` | boolean or null | whether the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), trusting no other node |
 | `description` | string or null | the host's description |
 | `node_type` | string or null | the host's node type |
 | `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address` and `primary`, a boolean |
