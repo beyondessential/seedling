@@ -46,7 +46,10 @@ A node given a new identity key is a new node with a new node ID, and MUST be ad
 Nothing that named the old node ID applies to the new one until someone changes it to.
 
 Where the host has a [hardware key store](../runtime/secrets.md#hardware-key-store) and the daemon was started without the opt-out from sealing, the mesh process MUST keep the identity key sealed under the rules for [sealing](../runtime/secrets.md#sealing) the secret key.
-A mesh process that cannot unseal its identity key MUST NOT start, and MUST NOT generate another in its place.
+A mesh process that cannot read or unseal its identity key MUST NOT connect to any peer, and MUST NOT generate another in its place until an operator asks it to.
+An operator MAY discard an identity that cannot be read, and the host then begins a new [mesh of one](joining.md#mesh-of-one) with a new identity key.
+While an identity key cannot be read, the runtime MUST hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault.
+The daemon MUST have the mesh process [change the form](../runtime/secrets.md#changing-form) of its identity key whenever it changes that of its secret key.
 
 > [!NOTE]
 > A host rebuilt on new hardware therefore joins its mesh as a new node, unless its keys were [unsealed](../runtime/secrets.md#changing-form) beforehand, and links that name the old node are changed by an operator.
