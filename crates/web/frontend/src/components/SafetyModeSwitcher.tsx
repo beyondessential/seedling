@@ -256,7 +256,7 @@ export function SafetyModeSwitcher({
                 }),
               })}
             >
-              <ListItemIcon sx={{ mt: 0.5, "&&": { minWidth: 32 } }}>
+              <ListItemIcon sx={{ mt: 0.5, "&&&": { minWidth: 32 } }}>
                 <ModeIcon mode={m} />
               </ListItemIcon>
               <ListItemText sx={{ my: 0 }} primary={MODE_LABEL[m]} secondary={secondary.join(". ")} />

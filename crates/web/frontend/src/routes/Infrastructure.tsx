@@ -47,11 +47,18 @@ const STATE_COLORS: Record<
 
 const secondary = { color: "text.secondary" };
 const mono = { fontFamily: "monospace" };
+const startedCell = { ...secondary, whiteSpace: "nowrap" };
+const softwareCell = { minWidth: 240 };
 const imageLine = { ...secondary, ...mono, display: "block", overflowWrap: "anywhere" } as const;
 
 // What the daemon could not determine reads as that, never as stopped or none.
 // spec: UI#infrastructure
 const UNKNOWN = <Chip size="small" label="unknown" />;
+
+/** An image reference with its digest shortened, as other digests are shown. */
+function shortImage(image: string): string {
+  return image.replace(/(@sha256:[0-9a-f]{12})[0-9a-f]+$/, "$1");
+}
 
 function StateChip({ state }: { state: InfraComponent["state"] }) {
   if (state === null) return UNKNOWN;
@@ -78,8 +85,8 @@ function InstanceSoftware({ component, instance }: { component: InfraComponent; 
     <>
       {component.software} {version ?? "of an unknown version"}
       {image && (
-        <Typography component="span" variant="caption" sx={imageLine}>
-          {image}
+        <Typography component="span" variant="caption" sx={imageLine} title={image}>
+          {shortImage(image)}
         </Typography>
       )}
     </>
@@ -108,7 +115,7 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
         <TableCell>
           <StateChip state={component.state} />
         </TableCell>
-        <TableCell>
+        <TableCell sx={softwareCell}>
           {several ? (
             <>
               {component.software} {from && `${from} → `}
@@ -119,7 +126,7 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
           )}
         </TableCell>
         <TableCell sx={only?.name ? mono : secondary}>{only ? (only.name ?? "—") : absent}</TableCell>
-        <TableCell sx={secondary}>{only ? <Started instance={only} /> : absent}</TableCell>
+        <TableCell sx={startedCell}>{only ? <Started instance={only} /> : absent}</TableCell>
         <TableCell align="right">
           <IconActionButton
             safety="read"
@@ -137,11 +144,11 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
             <TableCell>
               <ServingChip component={component} instance={instance} />
             </TableCell>
-            <TableCell>
+            <TableCell sx={softwareCell}>
               <InstanceSoftware component={component} instance={instance} />
             </TableCell>
             <TableCell />
-            <TableCell sx={secondary}>
+            <TableCell sx={startedCell}>
               <Started instance={instance} />
             </TableCell>
             <TableCell />

@@ -42,7 +42,7 @@ const status: InfraStatus = {
     state: "inactive",
     software: "Tayga",
     version: "0.9.6",
-    image: "ghcr.io/apalrd/tayga@sha256:57d6",
+    image: "ghcr.io/apalrd/tayga@sha256:57d60923429d5ca6f488b8d6caba",
     instances: [],
   },
   daemon: seedling,
@@ -77,7 +77,7 @@ describe("Infrastructure", () => {
     expect(cells(await rowOf("NAT64"))).toEqual([
       "NAT64",
       "inactive",
-      "Tayga 0.9.6ghcr.io/apalrd/tayga@sha256:57d6",
+      "Tayga 0.9.6ghcr.io/apalrd/tayga@sha256:57d60923429d",
       "—",
       "—",
     ]);

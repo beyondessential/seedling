@@ -89,7 +89,7 @@ function FilterSelect({
       onChange={(e) => onChange(e.target.value)}
       onOpen={onOpen}
       slotProps={{ input: { "aria-label": label } }}
-      sx={{ width: 180 }}
+      sx={{ flex: { xs: "1 1 0", sm: "0 0 180px" }, minWidth: 0 }}
     >
       <MenuItem value="">{all}</MenuItem>
       {options.map((o) => (
@@ -150,6 +150,7 @@ function Row({ ev }: { ev: SeedlingEvent }) {
           color: "text.secondary",
           fontFamily: "monospace",
           fontSize: "0.8rem",
+          minWidth: 240,
           overflowWrap: "anywhere",
         }}
       >
@@ -260,7 +261,13 @@ export default function Events() {
         value={kinds}
         onChange={(_, next: EventKind[]) => setKinds(next)}
         aria-label="Kinds of event"
-        sx={{ mb: 2, flexWrap: "wrap" }}
+        sx={{
+          mb: 2,
+          flexWrap: "wrap",
+          // The group draws each button's left edge as its neighbour's right
+          // one, which the first button of a wrapped line has not got.
+          "& .MuiToggleButton-root": { borderLeftColor: { xs: "divider", md: undefined } },
+        }}
       >
         {ALL_EVENT_KINDS.map((kind) => (
           <ToggleButton key={kind} value={kind} sx={{ px: 1.25 }}>
@@ -276,7 +283,7 @@ export default function Events() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           slotProps={{ htmlInput: { "aria-label": "Search events" } }}
-          sx={{ flex: "1 1 220px" }}
+          sx={{ flex: { xs: "1 1 100%", sm: "1 1 220px" } }}
         />
         <FilterSelect
           label="App"

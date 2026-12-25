@@ -13,6 +13,10 @@ export default defineConfig({
   server: {
     port: 7890,
     strictPort: true,
+    fs: {
+      // The tests hold what the console covers to what the specs list.
+      allow: [".", "../../../.workhorse/specs"],
+    },
     proxy: {
       "/connect": RUST_HTTP,
       "/healthz": RUST_HTTP,

@@ -5,12 +5,7 @@
 // spec: UI#bundle-editor
 
 import { PACKED } from "../packed";
-import { expect, test } from "../test-fixtures";
-
-async function enableWriteMode(page: import("@playwright/test").Page) {
-  await page.getByText("Read-only").first().click();
-  await page.getByRole("menuitem", { name: /^Write/ }).click();
-}
+import { enableWriteMode, expect, test } from "../test-fixtures";
 
 const SCRIPT = 'app.deployment("web").image("docker.io/library/nginx:1.29");';
 

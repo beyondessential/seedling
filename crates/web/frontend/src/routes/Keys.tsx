@@ -101,7 +101,7 @@ export default function Keys() {
           <RefreshIcon />
         </IconActionButton>
       </Box>
-      <Stack spacing={3}>
+      <Stack spacing={4}>
         <Box>
           <Box sx={{ display: "flex", alignItems: "center", mb: 1, gap: 1 }}>
             <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
