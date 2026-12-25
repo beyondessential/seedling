@@ -246,8 +246,20 @@ The server MUST refuse either with `requirements_invalid` for an entry in any ot
 
 ## Leaving
 
-`/mesh/leave` takes no parameters and makes the host [leave its mesh](../mesh/joining.md#leaving).
-The result is `{}`.
+`/mesh/leave` takes no parameters and makes the host [leave its mesh](../mesh/joining.md#leaving), whether or not any peer can be reached.
+The result is an object with this member:
+
+| member | type | meaning |
+| --- | --- | --- |
+| `told` | array or null | a node summary of each peer that received the host's [departure](../mesh/trust.md#departure), `null` where the host [announces none](../mesh/identity.md#shared-identities) |
+
+The host MUST wait for its peers to receive the departure for no more than 30 seconds before it leaves.
+Where `told` is empty, a client MUST tell the operator that the other hosts still trust the node that left, and that it has to be [distrusted](#distrusting-a-node) from one of them, giving its node ID.
+
+> [!NOTE]
+> The key that signed the departure is gone once the host has left, so the departure cannot be announced later.
+> One peer is enough, since each passes it on.
+
 The server MUST refuse the request with `requirements_invalid` while the host is in a mesh of one.
 
 ## Rotating the stealth secret
@@ -265,7 +277,8 @@ These methods change which [identities](../mesh/identity.md#several-identities) 
 | `/mesh/identities/make-primary` | `node_id`, one of the host's identities | makes that identity the primary one |
 | `/mesh/identities/give-up` | `node_id`, one of the host's identities | gives that identity up |
 
-The result of `/mesh/identities/add` is `{ "node_id": <string> }`, and of the others `{}`.
+The result of `/mesh/identities/add` is `{ "node_id": <string> }`, and of `/mesh/identities/make-primary` `{}`.
+The result of `/mesh/identities/give-up`, the wait before the identity is discarded, and what a client tells the operator MUST be as for [leaving](#leaving).
 The server MUST refuse with `requirements_invalid` to give up the primary identity, and to add one with a ticket on a host signer or without one on a host member.
 It MUST refuse a ticket given to `/mesh/identities/add` wherever [`/mesh/join`](#joining) would.
 `/mesh/identities/add` MUST refuse a ticket for another mesh with `mesh_refused`, and MUST then keep nothing of the new identity.

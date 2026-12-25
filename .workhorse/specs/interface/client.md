@@ -425,6 +425,8 @@ Without it, the CLI MUST send no request that changes anything, and MUST report 
 For `mesh distrust` and `mesh statements confirm`, the CLI MUST ask for the [review](mesh.md#reviewing-a-removal) with the choices given, and MUST report, with or without `--yes`, everything it shows.
 Given `--yes`, they MUST also be given `--review <review>`, the `review` value that the report without `--yes` showed, and MUST pass that value on.
 
+`mesh leave` and `mesh identities give-up` MUST show the peers [told of the departure](mesh.md#leaving), or that none was.
+
 > [!NOTE]
 > Passing the value along ties the change to what the operator read, and not to whatever has arrived since.
 
