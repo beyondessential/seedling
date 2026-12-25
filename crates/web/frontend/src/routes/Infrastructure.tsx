@@ -13,7 +13,7 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { IconActionButton } from "../components/ActionButton";
 import { MetricGraph } from "../components/MetricGraph";
@@ -163,15 +163,15 @@ export default function Infrastructure() {
   const { data, loading, error, refetch } = useOiQuery<InfraStatus>("/infra/status", {});
   const [metricsRefresh, setMetricsRefresh] = useState(0);
 
-  useEffect(() => {
-    const id = setInterval(refetch, REFRESH_MS);
-    return () => clearInterval(id);
-  }, [refetch]);
-
-  const refresh = () => {
+  const refresh = useCallback(() => {
     refetch();
     setMetricsRefresh((n) => n + 1);
-  };
+  }, [refetch]);
+
+  useEffect(() => {
+    const id = setInterval(refresh, REFRESH_MS);
+    return () => clearInterval(id);
+  }, [refresh]);
 
   return (
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>

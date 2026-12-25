@@ -135,9 +135,14 @@ describe("Infrastructure", () => {
       const { request } = renderStatus();
       await rowOf("Proxy");
       const asked = () => request.mock.calls.filter(([m]) => m === "/infra/status").length;
+      const graphed = () => request.mock.calls.filter(([m]) => m === "/metrics/query").length;
       expect(asked()).toBe(1);
+      await waitFor(() => expect(graphed()).toBeGreaterThan(0));
+      const before = graphed();
       await vi.advanceTimersByTimeAsync(10_000);
       await waitFor(() => expect(asked()).toBe(2));
+      // The graphs below the components are refreshed with them.
+      await waitFor(() => expect(graphed()).toBeGreaterThan(before));
     } finally {
       vi.useRealTimers();
     }
