@@ -143,12 +143,16 @@ A **stranger on the network**, such as someone scanning a site's address
 range or recording its traffic, must learn neither that the mesh is there
 nor anything about it. A node answers nothing it cannot recover under a
 stealth secret it accepts, including a packet naming a QUIC version it does
-not know, a malformed one, and one replayed from a connection that has since
-ended ([MCON#hiding](../.workhorse/specs/mesh/connections.md#hiding),
+not know and a malformed one ([MCON#hiding](../.workhorse/specs/mesh/connections.md#hiding),
 [MWIR#unsent-packets](../.workhorse/specs/mesh/wire.md#unsent-packets)). Every datagram is
-disguised whole, so a recording holds no fixed bytes by which to tell two of
-the mesh's connections apart from each other or from any other UDP traffic
+disguised whole, so a recording holds no fixed bytes by which to recognise the
+mesh or to match two of its connections to each other
 ([MWIR#datagram-disguise](../.workhorse/specs/mesh/wire.md#datagram-disguise)).
+The port, and the size and timing of datagrams, stay visible. Someone who
+recorded the first packet of a connection can also send it again and be
+answered, which shows that the node is still there; a later packet sent again
+after its connection has ended gets no answer
+([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)).
 
 A **network attacker between two nodes** must not be able to read or change
 what they send, now or once they have a quantum computer. Both ends prove a
