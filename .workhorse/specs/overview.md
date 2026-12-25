@@ -70,7 +70,6 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) | SHA-256 and SHA-512, under [TRN](interface/transport.md), [DEFN](interface/definitions.md), [INFRA](runtime/infrastructure.md), [WEB](web/serving.md), [RND](language/random.md), [ENC](language/encoding.md), [MWIR](mesh/wire.md) |
 | [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104) | HMAC, under [RND](language/random.md), [ENC](language/encoding.md) |
 | [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) | HKDF, under [MWIR](mesh/wire.md) |
-| [NIST SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final) | AES in counter mode, under [MWIR](mesh/wire.md) |
 | [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439) | ChaCha20, under [RND](language/random.md) |
 | [RFC 7693](https://www.rfc-editor.org/rfc/rfc7693) | BLAKE2b, under [ENC](language/encoding.md) |
 | [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf) | BLAKE3, under [ENC](language/encoding.md) |

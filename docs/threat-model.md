@@ -140,19 +140,23 @@ endpoint defined in
 Two kinds of attacker are in scope on the [mesh](../.workhorse/specs/mesh/overview.md).
 
 A **stranger on the network**, such as someone scanning a site's address
-range or recording its traffic, must learn neither that the mesh is there
-nor anything about it. A node answers nothing it cannot recover under a
-stealth secret it accepts, including a packet naming a QUIC version it does
-not know and a malformed one ([MCON#hiding](../.workhorse/specs/mesh/connections.md#hiding),
-[MWIR#unsent-packets](../.workhorse/specs/mesh/wire.md#unsent-packets)). Every datagram is
-disguised whole, so a recording holds no fixed bytes by which to recognise the
-mesh or to match two of its connections to each other
-([MWIR#datagram-disguise](../.workhorse/specs/mesh/wire.md#datagram-disguise)).
-The port, and the size and timing of datagrams, stay visible. Someone who
-recorded the first packet of a connection can also send it again and be
-answered, which shows that the node is still there; a later packet sent again
-after its connection has ended gets no answer
+range or recording its traffic, must not be able to find a node by probing for
+it, nor learn from a recording which mesh or node it belongs to. A node
+answers nothing that is not protected under a stealth secret it accepts,
+including a packet naming a QUIC version it does not know and a malformed one
+([MCON#hiding](../.workhorse/specs/mesh/connections.md#hiding),
+[MWIR#unsent-packets](../.workhorse/specs/mesh/wire.md#unsent-packets)). The first packets
+of a connection, which QUIC otherwise lets anyone read, are under keys that
+need the stealth secret as well
 ([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)).
+
+That two hosts are talking is not hidden, nor is the port, that the traffic is
+QUIC, or the size and timing of datagrams. The port is fixed and published, so
+someone recording the network can work out that the traffic is a mesh's
+([MWIR#packets](../.workhorse/specs/mesh/wire.md#packets)). Someone who recorded the
+first packet of a connection can also send it again and be answered, which
+shows that the node is still there; a later packet sent again after its
+connection has ended gets no answer.
 
 A **network attacker between two nodes** must not be able to read or change
 what they send, now or once they have a quantum computer. Both ends prove a
@@ -305,14 +309,15 @@ open".
 
 ### N11. A stranger who holds the stealth secret
 
-The stealth secret is a disguise against strangers, not a credential. Every
-node of a mesh holds it, a clinician's phone as much as a server, so it is
-expected to leak in time, and rotation is what answers a leak
+The stealth secret keeps a node from answering strangers, and is not a
+credential. Every node of a mesh holds it, a clinician's phone as much as a
+server, so it is expected to leak in time, and rotation is what answers a leak
 ([MCON#stealth-secrets](../.workhorse/specs/mesh/connections.md#stealth-secrets),
 [MCON#rotation](../.workhorse/specs/mesh/connections.md#rotation)). Someone who holds it,
 and is not a node of the mesh, can:
 
-- tell the mesh's traffic apart from other traffic, though not read it;
+- tell which mesh a connection belongs to from its first packets, and read what
+  they hold, which names neither a node nor the mesh;
 - learn a node's node ID and mesh ID, and see its mesh key and public
   identity key, by connecting to it, because the node that is called shows its
   certificate first ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));
@@ -329,7 +334,7 @@ further out of a node, which sends nothing more to one it does not trust
 a hash and a mesh ID is random, so neither says whose they are. Having the node
 that is called wait for the caller to prove itself would hide its IDs, at the
 cost of a round trip and a protocol of our own between the handshake and the
-first use of a connection, against someone who is already past the disguise.
+first use of a connection, against someone who already holds the secret.
 
 Recording the network gives them no node's identity. A node's certificate
 travels under keys drawn from the key exchange, which a recording cannot
@@ -341,7 +346,7 @@ identities of a host share a port. A tag does not give up a node ID, but
 someone who holds the secret and already knows a node ID can test a recording
 for connections opened to that node
 ([MWIR#first-packets](../.workhorse/specs/mesh/wire.md#first-packets)). Beyond that, a
-recording tells a holder of the secret only which traffic is the mesh's.
+recording tells a holder of the secret only which connections are the mesh's.
 
 The one thing carried under the stealth secret rather than inside a connection
 is a [beacon](../.workhorse/specs/mesh/connections.md#beacons) on a local network. Its
