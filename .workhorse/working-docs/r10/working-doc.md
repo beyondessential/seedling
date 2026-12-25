@@ -102,14 +102,15 @@ Félix asked that whichever spec defines these terms has the first table, with i
 There are no bulk invites.
 
 - **In person:** a signer, which can be a phone, admits one device at a time with a confirmation. This works with no server and no internet.
-- **By email:** a link carries a token, optionally with a PIN sent separately, and is redeemed at a signer that is reachable online. Opening the link must not use it up.
+- **By link:** any signer can issue one, for whatever it could admit in person, so a device signer's link admits only a device member. Seedling and the apps produce the link and never send it. The person sends it themselves, by email or however they like. It carries a token, optionally with a PIN sent separately, and is redeemed at a signer that is reachable online. Opening the link must not use it up.
 - **Servers without Canopy:** an operator copies a ticket from one Seedling to another.
 - **Servers with Canopy:** Canopy tells a host which node IDs belong to the deployment, and the host admits them with an ordinary signed approval. Canopy names the mesh that they join, so that several new Seedlings don't pair off into separate meshes.
 - Canopy is fully trusted in the threat model. A deployment that doesn't want that doesn't connect to it, so there is no setting. Canopy doesn't merge meshes by itself, to avoid accidents.
-- Invites are single use, and are redeemed only at the signer that issued them, since two signers that can't reach each other couldn't tell whether one had been used **(proposed)**.
-- Server tickets expire after a day and emailed links after a week, by the issuer's own clock **(proposed)**.
+- Invites are single use, and each names the one signer where it is redeemed, since two signers that can't reach each other couldn't tell whether one had been used **(proposed)**.
+- Server tickets expire after a day and links after a week, by the clock of the signer that redeems them **(proposed)**.
 - Invites carry their own stealth secret, so that a leaked one doesn't reveal the mesh. The mesh's secret is sent only after admission **(proposed)**.
-- Email invites are issued by a server, which a phone can ask to do it, because a link issued by a phone would fail whenever that phone is off **(proposed)**.
+- A device signer's link names a server for redemption if it can reach one that is a host signer, because a phone is often off or asleep when the link is opened. Otherwise it names the phone itself, and the app says that the phone has to be on **(proposed)**.
+- A server holding a link for a device signer cancels it if that signer is distrusted before it is used **(proposed)**.
 
 ### Splitting and merging
 
@@ -344,6 +345,8 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A facility cut off from central keeps syncing through another facility.
 - A node offline for months returns after its peers have rotated their mesh keys and the stealth secret.
 - A node restored from an old snapshot rejoins.
+- A link works once, and only at the signer it names.
+- A device signer's link can't admit a signer or a host node.
 - A distrusted signer's approvals stop counting everywhere, including those made by signers that only it had admitted. A retired signer's still count.
 - A compromised server can't cut the other servers off with distrust entries.
 - A device signer with no server in reach distrusts a stolen phone, and the entry spreads once it next meets a peer.
