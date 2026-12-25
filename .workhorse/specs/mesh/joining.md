@@ -115,9 +115,12 @@ When Canopy tells a host signer of that mesh that a node ID belongs to the deplo
 When Canopy gives the runtime an invite, the runtime MUST redeem it, without an operator asking, if the host is in a mesh of one.
 It MUST NOT leave a mesh of several nodes on Canopy's word.
 
+Canopy refuses a node ID from a host that has reported another, until an administrator of Canopy allows it.
+
 > [!NOTE]
 > Canopy is trusted to say which hosts belong together.
 > Approvals given this way are ordinary ones, so the mesh goes on working if Canopy cannot be reached or the host is unenrolled.
+> A server that has been distrusted therefore cannot make a new identity and have itself admitted again.
 > Canopy naming the mesh keeps several new hosts from pairing off into separate ones.
 
 ## Leaving
