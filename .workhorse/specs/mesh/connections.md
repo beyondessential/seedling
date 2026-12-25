@@ -51,7 +51,7 @@ Both ends MUST use X25519MLKEM768 for key exchange, and MUST refuse a connection
 
 A node MUST NOT answer a packet that does not belong to a connection already open, unless it is protected under a stealth secret the node accepts.
 This includes a packet naming a QUIC version the node does not know, one naming a version it does, and one that is malformed.
-A node MUST protect the packets that open a connection under keys that depend on the stealth secret as well as on the packet.
+A node MUST protect the packets that open a connection under keys that depend on the stealth secret as well as on the packet, as [Mesh wire formats](wire.md#first-packets) sets out.
 A node MUST NOT send, outside encryption, anything by which someone without a stealth secret it accepts can identify the mesh or the node.
 What a node sends outside encryption MUST NOT let someone holding a stealth secret learn a [node ID](identity.md#node-id) they do not already hold.
 
@@ -117,7 +117,7 @@ Finding peers MUST work without DNS and without DHCP, over link-local addresses 
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
-A beacon and its answer MUST be encrypted and authenticated under a key derived from the stealth secret.
+A beacon and its answer MUST be encrypted and authenticated under a key [derived from the stealth secret](wire.md#keys-derived-from-a-stealth-secret).
 A beacon and its answer MUST carry nothing that identifies the node or the mesh, which the nodes tell each other over the connection that follows.
 
 > [!NOTE]

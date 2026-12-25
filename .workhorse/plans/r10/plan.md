@@ -12,8 +12,8 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] `noq` in place of `quinn` for operator connections (#C11)
 - [x] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
-- [ ] Hidden, encrypted connections between two nodes
-- [ ] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
+- [x] Hidden, encrypted connections between two nodes (#F11)
+- [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket
 - [ ] Services linked between hosts, with the connection log
@@ -29,11 +29,12 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Structure
 
-- **Protocol crate.** The protocol goes in a standalone crate (grove), because it has to run without Seedling in phone apps and on users' computers, Windows included. It holds no Seedling types and does no supervision, storage layout or container networking of its own.
+- **Protocol crate.** The protocol goes in a standalone crate (grove), because it has to run without Seedling in phone apps and on users' computers, Windows included. It holds no Seedling types and does no supervision, storage layout or container networking of its own. It keeps no keys either: the program around it hands it an identity's 32-byte seed, and takes its state back through a trait.
+- **Crates.** The crypto provider is in `seedling-tls`, which `seedling-protocol` and grove both use, so that a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
 - **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself.
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh view needs a command as well.
-- **The threat model.** It has nothing on the mesh yet. The connections card starts that section, since its wire format decides what an onlooker and a holder of the stealth secret each see, and later cards add to it.
+- **The threat model.** #F11 started its mesh sections, with what the mesh defends against, what a stranger holding the stealth secret can still do, and the mitigations for identity and connections. Each says that trust, relaying and services aren't covered yet, and the cards that build those add them.
 - **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to say that rebuilt hardware joins as a new node.
 
 ## Invites before there is a mesh app
@@ -54,17 +55,24 @@ Two nodes with different numbers can't read each other's certificates, so they c
 
 What #C11 found in `noq` 1.7.0 that the mesh has to allow for:
 
-- `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. Mesh code that reads a header and then the rest will meet this. #C11 works around it with `read_rest` in `crates/core/src/oi/server.rs`. That function is private to Seedling's core crate, which grove can't depend on, so grove needs its own copy if it reads this way. It is fixed upstream (pull request 948) but not released, and the workspace `Cargo.toml` carries a note to drop the workaround on a later version.
-- The workspace takes `noq` with `aws-lc-rs`, `bloom`, `platform-verifier`, `runtime-tokio`, `rustls` and `tracing-log`, and default features off so it doesn't pull `ring` back in. Grove also has to keep default features off and use `aws-lc-rs`, and otherwise picks its own features. It has no use for `platform-verifier`, since the mesh has no certificate authorities.
-- Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. The mesh uses multipath, so check that both are fixed in the release it ships with.
+- `RecvStream::read_to_end` fails with `ClosedStream` when an earlier read already reached the end of the stream, as happens when a short message arrives whole. #C11 works around it in Seedling's core crate and #F11 separately in grove. It is fixed upstream (pull request 948) but not released, and the workspace `Cargo.toml` carries a note to drop the workarounds on a later version.
+- Grove takes `noq` with default features off and without `platform-verifier`, since the mesh has no certificate authorities.
+- Two open upstream issues are panics that multipath can reach: 904, closing the first path before the handshake is confirmed, and 807, losing the last path with ACK frequency turned on. Grove keeps multipath off, so these matter from the relaying card, which has to check that both are fixed before it turns multipath on.
+
+What #F11 found building grove, which later cards have to keep true:
+
+- **Never call `noq`'s `rebind`** with a new socket wrapper. `noq` takes the sender it answers strangers with from the socket when the endpoint is made, and a new wrapper would hand it one that sends. Swap the socket underneath the wrapper instead, which matters to whatever handles a host's network changing.
+- **`grease_quic_bit` stays off,** since a beacon is told from QUIC by that bit being clear.
+- **Connection IDs are never validated,** so `noq` can't send a stateless reset in answer to a packet recorded and sent again.
 
 ## Cryptography
 
-- The mesh uses the crypto provider that #S10 built in the protocol crate, rather than making its own, so that one place sets the algorithms. That provider names its key exchange groups, because a build feature decides the order of `aws-lc-rs`'s defaults.
+- The mesh uses the crypto provider that #S10 built, now in `seedling-tls`, rather than making its own, so that one place sets the algorithms. That provider names its key exchange groups, because a build feature decides the order of `aws-lc-rs`'s defaults. Grove narrows them to X25519MLKEM768.
+- **Node IDs:** SHA-256 of the identity key, as for operator key fingerprints. Félix chose it over BLAKE3, whose speed doesn't matter for hashing one key and which would be one more dependency to build for phones.
 - **Key exchange:** X25519MLKEM768, required on both ends. Operator connections also accept X25519 for older clients, and the mesh has none to carry.
 - **Identity keys:** ML-DSA-65. SLH-DSA-128s was the alternative, and LMS and XMSS were ruled out.
 - **Mesh keys:** P-384 to start, and ML-DSA later. ML-DSA-65 on both sides already works in `noq` through `rustls` raw public keys, but the handshake was about 11 KB one way and 9 KB the other, which matters on poor links.
-- **Sealing:** the TPM seals the identity key where there is one, as it already does for Seedling's secret key.
+- **Sealing:** the TPM seals the identity key where there is one, as it already does for Seedling's secret key. What is kept is the 32-byte seed the ML-DSA key is made from. #F11 made Seedling's key file code keep any 32-byte key under the secret key's rules, reporting a missing or unreadable key without making another.
 - **Avoid** `noq`'s `ring-ml-kem` feature. It uses the `ml-kem` crate, whose README says it has never been audited.
 
 ML-DSA libraries, as checked on 25 December 2026:
@@ -80,14 +88,15 @@ Worth watching: Graviola, a `rustls` provider that builds without a C compiler. 
 
 ## Staying hidden
 
-Tested on `noq` 1.7.0. It lets us supply our own keys for the first packets through public interfaces, with no fork, and a client with the wrong secret got no answer. A filter in front of `noq` has to close two gaps, and hasn't been built:
-
-- `noq` answers a packet with an unknown QUIC version by listing the versions it accepts, which gives ours away.
-- `noq` answers a packet that has our version and a connection ID that is too short.
+#F11 built this on `noq` 1.7.0 with no fork. One endpoint serves every accepted secret: the socket under it works out which secret a packet that opens a connection is under, and `noq` is given that secret's keys when it asks. Every reply `noq` would make to a stranger, such as listing the versions it accepts or answering a short connection ID, goes through a sender that discards it. The cost is that an opener whose very first packet is refused times out without being told.
 
 The secret covers the packets that open a connection and nothing after them. Félix decided against disguising the rest: masking the QUIC version would have hidden only that the traffic is QUIC, while the addresses, the port and the timing already show that two hosts are talking. The mesh uses QUIC version 1 as everyone else does, so there is no private version to hide, and a connection once open doesn't depend on the secret at all. That also means a rotation can't interrupt a connection, and no former secret has to be kept for one.
 
 A firewall can recognise the traffic as QUIC, which costs nothing, since sites are required to allow the port.
+
+### The handshake
+
+Measured by #F11 with a round trip of 100 ms, the acceptor's first reply is 7,919 bytes, 719 more than the 7,200 QUIC lets it send before the opener's address is proven. That costs one round trip each time two nodes connect, about 340 ms in all to be accepted. Connections are long-lived, so nothing was done about it. A third datagram in the opener's first flight would avoid it.
 
 ### Clocks between machines
 
@@ -144,7 +153,7 @@ The tests ran in one process, with no real network, devices, CPU limits or compe
 The test programs are in `.workhorse/working-docs/r10/prototypes/`. They are throwaway code for the connection and relaying cards to refer to. Each is its own crate, outside Seedling's workspace.
 
 - `nested`: `cargo run --release -- <mode>`. `smoke` is a quick comparison, `fail` cuts and restores the direct link, `mtufine` finds the smallest link that works, `stall big` and `stall small` repeat the run that stalled, and `matrix` is the full speed comparison, which takes several minutes.
-- `stealth`: `cargo run`. It connects with ML-DSA keys and a stealth secret, and then probes the endpoint as a scanner would.
+- `stealth`: `cargo run`. It connects with ML-DSA keys and a stealth secret, and then probes the endpoint as a scanner would. Grove supersedes it.
 
 - [ ] Before R10's first pull request, copy out anything from the prototypes worth keeping, since the folder is emptied when that merges
 
@@ -188,20 +197,23 @@ The specs for these are written once #X10 has landed and this branch is updated 
 
 ## Left to the child cards
 
-- **Connections:** the wire formats of signed statements and of the first packets, and which hash makes a node ID.
-- **Membership:** the beacon's format, the interface between the daemon and the mesh process, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
+- **Membership:** what #F11 left to it, listed on its work card, as well as the beacon's format, the interface between the daemon and the mesh process, how long an invite link's PIN is, and how many wrong ones the link allows. The mockup shows six digits.
 - **Journals:** the size limit on the copies a node keeps for its peers.
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
 
 ### The beacon's format
 
-Beacons belong to the membership card, not to connections: they find a peer whose address isn't known, and two nodes that already have each other's addresses never send one. #F11 leaves room for them in the datagram format without defining them, and found three things that constrain whoever writes it:
+Beacons belong to the membership card, not to connections: they find a peer whose address isn't known, and two nodes that already have each other's addresses never send one. #F11 leaves room for them by the QUIC bit without defining them, and these constrain whoever writes it:
 
-- A beacon carries its own encryption and authentication, under a key derived from the stealth secret. Nothing else provides it, since the secret otherwise covers only the packets that open a connection, and a beacon is sent outside any connection. #F11 tells a beacon from QUIC by the QUIC bit being clear.
+- A beacon carries its own encryption and authentication, under a key derived from the stealth secret, which goes in the wire formats spec's table of what a stealth secret derives. Nothing else provides it, since the secret otherwise covers only the packets that open a connection, and a beacon is sent outside any connection. #F11 tells a beacon from QUIC by the QUIC bit being clear.
 - Joining a multicast group of the mesh's own would give the mesh away, because a host announces its group memberships to the local network. The IPv6 all-nodes address and IPv4 broadcast need no announcement.
 - Sending beacons and their answers from and to port 6374 puts them under the firewall rule that card already adds for UDP 6374.
 - A beacon carries no identity, which MCON now requires. It is the one thing sent under the stealth secret alone, so anything in it can be gathered by listening on a local network, which no other part of the design allows and no node could notice. #F11 found this while writing the threat model.
+
+## For a person to do
+
+- [ ] Before the first release after R10's first pull request lands, publish `seedling-tls` once by hand and name this repository as its trusted publisher on crates.io. The release workflow can't publish a crate that doesn't exist yet, and `seedling-protocol` can't be published without it
 
 ## Open questions
 

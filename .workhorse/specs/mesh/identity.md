@@ -21,7 +21,7 @@ The long-lived key pair that a node is.
 
 ### Node ID
 
-The cryptographic hash of a node's public identity key.
+The cryptographic hash of a node's public identity key, as [Mesh wire formats](wire.md#keys-and-identifiers) sets out.
 
 ### Mesh key
 
@@ -57,7 +57,7 @@ The daemon MUST have the mesh process [change the form](../runtime/secrets.md#ch
 ## Mesh keys
 
 A mesh key MUST be an ECDSA P-384 key, or a key of another algorithm its peers [accept](#algorithm-changes).
-A node MUST present its mesh key and mesh key statement in every handshake.
+A node MUST present its mesh key and mesh key statement in every handshake, in its [node certificate](wire.md#node-certificates).
 A node MUST refuse a connection whose mesh key statement is not signed by the identity key of the node it claims to be, or whose peer does not prove that it holds the mesh key.
 No certificate authority takes part, and a node MUST NOT accept a certificate in place of a mesh key statement.
 

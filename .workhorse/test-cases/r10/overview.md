@@ -5,17 +5,19 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 ## Identity and connections
 
-- [ ] A node whose peers have rotated their mesh keys several times while it was away reconnects to them with no operator involved (verifies spec: MIDN)
-- [ ] A node that missed a stealth secret rotation returns under the former secret, and is given the new one (verifies spec: MCON)
-- [ ] A former stealth secret stops being accepted by itself once every trusted node holds the new one, and not while one is still away (verifies spec: MCON)
-- [ ] Two rotations made on either side of a partition settle on the same secret everywhere once it heals (verifies spec: MCON)
+#F11 covers the protocol side of all of these in grove. The three left open need the runtime to file and clear faults, which comes with the membership card.
+
+- [x] A node whose peers have rotated their mesh keys several times while it was away reconnects to them with no operator involved (verifies spec: MIDN)
+- [x] A node that missed a stealth secret rotation returns under the former secret, and is given the new one (verifies spec: MCON)
+- [x] A former stealth secret stops being accepted by itself once every trusted node holds the new one, and not while one is still away (verifies spec: MCON)
+- [x] Two rotations made on either side of a partition settle on the same secret everywhere once it heals (verifies spec: MCON)
 - [ ] A node restored from an old snapshot rejoins, and files no fault (verifies spec: MIDN)
 - [ ] Two machines cloned with the same identity each file a fault, which clears once one of them has a new identity (verifies spec: MIDN)
-- [ ] A sender without the stealth secret gets no answer to any packet, including one with an unknown QUIC version and one with a short connection ID (verifies spec: MCON)
-- [ ] Packets recorded from two connections in the same mesh share nothing that two ordinary QUIC connections would not (verifies spec: MCON)
-- [ ] Two nodes that share a stronger algorithm use it, and refuse a connection that offers only a weaker one (verifies spec: MIDN)
-- [ ] A peer that claims a higher counter without a statement signed by the node's own key is disregarded (verifies spec: MIDN)
-- [ ] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
+- [x] A sender without the stealth secret gets no answer to any packet, including one with an unknown QUIC version and one with a short connection ID (verifies spec: MCON)
+- [x] Packets recorded from two connections in the same mesh share nothing that two ordinary QUIC connections would not (verifies spec: MCON)
+- [x] Two nodes that share a stronger algorithm use it, and refuse a connection that offers only a weaker one (verifies spec: MIDN)
+- [x] A peer that claims a higher counter without a statement signed by the node's own key is disregarded (verifies spec: MIDN)
+- [x] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
 - [ ] A peer whose address answers while its mesh port does not gives a fault naming the port to allow (verifies spec: MCON)
 
 ## Joining
