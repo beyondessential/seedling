@@ -48,6 +48,7 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 .sb-mode:hover { background-color: var(--hover); }
 .sb-mode .sb-icon:last-child { margin-left: auto; }
 .sb-mode.write { color: #fff; border-color: #ed6c02; background: repeating-linear-gradient(135deg, rgba(255,152,0,0.5), rgba(255,152,0,0.5) 6px, rgba(255,152,0,0) 6px, rgba(255,152,0,0) 12px) #ed6c02; }
+.sb-mode.dangerous { color: #fff; border-color: #d32f2f; background: repeating-linear-gradient(45deg, rgba(239,83,80,0.5), rgba(239,83,80,0.5) 6px, rgba(239,83,80,0) 6px, rgba(239,83,80,0) 12px) #d32f2f; }
 .sb-mode.peer { outline: 2px solid #ff9800; /* warning.light */ outline-offset: -2px; }
 .sb-opts { border-top: 1px solid var(--divider); flex-shrink: 0; }
 .sb-opt { display: flex; gap: 12px; padding: 8px 16px 8px 24px; font-size: 1rem; line-height: 1.5; cursor: pointer; }
@@ -65,26 +66,28 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details open><summary class="sb-row current">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page page" href="#" aria-current="page">Apps</a>
-<a class="sb-page" href="#">Templates</a>
 <a class="sb-page" href="#">Images</a>
 <a class="sb-page" href="#">Postgres</a>
 <a class="sb-page" href="#">Restarts</a>
+<a class="sb-page" href="#">Templates</a>
 </div></details>
 <a class="sb-row" href="#">Faults<span class="sb-count">1</span></a>
 <details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
-<a class="sb-page" href="#">Certificates</a>
+<a class="sb-page" href="#">TLS certificates</a>
 </div></details>
 <details><summary class="sb-row">Storage<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Volumes</a>
 <a class="sb-page" href="#">Backups</a>
 </div></details>
 <details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
-<a class="sb-page" href="#">Metrics</a>
-<a class="sb-page" href="#">Image registries</a>
 <a class="sb-page" href="#">Auth</a>
 <a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">DNS providers</a>
+<a class="sb-page" href="#">Image registries</a>
+<a class="sb-page" href="#">Metrics</a>
+<a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
 </div></details>
 </nav>
@@ -98,26 +101,28 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details open><summary class="sb-row current">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page page" href="#" aria-current="page">Apps</a>
-<a class="sb-page" href="#">Templates</a>
 <a class="sb-page" href="#">Images</a>
 <a class="sb-page" href="#">Postgres</a>
 <a class="sb-page" href="#">Restarts</a>
+<a class="sb-page" href="#">Templates</a>
 </div></details>
 <a class="sb-row" href="#">Faults</a>
 <details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
-<a class="sb-page" href="#">Certificates</a>
+<a class="sb-page" href="#">TLS certificates</a>
 </div></details>
 <details><summary class="sb-row">Storage<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Volumes</a>
 <a class="sb-page" href="#">Backups</a>
 </div></details>
 <details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
-<a class="sb-page" href="#">Metrics</a>
-<a class="sb-page" href="#">Image registries</a>
 <a class="sb-page" href="#">Auth</a>
 <a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">DNS providers</a>
+<a class="sb-page" href="#">Image registries</a>
+<a class="sb-page" href="#">Metrics</a>
+<a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
 </div></details>
 </nav>
@@ -131,26 +136,28 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Apps</a>
-<a class="sb-page" href="#">Templates</a>
 <a class="sb-page" href="#">Images</a>
 <a class="sb-page" href="#">Postgres</a>
 <a class="sb-page" href="#">Restarts</a>
+<a class="sb-page" href="#">Templates</a>
 </div></details>
 <a class="sb-row" href="#">Faults</a>
 <details open><summary class="sb-row current">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
-<a class="sb-page page" href="#" aria-current="page">Certificates</a>
+<a class="sb-page page" href="#" aria-current="page">TLS certificates</a>
 </div></details>
 <details><summary class="sb-row">Storage<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Volumes</a>
 <a class="sb-page" href="#">Backups</a>
 </div></details>
 <details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
-<a class="sb-page" href="#">Metrics</a>
-<a class="sb-page" href="#">Image registries</a>
 <a class="sb-page" href="#">Auth</a>
 <a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">DNS providers</a>
+<a class="sb-page" href="#">Image registries</a>
+<a class="sb-page" href="#">Metrics</a>
+<a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
 </div></details>
 </nav>
@@ -164,26 +171,28 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Apps</a>
-<a class="sb-page" href="#">Templates</a>
 <a class="sb-page" href="#">Images</a>
 <a class="sb-page" href="#">Postgres</a>
 <a class="sb-page" href="#">Restarts</a>
+<a class="sb-page" href="#">Templates</a>
 </div></details>
 <a class="sb-row page" href="#">Faults<span class="sb-count">3</span></a>
 <details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
-<a class="sb-page" href="#">Certificates</a>
+<a class="sb-page" href="#">TLS certificates</a>
 </div></details>
 <details><summary class="sb-row">Storage<span class="sb-count warning" title="2 held volumes pending review">2</span><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Volumes<span class="sb-count warning" title="2 held volumes pending review">2</span></a>
 <a class="sb-page" href="#">Backups</a>
 </div></details>
 <details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
-<a class="sb-page" href="#">Metrics</a>
-<a class="sb-page" href="#">Image registries</a>
 <a class="sb-page" href="#">Auth</a>
 <a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">DNS providers</a>
+<a class="sb-page" href="#">Image registries</a>
+<a class="sb-page" href="#">Metrics</a>
+<a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
 </div></details>
 </nav>
@@ -196,26 +205,28 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Apps</a>
-<a class="sb-page" href="#">Templates</a>
 <a class="sb-page" href="#">Images</a>
 <a class="sb-page" href="#">Postgres</a>
 <a class="sb-page" href="#">Restarts</a>
+<a class="sb-page" href="#">Templates</a>
 </div></details>
 <a class="sb-row" href="#">Faults<span class="sb-count">3</span></a>
 <details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
-<a class="sb-page" href="#">Certificates</a>
+<a class="sb-page" href="#">TLS certificates</a>
 </div></details>
 <details open><summary class="sb-row current">Storage<span class="sb-count warning" title="2 held volumes pending review">2</span><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page page" href="#" aria-current="page">Volumes<span class="sb-count warning" title="2 held volumes pending review">2</span></a>
 <a class="sb-page" href="#">Backups</a>
 </div></details>
 <details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
-<a class="sb-page" href="#">Metrics</a>
-<a class="sb-page" href="#">Image registries</a>
 <a class="sb-page" href="#">Auth</a>
 <a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">DNS providers</a>
+<a class="sb-page" href="#">Image registries</a>
+<a class="sb-page" href="#">Metrics</a>
+<a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
 </div></details>
 </nav>
@@ -228,26 +239,28 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Apps</a>
-<a class="sb-page" href="#">Templates</a>
 <a class="sb-page" href="#">Images</a>
 <a class="sb-page" href="#">Postgres</a>
 <a class="sb-page" href="#">Restarts</a>
+<a class="sb-page" href="#">Templates</a>
 </div></details>
 <a class="sb-row" href="#">Faults<span class="sb-count">3</span></a>
 <details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
-<a class="sb-page" href="#">Certificates</a>
+<a class="sb-page" href="#">TLS certificates</a>
 </div></details>
 <details><summary class="sb-row">Storage<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Volumes</a>
 <a class="sb-page" href="#">Backups</a>
 </div></details>
 <details open><summary class="sb-row current">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
-<a class="sb-page page" href="#" aria-current="page">Metrics</a>
-<a class="sb-page" href="#">Image registries</a>
 <a class="sb-page" href="#">Auth</a>
 <a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">DNS providers</a>
+<a class="sb-page" href="#">Image registries</a>
+<a class="sb-page page" href="#" aria-current="page">Metrics</a>
+<a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
 </div></details>
 </nav>
@@ -260,26 +273,28 @@ details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
 <div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
 <details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Apps</a>
-<a class="sb-page" href="#">Templates</a>
 <a class="sb-page" href="#">Images</a>
 <a class="sb-page" href="#">Postgres</a>
 <a class="sb-page" href="#">Restarts</a>
+<a class="sb-page" href="#">Templates</a>
 </div></details>
 <a class="sb-row" href="#">Faults<span class="sb-count">3</span></a>
 <details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page" href="#">Services</a>
 <a class="sb-page" href="#">Ingresses</a>
-<a class="sb-page" href="#">Certificates</a>
+<a class="sb-page" href="#">TLS certificates</a>
 </div></details>
 <details open><summary class="sb-row current">Storage<span class="sb-count warning" title="2 held volumes pending review">2</span><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
 <a class="sb-page page" href="#" aria-current="page">Volumes<span class="sb-count warning" title="2 held volumes pending review">2</span></a>
 <a class="sb-page" href="#">Backups</a>
 </div></details>
 <details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
-<a class="sb-page" href="#">Metrics</a>
-<a class="sb-page" href="#">Image registries</a>
 <a class="sb-page" href="#">Auth</a>
 <a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">DNS providers</a>
+<a class="sb-page" href="#">Image registries</a>
+<a class="sb-page" href="#">Metrics</a>
+<a class="sb-page" href="#">TLS settings</a>
 <a class="sb-page" href="#">About</a>
 </div></details>
 </nav>
