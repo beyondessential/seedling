@@ -80,6 +80,7 @@ A node that hears of a distrust entry against a device node MUST apply it at onc
 A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
 Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
 An operator who asks for a distrust entry has confirmed it for their own host.
+A host that already applies a distrust entry against the same node MUST apply another without asking its operator, unless applying it would bring into force an [entry made by that node](#entries-by-a-distrusted-signer) that the host does not already apply.
 An operator MAY instead dismiss an entry, which MUST NOT withdraw it from other hosts, and MAY confirm it later.
 A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
 A device that hears of one against itself MUST tell its holder.
@@ -91,6 +92,7 @@ A device node with no other host node among its trust roots MUST apply it once i
 > Losing a phone is common and urgent, and a device removed by mistake can be admitted again.
 > Removing a server is rare, and waiting for each host's operator means that one compromised server cannot cut the other servers off from each other.
 > It can cut the devices admitted through it off from other servers, and they then have to join again.
+> A second entry against a server the host already distrusts changes nothing for the host, except where it would put back in force something that server did and the operator chose to undo.
 
 A distrust entry overrides every approval of the node.
 It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer) sets out.
