@@ -47,7 +47,17 @@ Another node of the same mesh.
 
 ## Node types
 
-A node's type MUST be set by the [approvals](trust.md#approval) of it, and never by what the node says of itself.
+A node's type MUST be set when it is admitted, by the [approval](trust.md#approval) of it, and never by what the node says of itself.
+It MUST NOT change afterwards, and a signer MUST NOT approve a node as any other type than the one it was admitted as.
+Where the approvals of a node that count give it different types, other nodes MUST take it to be a host node if any of them does, and a signer if any of them does.
+
+A host that begins a mesh of one MUST approve itself as a host signer.
+A node's approval of itself MUST count only where no other node admitted it and it is one of the [trust roots](trust.md#trust-roots) of the node judging it.
+
+> [!NOTE]
+> A node that is to have another type joins again with a new identity.
+> A stolen phone cannot have a server removed by calling it a device, since the server's own approval as a host node still counts.
+
 A host that joins a mesh MUST join it as a host signer unless the operator admitting it chooses host member.
 
 What each node type can do is:
