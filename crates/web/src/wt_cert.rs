@@ -16,6 +16,12 @@ pub const ROTATION_TICK: Duration = Duration::from_secs(3600);
 /// an expired certificate fails every new session regardless of which hashes
 /// were advertised.
 const SWAP_LOOKAHEAD: Duration = Duration::from_secs(2 * 3600);
+/// How far before now a new certificate's validity starts.
+///
+/// A browser judges the validity period by its own clock, so one running a
+/// little behind ours would reject a certificate made this instant as not yet
+/// valid, and fail every session it was issued for until the clocks met.
+const BACKDATING: Duration = Duration::from_secs(3600);
 
 /// The WebTransport endpoint's certificate and the key it certifies.
 #[derive(Debug)]
@@ -61,9 +67,9 @@ pub struct CertEntry {
 
 impl CertEntry {
     fn generate() -> Self {
-        let not_before = SystemTime::now();
-        let not_after = not_before + CERT_VALIDITY;
-        let identity = Identity::self_signed(not_before, not_after);
+        let now = SystemTime::now();
+        let not_after = now + CERT_VALIDITY;
+        let identity = Identity::self_signed(now - BACKDATING, not_after);
         let hash = cert_hash_hex(&identity);
         Self {
             identity,
@@ -186,6 +192,15 @@ mod tests {
         assert_eq!(curve, Some(x509_parser::oid_registry::OID_EC_P256));
         let validity = certificate.validity();
         assert!(validity.is_valid(), "valid from the moment it is made");
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("now is after the epoch")
+            .as_secs() as i64;
+        let backdated = now - validity.not_before.timestamp();
+        assert!(
+            backdated >= BACKDATING.as_secs() as i64 - 60,
+            "backdated by {backdated}s, so a client clock behind ours still accepts it",
+        );
         let days = (validity.not_after.timestamp() - validity.not_before.timestamp()) / 86400;
         assert!(days <= 14, "{days} days");
     }
