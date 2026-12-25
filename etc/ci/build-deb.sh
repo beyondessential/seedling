@@ -45,6 +45,8 @@ install -Dm644 services/seedling-web-tailscale-serve.service "$deb_dir/usr/lib/s
 install -Dm644 services/bestool-alertd-seedling.conf "$deb_dir/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf"
 install -Dm644 etc/logrotate.d/seedling      "$deb_dir/etc/logrotate.d/seedling"
 install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
+# spec: DEB#container-confinement
+install -Dm644 etc/apparmor.d/seedling-container "$deb_dir/etc/apparmor.d/seedling-container"
 install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
 
 # State directories, created empty and owned by root.
@@ -55,6 +57,7 @@ install -dm750 "$deb_dir/var/log/seedling"
 cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
 /etc/seedling/web.toml
 /etc/logrotate.d/seedling
+/etc/apparmor.d/seedling-container
 EOF
 
 cat > "$deb_dir/DEBIAN/postinst" << 'EOF'
@@ -108,6 +111,15 @@ if [ "$1" = configure ]; then
   # ready for when it is.
   # spec: DEB#bestool-identity
   bootstrap_identity "$BESTOOL_KEY" bestool
+fi
+
+# spec: DEB#container-confinement
+# Before the daemon is started or restarted below, so that it finds the
+# profile there. From the next boot the host loads it with its others. The
+# daemon also reports a profile it does not find, so this only warns.
+if [ "$1" = configure ] && aa-enabled --quiet 2>/dev/null; then
+  apparmor_parser -r -T -W /etc/apparmor.d/seedling-container \
+    || echo "WARNING: the AppArmor profile seedling-container could not be loaded; containers run under Podman's default profile" >&2
 fi
 
 if [ -d /run/systemd/system ]; then
@@ -182,7 +194,7 @@ Section: admin
 Priority: optional
 Architecture: $arch
 Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, libnss-systemd, systemd-userdbd
-Recommends: btrfs-progs, bestool, kopia
+Recommends: apparmor, btrfs-progs, bestool, kopia
 Conflicts: bestool-alertd
 Suggests: tailscale
 Maintainer: BES Developers <support@bes.au>

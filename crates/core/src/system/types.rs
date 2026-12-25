@@ -274,6 +274,22 @@ pub struct ContainerSpec {
     pub id_range: Option<u32>,
 }
 
+/// Whether the host confines its programs by a mandatory access control
+/// policy, and whether the runtime's own is there to confine containers under.
+// spec: ACTU#container-confinement
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confinement {
+    /// The host enforces no such policy.
+    NotEnforced,
+    /// The runtime's own policy is loaded.
+    Loaded,
+    /// The host enforces such a policy, and the runtime's own is not loaded.
+    Missing {
+        /// The runtime's policy, as an operator would look for it.
+        policy: String,
+    },
+}
+
 /// What an image says about the user its containers run as: the user its
 /// configuration names, and its own user and group databases, through which
 /// the container runtime resolves a named user or group.

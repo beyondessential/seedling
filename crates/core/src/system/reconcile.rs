@@ -45,7 +45,7 @@ use crate::{
         observer::Observer,
         priority::AppStandings,
         resolver, translator,
-        types::{DataPlaneRules, UnitSummary},
+        types::{Confinement, DataPlaneRules, UnitSummary},
     },
 };
 
@@ -1746,6 +1746,8 @@ impl Reconciler {
         // Both backends are reachable, so the fault no longer holds.
         self.clear_system_fault("container_runtime_unavailable");
 
+        self.settle_confinement_faults().await;
+
         // Stray shells are removed even while the isolation rules are missing,
         // as those rules are what would keep them apart. A prefix this frees is
         // given out again only after the isolation install has cleared every
@@ -2640,6 +2642,42 @@ impl Reconciler {
             self.clear_system_fault("user_namespaces_unavailable");
             self.clear_system_fault("user_namespaces_undetermined");
             true
+        }
+    }
+
+    /// Settle the faults that say containers are not confined under the
+    /// runtime's own policy. Neither holds anything back: a container started
+    /// meanwhile runs under the container runtime's default policy.
+    // spec: ACTU#container-confinement
+    // spec: FLT#host-faults
+    async fn settle_confinement_faults(&self) {
+        const MISSING: &str = "confinement_policy_missing";
+        const UNDETERMINED: &str = "confinement_policy_undetermined";
+        const MEANWHILE: &str = "containers start under the container runtime's default policy \
+                                 meanwhile, under which programs whose processes signal each \
+                                 other, such as PostgreSQL, can hang";
+
+        let (missing, undetermined) = match self.driver.container.confinement().await {
+            Ok(Confinement::NotEnforced | Confinement::Loaded) => (None, None),
+            Ok(Confinement::Missing { policy }) => {
+                (Some(format!("{policy} is not loaded; {MEANWHILE}")), None)
+            }
+            Err(e) => (
+                None,
+                Some(format!("could not be established: {e}; {MEANWHILE}")),
+            ),
+        };
+        for (kind, found) in [(MISSING, missing), (UNDETERMINED, undetermined)] {
+            match found {
+                // The condition can last as long as the host is left as it
+                // is, so it is logged once rather than on every iteration.
+                Some(description) => {
+                    if self.file_new_system_fault_for(kind, "", &description) {
+                        error!("{kind}: {description}");
+                    }
+                }
+                None => self.clear_system_fault_for(kind, ""),
+            }
         }
     }
 
@@ -5313,6 +5351,51 @@ mod tests {
         system.users = Arc::clone(&users) as _;
         let oi = crate::oi::test_support::TestOi::with_driver(Arc::new(system));
         (oi, container, users, dir)
+    }
+
+    // spec: ACTU#container-confinement
+    // spec: FLT#host-faults
+    #[test]
+    fn a_confinement_policy_not_loaded_is_a_fault_that_holds_nothing_back() {
+        let (oi, containers, _dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": crate::oi::test_support::MINIMAL_SCRIPT }),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let mut filed = |confinement| {
+            containers.set_confinement(confinement);
+            oi.block_on(reconciler.tick());
+            let kinds = active_kinds(&oi, "_system");
+            ["missing", "undetermined"]
+                .map(|kind| kinds.contains(&(format!("confinement_policy_{kind}"), String::new())))
+        };
+        let missing = || {
+            Ok(Confinement::Missing {
+                policy: "the profile".to_owned(),
+            })
+        };
+        let unreadable = || Err("the list is unreadable".to_owned());
+
+        assert_eq!(filed(missing()), [true, false]);
+        assert_eq!(filed(unreadable()), [false, true]);
+        assert_eq!(filed(Ok(Confinement::Loaded)), [false, false]);
+        assert_eq!(filed(missing()), [true, false]);
+        assert_eq!(filed(Ok(Confinement::NotEnforced)), [false, false]);
+        assert_eq!(filed(missing()), [true, false]);
+
+        let running = oi
+            .block_on(crate::system::ContainerRuntime::list(
+                &*containers,
+                crate::system::types::ContainerFilter::default(),
+            ))
+            .unwrap();
+        assert!(
+            !running.is_empty(),
+            "containers start while the policy is missing"
+        );
     }
 
     // spec: ACTU#user-namespace-facilities
