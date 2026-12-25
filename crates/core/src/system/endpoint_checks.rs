@@ -453,14 +453,17 @@ impl Probe for HostProbe {
             let filter = match endpoint {
                 Endpoint::Certificates => ContainerFilter {
                     network: Some(PROXY_NETWORK),
+                    running: true,
                     ..Default::default()
                 },
                 Endpoint::Dns if self.relays_dns => ContainerFilter {
                     network: Some(RESOLVER_NETWORK),
+                    running: true,
                     ..Default::default()
                 },
                 Endpoint::Metadata if self.system.metadata.is_served().await => ContainerFilter {
                     label_key: Some(INSTANCE_LABEL),
+                    running: true,
                     ..Default::default()
                 },
                 Endpoint::Dns | Endpoint::Metadata => return Ok(vec![]),
@@ -468,6 +471,9 @@ impl Probe for HostProbe {
             let containers = self.system.container.list(filter).await?;
             Ok(containers
                 .into_iter()
+                // The filter narrows what the runtime sends; the status is
+                // checked again so a runtime that does not apply it cannot put
+                // a stopped container in front of the probe.
                 .filter(|c| c.status == ContainerStatus::Running)
                 .map(|c| c.name)
                 .collect())

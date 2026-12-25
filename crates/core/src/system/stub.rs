@@ -480,6 +480,9 @@ impl ContainerRuntime for StubContainerRuntime {
                 {
                     continue;
                 }
+                if filter.running && c.state != ContainerStatus::Running {
+                    continue;
+                }
                 let labels: HashMap<String, String> = c
                     .spec
                     .labels
