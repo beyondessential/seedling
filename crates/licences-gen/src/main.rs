@@ -45,9 +45,20 @@ fn main() -> ExitCode {
 }
 
 fn generate(root: &Path) -> Result<Listing, String> {
+    let lockfiles = || lockfiles::read(root).map_err(|e| format!("reading the lockfiles: {e}"));
+    // Read before the packages are, so that the stamp vouches for what the
+    // listing was made from rather than for a change made while it was being
+    // made, which the build would then take the listing as covering.
+    let of = lockfiles()?;
+
     let mut found = cargo::packages(root)?;
     found.extend(npm::packages(root)?);
     let listing = list(found)?;
+    if lockfiles()? != of {
+        return Err(
+            "the lockfiles changed while the listing was being made; run it again".to_owned(),
+        );
+    }
 
     let dir = root.join("crates/licences/generated");
     let write = |name: &str, contents: &[u8]| {
@@ -61,7 +72,6 @@ fn generate(root: &Path) -> Result<Listing, String> {
         "listing.json",
         &serde_json::to_vec(&listing).map_err(|e| e.to_string())?,
     )?;
-    let of = lockfiles::read(root).map_err(|e| format!("reading the lockfiles: {e}"))?;
     write("lockfiles", of.as_bytes())?;
     Ok(listing)
 }
