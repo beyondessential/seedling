@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     sync::Mutex,
 };
 
@@ -50,7 +51,7 @@ pub trait State: Send + Sync + 'static {
     fn save(&self, change: &Change) -> Result<(), StateError>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Change {
     /// The counter of one of this node's own identities.
     Counter { identity: NodeId, counter: u64 },
@@ -67,7 +68,7 @@ pub enum Change {
     Announcements { node: NodeId, signed: Vec<Vec<u8>> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SavedSecret {
     pub number: u64,
     pub secret: StealthSecret,
@@ -76,7 +77,7 @@ pub struct SavedSecret {
 }
 
 /// Everything a node has saved.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Saved {
     pub counters: BTreeMap<NodeId, u64>,
     pub seen: BTreeMap<NodeId, Vec<u8>>,
@@ -84,6 +85,55 @@ pub struct Saved {
     pub retired: BTreeSet<SecretId>,
     pub limited_secrets: Vec<Vec<u8>>,
     pub announcements: BTreeMap<NodeId, Vec<Vec<u8>>>,
+}
+
+/// The signed statements these hold are left out of debug output throughout,
+/// since that of a stealth secret holds the secret itself.
+impl fmt::Debug for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Counter { identity, counter } => f
+                .debug_struct("Counter")
+                .field("identity", identity)
+                .field("counter", counter)
+                .finish(),
+            Self::Seen { peer, .. } => f
+                .debug_struct("Seen")
+                .field("peer", peer)
+                .finish_non_exhaustive(),
+            Self::Secret(saved) => f.debug_tuple("Secret").field(saved).finish(),
+            Self::Retired(id) => f.debug_tuple("Retired").field(id).finish(),
+            Self::LimitedSecret(..) => f.debug_tuple("LimitedSecret").finish_non_exhaustive(),
+            Self::Announcements { node, signed } => f
+                .debug_struct("Announcements")
+                .field("node", node)
+                .field("kept", &signed.len())
+                .finish(),
+        }
+    }
+}
+
+impl fmt::Debug for SavedSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SavedSecret")
+            .field("number", &self.number)
+            .field("secret", &self.secret)
+            .field("statement", &self.signed.is_some())
+            .finish()
+    }
+}
+
+impl fmt::Debug for Saved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Saved")
+            .field("counters", &self.counters)
+            .field("seen", &self.seen.keys())
+            .field("secrets", &self.secrets)
+            .field("retired", &self.retired)
+            .field("limited_secrets", &self.limited_secrets.len())
+            .field("announcements", &self.announcements.keys())
+            .finish()
+    }
 }
 
 impl Saved {
@@ -133,5 +183,30 @@ impl State for MemoryState {
     fn save(&self, change: &Change) -> Result<(), StateError> {
         self.0.lock().unwrap().apply(change);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stealth secret never appears in debug output, however it is wrapped.
+    #[test]
+    fn saved_state_shows_nothing_of_a_secret_statement() {
+        let secret = StealthSecret::from_bytes([0xab; 32]);
+        let change = Change::Secret(SavedSecret {
+            number: 1,
+            secret: secret.clone(),
+            signed: Some(vec![0xab; 64]),
+        });
+        let mut saved = Saved::default();
+        saved.apply(&change);
+        saved.apply(&Change::LimitedSecret(vec![0xab; 64]));
+
+        for shown in [format!("{change:?}"), format!("{saved:?}")] {
+            assert!(!shown.contains("171, 171"), "{shown}");
+            assert!(!shown.contains("abababab"), "{shown}");
+        }
+        assert!(format!("{saved:?}").contains("StealthSecret(..)"));
     }
 }

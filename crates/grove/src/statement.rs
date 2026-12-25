@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
 };
@@ -114,13 +115,26 @@ pub enum Content {
 }
 
 /// A statement whose signature has been checked.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Statement {
     encoded: Arc<[u8]>,
     mesh: MeshId,
     signer: NodeId,
     content: Content,
     limited: bool,
+}
+
+/// Leaves out the encoded statement, which for a stealth secret holds the
+/// secret itself.
+impl fmt::Debug for Statement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Statement")
+            .field("mesh", &self.mesh)
+            .field("signer", &self.signer)
+            .field("content", &self.content)
+            .field("limited", &self.limited)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Statement {
@@ -689,5 +703,25 @@ mod tests {
         };
         assert_eq!(said.mesh_algorithms, [Algorithm::EcdsaP384]);
         assert_eq!(said.identity_algorithms, [Algorithm::MlDsa65]);
+    }
+
+    /// A stealth secret never appears in debug output, however it is wrapped.
+    #[test]
+    fn a_secret_statement_shows_nothing_of_its_secret() {
+        let identity = IdentityKey::from_seed(&[1; 32]);
+        let secret = StealthSecret::from_bytes([0xab; 32]);
+        let statement = Statement::sign(
+            &identity,
+            MeshId::from_bytes([5; 16]),
+            Content::Secret(SecretStatement { number: 1, secret }),
+        );
+        let signed = Signed {
+            key: identity.public().clone(),
+            statement,
+        };
+        let shown = format!("{signed:?}");
+        assert!(shown.contains("StealthSecret(..)"), "{shown}");
+        assert!(!shown.contains("171, 171"), "{shown}");
+        assert!(!shown.contains("abababab"), "{shown}");
     }
 }
