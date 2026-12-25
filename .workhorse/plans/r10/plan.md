@@ -16,17 +16,27 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
-- [ ] Membership, and joining by ticket
+- [ ] Membership, and joining by ticket (#L11)
 - [ ] Services linked between hosts, with the connection log
-- [ ] Joining through Canopy, which needs Canopy to refuse a second node ID from a host until one of its administrators allows it
+- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then invites passed between the hosts of an environment
+- [ ] Joining through Canopy
 - [ ] Relaying and several paths
+- [ ] In Canopy: marking the calls that come through a peer
 - [ ] Canopy calls through a peer, and journal copies
 - [ ] Service discovery
 - [ ] Phones and laptops
 - [ ] Follow-ups: splitting and merging, then taking over hostnames and IP addresses
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
-Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository.
+Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository. Each Canopy card has to be in service before the Seedling card after it is used.
+
+### Canopy's side
+
+- **Three cards, created in the Canopy workspace:** node IDs, invites, and marking relayed calls. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
+- **Invites get an endpoint of their own.** Canopy keeps every status push in full as history, so an invite sent in one would leave a secret there.
+- **One mesh for each environment (assumed).** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
+- **Hosts join as host signers (assumed).** The Joining spec doesn't say which type an invite made for Canopy admits. With members only, nothing could join while the first host was down, and a type can't be changed later.
+- **The calling host marks a relayed call.** The host passing it on can't add to it, since the session is end to end.
 
 ## Structure
 
@@ -220,7 +230,8 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
-- [ ] How does Canopy mark a call relayed through a peer, so that the topology isn't misread? Waits for #canopy/A9
+- [ ] Is a mesh one of Canopy's environments, or a whole group? Assumed to be an environment
+- [ ] Which node type does a host get when it joins through Canopy? Assumed to be a host signer. The Joining spec needs the answer
 
 ## Trade-offs
 
