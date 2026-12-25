@@ -49,13 +49,30 @@ Items marked **(proposed)** were suggested and not objected to, but Félix hasn'
 
 There are two separate properties, both set by a node's approval and never by the node itself.
 
-| | Can admit others | Can't admit others |
+| | **Signer**: can admit other nodes | **Member**: can't admit other nodes |
 |---|---|---|
-| **Host node** | A typical Tamanu server | A server that shouldn't admit anyone |
-| **Device node** | An administrator's phone | A user's phone or laptop |
+| **Host node**: a server | **Host signer**, such as a Tamanu central or facility server | **Host member**, such as a reporting server that shouldn't admit anyone |
+| **Device node**: something a person uses | **Device signer**, such as the phone of a facility's local IT | **Device member**, such as a clinician's phone or laptop |
+
+What each type can do:
+
+| | Host signer | Host member | Device signer | Device member |
+|---|---|---|---|---|
+| Use services on a host node | Yes | Yes | Yes | Yes |
+| Use services on a device node | Yes | Yes | No | No |
+| Relay for others | Yes | Yes | Yes | Yes |
+| Admit a device member | Yes | No | Yes | No |
+| Admit a device signer **(proposed)** | Yes | No | No | No |
+| Admit a host node | Yes | No | No | No |
+| Distrust a device node | Yes | No | Yes | No |
+| Distrust a host node | Yes, and each server's operator confirms | No | No | No |
+| Sign a split or a merge | Yes, and each server's operator confirms | No | No | No |
+
+Félix asked that whichever spec defines these terms has the first table, with its examples, so that the four types are clear at a glance. It belongs with the definitions, and the second table goes with the rules on trust.
 
 - A node that can admit others is a **signer**, and one that can't is a **member**. By default every Tamanu server is a signer, facilities included.
 - These are two separate dimensions, so there are four types of node: host signer, host member, device signer and device member. "Host node" is used in full because "host" already means the machine a Seedling daemon runs on.
+- Whether a node is a signer is part of its approval. Only a host signer can admit a signer of either kind, so that a stolen administrator's phone can let in only members **(proposed)**.
 - A device can't connect to another device's services. Every other combination is allowed. This is fixed for every mesh.
 - That rule covers services only. Devices still relay, gossip and admit people in person.
 - Only a host can approve another host. Canopy can also bring hosts in.
@@ -67,7 +84,7 @@ There are two separate properties, both set by a node's approval and never by th
 - New nodes get no implied trust.
 - The **trust list** holds approvals signed by signers. Each signer a node visits adds its own approval.
 - The **distrust list** holds node IDs of either role, and overrides any number of approvals.
-- A node is trusted if it isn't on the distrust list, and at least one signer that approved it isn't either.
+- A node is trusted if it isn't on the distrust list, and at least one approval of it comes from a signer that is itself trusted, or that has retired. Checking only that the signer isn't distrusted would leave a gap: a stolen phone could admit a second signer, and nodes admitted by that one would stay trusted after the phone was removed.
 - A distrust entry is signed by the node that adds it, with its own identity key.
   - **Against a device node:** any signer can add one, host or device, and every node applies it as soon as it hears. The common case is local IT removing a stolen phone from their own phone, without involving the Tamanu sysadmin.
   - **Against a host node:** only a host signer can add one. It is passed on, but each server applies it only once its own operator confirms, so that one compromised server can't cut the others off. Until then, that server still trusts the node and whatever it approved.
@@ -323,7 +340,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A facility cut off from central keeps syncing through another facility.
 - A node offline for months returns after its peers have rotated their mesh keys and the stealth secret.
 - A node restored from an old snapshot rejoins.
-- A distrusted signer's approvals stop counting everywhere, and a retired signer's don't.
+- A distrusted signer's approvals stop counting everywhere, including those made by signers that only it had admitted. A retired signer's still count.
 - A compromised server can't cut the other servers off with distrust entries.
 - A device signer with no server in reach distrusts a stolen phone, and the entry spreads once it next meets a peer.
 - A device signer's entry against a host node is ignored everywhere.
