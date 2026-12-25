@@ -164,7 +164,8 @@ There are no bulk invites.
 
 ### Addresses and names
 
-- A mesh address is a fixed prefix shared by all meshes, then the mesh ID, then the node ID, so that one CIDR rule can match any mesh. Proposed sizes are 40, 24 and 64 bits, with the prefix `fd6d:6573:6800::/40` ("mesh" in ASCII).
+- A mesh address is a fixed prefix shared by all meshes, then the mesh ID, then the node ID, so that one CIDR rule on a node, or in an app's settings, can match any mesh. Proposed sizes are 40, 24 and 64 bits, with the prefix `fd6d:6573:6800::/40` ("mesh" in ASCII).
+- Mesh addresses are only seen inside a node. On the network, mesh traffic is UDP between the machines' ordinary addresses, so a partner's firewall never sees a mesh address or needs a rule for one.
 - Seedling drops packets that claim a mesh address and didn't arrive through the mesh.
 - Each node has a name computed from its node ID, such as `dahof-gatah-jijok-livam.mesh.internal`. There is nothing to register, claim or go stale.
 - A node also sets its own description, such as "Tamanu central". People see it in tools and logs, and it is never used to connect. Devices default to their model, so that people's names aren't spread around **(proposed)**.
@@ -193,7 +194,7 @@ There are three uses:
 
 - The mesh uses UDP port 6374, which spells MESH on a phone keypad. IANA lists it as unassigned.
 - TCP port 6374 is reserved for a fallback protocol, for a site where UDP can't be used. Nothing listens on it until one exists. Seedling keeps both from being claimed by an app.
-- Both are added to the list of ports partners already allow between Tamanu servers, and between users and servers, so that turning on a fallback later doesn't need a second firewall change **(asking for TCP from the start is proposed)**. Partners are also given the addresses to allow over the internet.
+- Both are added to the list of ports partners already allow between Tamanu servers, and between users and servers, so that turning on a fallback later doesn't need a second firewall change **(asking for TCP from the start is proposed)**. Partners are also given the servers' ordinary addresses to allow over the internet.
 - The mesh connection can't be inspected in transit, whether by a firewall's certificate or by handing over session keys.
 - Each Seedling host keeps connection logs: which node, which service, when and how much, and never contents. These are part of the first version.
 - If a partner insists on inspecting contents, a host at their site can end the mesh connection and pass the traffic through their firewall. This is a rare exception, requested in writing, and costs end-to-end privacy.
