@@ -981,32 +981,18 @@ impl Reconciler {
     /// filed already.
     // spec: FLT#filing-and-clearing
     pub(super) fn file_system_fault_for(&self, fault_kind: &str, subject: &str, description: &str) {
-        self.file_new_system_fault_for(fault_kind, subject, description);
-    }
-
-    /// [`Self::file_system_fault_for`], answering whether this filed the fault
-    /// rather than finding it active already.
-    pub(super) fn file_new_system_fault_for(
-        &self,
-        fault_kind: &str,
-        subject: &str,
-        description: &str,
-    ) -> bool {
         let key = faults::FaultKey::new(&AppName::new_unchecked("_system"), fault_kind, subject);
         let description = description.to_owned();
         self.db.call(move |db| {
-            match faults::file_once(db, &key, &faults::FaultMeta::default(), &description) {
-                Ok(filed) => filed,
-                Err(e) => {
-                    tracing::warn!(
-                        "failed to file system fault ({}, {:?}): {e}",
-                        key.kind,
-                        key.subject
-                    );
-                    false
-                }
+            if let Err(e) = faults::file_once(db, &key, &faults::FaultMeta::default(), &description)
+            {
+                tracing::warn!(
+                    "failed to file system fault ({}, {:?}): {e}",
+                    key.kind,
+                    key.subject
+                );
             }
-        })
+        });
     }
 
     /// Clear the host's `fault_kind` fault about `subject`, and no other.

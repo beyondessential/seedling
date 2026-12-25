@@ -122,38 +122,29 @@ Sampling the resolver adds CoreDNS's `prometheus` plugin to its configuration, s
 
 The `--script-max-*` options bound each evaluation of an app's script, and take 0 to remove a limit (other than the call depth). `--script-max-evaluation-time` (default 10 seconds of processor time) is the one most likely to need raising, on a slow host evaluating a large definition; a breaker tripped under the old limit is reset by the new one. See [Script engine limits](../.workhorse/specs/runtime/engine-limits.md) for the full set.
 
-## Known host issue: AppArmor denies container signals
+## AppArmor
 
-On hosts where AppArmor mediates signals between the container stack's
-profiles without matching rules (seen on Ubuntu 25.04, `apparmor
-4.1.0~beta5` with `crun 1.20` and `podman 5.4`; tracked upstream as
-[Launchpad #2040483](https://bugs.launchpad.net/bugs/2040483)), workloads
-break in two ways:
+Where the host has AppArmor enabled, Seedling runs every container under a profile of its own, `seedling-container`.
+It is Podman's default profile with one change: processes in a container can signal each other when `crun` has stacked a second profile onto it, which happens because Seedling sets `no-new-privileges` on every container.
+Under Podman's own profile those signals are denied, and programs that rely on them hang without an error: PostgreSQL never finishes its first start.
 
-- Signals between processes inside a container are denied, because
-  `no-new-privileges` (which Seedling sets on every workload container)
-  prevents the exec-time profile transition and sibling processes end up
-  under mismatched confinement. PostgreSQL 18 is a prominent casualty: its
-  latch wakeups are SIGURG between backends and io workers, so with the
-  default `io_method = worker` every connection hangs in authentication
-  until `too many clients already`. Tools that drop privileges in-process
-  (`gosu`) spin forever for the same reason.
-- Stop signals from the runtime are denied, so every container stop
-  escalates to SIGKILL after the timeout, and stateful workloads go through
-  crash recovery on each restart.
+The package installs the profile at `/etc/apparmor.d/seedling-container` and loads it, and the host loads it again at each boot.
+Two faults on `_system` say containers are not running under it:
 
-The diagnostic signature is in `dmesg`:
+- `confinement_policy_missing`: AppArmor is on and the profile is not loaded.
+  Load it with `sudo apparmor_parser -r /etc/apparmor.d/seedling-container`.
+- `confinement_policy_undetermined`: the daemon could not tell; the description says why.
+
+Containers still start while either is active, under Podman's default profile, so what hangs there hangs.
+A container keeps the profile it was started with: after loading the profile, or upgrading from a Seedling without it, restart what needs it with `seedling-ctl apps restart <app> <deployment>`.
+
+Denials show in the kernel log, naming the profile:
 
 ```
-apparmor="DENIED" operation="signal" ... signal=urg peer="containers-default-..."
+apparmor="DENIED" operation="signal" ... profile="seedling-container" ...
 ```
 
-Remedies, in preference order: a distribution whose AppArmor profiles carry
-the signal rules (the Launchpad fix); otherwise disable the podman profile
-(`ln -s /etc/apparmor.d/podman /etc/apparmor.d/disable/ && apparmor_parser
--R /etc/apparmor.d/podman`) and set `runtime = "runc"` in a
-`/etc/containers/containers.conf.d/` drop-in, which restores working signal
-delivery at the cost of confining podman no further than root already is.
+An operator can instead run containers with `runc`, which does not stack a second profile: install it and set `runtime = "runc"` under `[engine]` in a drop-in in `/etc/containers/containers.conf.d/`.
 
 ## Operator access (seedling-ctl)
 

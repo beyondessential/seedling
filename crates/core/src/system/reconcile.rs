@@ -2669,13 +2669,7 @@ impl Reconciler {
         };
         for (kind, found) in [(MISSING, missing), (UNDETERMINED, undetermined)] {
             match found {
-                // The condition can last as long as the host is left as it
-                // is, so it is logged once rather than on every iteration.
-                Some(description) => {
-                    if self.file_new_system_fault_for(kind, "", &description) {
-                        error!("{kind}: {description}");
-                    }
-                }
+                Some(description) => self.file_system_fault_for(kind, "", &description),
                 None => self.clear_system_fault_for(kind, ""),
             }
         }

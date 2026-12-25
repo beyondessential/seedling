@@ -119,7 +119,7 @@ fi
 # daemon also reports a profile it does not find, so this only warns.
 if [ "$1" = configure ] && aa-enabled --quiet 2>/dev/null; then
   apparmor_parser -r -T -W /etc/apparmor.d/seedling-container \
-    || echo "WARNING: the AppArmor profile seedling-container could not be loaded; containers run under Podman's default profile" >&2
+    || echo "WARNING: the AppArmor profile seedling-container could not be loaded; without it, containers run under Podman's default profile" >&2
 fi
 
 if [ -d /run/systemd/system ]; then

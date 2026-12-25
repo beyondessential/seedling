@@ -72,10 +72,7 @@ What the seed changes beyond installing the package, all in `rigs/shared/vm/gues
 
 The binaries are a debug build, so timings say nothing about a release.
 
-Two faults of the system under test show here:
-
-- AppArmor denies signals between processes in the containers the daemon starts, which hangs PostgreSQL among others. `docs/dev-vm.md` has the remedy.
-- `workloads-tour` is left out of the demo apps, because installing it takes every other app offline.
+One fault of the system under test shows here: `workloads-tour` is left out of the demo apps, because installing it takes every other app offline.
 
 A build takes several minutes. The compiler cache is kept between builds in `~/.cache/seedling/`, and the image (about 3.4 GB) is downloaded once per machine.
 
