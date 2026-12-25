@@ -119,6 +119,12 @@ struct Args {
     // spec: DNS#upstreams
     #[arg(long, value_delimiter = ',')]
     dns_upstreams: Vec<std::net::SocketAddr>,
+
+    // spec: LIC#package-contents
+    /// Print Seedling's licence notice and the licences of the third-party
+    /// packages in it, and exit
+    #[arg(long)]
+    licences: bool,
 }
 
 #[derive(clap::Args)]
@@ -213,6 +219,17 @@ async fn main() {
         });
 
     let args = Args::parse();
+
+    // spec: LIC#package-contents
+    if args.licences {
+        if let Err(e) =
+            seedling_licences::write_all(seedling_licences::listing(), &mut std::io::stdout())
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            fatal!("writing the licences: {e}");
+        }
+        return;
+    }
 
     if _guard.is_none() {
         _guard = args

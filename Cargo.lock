@@ -5584,6 +5584,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rustls",
  "seedling-core",
+ "seedling-licences",
  "seedling-linux",
  "seedling-protocol",
  "serde_json",
@@ -5726,6 +5727,7 @@ dependencies = [
  "rustls",
  "seedling-bundle",
  "seedling-core",
+ "seedling-licences",
  "seedling-protocol",
  "semver",
  "serde",
@@ -5735,6 +5737,25 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "whoami",
+]
+
+[[package]]
+name = "seedling-licences"
+version = "0.26.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "seedling-licences-gen"
+version = "0.26.0"
+dependencies = [
+ "seedling-licences",
+ "serde",
+ "serde_json",
+ "spdx",
+ "tempfile",
 ]
 
 [[package]]
@@ -5814,6 +5835,7 @@ dependencies = [
  "rust-embed",
  "rustls",
  "seedling-bundle",
+ "seedling-licences",
  "seedling-protocol",
  "serde",
  "serde_json",
@@ -6176,6 +6198,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spdx"
+version = "0.13.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25ee68a0bcb4ca2153e4ddaafe134777134e46913edbb2707e139ab5225959f6"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]

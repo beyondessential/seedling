@@ -2,6 +2,7 @@
 name = "seedling-bundle"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Seedling app definition bundles: the bundle rules, content hash and archive form"
 

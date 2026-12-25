@@ -56,3 +56,7 @@ A release MUST NOT be built while a package in it has no known licence.
 
 The programs of a release and the console MUST all carry the same package listing.
 They MUST be able to show it without network access beyond what they otherwise need.
+Started with `--licences`, the daemon MUST print the licence notice, the address of Seedling's source and every entry of the package listing with its texts, and exit without starting.
+
+A build that is not a release MAY carry no package listing.
+Wherever such a build would show the listing, it MUST say that it carries none, and MUST NOT show an empty one.

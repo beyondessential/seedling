@@ -1,0 +1,16 @@
+[package]
+name = "seedling-licences-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+seedling-licences = { path = "../licences" }
+
+serde.workspace = true
+serde_json.workspace = true
+spdx = { version = "0.13.8", features = ["text"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

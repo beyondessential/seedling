@@ -6,6 +6,7 @@ import DnsIcon from "@mui/icons-material/Dns";
 import EventNoteIcon from "@mui/icons-material/EventNote";
 import HubIcon from "@mui/icons-material/Hub";
 import HttpsIcon from "@mui/icons-material/Https";
+import InfoIcon from "@mui/icons-material/Info";
 import InventoryIcon from "@mui/icons-material/Inventory2";
 import KeyIcon from "@mui/icons-material/Key";
 import ParkIcon from "@mui/icons-material/Park";
@@ -323,6 +324,16 @@ export function Navbar() {
             sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
           >
             <DnsIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+        <Tooltip title="About">
+          <IconButton
+            size="small"
+            component={Link}
+            to="/about"
+            sx={{ color: "rgba(255,255,255,0.6)", mr: 0.5 }}
+          >
+            <InfoIcon fontSize="small" />
           </IconButton>
         </Tooltip>
         <Box sx={{ flexGrow: 1 }} />

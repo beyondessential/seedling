@@ -14,3 +14,17 @@
 - The mockup's counts come from x86_64 Linux. Other targets may resolve to a slightly different set.
 - The listing is the union over the released architectures, so it is not generated from the build machine's target alone.
 - The page shows the web interface's own version, not the daemon's from `/server/status`: the two can run at different versions.
+- The listing is generated once by `seedling-licences-gen` and embedded by the `seedling-licences` crate, rather than committed: a 1.3 MB file would change with every dependency update. An optimised build refuses to compile without a listing that matches the lockfiles.
+- The Debian copyright file comes from `seedling --licences` of the daemon being packaged, so it cannot differ from it.
+- The Rust standard library is not in the listing: it is not in the lockfile.
+
+## Checklist
+
+- [x] Licence file, and the licence declared on every crate
+- [x] Generator, from `Cargo.lock` and `package-lock.json`
+- [x] Listing embedded, with a build-time guard on optimised builds
+- [x] `seedling-ctl about` commands and `seedling --licences`
+- [x] `/about` method and the About page
+- [x] Debian copyright file
+- [x] Release and pull request workflows
+- [x] Docs

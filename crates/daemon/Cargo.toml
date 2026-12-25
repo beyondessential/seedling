@@ -2,6 +2,7 @@
 name = "seedling"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]
@@ -24,6 +25,7 @@ rustls.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 if-addrs.workspace = true
+seedling-licences = { version = "0.26.0", path = "../licences" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
