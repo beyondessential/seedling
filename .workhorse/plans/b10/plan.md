@@ -99,7 +99,7 @@ The existing `deb` spec (DEB) describes the package, so no spec text changes. Ci
 - The signal-denial section stays, reworded for 26.04. It stops the stock PostgreSQL image from starting under the daemon. Running containers with `runc` is enough to avoid it; the podman AppArmor profile can stay on.
 - The demo-app and disk-pressure sections stay, adjusted for the btrfs root, and `TMPDIR` is mentioned for rustup.
 
-`DEVELOP.md` says development off Linux is impractical; it should point at this path.
+`DEVELOP.md` points here for development off Linux.
 
 ## Workarounds in the seed to remove
 
@@ -123,6 +123,6 @@ Each makes up for a fault filed on this card as needing a card of its own:
 - [x] `vm-aarch64` recipe, kept the same as `vm-x86_64` by the pin check
 - [x] Pin-agreement check in `etc/ci`
 - [x] Named ports for live events and the demo apps
-- [ ] Lease `vm-x86_64` with a stock client, and check live events in a browser
+- [x] Lease `vm-x86_64` with a stock client, and check live events in a browser
 - [x] Lima template, `docs/dev-vm.md` rewrite and `DEVELOP.md` pointer
-- [ ] Follow `docs/dev-vm.md` end to end on Linux
+- [x] Follow `docs/dev-vm.md` end to end on Linux
