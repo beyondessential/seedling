@@ -21,7 +21,14 @@ Items marked **(proposed)** were suggested and not objected to, but Félix hasn'
 ### Scope
 
 - There is one mesh per deployment, and meshes don't cross between deployments.
-- A lone Seedling has no mesh. One is founded when a signer first invites another node, and the founder has no special standing. The hash of the founding record is the mesh ID **(proposed)**.
+- Every standalone Seedling has a randomly generated mesh ID, so it is a mesh of one. This was Félix's suggestion, replacing a founding record whose hash was the mesh ID. Joining two Seedlings is then a merge, and the smaller side takes the bigger side's mesh ID.
+- How that would work in detail **(proposed)**:
+  - A ticket only moves a mesh of one. If both sides have several nodes, the ticket is refused and the operator has to merge them explicitly.
+  - Between two single nodes, the ticket issuer's mesh ID is kept.
+  - The two nodes involved settle the ID and record it in the signed statement. No other node works out sizes, since they can disagree in a partition.
+  - Each node's trust starts from itself and the signer that admitted it.
+  - A node that leaves goes back to a new mesh of one.
+  - A lone Seedling keeps the mesh port closed until it issues or redeems a ticket.
 - The mesh carries patient data, because it carries application traffic. Diagnostic data must never contain patient data. These are separate rules.
 - Tamanu's UUIDs, which appear in its URLs, aren't sensitive. Identifiers usable more widely, such as a national health number, are. If the mesh ever handles HTTP itself, it records paths but not query strings **(proposed)**.
 - The mesh must work for deployments that don't use Canopy.
@@ -32,7 +39,7 @@ Items marked **(proposed)** were suggested and not objected to, but Félix hasn'
 
 - Each node has two keys. A long-lived **identity key**, post-quantum from the start, signs short-lived **mesh keys** that secure connections. The identity key is never used in TLS.
 - The node ID is the hash of the identity key. Identity keys don't rotate. A new key is a new node, and rules pointing at the old one stop working until someone updates them. No node can claim to be another.
-- One machine can run several identities at once, in the same mesh or different ones, so that a new identity can be set up before the old one is shut down.
+- One machine can run several identities at once, in the same mesh or different ones, so that a new identity can be set up before the old one is shut down. In each mesh one of them is marked primary, and all outgoing connections use it. An operator switches it once the new one is ready.
 - Mesh keys rotate automatically every 7 to 45 days, jittered across nodes, with enough overlap that a node cut off for a long time isn't locked out.
 - Old mesh keys are rejected by a counter and not a clock. A node restored from a snapshot is told the latest counter its peers have seen, and signs a higher one **(proposed)**.
 - One mesh can hold several key algorithms at once. An upgrade happens in two steps: every node learns to accept the new one, then nodes start using it. Each mesh has a minimum setting, so that old algorithms can be turned off **(proposed)**.
@@ -44,11 +51,12 @@ There are two separate properties, both set by a node's approval and never by th
 
 | | Can admit others | Can't admit others |
 |---|---|---|
-| **Host** | A typical Tamanu server | A server that shouldn't admit anyone |
-| **Device** | An administrator's phone | A user's phone or laptop |
+| **Host node** | A typical Tamanu server | A server that shouldn't admit anyone |
+| **Device node** | An administrator's phone | A user's phone or laptop |
 
 - A node that can admit others is a **signer**, and one that can't is a **member**. By default every Tamanu server is a signer, facilities included.
-- "Host" and "device" are working names. A device can't connect to another device's services. Every other combination is allowed. This is fixed for every mesh.
+- These are two separate dimensions, so there are four types of node: host signer, host member, device signer and device member. "Host node" is used in full because "host" already means the machine a Seedling daemon runs on.
+- A device can't connect to another device's services. Every other combination is allowed. This is fixed for every mesh.
 - That rule covers services only. Devices still relay, gossip and admit people in person.
 - Only a host can approve another host. Canopy can also bring hosts in.
 - There are no administrator nodes and no control plane.
@@ -59,7 +67,7 @@ There are two separate properties, both set by a node's approval and never by th
 - The **trust list** holds approvals signed by signers. Each signer a node visits adds its own approval.
 - The **distrust list** holds node IDs of either role, and overrides any number of approvals.
 - A node is trusted if it isn't on the distrust list, and at least one signer that approved it isn't either.
-- Distrust entries are signed by a human operator, or an agent acting for one, and added through a server. Each server applies an entry only if that operator is already authorised on it, so a server can't add entries by itself.
+- **Being reworked:** who can add a distrust entry. The earlier design had an operator's key sign it, and each server apply it only if that operator was already authorised there. Félix rejected that, because servers won't necessarily share operator keys. See the open questions.
 - Every node holds and passes on the distrust list. Members can't add to either list, and accept distrust entries from any signer they have used.
 - A retired signer's approvals still count. A distrusted signer's don't.
 - Signers hold the full trust list. Members always keep the signers and the distrust list, and can forget other peers, since each node can present its own approvals **(proposed)**.
@@ -72,7 +80,7 @@ There are no bulk invites.
 - **In person:** a signer, which can be a phone, admits one device at a time with a confirmation. This works with no server and no internet.
 - **By email:** a link carries a token, optionally with a PIN sent separately, and is redeemed at a signer that is reachable online. Opening the link must not use it up.
 - **Servers without Canopy:** an operator copies a ticket from one Seedling to another.
-- **Servers with Canopy:** Canopy tells a host which node IDs belong to the deployment, and the host admits them with an ordinary signed approval. For the first two Seedlings, Canopy picks which one founds the mesh.
+- **Servers with Canopy:** Canopy tells a host which node IDs belong to the deployment, and the host admits them with an ordinary signed approval. Canopy names the mesh that they join, so that several new Seedlings don't pair off into separate meshes.
 - Canopy is fully trusted in the threat model. A deployment that doesn't want that doesn't connect to it, so there is no setting. Canopy doesn't merge meshes by itself, to avoid accidents.
 - Invites are single use, expire, are redeemed only at the signer that issued them, and carry their own stealth secret. The mesh's secret is sent only after admission **(proposed)**.
 
@@ -276,12 +284,10 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Open questions
 
-- [ ] Which identity do an app's outgoing connections use, when a machine runs two?
-- [ ] The web console uses its own key, so distrust entries made there would apply only to that server. Is using the CLI for these enough to start with?
+- [ ] Who can add a distrust entry, and which nodes apply it? Suggested to Félix, not agreed: the server signs the entry with its own identity key when one of its operators asks, so no operator is known outside their own server. Host signers can distrust a device node, and every node applies that at once. An entry against a host node is passed on, but each server applies it only once its own operator confirms, so that one compromised server can't cut the others off. Device nodes follow the host nodes that approved them. The console could then add entries as well as the CLI
 - [ ] How often does the stealth secret rotate, and how long are old ones answered for?
 - [ ] Which UDP port?
 - [ ] Final sizes for the parts of a mesh address, and the prefix
-- [ ] What are the final names for "host" and "device"?
 - [ ] How does a stock FortiGate treat stealth QUIC and plain QUIC, on default settings and with unknown traffic blocked?
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
@@ -296,6 +302,8 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - **QUIC over QUIC, and not packet forwarding.** Forwarding is faster, but needs a separate plain UDP path and started at one hop. Nesting adds one extra layer however many hops there are. A faster path could follow.
 - **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. Keeping the identity key out of TLS also frees its algorithm from what TLS libraries support.
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
+- **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
+- **No operator keys in distrust entries.** They would work only where servers share operators, which can't be assumed.
 - **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
 - **Two lists, and not one signed member list.** A single list needs a leader or a way to agree, and neither works in a partition.
 - **No names chosen by whoever approves a node.** They go stale when a facility becomes central, and someone has to maintain them.
@@ -309,7 +317,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A node offline for months returns after its peers have rotated their mesh keys and the stealth secret.
 - A node restored from an old snapshot rejoins.
 - A distrusted signer's approvals stop counting everywhere, and a retired signer's don't.
-- A server can't add a distrust entry by itself.
+- A compromised server can't cut the other servers off with distrust entries.
 - A device can't connect to another device's service, directly or through a relay.
 - A live transfer moves to a relay within about a second of the direct link failing, and back again when it returns.
 - Nested transfers run for hours over lossy links without stalling.
