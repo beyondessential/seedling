@@ -2,7 +2,9 @@
 -- clients to read back until garbage collection deletes them.
 CREATE TABLE IF NOT EXISTS event_history (
     event_id      INTEGER NOT NULL PRIMARY KEY,
-    -- Microseconds since the Unix epoch, never greater than `event_id`.
+    -- Microseconds since the Unix epoch, never greater than `event_id`, but
+    -- for an `EventsDropped` marker, which carries the time of the event it
+    -- comes before and an identifier one less than that event's.
     occurred_at   INTEGER NOT NULL,
     type          TEXT NOT NULL,
     app           TEXT,
