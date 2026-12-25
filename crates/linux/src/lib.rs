@@ -1,6 +1,7 @@
 //! The Linux platform of the Seedling runtime: the adapters through which the
 //! portable runtime in `seedling-core` reaches a Linux host.
 
+mod apparmor;
 mod confined;
 pub mod connector;
 pub mod data_plane;
@@ -13,6 +14,7 @@ pub mod metrics;
 pub mod netinfo;
 mod overlay_mount;
 pub mod podman;
+mod podman_run;
 pub mod systemd;
 pub mod tayga;
 pub mod tpm;

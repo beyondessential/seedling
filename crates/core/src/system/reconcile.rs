@@ -45,7 +45,7 @@ use crate::{
         observer::Observer,
         priority::AppStandings,
         resolver, translator,
-        types::{DataPlaneRules, UnitSummary},
+        types::{Confinement, DataPlaneRules, UnitSummary},
     },
 };
 
@@ -1746,6 +1746,8 @@ impl Reconciler {
         // Both backends are reachable, so the fault no longer holds.
         self.clear_system_fault("container_runtime_unavailable");
 
+        self.settle_confinement_faults().await;
+
         // Stray shells are removed even while the isolation rules are missing,
         // as those rules are what would keep them apart. A prefix this frees is
         // given out again only after the isolation install has cleared every
@@ -2640,6 +2642,47 @@ impl Reconciler {
             self.clear_system_fault("user_namespaces_unavailable");
             self.clear_system_fault("user_namespaces_undetermined");
             true
+        }
+    }
+
+    /// Settle the faults that say containers are not confined under the
+    /// runtime's own policy. Neither holds anything back: a container started
+    /// meanwhile runs under the container runtime's default policy, or under a
+    /// policy of the runtime's own that denies it nothing.
+    // spec: ACTU#container-confinement
+    // spec: FLT#host-faults
+    async fn settle_confinement_faults(&self) {
+        const MISSING: &str = "confinement_policy_missing";
+        const UNDETERMINED: &str = "confinement_policy_undetermined";
+        const DEFAULTED: &str = "containers start under the container runtime's default policy \
+                                 meanwhile, under which programs whose processes signal each \
+                                 other, such as PostgreSQL, can hang";
+
+        let (missing, undetermined) = match self.driver.container.confinement().await {
+            Ok(Confinement::NotEnforced | Confinement::Enforcing) => (None, None),
+            Ok(Confinement::NotEnforcing { policy, mode }) => (
+                Some(format!(
+                    "the confinement policy {policy} is loaded in {mode} mode; containers are \
+                     started under it meanwhile and nothing it specifies is denied them"
+                )),
+                None,
+            ),
+            Ok(Confinement::NotLoaded { policy }) => (
+                Some(format!(
+                    "the confinement policy {policy} is not loaded; {DEFAULTED}"
+                )),
+                None,
+            ),
+            Err(e) => (
+                None,
+                Some(format!("could not be established: {e}; {DEFAULTED}")),
+            ),
+        };
+        for (kind, found) in [(MISSING, missing), (UNDETERMINED, undetermined)] {
+            match found {
+                Some(description) => self.file_system_fault_for(kind, "", &description),
+                None => self.clear_system_fault_for(kind, ""),
+            }
         }
     }
 
@@ -5313,6 +5356,82 @@ mod tests {
         system.users = Arc::clone(&users) as _;
         let oi = crate::oi::test_support::TestOi::with_driver(Arc::new(system));
         (oi, container, users, dir)
+    }
+
+    // spec: ACTU#container-confinement
+    // spec: FLT#host-faults
+    #[test]
+    fn a_confinement_policy_not_loaded_is_a_fault_that_holds_nothing_back() {
+        let (oi, containers, _dir) = with_stub_containers();
+        oi.call(
+            "/apps/create",
+            serde_json::json!({ "app": "app", "script": crate::oi::test_support::MINIMAL_SCRIPT }),
+        )
+        .unwrap();
+        oi.install("app");
+        let mut reconciler = test_reconciler(&oi);
+        let mut filed = |confinement| {
+            containers.set_confinement(confinement);
+            oi.block_on(reconciler.tick());
+            let kinds = active_kinds(&oi, "_system");
+            ["missing", "undetermined"]
+                .map(|kind| kinds.contains(&(format!("confinement_policy_{kind}"), String::new())))
+        };
+        let not_loaded = || {
+            Ok(Confinement::NotLoaded {
+                policy: "the profile".to_owned(),
+            })
+        };
+        let not_enforcing = || {
+            Ok(Confinement::NotEnforcing {
+                policy: "the profile".to_owned(),
+                mode: "complain".to_owned(),
+            })
+        };
+        let unreadable = || Err("the list is unreadable".to_owned());
+
+        assert_eq!(filed(not_loaded()), [true, false]);
+        assert_eq!(filed(unreadable()), [false, true]);
+        assert_eq!(filed(Ok(Confinement::Enforcing)), [false, false]);
+        assert_eq!(filed(not_loaded()), [true, false]);
+        assert_eq!(filed(Ok(Confinement::NotEnforced)), [false, false]);
+        // A policy loaded in a mode that denies nothing is not confinement.
+        assert_eq!(filed(not_enforcing()), [true, false]);
+        assert_eq!(filed(Ok(Confinement::Enforcing)), [false, false]);
+        assert_eq!(filed(not_loaded()), [true, false]);
+
+        // The fault says which of the two it is, since what an operator does
+        // about them differs.
+        let described = |oi: &crate::oi::test_support::TestOi| {
+            let app = AppName::new_unchecked("_system");
+            oi.state
+                .db
+                .call(move |db| crate::runtime::faults::list_active_faults(db, Some(&app)).unwrap())
+                .into_iter()
+                .find(|f| f.kind == "confinement_policy_missing")
+                .map(|f| f.description)
+                .unwrap_or_default()
+        };
+        let unloaded = described(&oi);
+        // Straight from the one condition to the other, without the fault
+        // clearing in between: an operator who loads the policy in complain
+        // mode is not told it is still not loaded.
+        containers.set_confinement(not_enforcing());
+        oi.block_on(reconciler.tick());
+        let complaining = described(&oi);
+        assert!(unloaded.contains("is not loaded"), "{unloaded}");
+        assert!(complaining.contains("complain mode"), "{complaining}");
+
+        let running = oi
+            .block_on(crate::system::ContainerRuntime::list(
+                &*containers,
+                crate::system::types::ContainerFilter::default(),
+            ))
+            .unwrap();
+        assert!(
+            !running.is_empty(),
+            "containers start while the policy is missing"
+        );
     }
 
     // spec: ACTU#user-namespace-facilities

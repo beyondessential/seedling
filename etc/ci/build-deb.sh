@@ -45,6 +45,8 @@ install -Dm644 services/seedling-web-tailscale-serve.service "$deb_dir/usr/lib/s
 install -Dm644 services/bestool-alertd-seedling.conf "$deb_dir/usr/lib/systemd/system/bestool-alertd.service.d/seedling.conf"
 install -Dm644 etc/logrotate.d/seedling      "$deb_dir/etc/logrotate.d/seedling"
 install -Dm644 etc/seedling/web.toml          "$deb_dir/etc/seedling/web.toml"
+# spec: DEB#container-confinement
+install -Dm644 etc/apparmor.d/seedling-container "$deb_dir/etc/apparmor.d/seedling-container"
 install -Dm644 README.md                      "$deb_dir/usr/share/doc/seedling/README.md"
 
 # State directories, created empty and owned by root.
@@ -55,6 +57,7 @@ install -dm750 "$deb_dir/var/log/seedling"
 cat > "$deb_dir/DEBIAN/conffiles" << 'EOF'
 /etc/seedling/web.toml
 /etc/logrotate.d/seedling
+/etc/apparmor.d/seedling-container
 EOF
 
 cat > "$deb_dir/DEBIAN/postinst" << 'EOF'
@@ -64,6 +67,7 @@ set -e
 DATA_DIR=/var/lib/seedling
 LOG_DIR=/var/log/seedling
 BESTOOL_KEY=/etc/bestool/seedling.key
+ENABLEMENT="$DATA_DIR/enabled-units"
 
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 chmod 750 "$DATA_DIR" "$LOG_DIR"
@@ -110,6 +114,22 @@ if [ "$1" = configure ]; then
   bootstrap_identity "$BESTOOL_KEY" bestool
 fi
 
+# spec: DEB#container-confinement
+# Before the daemon is started or restarted below, so that it finds the
+# profile there. From the next boot the host loads it with its others. The
+# daemon also reports a profile it does not find, so this only warns.
+#
+# Whether AppArmor is on is read from the kernel, as the daemon reads it,
+# rather than asked of aa-enabled: the apparmor package is only recommended,
+# so a tool that is not installed would answer for the kernel, and the install
+# would neither load the profile nor say that it had not. apparmor_parser
+# missing is then one more way the load fails, and warns like any other.
+if [ "$1" = configure ] \
+  && [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
+  apparmor_parser -r -T -W /etc/apparmor.d/seedling-container \
+    || echo "WARNING: the AppArmor profile seedling-container could not be loaded; without it, containers run under Podman's default profile" >&2
+fi
+
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
   # spec: DEB#bestools-daemon
@@ -125,7 +145,21 @@ if [ -d /run/systemd/system ]; then
     systemctl stop bestool-alertd.service \
       || echo "WARNING: bestool-alertd.service is running and could not be stopped; stop it before using Seedling" >&2
   fi
-  if [ "$1" = configure ] && [ -z "$2" ]; then
+  # spec: DEB#install-after-removal
+  # dpkg hands this script the version it last configured whether the
+  # package was upgraded or removed and installed again, so the
+  # record a removal leaves is what tells the two apart. Without it a
+  # reinstall takes the upgrade branch below, whose try-restart does
+  # nothing to the units the removal disabled, and the host's apps
+  # stay stopped. An empty record is still a record: the operator had
+  # every unit disabled, and that is what is restored.
+  if [ "$1" = configure ] && [ -f "$ENABLEMENT" ]; then
+    recorded="$(cat "$ENABLEMENT")"
+    for unit in $recorded; do
+      systemctl enable --now "$unit" || true
+    done
+    rm -f "$ENABLEMENT"
+  elif [ "$1" = configure ] && [ -z "$2" ]; then
     # First install: start the daemon and the web interface. The web
     # interface authenticates via Tailscale headers and binds loopback,
     # so it is inert until the operator enables the tailscale-serve unit
@@ -147,8 +181,27 @@ chmod 755 "$deb_dir/DEBIAN/postinst"
 cat > "$deb_dir/DEBIAN/prerm" << 'EOF'
 #!/bin/sh
 set -e
+
+ENABLEMENT=/var/lib/seedling/enabled-units
+
 if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
   if [ -d /run/systemd/system ]; then
+    # spec: DEB#install-after-removal
+    # Which units the operator had enabled, before the disabling
+    # below loses that, so an install that follows restores their
+    # choice rather than this script's. The whole list is written at
+    # once, so a read never sees half of it, and it goes with the
+    # data directory on purge. A record that cannot be written is
+    # not fatal to the removal.
+    if [ -d /var/lib/seedling ]; then
+      enabled=
+      for unit in seedling.service seedling-web.service seedling-web-tailscale-serve.service; do
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+          enabled="$enabled $unit"
+        fi
+      done
+      echo "$enabled" > "$ENABLEMENT" || true
+    fi
     systemctl --no-reload disable --now seedling-web-tailscale-serve.service || true
     systemctl --no-reload disable --now seedling-web.service || true
     systemctl --no-reload disable --now seedling.service || true
@@ -182,7 +235,7 @@ Section: admin
 Priority: optional
 Architecture: $arch
 Depends: libc6 (>= 2.39), libgcc-s1, libsystemd0, libtss2-esys-3.0.2-0t64, libtss2-mu-4.0.1-0t64, libtss2-sys1t64, libtss2-tctildr0t64, libtss2-tcti-device0t64, podman (>= 5.0), podman (<< 6), nftables, iproute2, libnss-systemd, systemd-userdbd
-Recommends: btrfs-progs, bestool, kopia
+Recommends: apparmor, btrfs-progs, bestool, kopia
 Conflicts: bestool-alertd
 Suggests: tailscale
 Maintainer: BES Developers <support@bes.au>

@@ -11,8 +11,9 @@ use crate::system::{
     BoxError, BoxFuture, ContainerRuntime, ProcessManager,
     priority::AppStandings,
     types::{
-        ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, ExecHandle, ExecOutput,
-        ImageSummary, ImageUserFiles, NetworkSummary, TransientUnitSpec, UnitState, UnitSummary,
+        Confinement, ContainerFilter, ContainerSpec, ContainerState, ContainerSummary, ExecHandle,
+        ExecOutput, ImageSummary, ImageUserFiles, NetworkSummary, TransientUnitSpec, UnitState,
+        UnitSummary,
     },
 };
 
@@ -62,6 +63,10 @@ impl ContainerRuntime for UnavailableContainerRuntime {
     }
 
     fn maps_images_without_copying<'a>(&'a self) -> BoxFuture<'a, Result<bool, BoxError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn confinement<'a>(&'a self) -> BoxFuture<'a, Result<Confinement, BoxError>> {
         Box::pin(async { Err(unavailable()) })
     }
 

@@ -281,13 +281,11 @@ impl SystemdManager {
             .await
             .context(DBusSnafu)?;
 
-        // spec: LINUX#supervised-units
         let mut exec_start = spec.exec_start.clone();
         if exec_start.first().map(String::as_str) == Some("podman") {
-            let global = crate::overlay_mount::podman_global_args()
+            exec_start = crate::podman_run::for_this_host(&exec_start)
                 .await
                 .map_err(|message| ProtocolSnafu { message }.build())?;
-            exec_start = crate::overlay_mount::with_global_args(&exec_start, &global);
         }
         let exec_value = build_exec_start(&exec_start)?;
         let restart = restart_str(spec.restart);

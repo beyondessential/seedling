@@ -14,6 +14,7 @@ Applies to the `seedling` package that installs Seedling on a Debian or Ubuntu [
 | conffile | A configuration file of a package whose local edits the package manager keeps across upgrades, [Debian Policy Manual, section 10.7](https://www.debian.org/doc/debian-policy/ch-files.html#configuration-files). |
 | purge | Removing a package together with its configuration files, [dpkg(1)](https://manpages.debian.org/dpkg.1). |
 | drop-in | A file that adds settings to a unit without replacing its unit file, [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). |
+| AppArmor | A Linux security module that confines a program by a named profile, [AppArmor](https://apparmor.net/). |
 | bestool | BES's deployment and host tooling, packaged as `bestool`, whose host daemon runs as the unit `bestool-alertd.service` and is also packaged on its own as `bestool-alertd`, [bestool](https://github.com/beyondessential/bestool). |
 
 ## Publication
@@ -24,6 +25,7 @@ Each release MUST publish the package to the BES APT repository at `https://tool
 ## Package relations
 
 The package MUST depend on what the daemon needs on every host, and MUST only recommend what it needs for an optional facility, such as the [snapshotting volume store](linux.md#volume-storage) or the [backups](../runtime/backups.md) of its own state.
+The package MUST recommend `apparmor`, which loads the [container confinement](#container-confinement) profile.
 The package MUST recommend `bestool`, and MUST conflict with `bestool-alertd`.
 
 > [!NOTE]
@@ -55,6 +57,19 @@ The package MUST add the key's fingerprint to the daemon's [bootstrap file of au
 > [!NOTE]
 > Each side learns the other from a file in the data directory, so the web interface reaches the daemon on a new host with no operator step.
 
+## Container confinement
+
+The package MUST install the [AppArmor profile](linux.md#container-confinement) the daemon runs containers under at `/etc/apparmor.d/seedling-container`, as a conffile.
+On install and on every upgrade, where AppArmor is enabled, the package MUST load the profile, replacing one already loaded, before it starts or restarts the daemon.
+The package MUST NOT take the absence of AppArmor's own tooling for a host that enforces no AppArmor policy.
+A failure to load the profile MUST NOT fail the install, and the package MUST warn of it.
+On removal, the package MUST leave a loaded profile loaded.
+
+> [!NOTE]
+> The host loads the profiles in that directory as it boots, before the daemon starts.
+> The `apparmor` package is only recommended, so its tools are absent from some hosts whose kernel enforces AppArmor all the same.
+> Unloading a profile leaves the processes under it unconfined, and containers can outlive the package.
+
 ## bestool identity
 
 On install and on every upgrade, the package MUST ensure there is a client key at `/etc/bestool/seedling.key`, generating one if it is absent and leaving an existing one alone, whether or not bestool is installed.
@@ -76,10 +91,22 @@ On upgrade, the package MUST restart `seedling.service` and `seedling-web.servic
 ## Removal
 
 On removal, the package MUST stop and disable each of its units.
-On purge, the package MUST also delete `/var/lib/seedling`, `/var/log/seedling`, `/etc/seedling` and `/etc/bestool/seedling.key`.
+Before disabling them, the package MUST record in the data directory which of its units are enabled.
+
+On purge, the package MUST also delete `/var/lib/seedling`, `/var/log/seedling`, `/etc/seedling`, `/etc/apparmor.d/seedling-container` and `/etc/bestool/seedling.key`.
 
 > [!NOTE]
 > Removal without purge keeps the data directory, so reinstalling the package brings the host back with its apps, keys and secrets.
+
+## Install after removal
+
+On an install that follows a removal, the package MUST enable and start each unit the removal recorded as enabled, and MUST NOT enable any other.
+The package MUST then discard the record.
+
+> [!NOTE]
+> The package manager hands the package the version it last configured both on an upgrade and on an install that follows a removal, so the record is what tells the two apart.
+> Without it, such an install leaves the units the removal disabled, and the host's apps stay stopped until an operator enables the daemon by hand.
+> Restoring what the record names, rather than what a first install enables, keeps a unit the operator had disabled before the removal disabled.
 
 ## bestool's daemon
 
