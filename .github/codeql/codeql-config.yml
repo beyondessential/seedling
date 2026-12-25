@@ -9,4 +9,6 @@ paths-ignore:
   - "**/*_tests.rs"
   - "**/test_support.rs"
   - crates/core/src/runtime/definition/fetch/testing.rs
+  - crates/grove/src/testing.rs
   - "crates/protocol/fuzz/**"
+  - "crates/grove/fuzz/**"
