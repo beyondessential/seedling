@@ -164,7 +164,7 @@ There are no bulk invites.
 
 ### Addresses and names
 
-- A mesh address is a fixed prefix shared by all meshes, then the mesh ID, then the node ID, so that one CIDR rule on a node, or in an app's settings, can match any mesh. Proposed sizes are 40, 24 and 64 bits, with the prefix `fd6d:6573:6800::/40` ("mesh" in ASCII).
+- A mesh address is a fixed prefix shared by all meshes, then the mesh ID, then the node ID, so that one CIDR rule on a node, or in an app's settings, can match any mesh. The sizes are 40, 24 and 64 bits, with the prefix `fd6d:6573:6800::/40` ("mesh" in ASCII).
 - Mesh addresses are only seen inside a node. On the network, mesh traffic is UDP between the machines' ordinary addresses, so a partner's firewall never sees a mesh address or needs a rule for one.
 - Seedling drops packets that claim a mesh address and didn't arrive through the mesh.
 - Each node has a name computed from its node ID, such as `dahof-gatah-jijok-livam.mesh.internal`. There is nothing to register, claim or go stale.
@@ -174,7 +174,7 @@ There are no bulk invites.
 ### Services
 
 - Any node can expose services. Each has a port, protocols, self-reported names and tags. Names are claims, and not global names.
-- Nothing is exposed unless someone chose to. The exposing node learns who is connecting, even through relays, and does its own filtering.
+- Nothing is exposed unless someone chose to, apart from Seedling's own services below. The exposing node learns who is connecting, even through relays, and does its own filtering.
 - Services aren't gossiped. A node can be asked directly, or found with a discovery query, or listed in an optional directory.
 - A query lists only what the asker may use, says which nodes it couldn't reach, and goes to signers first **(proposed)**.
 
@@ -187,7 +187,14 @@ There are three uses:
 | A collector fetching diagnostics | It searches for diagnostics endpoints | Each node allows only the collector |
 
 - **Linking Seedlings** uses what already exists. An operator adds a mesh peer's service as an endpoint of a site service, and maps an app's external service to it.
-- **Canopy calls and journal copies** become ordinary services on the mesh, and not features of it **(proposed)**.
+- **Apps** reach the mesh only through services that an operator has linked. A container can't connect to a mesh address directly, even if it knows one.
+- **Seedling itself** has more access, and uses some services between host nodes with no operator linking them. Copying diagnostic journals and passing on Canopy calls are the first two.
+- Limits on Seedling's own services **(proposed)**:
+  - The mesh carries them like any other service, with the same connection logs. What differs is that Seedling exposes and uses them automatically.
+  - Only host nodes can use them, so a phone can't read a server's journal.
+  - Their names are reserved, so that an app can't pose as one.
+  - Passing on Canopy calls reaches Canopy and nothing else, so it isn't a way out to the internet.
+  - An operator can turn each one off on their own server.
 - A support person reaches a user's device through a host, and not directly.
 
 ### Networks and firewalls
@@ -331,7 +338,6 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Open questions
 
-- [ ] Final sizes for the parts of a mesh address, and the prefix
 - [ ] How does a stock FortiGate treat stealth QUIC and plain QUIC, on default settings and with unknown traffic blocked?
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
@@ -369,6 +375,8 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A device signer with no server in reach distrusts a stolen phone, and the entry spreads once it next meets a peer.
 - A device signer's entry against a host node is ignored everywhere.
 - A device can't connect to another device's service, directly or through a relay.
+- An app can't reach a mesh address, or one of Seedling's own services, without a link.
+- A device can't use one of Seedling's own services.
 - A transfer over the mesh carries on through an upgrade of Seedling.
 - A live transfer moves to a relay within about a second of the direct link failing, and back again when it returns.
 - Nested transfers run for hours over lossy links without stalling.
