@@ -190,6 +190,48 @@ Tested on 1.7.0. It lets us supply our own keys for the first packets through pu
 
 Our version number is also readable on the wire, so the filter should disguise it.
 
+### Nested QUIC
+
+Tested on 25 December 2026 with a throwaway program, using real `noq` 1.7.0 connections over a simulated network in one process. **Nested QUIC is workable, and the design stands.** It needs BBR3 on poor links, and the mesh has to manage paths itself.
+
+Each link had its own connection between neighbours, and the end-to-end connection travelled as datagrams inside those. "Plain" is one ordinary QUIC connection routed over the same links. Speeds are the median of three 8-second runs, in Mbit/s.
+
+| Network, per link | Links | Plain, Cubic | Nested, Cubic | Plain, BBR3 | Nested, BBR3 |
+|---|---|---|---|---|---|
+| 20 Mbit/s, 10 ms, no loss | 1 | 19.2 | 18.6 | 18.7 | 17.5 |
+| | 2 | 19.2 | 18.6 | 18.5 | 14.3 |
+| | 4 | 19.2 | 18.5 | 17.8 | 15.7 |
+| 20 Mbit/s, 10 ms, 1% loss | 1 | 5.9 | 5.3 | 16.1 | 15.0 |
+| | 2 | 2.1 | 2.0 | 12.4 | 11.0 |
+| | 4 | 0.6 | 0.6 | 9.3 | 4.0 |
+| 2 Mbit/s, 50 ms, 2% loss | 1 | 0.9 | 0.8 | 1.7 | 1.3 |
+| | 2 | 0.3 | 0.3 | 1.2 | 1.0 |
+| | 4 | 0.2 | 0.2 | 1.1 | 0.8 |
+
+- **Nesting costs little on a clean network.** With Cubic it is about 3% slower, at one link or four.
+- **Loss matters far more than nesting.** Cubic, the default, collapses on lossy links with or without nesting. BBR3 at both layers was between 1.6 and 7 times faster than nested Cubic there. BBR3 for the hops with Cubic inside gained nothing.
+- **BBR3 costs some speed when nested,** between 6% and 22% on a clean network, and more than half over four links with 1% loss. The spread between runs was wide with loss, so treat those figures as rough.
+- **Acknowledgements don't pile up.** Nesting raised return packets on each link by up to about 2.5 times, and usually by about 2. They didn't multiply with each hop.
+- **Packet size.** Each link must carry at least 1,247 bytes of UDP payload, with 9 bytes allowed for a mesh header. That is an MTU of 1,275 over IPv4 or 1,295 over IPv6. A link with an MTU of 1,280, such as one over Tailscale or WireGuard, just fits over IPv4 and doesn't over IPv6. Near the limit, `noq`'s MTU discovery has to be set to search in smaller steps than its default.
+- **The queue for each hop** made no clear difference between 32 KB and 1 MB.
+
+**Moving a live connection.** With a relay open as a backup path, the direct link was cut during a transfer and later restored.
+
+| How the dead path is dropped | Longest pause |
+|---|---|
+| The mesh closes it after 400 ms of silence | 0.9 s |
+| The mesh closes it after 1 s of silence | 1.5 s |
+| `noq` closes it, with a path idle timeout of 3 s | 3.5 s |
+| Never dropped during the outage (idle timeout of 30 s) | No recovery until the direct link returned |
+
+The connection survived, and moved back to the direct path with no noticeable pause. Relaying needs these rules:
+
+- `noq` keeps preferring a path marked available after it goes dead. Marking it as a backup isn't enough, because data already sent on it isn't resent until the path is closed. The mesh must probe paths and close dead ones.
+- `noq` doesn't copy a path's status to the other end, so each end has to apply the same choice. In an early run without this, the relay path was dropped as well and the connection failed.
+- Once a direct path is closed, the mesh has to try opening it again.
+
+**Not covered.** The tests ran in one process, with no real network, real devices, CPU limits or competing traffic. Sharing traffic across several paths wasn't tested properly. An early run that shared a direct link and a relay reached 32 Mbit/s over two 20 Mbit/s routes, which is promising. One of the 162 speed runs moved no data at all (four links, no loss, Cubic, 1 MB queue). It didn't happen again in 40 reruns and wasn't explained, so watch for it.
+
 ### Protocol crate
 
 The protocol goes in a standalone crate, because it has to run without Seedling in phone apps and on users' computers, Windows included.
@@ -229,6 +271,9 @@ Félix put joining through Canopy ahead of relays, and expects parts of both to 
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
 - [ ] How much work is the `noq` swap?
+- [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
+- [ ] Why did one nested transfer stall completely in testing?
+- [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
 - [ ] How does Canopy mark a call relayed through a peer, so that the topology isn't misread? (canopy A9)
 
 ## Trade-offs
@@ -251,6 +296,8 @@ Félix put joining through Canopy ahead of relays, and expects parts of both to 
 - A distrusted signer's approvals stop counting everywhere, and a retired signer's don't.
 - A server can't add a distrust entry by itself.
 - A device can't connect to another device's service, directly or through a relay.
+- A live transfer moves to a relay within about a second of the direct link failing, and back again when it returns.
+- Nested transfers run for hours over lossy links without stalling.
 - A scanner without the stealth secret gets no answer to any packet, including an unknown version and a short connection ID.
 - Two cloned machines don't share an identity.
 - A discovery query during a partition says that some nodes couldn't be asked.
