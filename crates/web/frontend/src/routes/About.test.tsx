@@ -10,6 +10,20 @@ const about: AboutResult = {
   publisher: "https://www.bes.au",
   notice: "Copyright © 2026 Beyond Essential Systems\n\nSeedling is free software.",
   licence: "GNU GENERAL PUBLIC LICENSE\nVersion 3",
+  infrastructure: [
+    {
+      name: "CoreDNS",
+      version: "1.12.1",
+      licence: "Apache-2.0",
+      address: "https://github.com/coredns/coredns",
+    },
+    {
+      name: "PostgreSQL",
+      version: null,
+      licence: "PostgreSQL",
+      address: "https://github.com/postgres/postgres",
+    },
+  ],
   listing: {
     packages: [
       {
@@ -58,6 +72,23 @@ describe("About", () => {
     expect(screen.queryByText(/GNU GENERAL PUBLIC LICENSE/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "GNU General Public License v3" }));
     expect(screen.getByText(/GNU GENERAL PUBLIC LICENSE/)).toBeTruthy();
+  });
+
+  // spec: LIC#infrastructure-software-credits
+  it("credits the infrastructure software, and says where a version varies", async () => {
+    await render();
+    const table = within(screen.getByRole("table", { name: "Runs alongside Seedling" }));
+    const rows = table
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
+    expect(rows).toEqual([
+      ["CoreDNS", "1.12.1", "Apache-2.0"],
+      ["PostgreSQL", "Varies", "PostgreSQL"],
+    ]);
+    expect(table.getByRole("link", { name: "CoreDNS" }).getAttribute("href")).toBe(
+      "https://github.com/coredns/coredns",
+    );
   });
 
   it("lists every package, and opens one to its address and texts", async () => {

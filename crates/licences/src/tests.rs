@@ -55,6 +55,9 @@ fn the_whole_listing_is_written_with_each_text_once() {
     assert!(all.starts_with(NOTICE));
     assert!(all.contains(SOURCE));
     assert!(
+        all.contains("\nPostgreSQL varies\nPostgreSQL\nhttps://github.com/postgres/postgres\n")
+    );
+    assert!(
         all.contains(
             "ape 1.2.3\nMIT OR Apache-2.0\nhttps://example.com/ape\nLicence texts: 1, 2\n"
         )
@@ -73,6 +76,7 @@ fn a_build_without_a_listing_says_so() {
     assert!(all.starts_with(NOTICE));
     assert!(all.contains(NO_LISTING));
     assert!(!all.contains("third-party packages"));
+    assert!(all.contains("\nTayga "));
 }
 
 // spec: LIC#package-contents
@@ -88,4 +92,10 @@ fn an_embedded_listing_is_whole() {
             "{package:?}"
         );
     }
+}
+
+// spec: LIC#infrastructure-software-credits
+#[test]
+fn infrastructure_software_is_in_name_order() {
+    assert!(INFRASTRUCTURE.is_sorted_by_key(|i| i.name.to_lowercase()));
 }

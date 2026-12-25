@@ -5676,6 +5676,7 @@ dependencies = [
  "saphyr-parser",
  "secrecy",
  "seedling-bundle",
+ "seedling-licences",
  "seedling-protocol",
  "semver",
  "serde",

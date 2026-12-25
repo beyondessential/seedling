@@ -346,3 +346,8 @@ Defined in [LIC](licensing.md#licence-notice).
 
 The record a Seedling release carries of the third-party packages in it and their licences.
 Defined in [LIC](licensing.md#package-listing).
+
+### Infrastructure software
+
+The third-party software the runtime runs in containers of its own to serve every app.
+Defined in [LIC](licensing.md#infrastructure-software).

@@ -37,6 +37,23 @@ fn about_prints_the_version_addresses_and_notice() {
 
 // spec: CLI#about
 #[test]
+fn infrastructure_software_is_printed_one_to_a_line_without_a_listing() {
+    let out = printed(Some(&AboutCommand::Infrastructure), None).unwrap();
+    let rows: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(rows.len(), INFRASTRUCTURE.len());
+    assert!(rows.contains(&vec![
+        "PostgreSQL",
+        "varies",
+        "PostgreSQL",
+        "https://github.com/postgres/postgres"
+    ]));
+}
+
+// spec: CLI#about
+#[test]
 fn packages_are_printed_one_to_a_line() {
     assert_eq!(
         printed(Some(&AboutCommand::Packages), Some(&sample())).unwrap(),

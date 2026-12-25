@@ -4,12 +4,16 @@
 use std::io::{self, Write};
 
 use clap::Subcommand;
-use seedling_licences::{LICENCE, Listing, NO_LISTING, NOTICE, PUBLISHER, SOURCE, listing};
+use seedling_licences::{
+    INFRASTRUCTURE, LICENCE, Listing, NO_LISTING, NOTICE, PUBLISHER, SOURCE, listing,
+};
 
 #[derive(Subcommand)]
 pub(super) enum AboutCommand {
     /// Print the full text of Seedling's licence
     Licence,
+    /// List the software Seedling runs in its own containers, with its licences
+    Infrastructure,
     /// List the third-party packages in Seedling with their licences
     Packages,
     /// Print a third-party package's licence texts
@@ -48,9 +52,37 @@ fn run<'a>(
             writeln!(out, "\n{NOTICE}")
         }
         Some(AboutCommand::Licence) => write!(out, "{LICENCE}"),
+        Some(AboutCommand::Infrastructure) => infrastructure(out),
         Some(AboutCommand::Packages) => packages(listing()?, out),
         Some(AboutCommand::Package { name }) => package(listing()?, name, out),
     }
+}
+
+// spec: LIC#infrastructure-software-credits
+fn infrastructure(out: &mut impl Write) -> io::Result<()> {
+    let width = |of: fn(&seedling_licences::Infrastructure) -> &'static str| {
+        INFRASTRUCTURE
+            .iter()
+            .map(|i| of(i).len())
+            .max()
+            .unwrap_or(0)
+    };
+    let (name, version, licence) = (
+        width(|i| i.name),
+        width(|i| i.shown_version()),
+        width(|i| i.licence),
+    );
+    for i in &INFRASTRUCTURE {
+        writeln!(
+            out,
+            "{:name$}  {:version$}  {:licence$}  {}",
+            i.name,
+            i.shown_version(),
+            i.licence,
+            i.address
+        )?;
+    }
+    Ok(())
 }
 
 fn packages(listing: &Listing, out: &mut impl Write) -> io::Result<()> {

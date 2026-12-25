@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use seedling_licences::{LICENCE, NOTICE, PUBLISHER, SOURCE, listing};
+use seedling_licences::{INFRASTRUCTURE, LICENCE, NOTICE, PUBLISHER, SOURCE, listing};
 use serde_json::{Value, json};
 
 use crate::own_method::reply;
@@ -28,6 +28,7 @@ fn response() -> Value {
         "publisher": PUBLISHER,
         "notice": NOTICE,
         "licence": LICENCE,
+        "infrastructure": INFRASTRUCTURE,
         "listing": listing(),
     })))
 }
@@ -46,6 +47,19 @@ mod tests {
         assert_eq!(result["notice"], NOTICE);
         assert_eq!(result["licence"], LICENCE);
         assert_eq!(result["listing"], json!(listing()));
+        let infrastructure = result["infrastructure"].as_array().unwrap();
+        assert_eq!(infrastructure.len(), INFRASTRUCTURE.len());
+        for (given, software) in infrastructure.iter().zip(&INFRASTRUCTURE) {
+            assert_eq!(
+                *given,
+                json!({
+                    "name": software.name,
+                    "version": software.version,
+                    "licence": software.licence,
+                    "address": software.address,
+                })
+            );
+        }
     }
 
     // spec: WEB#about

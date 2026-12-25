@@ -407,7 +407,17 @@ The result is an object with these members.
 | `publisher` | string | the address of Beyond Essential Systems |
 | `notice` | string | the [licence notice](../licensing.md#licence-notice), its paragraphs separated by blank lines |
 | `licence` | string | the full text of Seedling's licence |
+| `infrastructure` | array of objects | the [infrastructure software](../licensing.md#infrastructure-software-credits), in name order |
 | `listing` | object or null | the [package listing](../licensing.md#package-listing), or `null` in a build that carries none |
+
+Each object of `infrastructure` has these members.
+
+| member | type | meaning |
+| --- | --- | --- |
+| `name` | string | the software's name |
+| `version` | string or null | its version, or `null` where the host decides it |
+| `licence` | string | its SPDX licence expression |
+| `address` | string | the `https` address where its source is published |
 
 `listing` has the member `texts`, an array of the distinct licence texts, and the member `packages`, an array in name order of objects with these members.
 

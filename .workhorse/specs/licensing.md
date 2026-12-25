@@ -4,7 +4,7 @@ id: LIC
 
 # Licensing
 
-Applies to the licence Seedling is distributed under, and to the record a Seedling release carries of the third-party packages in it and their licences.
+Applies to the licence Seedling is distributed under, to the record a Seedling release carries of the third-party packages in it and their licences, and to the credit it gives the software it runs beside itself.
 
 ## Borrowed terms
 
@@ -22,6 +22,10 @@ The statement of Seedling's copyright, of the licence Seedling is distributed un
 ### Package listing
 
 The record a Seedling release carries of every third-party package in it, with each package's licence.
+
+### Infrastructure software
+
+Third-party software that is not in a release, and that the runtime runs in containers of its own to serve every app: the [proxy](runtime/proxy.md), the [resolver](runtime/resolver.md), the [NAT64 translator](runtime/nat64.md) and [Postgres clusters](runtime/postgres/clusters.md).
 
 ## Seedling's licence
 
@@ -60,7 +64,16 @@ A release MUST NOT be built while a package in it names a licence that has no st
 
 The programs of a release and the console MUST all carry the same package listing.
 They MUST be able to show it without network access beyond what they otherwise need.
-Started with `--licences`, the daemon MUST print the licence notice, the address of Seedling's source and every entry of the package listing with its texts, and exit without starting.
+Started with `--licences`, the daemon MUST print the licence notice, the address of Seedling's source, the [infrastructure software](#infrastructure-software-credits) and every entry of the package listing with its texts, and exit without starting.
 
 A build that is not a release MAY carry no package listing.
 Wherever such a build would show the listing, it MUST say that it carries none, and MUST NOT show an empty one.
+
+## Infrastructure software credits
+
+Every build MUST carry a list of the [infrastructure software](#infrastructure-software), in name order, which includes the third-party plugins built into the proxy.
+Each entry MUST hold the software's name, its SPDX licence expression, and the address where its source is published.
+Each entry MUST also hold the version the runtime of that build runs, except where the host decides the version, as it does through its [Postgres catalog](runtime/postgres/clusters.md#host-catalog).
+
+> [!NOTE]
+> A host pulls this software from where it is published, so it is credited apart from the packages a release holds.

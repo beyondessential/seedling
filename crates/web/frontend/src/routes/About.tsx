@@ -18,7 +18,12 @@ import {
 import { memo, type ReactNode, useDeferredValue, useMemo, useState } from "react";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useOiQuery } from "../hooks/useOi";
-import type { AboutResult, LicensedPackage, PackageListing } from "../lib/types";
+import type {
+  AboutResult,
+  InfrastructureSoftware,
+  LicensedPackage,
+  PackageListing,
+} from "../lib/types";
 
 function ExternalLink({ href, children }: { href: string; children?: ReactNode }) {
   return (
@@ -102,6 +107,36 @@ function OwnLicence({ notice, licence }: { notice: string; licence: string }) {
       </ButtonBase>
       {open && <LicenceText divided>{licence}</LicenceText>}
     </Paper>
+  );
+}
+
+// spec: LIC#infrastructure-software-credits
+function Infrastructure({ software }: { software: InfrastructureSoftware[] }) {
+  return (
+    <TableContainer component={Paper} variant="outlined">
+      <Table size="small" aria-label="Runs alongside Seedling" sx={{ tableLayout: "fixed" }}>
+        <TableHead>
+          <TableRow>
+            <TableCell sx={{ width: "34%" }}>Software</TableCell>
+            <TableCell sx={{ width: "20%" }}>Version</TableCell>
+            <TableCell>Licence</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {software.map((s) => (
+            <TableRow key={s.name} sx={{ "&:last-child td": { borderBottom: 0 } }}>
+              <TableCell sx={{ overflowWrap: "anywhere" }}>
+                <ExternalLink href={s.address}>{s.name}</ExternalLink>
+              </TableCell>
+              <TableCell sx={{ color: "text.secondary", overflowWrap: "anywhere" }}>
+                {s.version ?? "Varies"}
+              </TableCell>
+              <TableCell>{s.licence}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
   );
 }
 
@@ -255,6 +290,12 @@ export default function About() {
               Licence
             </Typography>
             <OwnLicence notice={data.notice} licence={data.licence} />
+          </Box>
+          <Box sx={{ mt: 4 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
+              Runs alongside Seedling
+            </Typography>
+            <Infrastructure software={data.infrastructure} />
           </Box>
           <Box sx={{ mt: 4 }}>
             {data.listing ? (

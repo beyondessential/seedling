@@ -333,6 +333,7 @@ The console MUST keep the view current from the `WebSessionStarted`, `WebSession
 The console MUST offer an about view at the path `/about`, reached from its navigation.
 It MUST show the version of the web interface that serves the console, a link to Seedling's [source](../licensing.md#seedlings-licence), and a link to Beyond Essential Systems at `https://www.bes.au`.
 It MUST show the [licence notice](../licensing.md#licence-notice), and let the operator open the full text of Seedling's licence.
+It MUST list the [infrastructure software](../licensing.md#infrastructure-software-credits), with the name, version and licence of each and a link to its address, and MUST say where a version varies between hosts.
 
 The view MUST list every package of the [package listing](../licensing.md#package-listing), with its name, version and licence, in name order.
 It MUST let the operator open any package's licence texts and follow a link to its address.

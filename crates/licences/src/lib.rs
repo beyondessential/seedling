@@ -54,6 +54,68 @@ pub struct Package {
     pub texts: Vec<usize>,
 }
 
+/// Software that is not in a release, and that the runtime runs in containers
+/// of its own.
+// spec: LIC#infrastructure-software-credits
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Infrastructure {
+    pub name: &'static str,
+    /// `None` where the host decides it.
+    pub version: Option<&'static str>,
+    /// An SPDX licence expression.
+    pub licence: &'static str,
+    pub address: &'static str,
+}
+
+/// The versions are those of the images the runtime pins, which a test in
+/// `seedling-core` holds them to.
+// spec: LIC#infrastructure-software-credits
+pub const INFRASTRUCTURE: [Infrastructure; 6] = [
+    Infrastructure {
+        name: "Caddy",
+        version: Some("2.11.9"),
+        licence: "Apache-2.0",
+        address: "https://github.com/caddyserver/caddy",
+    },
+    Infrastructure {
+        name: "caddy-l4",
+        version: Some("0.1.3"),
+        licence: "Apache-2.0",
+        address: "https://github.com/mholt/caddy-l4",
+    },
+    Infrastructure {
+        name: "caddy-ratelimit",
+        version: Some("5625512"),
+        licence: "Apache-2.0",
+        address: "https://github.com/mholt/caddy-ratelimit",
+    },
+    Infrastructure {
+        name: "CoreDNS",
+        version: Some("1.12.1"),
+        licence: "Apache-2.0",
+        address: "https://github.com/coredns/coredns",
+    },
+    Infrastructure {
+        name: "PostgreSQL",
+        version: None,
+        licence: "PostgreSQL",
+        address: "https://github.com/postgres/postgres",
+    },
+    Infrastructure {
+        name: "Tayga",
+        version: Some("0.9.6"),
+        licence: "GPL-2.0-or-later",
+        address: "https://github.com/apalrd/tayga",
+    },
+];
+
+impl Infrastructure {
+    /// The version as it is shown.
+    pub fn shown_version(&self) -> &'static str {
+        self.version.unwrap_or("varies")
+    }
+}
+
 /// The listing this build carries, or `None` in a development build made
 /// without one. An optimised build always has one.
 // spec: LIC#package-contents
@@ -84,12 +146,22 @@ fn write_heading(package: &Package, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "{}", package.address)
 }
 
-/// Write the licence notice, the source's address and every entry of
-/// `listing`, each distinct text once with the packages it belongs to pointing
+/// Write the licence notice, the source's address, the infrastructure software
+/// and every entry of `listing`, each distinct text once with the packages it belongs to pointing
 /// at it by number.
 // spec: LIC#package-contents
 pub fn write_all(listing: Option<&Listing>, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "{NOTICE}\n\nSource: {SOURCE}\n")?;
+    // spec: LIC#infrastructure-software-credits
+    writeln!(
+        out,
+        "Seedling runs this software in containers of its own. It is not included in Seedling."
+    )?;
+    for software in &INFRASTRUCTURE {
+        writeln!(out, "\n{} {}", software.name, software.shown_version())?;
+        writeln!(out, "{}\n{}", software.licence, software.address)?;
+    }
+    writeln!(out)?;
     let Some(listing) = listing else {
         return writeln!(out, "{NO_LISTING}");
     };
