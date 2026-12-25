@@ -20,7 +20,7 @@ The behaviour is in R10's mesh specs, and the formats are in this card's own spe
 
 ## Open questions
 
-- [ ] What is BES's private enterprise number? The certificate extension needs one, and IANA's list on 25 December 2026 had no entry found under "Beyond Essential", "beyondessential" or "bes.au". Registering is free, and a person has to do it. An identifier made from a UUID needs no registration, but `rcgen` takes 64-bit parts and can't write one
+- [ ] Replace the stand-in enterprise number. BES has none that could be found in IANA's list on 25 December 2026, so the certificate extension uses 32473, which RFC 5612 sets aside for examples. Félix expects to get the real one in the week of 28 December 2026, and R10 has been asked for a card to swap it in. Keep the number in one constant. Nodes with different numbers can't connect, so the swap has to land before any mesh is in use
 - [ ] Which CBOR crate? `ciborium` and `minicbor` are the candidates, and the encoding has to be deterministic
 - [ ] Does grove depend on `seedling-protocol` for the provider? That crate also brings in the operator interface's client, which a phone app has no use for
 

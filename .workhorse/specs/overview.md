@@ -56,6 +56,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 | [RFC 5915](https://www.rfc-editor.org/rfc/rfc5915) | elliptic-curve private keys, under [CLI](interface/client.md) |
 | [RFC 5958](https://www.rfc-editor.org/rfc/rfc5958) | private key encoding, under [CLI](interface/client.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md) |
 | [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) | X.509 certificates and SubjectPublicKeyInfo, under [TRN](interface/transport.md), [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md), [MWIR](mesh/wire.md) |
+| [RFC 5612](https://www.rfc-editor.org/rfc/rfc5612) | the enterprise number for examples, under [MWIR](mesh/wire.md) |
 | [RFC 2986](https://www.rfc-editor.org/rfc/rfc2986) | certificate signing requests, under [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [TCAN](runtime/tls/canopy.md) |
 | [RFC 7468](https://www.rfc-editor.org/rfc/rfc7468) | PEM encoding, under [TLS](runtime/tls/certificates.md), [TLSM](interface/tls.md), [CNPY](runtime/canopy.md) |
 | [RFC 9525](https://www.rfc-editor.org/rfc/rfc9525) | service identity and wildcard matching, under [TLS](runtime/tls/certificates.md) |

@@ -238,7 +238,7 @@ It MUST be an X.509 version 3 certificate whose public key is the mesh key, sign
 | validity | from 1 January 1970 at 00:00:00 UTC to 31 December 9999 at 23:59:59 UTC |
 | extensions | the statement extension, not marked critical, and no other |
 
-The statement extension MUST have the object identifier `1.3.6.1.4.1.<BES>.1.1`, where `<BES>` is the private enterprise number of Beyond Essential Systems.
+The statement extension MUST have the object identifier `1.3.6.1.4.1.32473.1.1`.
 Its value MUST be a CBOR array in deterministic encoding, of the node's public identity key as a byte string and then the [mesh key statement](#mesh-key-statements) for the certificate's mesh key.
 
 A node that receives a node certificate MUST take from it only the public key and the statement extension, and MUST ignore everything else in it, its dates included.
@@ -246,6 +246,10 @@ A node that receives a node certificate MUST take from it only the public key an
 > [!NOTE]
 > The certificate is only the envelope that TLS has for a statement.
 > What proves the node is the identity key's signature inside it, and no certificate authority or clock has a part in that.
+
+> [!NOTE]
+> The 32473 in the object identifier is the enterprise number that [RFC 5612](https://www.rfc-editor.org/rfc/rfc5612) sets aside for examples.
+> It stands in for a number of BES's own, and two nodes that use different numbers cannot connect.
 
 ## Connection opening
 
