@@ -129,7 +129,11 @@ There are no bulk invites.
 ### Staying hidden
 
 - A node ignores anyone who doesn't know the mesh's stealth secret, and no identifiers appear on the wire.
-- There is one stealth secret per mesh, rotated every 90 days. Old ones are answered for a year, so that offline nodes can return. A removed device could detect the mesh until then, but not connect to it. It hides the mesh and grants no trust **(proposed)**.
+- There is one stealth secret per mesh. It protects the first packets of a connection, and the mesh's QUIC version number is derived from it, so neither is a fixed value a scanner can look for.
+- The secret is permanent, and changes only when an operator rotates it or when a mesh is split or merged. A schedule would lock out the long-disconnected sites the mesh exists for, and wouldn't remove anyone, since old secrets have to keep being answered while any node might still hold one **(proposed)**.
+- After a rotation, nodes keep answering the old secret until an operator stops them. The console lists the nodes not yet on the new one, so that the operator can see when nothing is left to strand **(proposed)**.
+- A node removed from the mesh keeps the secret, so it can still tell that the mesh is there until the secret is rotated. It can't connect, because the distrust list is what removes it. Rotation is for a secret that has leaked.
+- The secret hides the mesh and grants no trust.
 - The aim is to give nothing away to strangers. Partners are told about the mesh openly, through the existing port and address requirements.
 
 ### Relaying and paths
@@ -212,6 +216,8 @@ Move from `ring` to `aws-lc-rs`, as the first card. Checked on 25 December 2026:
 | `fips204` 0.5.2 | Yes | Pure Rust. Two advisories in December 2026, both fixed |
 | `ring` 0.17.14 | No | Seedling's current provider |
 
+- **Landed in #S10 on 25 December 2026.** All of Seedling's TLS uses `aws-lc-rs`, and `ring` is out of the build on every release platform. The crypto provider is built in one place in the protocol crate, naming its key exchange groups rather than taking the provider's defaults, whose order a build feature decides. The mesh uses that same provider rather than making its own, so that one place sets the algorithms.
+- #S10 also put the key exchange rules in the operator interface's transport spec: both ends support X25519MLKEM768 and X25519, a client that has the first lists it ahead of everything else, and the server takes the first group the client lists that it supports. The mesh follows the same rules, except that it requires X25519MLKEM768 on both ends, since every node is ours and there are no older clients to carry.
 - `aws-lc-rs` is already in Seedling's dependency tree.
 - `noq`'s other route to ML-KEM, its `ring-ml-kem` feature, uses the `ml-kem` crate, whose README also says it has never been audited.
 - Identity keys: ML-DSA-65. The alternative was SLH-DSA-128s, and LMS and XMSS were ruled out.
@@ -298,7 +304,7 @@ Stealth traffic has no pattern to match, so the way to allow it is a rule by por
 
 Félix put joining through Canopy ahead of relays, and expects parts of both to land together. The rest of the order was proposed and not objected to. The work cards on R10 follow it.
 
-1. Move from `ring` to `aws-lc-rs`, with post-quantum key exchange
+1. Move from `ring` to `aws-lc-rs`, with post-quantum key exchange **(landed, #S10)**
 2. Swap `quinn` for `noq`
 3. Encrypted, hidden connections between two nodes, with key rotation, and testing them on a FortiGate
 4. The two lists, and joining by ticket
@@ -315,7 +321,6 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Open questions
 
-- [ ] Is a year long enough to keep answering an old stealth secret? It should outlast the longest that a facility has been offline and still come back
 - [ ] Final sizes for the parts of a mesh address, and the prefix
 - [ ] How does a stock FortiGate treat stealth QUIC and plain QUIC, on default settings and with unknown traffic blocked?
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
