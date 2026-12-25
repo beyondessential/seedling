@@ -75,7 +75,7 @@ On upgrade, the package MUST restart `seedling.service` and `seedling-web.servic
 
 ## Removal
 
-On removal, the package MUST stop and disable each of its units.
+On removal, the package MUST stop and disable each of its units, and MUST stop, disable and remove the unit of the [mesh process](linux.md#mesh-process), which the runtime writes.
 On purge, the package MUST also delete `/var/lib/seedling`, `/var/log/seedling`, `/etc/seedling` and `/etc/bestool/seedling.key`.
 
 > [!NOTE]
