@@ -42,7 +42,7 @@ Items marked **(proposed)** were suggested and not objected to, but Félix hasn'
 - One machine can run several identities at once, in the same mesh or different ones, so that a new identity can be set up before the old one is shut down. In each mesh one of them is marked primary, and all outgoing connections use it. An operator switches it once the new one is ready.
 - Mesh keys rotate automatically every 7 to 45 days, jittered across nodes, with enough overlap that a node cut off for a long time isn't locked out.
 - Old mesh keys are rejected by a counter and not a clock. A node restored from a snapshot is told the latest counter its peers have seen, and signs a higher one.
-- Two machines could share an identity only if one was cloned without a TPM, with sealing turned off, or along with a virtual TPM. Otherwise the clone can't unseal Seedling's secret key, and Seedling already refuses to start. A restored node's counter jumps once, while clones keep overtaking each other. When that happens, both machines file a fault, and the operator gives one of them a new identity. Seedling doesn't choose which.
+- Two machines could share an identity only if one was cloned without a TPM, with sealing turned off, or along with a virtual TPM. Otherwise the clone can't unseal its keys, and Seedling already refuses to start in that case. A restored node's counter jumps once, while clones keep overtaking each other. When that happens, both machines file a fault, and the operator gives one of them a new identity. Seedling doesn't choose which.
 - One mesh can hold several key algorithms at once. An upgrade happens in two steps: every node learns to accept the new one, then nodes start using it. Each mesh has a minimum setting, so that old algorithms can be turned off.
 - The certificate in the handshake only carries the mesh key and the identity key's signature. There is no certificate authority.
 
@@ -155,11 +155,12 @@ There are no bulk invites.
 
 ### Carrying traffic
 
-- TCP travels as QUIC streams, and UDP as QUIC datagrams. A UDP packet too big for a datagram goes on a short-lived stream **(proposed)**.
-- ICMP is handled for at least some types. IP encapsulation has a frame type reserved and stays unbuilt until something needs it **(proposed)**.
-- An app's TCP connection completes only once the far end has answered, so that a server that is down looks down **(proposed)**.
-- The receiving app sees the originating node's mesh address as the source **(proposed)**.
-- Restarting the mesh may drop open TCP connections. The mesh runs as its own process, so that Seedling upgrades rarely restart it **(proposed)**.
+- TCP travels as QUIC streams, and UDP as QUIC datagrams. A UDP packet too big for a datagram goes on a short-lived stream.
+- ICMP is handled for at least some types. IP encapsulation has a frame type reserved and stays unbuilt until something needs it.
+- An app's TCP connection completes only once the far end has answered, so that a server that is down looks down.
+- The receiving app sees the originating node's mesh address as the source.
+- Restarting the mesh may drop open TCP connections. The mesh runs as its own process from the start, so that Seedling upgrades rarely restart it. A Seedling and a mesh process of different versions have to keep working together.
+- The mesh process keeps its own keys, lists and other state, and works without asking Seedling anything. Seedling tells it which services to expose and link, and reads its status, over one local interface **(proposed)**.
 
 ### Addresses and names
 
@@ -204,6 +205,7 @@ There are three uses:
 - Softening planned restarts, by starting a new process while the old one finishes its connections. Connection IDs should be chosen so that packets can be sorted between the two.
 - A fallback over TCP port 6374 for sites where UDP can't be used. It couldn't be as well hidden, because a TCP port shows that it is open before the caller has proven anything. A users' network that allows only web traffic would still need something on port 443.
 - Removing a node through Canopy.
+- Running the mesh on a server that doesn't have Seedling. The separate process makes this possible, and supporting it properly, with its own installing, upgrading and way to manage it, is a separate question.
 
 ## Implementation options
 
@@ -340,6 +342,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ## Trade-offs
 
+- **A separate mesh process, and not part of the daemon.** It is one more thing to supervise, and versions have to be matched, but a Seedling upgrade doesn't cut off a sync, and splitting it out later would be harder.
 - **QUIC over QUIC, and not packet forwarding.** Forwarding is faster, but needs a separate plain UDP path and started at one hop. Nesting adds one extra layer however many hops there are. A faster path could follow.
 - **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. Keeping the identity key out of TLS also frees its algorithm from what TLS libraries support.
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
@@ -365,6 +368,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A device signer with no server in reach distrusts a stolen phone, and the entry spreads once it next meets a peer.
 - A device signer's entry against a host node is ignored everywhere.
 - A device can't connect to another device's service, directly or through a relay.
+- A transfer over the mesh carries on through an upgrade of Seedling.
 - A live transfer moves to a relay within about a second of the direct link failing, and back again when it returns.
 - Nested transfers run for hours over lossy links without stalling.
 - Someone recording the network can't match two connections to the same mesh by any fixed bytes in them.
