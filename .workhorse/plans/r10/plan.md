@@ -14,6 +14,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [x] Hidden, encrypted connections between two nodes (#F11)
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
+- [ ] The crypto provider back in the protocol crate, before R10's first pull request
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket
 - [ ] Services linked between hosts, with the connection log
@@ -30,7 +31,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 ## Structure
 
 - **Protocol crate.** The protocol goes in a standalone crate (grove), because it has to run without Seedling in phone apps and on users' computers, Windows included. It holds no Seedling types and does no supervision, storage layout or container networking of its own. It keeps no keys either: the program around it hands it an identity's 32-byte seed, and takes its state back through a trait.
-- **Crates.** The crypto provider is in `seedling-tls`, which `seedling-protocol` and grove both use, so that a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
+- **Crates.** #F11 split the crypto provider into a published crate, `seedling-tls`, for grove to share. It goes back into `seedling-protocol`, because grove replaces the one thing that provider sets, its key exchange groups. Grove takes `aws-lc-rs`'s default provider directly, and doesn't depend on `seedling-protocol`, so a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
 - **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself.
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh view needs a command as well.
@@ -67,7 +68,7 @@ What #F11 found building grove, which later cards have to keep true:
 
 ## Cryptography
 
-- The mesh uses the crypto provider that #S10 built, now in `seedling-tls`, rather than making its own, so that one place sets the algorithms. That provider names its key exchange groups, because a build feature decides the order of `aws-lc-rs`'s defaults. Grove narrows them to X25519MLKEM768.
+- The mesh uses `aws-lc-rs`'s default provider with X25519MLKEM768 as its only key exchange group. It shares no provider with operator connections, since the groups are all that theirs changes.
 - **Node IDs:** SHA-256 of the identity key, as for operator key fingerprints. Félix chose it over BLAKE3, whose speed doesn't matter for hashing one key and which would be one more dependency to build for phones.
 - **Key exchange:** X25519MLKEM768, required on both ends. Operator connections also accept X25519 for older clients, and the mesh has none to carry.
 - **Identity keys:** ML-DSA-65. SLH-DSA-128s was the alternative, and LMS and XMSS were ruled out.
@@ -210,10 +211,6 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - Joining a multicast group of the mesh's own would give the mesh away, because a host announces its group memberships to the local network. The IPv6 all-nodes address and IPv4 broadcast need no announcement.
 - Sending beacons and their answers from and to port 6374 puts them under the firewall rule that card already adds for UDP 6374.
 - A beacon carries no identity, which MCON now requires. It is the one thing sent under the stealth secret alone, so anything in it can be gathered by listening on a local network, which no other part of the design allows and no node could notice. #F11 found this while writing the threat model.
-
-## For a person to do
-
-- [ ] Before the first release after R10's first pull request lands, publish `seedling-tls` once by hand and name this repository as its trusted publisher on crates.io. The release workflow can't publish a crate that doesn't exist yet, and `seedling-protocol` can't be published without it
 
 ## Open questions
 
