@@ -23,7 +23,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] Service discovery
 - [ ] Phones and laptops
 - [ ] Follow-ups: splitting and merging, then taking over hostnames and IP addresses
-- [ ] FortiGate handling, last because there's no FortiGate to test with. Nothing waits for it, and it can move up once there is one
+- [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
 Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository.
 
@@ -87,7 +87,7 @@ Tested on `noq` 1.7.0. It lets us supply our own keys for the first packets thro
 
 The secret covers the packets that open a connection and nothing after them. Félix decided against disguising the rest: masking the QUIC version would have hidden only that the traffic is QUIC, while the addresses, the port and the timing already show that two hosts are talking. The mesh uses QUIC version 1 as everyone else does, so there is no private version to hide, and a connection once open doesn't depend on the secret at all. That also means a rotation can't interrupt a connection, and no former secret has to be kept for one.
 
-What this costs is that a firewall can recognise the traffic as QUIC. It can't read the packets that open a connection, or tell which mesh they belong to, but it can apply whatever policy it has for QUIC. That makes the FortiGate question below sharper rather than softer.
+A firewall can recognise the traffic as QUIC, which costs nothing, since sites are required to allow the port.
 
 ### Clocks between machines
 
@@ -172,15 +172,9 @@ The ratio also means the bytes an app sends and the bytes on the wire differ wid
 
 ## Firewalls
 
-From search summaries only, since the vendors' pages couldn't be opened:
+Sites are required to allow UDP 6374 between the hosts of a mesh. We can ask for that and will, so the design doesn't depend on what any firewall does by default. A firewall sees only the hosts' ordinary addresses, never mesh addresses, so the rule is by port and those addresses.
 
-- FortiGate passes traffic it can't identify by default (FortiOS 7.2.0 and 7.4.1), and admins can change that to block. It has inspected QUIC by default since 7.4.2, and it's unclear whether that applies beyond port 443.
-- Palo Alto's advice is to block unidentified UDP.
-- WatchGuard's default wasn't found.
-
-A firewall can recognise the traffic as QUIC, so the way to allow it is a rule by port and address, with application control and SSL inspection off for that rule. A firewall sees only the hosts' ordinary addresses, never mesh addresses.
-
-FortiGate inspecting QUIC by default since 7.4.2 matters more now that the traffic is recognisable as QUIC. If that inspection reaches beyond port 443, it meets a handshake it can't read, and what it does then is the first thing the FortiGate card has to find out.
+Trying the finished mesh through a FortiGate would be nice to have. It's a check of how the finished system behaves, and no design decision or other card waits for it.
 
 ### The host's own firewall
 
@@ -211,7 +205,6 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 
 ## Open questions
 
-- [ ] How does a stock FortiGate treat hidden QUIC and plain QUIC, on default settings and with unknown traffic blocked? Waits for the FortiGate card, so everything before it is built without knowing. A block may change the hiding design or bring the TCP fallback forward
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
 - [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
