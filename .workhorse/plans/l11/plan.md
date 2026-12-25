@@ -19,6 +19,14 @@ Félix wants upgrades to replace the mesh process by themselves without dropping
 
 This card reserves nothing for it. Connection IDs need no change, since only the issuing node reads its own and a successor can pass on whatever it doesn't recognise. What the drain needs from the old process is to give up the port, and Félix chose to leave that to the drain card, so the one upgrade from this card's mesh process replaces it outright. Until then, the specs here describe Replace as the only way, with its warning that connections can drop.
 
+## From the fresh review of the specs
+
+- **Grove closes on an untrusted peer today,** on both sides (`node/connection.rs`, the trust check after the counter's algorithm check). MWIR's Untrusted nodes has it wait for approvals instead, or hand over the distrust entry, so the connection needs a state before "trusted" in which only approvals are read. Without it, a host that has just joined can't connect to anyone its admitter hasn't told.
+- **The held statements list starts with a number, not a boolean,** so that a node can ask for the other end's approvals alone.
+- **The threat model** should say that an acceptor shows a stranger with the stealth secret no approvals, and that an opener following a beacon's answer can be asked for its own, which name signers of the mesh.
+- **A review is asked for again with each choice the operator makes,** so what each choice does is worked out in one place and not in each client.
+- **Leaving with nobody listening** goes ahead. Félix chose that over refusing or trying again later; the result says who heard it.
+
 ## Not covered by the drafts
 
 - What a review shows is tied to the change by a value the operator's client passes back. The build has to decide what goes into it: at least the nodes let in, what would become of each, and the entries.
@@ -36,3 +44,7 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [x] A host's address behind address translation goes only in its tickets, and is not announced. R10 answered otherwise: a host learns its addresses from peers by QUIC address discovery and from Canopy, announces them marked as learned (at most 8, dropped after 24 hours unseen), and a ticket carries every announced address with any the operator adds first. MWIR, MPRC and MSHM follow MCON's learned addresses. Asking Canopy belongs to R10's Canopy joining card, so MPRC only leaves room for the runtime to pass those addresses on. `noq` has address discovery off by default, so the mesh process turns it on for host nodes
 - [x] Beacons are sent only for trusted host nodes last reached on one of the node's local networks, or for every trusted host node while connected to none, and never for devices. R10 narrowed the assumption to this, in MCON
 - [x] "Join with a ticket" sits beside "New invite" once the mesh has several nodes. R10 agreed and added the button to its Mesh mockup; its dialog, and the warning on a ticket from a host that is alone, follow this card's two mockups
+- [ ] The primary identity signs approvals, distrust entries, confirmations and new stealth secrets, and its node type decides what the operator may ask for. In MWIR and MSHM
+- [ ] A second distrust entry against a node the host already distrusts waits for its own confirmation, as MTRU reads
+- [ ] The Mesh page shows what is wrong while the mesh process is unreachable or unreadable, and offers to discard what can't be read. "New invite" shows the announced addresses and takes more
+- [ ] A host in a mesh of one sends no beacons, though MCON has every node send them when it starts
