@@ -643,7 +643,7 @@ The contents are:
 
 ### Beacon sending
 
-A node MUST send beacons from the [mesh port](connections.md#mesh-port) to the mesh port, on each of its local networks, at the all-nodes address over IPv6 and at `255.255.255.255` over IPv4.
+A node that [sends beacons](connections.md#beacons) MUST send them from the [mesh port](connections.md#mesh-port) to the mesh port, on each of its local networks, at the all-nodes address over IPv6 and at `255.255.255.255` over IPv4.
 It MUST send one under each of its mesh's stealth secrets that it [accepts](connections.md#stealth-secrets), and MUST NOT send one under an invite's.
 A node MUST NOT join a multicast group in order to send or receive beacons.
 
@@ -657,7 +657,7 @@ It MUST start again when the node's network changes.
 
 ### Beacon answers
 
-A node MUST answer a beacon from the mesh port, to the address and port it came from, and under the stealth secret it was sealed with.
+A node that [answers a beacon](connections.md#beacons) MUST do so from the mesh port, to the address and port it came from, and under the stealth secret it was sealed with.
 A node MUST drop, without answering, a datagram with the QUIC bit clear when any of these holds:
 
 - it is not 46 bytes long, or its sealed part does not authenticate under a stealth secret of the node's mesh that it accepts;
