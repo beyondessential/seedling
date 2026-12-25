@@ -306,7 +306,9 @@ A node MUST abort the handshake unless all of these hold:
 
 > [!NOTE]
 > TLS has the acceptor show its certificate first.
-> A stranger who has got hold of the stealth secret can therefore learn a node's node ID and mesh ID by connecting to it, and those of a node that calls them.
+> A stranger who has got hold of the stealth secret can therefore learn a node's node ID and mesh ID by connecting to it.
+> The opener checks that certificate before it shows its own, so a stranger who answers in place of a given node learns nothing of the caller.
+> An opener with no given node in mind, such as one following the answer to a [beacon](connections.md#beacons), does show itself to whoever answers.
 
 ### Connection checks
 

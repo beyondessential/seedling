@@ -314,9 +314,12 @@ and is not a node of the mesh, can:
 
 - tell the mesh's traffic apart from other traffic, though not read it;
 - learn a node's node ID and mesh ID, and see its mesh key and public
-  identity key, by connecting to it or by answering at an address where that
-  node expects a peer, because each end shows its certificate within the
-  handshake ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));
+  identity key, by connecting to it, because the node that is called shows its
+  certificate first ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));
+- learn the same of a node on their local network that is looking for peers,
+  by answering its beacon and letting it connect. A node calling a particular
+  peer checks who answered before it shows its own certificate, so answering
+  in that peer's place gives them nothing;
 - recognise that node from then on, at whatever address it is found, since
   its node ID never changes.
 
@@ -332,7 +335,7 @@ Recording the network gives them none of the above. A node's certificate
 travels under keys drawn from the key exchange, which a recording cannot
 reproduce, and nothing outside that encryption carries a node ID or a mesh ID.
 The exposure therefore takes an active connection: they have to call a node,
-or answer where one expects a peer. From a recording alone, a holder of the
+or have one follow their answer to its beacon. From a recording alone, a holder of the
 secret learns which traffic is the mesh's and no more.
 
 The one thing carried under the stealth secret rather than inside a connection
