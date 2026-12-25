@@ -13,6 +13,12 @@ R10's mesh specs hold the behaviour. This card adds what they left open: the for
 - **Losing the mesh state must not look like a first start.** A node that began again with empty lists would trust whoever had been distrusted. The runtime records that a mesh was begun, so a missing file is told from a new host.
 - **The daemon can be away while things happen,** such as a ticket being redeemed during an upgrade, so the mesh process keeps its reports until the runtime has recorded them.
 
+## Replacing the mesh process
+
+Félix wants upgrades to replace the mesh process by themselves without dropping connections, with Replace as the forcing override. That is a drain: the new process takes the port and every new connection, and the old one finishes its own up to a time limit. It is a work card of its own on R10, after this one, and a second card researches moving live connections so that none is dropped at all.
+
+This card reserves nothing for it. Connection IDs need no change, since only the issuing node reads its own and a successor can pass on whatever it doesn't recognise. What the drain needs from the old process is to give up the port, and Félix chose to leave that to the drain card, so the one upgrade from this card's mesh process replaces it outright. Until then, the specs here describe Replace as the only way, with its warning that connections can drop.
+
 ## Not covered by the drafts
 
 - What a review shows is tied to the change by a value the operator's client passes back. The build has to decide what goes into it: at least the nodes let in, what would become of each, and the entries.
@@ -26,7 +32,7 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [x] A host may open a connection as an identity that isn't primary, only to have it admitted. R10 agreed, and its identity spec now says so; MWIR's Connection opening makes the matching exception
 - [x] `mesh_identity_unreadable` also covers the state key and state file, with the file's name as the subject. R10 agreed, and its faults and identity specs now say so
 - [x] The mesh process is installed as `/usr/bin/seedling-mesh`, and a package upgrade leaves its unit running. R10 agreed, and its Debian spec now says so
-- [ ] The runtime replaces a mesh process it cannot direct without asking, and DEB's reason for leaving the unit alone on upgrade is qualified to match
+- [x] The runtime replaces a mesh process it cannot direct without asking, and DEB's reason for leaving the unit alone on upgrade is qualified to match. R10 agreed and changed DEB; MESH already leaves room, and MPRC holds the detail
 - [ ] A host's address behind address translation goes only in its tickets, and is not announced
 - [x] Beacons are sent only for trusted host nodes last reached on one of the node's local networks, or for every trusted host node while connected to none, and never for devices. R10 narrowed the assumption to this, in MCON
 - [x] "Join with a ticket" sits beside "New invite" once the mesh has several nodes. R10 agreed and added the button to its Mesh mockup; its dialog, and the warning on a ticket from a host that is alone, follow this card's two mockups
