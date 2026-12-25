@@ -85,7 +85,7 @@ A state that cannot be determined MUST NOT be reported as `"stopped"`, nor insta
 > [!NOTE]
 > An image's tag is not read for a version, since a tag may carry more than the version.
 > The version recorded with an instance is the one the runtime started it for, so an instance left running from another image during an upgrade still names its own.
-> An instance with no version recorded and another image names none, and its `version` is then `null`.
+> An instance with no version recorded that runs another image names none, and its `version` is then `null`.
 
 ## Host checks
 
