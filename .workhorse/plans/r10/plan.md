@@ -13,6 +13,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Update R10's branch from `main` once `noq` has landed, before starting on mesh connections
 - [ ] Update it again once #X10 has landed, then write the mesh's firewall rules into the specs, before the membership card
 - [ ] Hidden, encrypted connections between two nodes
+- [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket
 - [ ] Services linked between hosts, with the connection log
 - [ ] Joining through Canopy, which needs Canopy to refuse a second node ID from a host until one of its administrators allows it
@@ -37,6 +38,12 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 ## Invites before there is a mesh app
 
 The mesh app for phones and laptops doesn't exist yet, so the membership card builds only tickets. "New invite" offers the two host types and gives a ticket to copy, as in the mockups "New invite, first version for hosts only" and "New ticket for another host". Links, PINs, QR codes and the device types in the dialog come with the phones and laptops card. Nothing in the console mentions them before then.
+
+## The private enterprise number
+
+A node's certificate carries its mesh key statement in an X.509 extension, whose object identifier needs a private enterprise number from IANA, and BES hasn't got one. #F11 builds with 32473, which RFC 5612 sets aside for examples, held in one constant so it can be swapped. Félix registers the real number, and its own card swaps it in.
+
+Two nodes with different numbers can't read each other's certificates, so they can't connect. There's no migration: every node has to change at once. That's why the swap lands before any mesh is in use, and in the worst case before R10's own pull request merges. Whatever BES assigns under its number needs recording somewhere, so one identifier is never used for two things; #F11 takes `.1.1` for this extension.
 
 ## Transport library
 
