@@ -50,9 +50,10 @@ A change that cannot be saved MUST leave the mesh state as it was.
 ### Unreadable state
 
 The runtime MUST record that the mesh process has begun a [mesh of one](joining.md#mesh-of-one), once it has.
-A mesh process MUST begin a mesh of one by itself only where it finds no identity key and no mesh state, and the runtime has no such record.
+A mesh process MUST begin a mesh of one by itself only where it finds no identity key and no mesh state, and the runtime has [told it](#direction) that there is no such record.
+One that finds neither MUST wait to be told.
 
-A mesh process that cannot read its mesh state or its state key, or that finds either missing where it is not to begin a mesh of one, MUST NOT listen on the [mesh port](connections.md#mesh-port), send a [beacon](connections.md#beacons) or connect to any peer.
+A mesh process that cannot read its mesh state, its state key or an identity key, or that finds one missing where it is not to begin a mesh of one, MUST NOT listen on the [mesh port](connections.md#mesh-port), send a [beacon](connections.md#beacons) or connect to any peer.
 It MUST go on answering the runtime, and MUST tell it which file is missing or cannot be read.
 The runtime MUST then hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault with that file as its subject, a missing file counting as one that cannot be read, as [identity keys](identity.md#identity-keys) requires.
 It MUST begin a new mesh of one, with a new identity key, only when an operator [asks for it](../interface/mesh.md#discarding-an-unreadable-node).
@@ -68,6 +69,7 @@ Each time the runtime connects to the mesh process, and whenever any of it chang
 - the further addresses an operator has given for each [peer](overview.md#peer);
 - the addresses at which Canopy has seen the host, with when it last saw each, as [learned addresses](connections.md#learned-addresses) sets out;
 - whether keys are to be kept sealed;
+- whether it has a record of a mesh of one having been [begun](#unreadable-state);
 - which of the host's network interfaces are the runtime's own, made for containers.
 
 The mesh process MUST keep what it was last told, and MUST go on by it while the runtime is away.
