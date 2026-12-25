@@ -129,7 +129,13 @@ There are no bulk invites.
 ### Staying hidden
 
 - A node ignores anyone who doesn't know the mesh's stealth secret, and no identifiers appear on the wire.
-- There is one stealth secret per mesh. It protects the first packets of a connection, and the mesh's QUIC version number is derived from it, so neither is a fixed value a scanner can look for.
+- There is one stealth secret per mesh, generated along with the mesh ID. It is a key shared by every node, and it is mixed into the keys for the first packets of a connection. It also masks the QUIC version number differently in each packet, since any fixed value would let someone watching the network recognise the mesh.
+- It isn't used to authenticate anyone or to protect traffic. Identity keys and the key exchange do that, so a leaked secret reveals only that the mesh is there.
+- A node needs a secret before it can connect at all, so every way of joining hands one over **(proposed)**:
+  - A ticket, link or in-person code carries a temporary secret made for that invite, along with the signer's node ID and addresses. The signer answers it only until the invite is used or expires.
+  - With Canopy, the host makes the same kind of invite for each node it is told about, and Canopy passes it on.
+  - Once admitted, the node is sent the mesh's own secret over the encrypted connection, and stores it as carefully as its keys.
+- A node that loses the secret joins again with a new invite.
 - The secret is permanent, and changes only when an operator rotates it or when a mesh is split or merged. A schedule would lock out the long-disconnected sites the mesh exists for, and wouldn't remove anyone, since old secrets have to keep being answered while any node might still hold one **(proposed)**.
 - After a rotation, nodes keep answering the old secret until an operator stops them. The console lists the nodes not yet on the new one, so that the operator can see when nothing is left to strand **(proposed)**.
 - A node removed from the mesh keeps the secret, so it can still tell that the mesh is there until the secret is rotated. It can't connect, because the distrust list is what removes it. Rotation is for a secret that has leaked.
@@ -360,6 +366,8 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - A device can't connect to another device's service, directly or through a relay.
 - A live transfer moves to a relay within about a second of the direct link failing, and back again when it returns.
 - Nested transfers run for hours over lossy links without stalling.
+- Someone recording the network can't match two connections to the same mesh by any fixed bytes in them.
+- A used or expired invite's secret gets no answer.
 - A scanner without the stealth secret gets no answer to any packet, including an unknown version and a short connection ID.
 - Two cloned machines don't share an identity.
 - A discovery query during a partition says that some nodes couldn't be asked.
