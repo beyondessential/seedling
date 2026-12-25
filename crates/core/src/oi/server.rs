@@ -44,7 +44,7 @@ fn build_tls_config(key: &IdentityKey, trusted: TrustedKeys) -> TlsServerConfig 
 
     let client_verifier = Arc::new(SeedlingClientVerifier { trusted });
 
-    let mut tls_config = TlsServerConfig::builder_with_provider(tls::provider())
+    let mut tls_config = TlsServerConfig::builder_with_provider(tls::server_provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("the provider supports TLS 1.3")
         .with_client_cert_verifier(client_verifier)
@@ -1806,7 +1806,7 @@ mod auth_tests {
 
     // spec: TRN#key-exchange
     #[test]
-    fn the_server_uses_the_first_group_the_client_lists_that_it_supports() {
+    fn the_server_uses_the_hybrid_group_wherever_the_client_lists_it() {
         let identity = ClientIdentity::ephemeral();
         let trusted = new_trusted_keys();
         trusted.insert(identity.fingerprint.clone());
@@ -1817,12 +1817,13 @@ mod auth_tests {
         for (offered, expected) in [
             (vec![hybrid, classical], NamedGroup::X25519MLKEM768),
             (vec![hybrid], NamedGroup::X25519MLKEM768),
-            (vec![classical, hybrid], NamedGroup::X25519),
+            (vec![classical, hybrid], NamedGroup::X25519MLKEM768),
             // What every release before X25519MLKEM768 support offers.
             (
                 vec![classical, kx_group::SECP256R1, kx_group::SECP384R1],
                 NamedGroup::X25519,
             ),
+            (vec![kx_group::SECP384R1, classical], NamedGroup::X25519),
             // One the server does not support, listed first.
             (
                 vec![kx_group::MLKEM1024, hybrid],

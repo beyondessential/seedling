@@ -36,7 +36,7 @@ Where a later card adds it, what a node supports is said as a stream opens, and 
 - **Neither crate checks that its input is in deterministic encoding.** Grove has to: each number in its shortest form, map keys in order with none repeated, and nothing after the end. This needs fuzzing, as do the certificate and the first packet decoder.
 - **Names.** The provider's crate is `seedling-tls`, which is free on crates.io. Grove is `crates/grove`, and stays unpublished for now: the name `grove` is taken there, so publishing needs another one, which can wait for the phones and laptops card.
 - **`rcgen` makes the certificates and `x509-parser` reads them.** Both are in the lock file already.
-- **A second mesh key algorithm that only tests have**, ECDSA P-256, to show that two nodes pick the stronger one. `rustls` can't sign with ML-DSA until 0.23.48, which is held back for the reason given [below](#how-it-was-built).
+- **A second mesh key algorithm that only tests have**, ECDSA P-256, to show that two nodes pick the stronger one.
 - **The crypto provider moves out of `seedling-protocol`** into a small crate of its own, which that crate and grove both use, so that a phone app doesn't pull in the operator interface's client. `seedling-protocol` is published, so the new crate has to be too. It goes on exporting the same functions, so nothing else that uses them changes. This is the first step of the build.
 
 ## Checklist
@@ -142,7 +142,7 @@ The handshake was measured on the in-memory network with a round trip of 100 ms:
 
 The 719 bytes cost one round trip each time two nodes connect. Connections are long-lived, so nothing was done about it. A third datagram in the opener's first flight would be enough to avoid it.
 
-`rustls` stays at 0.23.47. From 0.23.48 on, a server's own order of key exchange groups wins over the client's, which fails a test of the operator interface. An issue on this card records that as separate work.
+`rustls` moved to 0.23.49, at Félix's request, though the mesh doesn't need it. It ranks key exchange groups by a preference of its own, with P-384 ahead of X25519, and no longer goes by the client's order. The operator interface and the WebTransport endpoint now support X25519MLKEM768 and X25519 only, and use the first with any client that lists it.
 
 The checks that phone apps can carry grove are builds only. CI builds and links the example for Android and iOS, and runs the tests on Linux, macOS and Windows.
 

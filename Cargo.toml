@@ -40,7 +40,7 @@ rand = "0.10.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 rfc2047-decoder = "1.1.2"
-rustls = "0.23.46"
+rustls = "0.23.49"
 rustls-pki-types = "1.16.0"
 # With a version as well as a path because seedling-protocol is published, and a
 # published crate names its dependencies by version. The release workflow raises

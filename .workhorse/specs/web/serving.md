@@ -266,7 +266,8 @@ The web interface MUST NOT start with `--dev-no-auth` if any address either list
 
 ## WebTransport key exchange
 
-The WebTransport endpoint MUST support the key exchange groups [X25519MLKEM768 and X25519](../interface/transport.md#borrowed-terms), and MUST use the first group the browser lists that it supports.
+The WebTransport endpoint MUST support the key exchange groups [X25519MLKEM768 and X25519](../interface/transport.md#borrowed-terms).
+It MUST use X25519MLKEM768 with a browser that lists it, wherever in the list it is, and X25519 with any other browser.
 
 ## WebTransport certificate
 

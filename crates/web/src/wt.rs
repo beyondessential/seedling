@@ -27,7 +27,7 @@ use crate::{proxy, state};
 // spec: WEB#webtransport-key-exchange
 fn tls_config(identity: &Identity) -> rustls::ServerConfig {
     let Identity { certificate, key } = identity.clone();
-    let mut tls = rustls::ServerConfig::builder_with_provider(tls::provider())
+    let mut tls = rustls::ServerConfig::builder_with_provider(tls::server_provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("the provider supports TLS 1.3")
         .with_no_client_auth()
