@@ -206,6 +206,10 @@ A recovered payload MUST be one of these:
 - a [beacon](connections.md#beacons) or the answer to one, in which the QUIC bit is clear.
 
 A node MUST set the QUIC bit in every QUIC packet, and MUST NOT offer to receive packets without it.
+Every connection ID a node issues MUST be at least 8 bytes long.
+
+> [!NOTE]
+> A node tells which secret a datagram came under by finding a connection ID of its own in it, which a very short one would match by chance.
 
 ### Choice of stealth secret
 
