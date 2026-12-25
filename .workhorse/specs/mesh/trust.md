@@ -69,7 +69,7 @@ A node MUST disregard an approval that names another mesh.
 ## Distrust entries
 
 An operator of a host signer, or the holder of a device signer, asks for a distrust entry, which that node signs.
-A node MUST disregard a distrust entry whose signer may not distrust a node of that type, judging the signer by the [node type](overview.md#node-types) its approvals give it, whether or not it has since been distrusted itself.
+A node MUST disregard a distrust entry whose signer may not distrust a node of that type, as [node types](overview.md#node-types) sets out, or whose signer the node would not trust even if there were no distrust entries.
 
 A node that hears of a distrust entry against a device node MUST apply it at once.
 
@@ -82,14 +82,28 @@ A device node MUST apply a distrust entry against a host node once another host 
 > Losing a phone is common and urgent, and a device removed by mistake can be admitted again.
 > Removing a server is rare, and waiting for each host's operator means that one compromised server cannot cut the others off from each other.
 
-A distrust entry is permanent, and overrides every approval of the node.
-A distrust entry MUST stay in force when the signer that made it is later distrusted, or departs.
+A distrust entry overrides every approval of the node.
+It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer) sets out.
 A person whose device was distrusted by mistake joins again with a new identity.
 
-> [!NOTE]
-> If an entry lapsed along with its signer, a stolen phone would be let back in by the removal of the phone that had removed it.
-
 When a node applies a distrust entry against a peer, it MUST close every connection it has with that peer, and MUST stop every service that peer was using.
+
+### Entries by a distrusted signer
+
+A distrust entry against a signer MUST list the distrust entries made by that signer that are to stay in force.
+Before signing it, the node MUST show the person asking for it every distrust entry it holds from that signer, and MUST list all of them except those the person leaves out.
+
+While a node applies distrust entries against a signer, it MUST apply an entry made by that signer only where one of these holds, whenever that entry was made:
+
+- one of the entries against the signer lists it;
+- it is against the signer of each of the entries against the signer.
+
+A signer MUST show its operator or holder each entry it disregards under this rule, and they MAY make the same entry themselves.
+
+> [!NOTE]
+> A stolen phone can remove other devices until it is itself removed, and what it did can then be undone.
+> If every entry lapsed along with its signer, a stolen phone would be let back in by the removal of the phone that had removed it.
+> Two signers that distrust each other are both distrusted, until a third settles it.
 
 ### Nodes let in by a distrusted signer
 
