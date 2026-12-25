@@ -5782,6 +5782,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-pki-types",
+ "seedling-tls",
  "serde",
  "serde_json",
  "sha2",
@@ -5790,6 +5791,14 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "seedling-tls"
+version = "0.24.0"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
 ]
 
 [[package]]

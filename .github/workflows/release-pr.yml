@@ -113,6 +113,8 @@ jobs:
           # Bump the shared workspace version and sync the lockfile. `-w` touches
           # only the workspace members' own versions, not registry deps.
           sed -i "0,/^version = /s/^version = .*/version = \"${NEXT}\"/" Cargo.toml
+          # The one member another names by version, as crates.io requires.
+          sed -i "s/^seedling-tls = { version = \"[^\"]*\"/seedling-tls = { version = \"${NEXT}\"/" Cargo.toml
           cargo update -w
 
           body=$(git-cliff --unreleased --tag "v${NEXT}" --strip all)
