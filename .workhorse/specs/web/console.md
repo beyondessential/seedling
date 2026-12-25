@@ -387,6 +387,7 @@ It MUST list every other node the host knows of in its mesh, host nodes apart fr
 It MUST mark each node that was admitted by a node the host distrusts.
 It MUST list the services the host exposes, with who can use each and whether its traffic is [compressed](../mesh/services.md#compression), and the [invites](../mesh/joining.md#invites) the host has issued that are neither used nor expired.
 While the host is in a [mesh of one](../mesh/joining.md#mesh-of-one), the page MUST offer issuing an invite and joining with a ticket in place of the lists of nodes.
+While the runtime cannot reach the [mesh process](../mesh/overview.md#mesh-process-lifetime), or the mesh process cannot read an [identity key](../mesh/identity.md#identity-keys) or the lists and stealth secrets kept beside it, the page MUST say so, with the reason, in place of everything else.
 
 The console MUST let the operator:
 
@@ -404,8 +405,11 @@ The console MUST let the operator:
 | confirm or dismiss a statement awaiting an operator | `dangerous` |
 | [split or merge](../mesh/restructuring.md) meshes, and write off stragglers | `dangerous` |
 | [leave](../mesh/joining.md#leaving) the mesh, or give an identity up | `dangerous` |
+| [discard an identity](../mesh/identity.md#identity-keys) that cannot be read | `dangerous` |
 
 The console MUST show the choice of compression as the operator exposes a TCP service, with compression already chosen.
+As the operator issues a ticket, the console MUST show the addresses it will carry and let the operator add more.
+Before it discards an identity that cannot be read, the console MUST ask the operator to confirm, saying that the host begins a new mesh of one as a new node.
 The console MUST NOT offer an action that the host's [node type](../mesh/overview.md#node-types) does not allow.
 The console MUST show a ticket, invite link or PIN it has issued, with a control to copy it, only until the operator closes it.
 The console MUST let the operator show an invite link as a QR code in place of its text, with the PIN beside it, for a person to scan from the screen.
