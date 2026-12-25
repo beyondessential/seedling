@@ -1,0 +1,268 @@
+<!-- spec: web/console.md -->
+<!DOCTYPE html>
+<html lang="en-NZ"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Sidebar states</title><style>
+*,*::before,*::after{box-sizing:border-box}body{margin:0;font-family:Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.sheet{display:flex;flex-wrap:wrap;gap:32px;padding:24px}figure{margin:0}figcaption{font-size:0.875rem;line-height:1.43;color:rgba(0,0,0,0.6);margin-bottom:8px}
+
+/* Console sidebar: the only styles authored for this mockup. */
+.sb { --chrome: #f5f5f5; /* grey[100] */ --text: rgba(0,0,0,0.87); --text2: rgba(0,0,0,0.6); --icon: rgba(0,0,0,0.54); --divider: rgba(0,0,0,0.12); --hover: rgba(0,0,0,0.04); --primary: #2e7d32; --selected: rgba(46,125,50,0.08); --warning: #ed6c02; --error: #d32f2f; --on: #fff;
+  width: 240px; flex-shrink: 0; height: 100%; display: flex; flex-direction: column; box-sizing: border-box; background: var(--chrome); border-right: 1px solid var(--divider); color: var(--text); font: 400 0.875rem/1.43 Roboto, Helvetica, Arial, sans-serif; letter-spacing: 0.01071em; }
+.sb.dark { --chrome: #212121; /* grey[900] */ --text: #fff; --text2: rgba(255,255,255,0.7); --icon: #fff; --divider: rgba(255,255,255,0.12); --hover: rgba(255,255,255,0.08); --primary: #4caf50; --selected: rgba(76,175,80,0.16); --warning: #ffa726; --error: #f44336; }
+.sb a { color: inherit; text-decoration: none; }
+.sb-icon { width: 20px; height: 20px; fill: currentColor; flex-shrink: 0; }
+.sb-head { padding: 12px 8px 8px 24px; }
+.sb-brandrow { display: flex; align-items: center; height: 32px; }
+.sb-brand { display: flex; align-items: center; gap: 8px; margin-right: auto; font-size: 1.25rem; line-height: 1.6; font-weight: 700; letter-spacing: -0.5px; }
+.sb .sb-brand { color: var(--primary); }
+.sb-brand span { font-size: 1.2rem; line-height: 1; font-weight: 400; }
+.sb-btn { position: relative; display: inline-flex; padding: 5px; border: 0; border-radius: 50%; background: transparent; color: var(--icon); cursor: pointer; }
+.sb .sb-btn { color: var(--icon); }
+.sb-btn:hover { background: var(--hover); }
+.sb .sb-btn.on { color: var(--primary); background: var(--selected); }
+.sb-badge { position: absolute; top: 0; right: 0; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 10px; background: var(--primary); color: var(--on); font-size: 0.6rem; line-height: 14px; font-weight: 500; text-align: center; box-sizing: border-box; }
+.sb-host { font-family: monospace; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 16px; }
+.sb-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
+.sb-row, .sb-page { display: flex; align-items: center; border-radius: 4px; cursor: pointer; list-style: none; }
+.sb-row { padding: 6px 8px 6px 16px; min-height: 36px; box-sizing: border-box; font-size: 1rem; line-height: 1.5; letter-spacing: 0.00938em; font-weight: 500; color: var(--text2); }
+.sb .sb-row { color: var(--text2); }
+.sb-row::-webkit-details-marker { display: none; }
+.sb-row:hover, .sb-page:hover { background: var(--hover); }
+.sb .sb-row.current { color: var(--text); }
+.sb .sb-row.page { color: var(--primary); background: var(--selected); }
+.sb-row .sb-icon { margin-left: auto; color: var(--icon); }
+details[open] > .sb-row .sb-icon { transform: rotate(180deg); }
+.sb-pages { padding-left: 12px; margin: 2px 0 8px; }
+.sb-page { padding: 4px 8px 4px 16px; margin-top: 2px; }
+.sb .sb-page.page { color: var(--primary); background: var(--selected); font-weight: 500; }
+.sb-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; margin-left: auto; box-sizing: border-box; font-size: 0.75rem; line-height: 20px; font-weight: 500; letter-spacing: 0; text-align: center; color: var(--on); background: var(--error); }
+.sb-count.warning { background: var(--warning); }
+.sb.dark .sb-count.warning { color: rgba(0,0,0,0.87); }
+.sb-row .sb-count + .sb-icon { margin-left: 4px; }
+details[open] > .sb-row .sb-count { display: none; }
+details[open] > .sb-row .sb-count + .sb-icon { margin-left: auto; }
+.sb-notes { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px 24px 12px; }
+.sb-chip { display: inline-flex; align-items: center; height: 24px; border-radius: 16px; padding: 0 8px; box-sizing: border-box; font: 0.8125rem/1.5 monospace; white-space: nowrap; background: var(--warning); color: #fff; }
+.sb-chip.outlined { background: transparent; border: 1px solid; color: var(--warning); padding: 0 8px 0 4px; gap: 4px; }
+.sb-chip .sb-icon { width: 18px; height: 18px; }
+.sb-mode { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 0 16px 0 24px; box-sizing: border-box; border: 0; border-top: 1px solid var(--divider); background: transparent; color: var(--text2); font: 0.875rem/1.43 monospace; text-align: left; cursor: pointer; flex-shrink: 0; }
+.sb-mode:hover { background-color: var(--hover); }
+.sb-mode .sb-icon:last-child { margin-left: auto; }
+.sb-mode.write { color: #fff; border-color: #ed6c02; background: repeating-linear-gradient(135deg, rgba(255,152,0,0.5), rgba(255,152,0,0.5) 6px, rgba(255,152,0,0) 6px, rgba(255,152,0,0) 12px) #ed6c02; }
+.sb-mode.peer { outline: 2px solid #ff9800; /* warning.light */ outline-offset: -2px; }
+.sb-opts { border-top: 1px solid var(--divider); flex-shrink: 0; }
+.sb-opt { display: flex; gap: 12px; padding: 8px 16px 8px 24px; font-size: 1rem; line-height: 1.5; cursor: pointer; }
+.sb-opt .sb-icon { margin-top: 2px; color: var(--icon); }
+.sb-opt small { display: block; font-size: 0.875rem; line-height: 1.43; color: var(--text2); }
+.sb-opt.current { background: var(--selected); }
+.sb-opt.write { background: repeating-linear-gradient(135deg, rgba(255,152,0,.24), rgba(255,152,0,.24) 6px, rgba(255,152,0,.07) 6px, rgba(255,152,0,.07) 12px); filter: grayscale(0.8); }
+.sb-opt.dangerous { background: repeating-linear-gradient(45deg, rgba(239,83,80,.24), rgba(239,83,80,.24) 6px, rgba(239,83,80,.07) 6px, rgba(239,83,80,.07) 12px); filter: grayscale(0.8); }
+.sb-opt:hover { filter: none; }
+.frame{height:720px;border:1px solid rgba(0,0,0,0.12);width:242px}
+</style></head><body><div class="sheet"><figure><figcaption>Choosing a mode</figcaption><div class="frame"><aside class="sb ">
+<div class="sb-head"><div class="sb-brandrow"><a class="sb-brand" href="#"><span>🌱</span>Seedling</a>
+<a class="sb-btn" href="#" title="1 open web session" aria-label="1 open web session"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M16.67 13.13C18.04 14.06 19 15.32 19 17v3h4v-3c0-2.18-3.57-3.47-6.33-3.87"></path><circle cx="9" cy="8" r="4" fill-rule="evenodd"></circle><path fill-rule="evenodd" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4c-.47 0-.91.1-1.33.24C14.5 5.27 15 6.58 15 8s-.5 2.73-1.33 3.76c.42.14.86.24 1.33.24m-6 1c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4"></path></svg><span class="sb-badge">1</span></a>
+<button class="sb-btn" type="button" title="Show events" aria-label="Show events"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10H7v2h10zm2-7h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m0 16H5V8h14zm-5-5H7v2h7z"></path></svg></button></div>
+<div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
+<details open><summary class="sb-row current">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page page" href="#" aria-current="page">Apps</a>
+<a class="sb-page" href="#">Templates</a>
+<a class="sb-page" href="#">Restarts</a>
+</div></details>
+<a class="sb-row" href="#">Faults<span class="sb-count">1</span></a>
+<details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Services</a>
+<a class="sb-page" href="#">Ingresses</a>
+<a class="sb-page" href="#">Certificates</a>
+</div></details>
+<details><summary class="sb-row">Storage<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Volumes</a>
+<a class="sb-page" href="#">Postgres</a>
+<a class="sb-page" href="#">Backups</a>
+</div></details>
+<details><summary class="sb-row">Images<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Images</a>
+<a class="sb-page" href="#">Registries</a>
+</div></details>
+<details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Host</a>
+<a class="sb-page" href="#">OI keys</a>
+<a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">About</a>
+</div></details>
+</nav>
+<div class="sb-opts"><div class="sb-opt current"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2m3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1z"></path></svg><div>Read-only<small>Mutating actions are disabled</small></div></div><div class="sb-opt write"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5z"></path></svg><div>Write<small>Reverts after 10 min</small></div></div><div class="sb-opt dangerous"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M1 21h22L12 2zm12-3h-2v-2h2zm0-4h-2v-4h2z"></path></svg><div>Dangerous<small>Reverts after 10 min</small></div></div></div>
+<button class="sb-mode read" type="button"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2m3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1z"></path></svg>Read-only<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></button>
+</aside></div></figure>
+<figure><figcaption>Another operator in write mode</figcaption><div class="frame"><aside class="sb ">
+<div class="sb-head"><div class="sb-brandrow"><a class="sb-brand" href="#"><span>🌱</span>Seedling</a>
+<a class="sb-btn" href="#" title="2 open web sessions · 1 in write mode" aria-label="2 open web sessions · 1 in write mode"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M16.67 13.13C18.04 14.06 19 15.32 19 17v3h4v-3c0-2.18-3.57-3.47-6.33-3.87"></path><circle cx="9" cy="8" r="4" fill-rule="evenodd"></circle><path fill-rule="evenodd" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4c-.47 0-.91.1-1.33.24C14.5 5.27 15 6.58 15 8s-.5 2.73-1.33 3.76c.42.14.86.24 1.33.24m-6 1c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4"></path></svg><span class="sb-badge" style="background:var(--warning)">2</span></a>
+<button class="sb-btn" type="button" title="Show events" aria-label="Show events"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10H7v2h10zm2-7h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m0 16H5V8h14zm-5-5H7v2h7z"></path></svg></button></div>
+<div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
+<details open><summary class="sb-row current">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page page" href="#" aria-current="page">Apps</a>
+<a class="sb-page" href="#">Templates</a>
+<a class="sb-page" href="#">Restarts</a>
+</div></details>
+<a class="sb-row" href="#">Faults</a>
+<details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Services</a>
+<a class="sb-page" href="#">Ingresses</a>
+<a class="sb-page" href="#">Certificates</a>
+</div></details>
+<details><summary class="sb-row">Storage<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Volumes</a>
+<a class="sb-page" href="#">Postgres</a>
+<a class="sb-page" href="#">Backups</a>
+</div></details>
+<details><summary class="sb-row">Images<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Images</a>
+<a class="sb-page" href="#">Registries</a>
+</div></details>
+<details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Host</a>
+<a class="sb-page" href="#">OI keys</a>
+<a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">About</a>
+</div></details>
+</nav>
+<div class="sb-notes"><span class="sb-chip outlined"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5z"></path></svg>Others: Write</span></div>
+<button class="sb-mode read peer" type="button"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2m3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1z"></path></svg>Read-only<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m12 8-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z"></path></svg></button>
+</aside></div></figure>
+<figure><figcaption>Reconnecting, counts unreadable</figcaption><div class="frame"><aside class="sb ">
+<div class="sb-head"><div class="sb-brandrow"><a class="sb-brand" href="#"><span>🌱</span>Seedling</a>
+<a class="sb-btn" href="#" title="Open web sessions" aria-label="Open web sessions"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M16.67 13.13C18.04 14.06 19 15.32 19 17v3h4v-3c0-2.18-3.57-3.47-6.33-3.87"></path><circle cx="9" cy="8" r="4" fill-rule="evenodd"></circle><path fill-rule="evenodd" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4c-.47 0-.91.1-1.33.24C14.5 5.27 15 6.58 15 8s-.5 2.73-1.33 3.76c.42.14.86.24 1.33.24m-6 1c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4"></path></svg></a>
+<button class="sb-btn" type="button" title="Show events" aria-label="Show events"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10H7v2h10zm2-7h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m0 16H5V8h14zm-5-5H7v2h7z"></path></svg></button></div>
+<div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
+<details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Apps</a>
+<a class="sb-page" href="#">Templates</a>
+<a class="sb-page" href="#">Restarts</a>
+</div></details>
+<a class="sb-row" href="#">Faults</a>
+<details open><summary class="sb-row current">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Services</a>
+<a class="sb-page" href="#">Ingresses</a>
+<a class="sb-page page" href="#" aria-current="page">Certificates</a>
+</div></details>
+<details><summary class="sb-row">Storage<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Volumes</a>
+<a class="sb-page" href="#">Postgres</a>
+<a class="sb-page" href="#">Backups</a>
+</div></details>
+<details><summary class="sb-row">Images<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Images</a>
+<a class="sb-page" href="#">Registries</a>
+</div></details>
+<details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Host</a>
+<a class="sb-page" href="#">OI keys</a>
+<a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">About</a>
+</div></details>
+</nav>
+<div class="sb-notes"><span class="sb-chip">counts unavailable</span><span class="sb-chip">Reconnecting…</span></div>
+<button class="sb-mode read" type="button"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2m3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1z"></path></svg>Read-only<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m12 8-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z"></path></svg></button>
+</aside></div></figure>
+<figure><figcaption>Held volumes, section closed</figcaption><div class="frame"><aside class="sb ">
+<div class="sb-head"><div class="sb-brandrow"><a class="sb-brand" href="#"><span>🌱</span>Seedling</a>
+<a class="sb-btn" href="#" title="1 open web session" aria-label="1 open web session"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M16.67 13.13C18.04 14.06 19 15.32 19 17v3h4v-3c0-2.18-3.57-3.47-6.33-3.87"></path><circle cx="9" cy="8" r="4" fill-rule="evenodd"></circle><path fill-rule="evenodd" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4c-.47 0-.91.1-1.33.24C14.5 5.27 15 6.58 15 8s-.5 2.73-1.33 3.76c.42.14.86.24 1.33.24m-6 1c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4"></path></svg><span class="sb-badge">1</span></a>
+<button class="sb-btn" type="button" title="Show events" aria-label="Show events"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10H7v2h10zm2-7h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m0 16H5V8h14zm-5-5H7v2h7z"></path></svg></button></div>
+<div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
+<details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Apps</a>
+<a class="sb-page" href="#">Templates</a>
+<a class="sb-page" href="#">Restarts</a>
+</div></details>
+<a class="sb-row page" href="#">Faults<span class="sb-count">3</span></a>
+<details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Services</a>
+<a class="sb-page" href="#">Ingresses</a>
+<a class="sb-page" href="#">Certificates</a>
+</div></details>
+<details><summary class="sb-row">Storage<span class="sb-count warning" title="2 held volumes pending review">2</span><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Volumes<span class="sb-count warning" title="2 held volumes pending review">2</span></a>
+<a class="sb-page" href="#">Postgres</a>
+<a class="sb-page" href="#">Backups</a>
+</div></details>
+<details><summary class="sb-row">Images<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Images</a>
+<a class="sb-page" href="#">Registries</a>
+</div></details>
+<details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Host</a>
+<a class="sb-page" href="#">OI keys</a>
+<a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">About</a>
+</div></details>
+</nav>
+<button class="sb-mode read" type="button"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2m3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1z"></path></svg>Read-only<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m12 8-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z"></path></svg></button>
+</aside></div></figure>
+<figure><figcaption>Held volumes, section open</figcaption><div class="frame"><aside class="sb ">
+<div class="sb-head"><div class="sb-brandrow"><a class="sb-brand" href="#"><span>🌱</span>Seedling</a>
+<a class="sb-btn" href="#" title="1 open web session" aria-label="1 open web session"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M16.67 13.13C18.04 14.06 19 15.32 19 17v3h4v-3c0-2.18-3.57-3.47-6.33-3.87"></path><circle cx="9" cy="8" r="4" fill-rule="evenodd"></circle><path fill-rule="evenodd" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4c-.47 0-.91.1-1.33.24C14.5 5.27 15 6.58 15 8s-.5 2.73-1.33 3.76c.42.14.86.24 1.33.24m-6 1c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4"></path></svg><span class="sb-badge">1</span></a>
+<button class="sb-btn" type="button" title="Show events" aria-label="Show events"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10H7v2h10zm2-7h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m0 16H5V8h14zm-5-5H7v2h7z"></path></svg></button></div>
+<div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
+<details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Apps</a>
+<a class="sb-page" href="#">Templates</a>
+<a class="sb-page" href="#">Restarts</a>
+</div></details>
+<a class="sb-row" href="#">Faults<span class="sb-count">3</span></a>
+<details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Services</a>
+<a class="sb-page" href="#">Ingresses</a>
+<a class="sb-page" href="#">Certificates</a>
+</div></details>
+<details open><summary class="sb-row current">Storage<span class="sb-count warning" title="2 held volumes pending review">2</span><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page page" href="#" aria-current="page">Volumes<span class="sb-count warning" title="2 held volumes pending review">2</span></a>
+<a class="sb-page" href="#">Postgres</a>
+<a class="sb-page" href="#">Backups</a>
+</div></details>
+<details><summary class="sb-row">Images<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Images</a>
+<a class="sb-page" href="#">Registries</a>
+</div></details>
+<details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Host</a>
+<a class="sb-page" href="#">OI keys</a>
+<a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">About</a>
+</div></details>
+</nav>
+<button class="sb-mode read" type="button"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2m3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1z"></path></svg>Read-only<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m12 8-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z"></path></svg></button>
+</aside></div></figure>
+<figure><figcaption>Dark mode</figcaption><div class="frame"><aside class="sb dark">
+<div class="sb-head"><div class="sb-brandrow"><a class="sb-brand" href="#"><span>🌱</span>Seedling</a>
+<a class="sb-btn" href="#" title="1 open web session" aria-label="1 open web session"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M16.67 13.13C18.04 14.06 19 15.32 19 17v3h4v-3c0-2.18-3.57-3.47-6.33-3.87"></path><circle cx="9" cy="8" r="4" fill-rule="evenodd"></circle><path fill-rule="evenodd" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4c-.47 0-.91.1-1.33.24C14.5 5.27 15 6.58 15 8s-.5 2.73-1.33 3.76c.42.14.86.24 1.33.24m-6 1c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4"></path></svg><span class="sb-badge">1</span></a>
+<button class="sb-btn" type="button" title="Show events" aria-label="Show events"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10H7v2h10zm2-7h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m0 16H5V8h14zm-5-5H7v2h7z"></path></svg></button></div>
+<div class="sb-host" title="host-01">host-01</div></div><nav class="sb-nav" aria-label="Main">
+<details><summary class="sb-row">Apps<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Apps</a>
+<a class="sb-page" href="#">Templates</a>
+<a class="sb-page" href="#">Restarts</a>
+</div></details>
+<a class="sb-row" href="#">Faults<span class="sb-count">3</span></a>
+<details><summary class="sb-row">Network<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Services</a>
+<a class="sb-page" href="#">Ingresses</a>
+<a class="sb-page" href="#">Certificates</a>
+</div></details>
+<details open><summary class="sb-row current">Storage<span class="sb-count warning" title="2 held volumes pending review">2</span><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page page" href="#" aria-current="page">Volumes<span class="sb-count warning" title="2 held volumes pending review">2</span></a>
+<a class="sb-page" href="#">Postgres</a>
+<a class="sb-page" href="#">Backups</a>
+</div></details>
+<details><summary class="sb-row">Images<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Images</a>
+<a class="sb-page" href="#">Registries</a>
+</div></details>
+<details><summary class="sb-row">System<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"></path></svg></summary><div class="sb-pages">
+<a class="sb-page" href="#">Host</a>
+<a class="sb-page" href="#">OI keys</a>
+<a class="sb-page" href="#">Canopy</a>
+<a class="sb-page" href="#">About</a>
+</div></details>
+</nav>
+<button class="sb-mode read" type="button"><svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2m-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2m3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1z"></path></svg>Read-only<svg class="sb-icon " viewBox="0 0 24 24" aria-hidden="true"><path d="m12 8-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z"></path></svg></button>
+</aside></div></figure>
+</div></body></html>
