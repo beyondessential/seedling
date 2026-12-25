@@ -222,7 +222,10 @@ function Packages({ listing }: { listing: PackageListing }) {
 
 // spec: UI#about
 export default function About() {
-  const { data, loading, error } = useOiQuery<AboutResult>("/about", {});
+  // Settled when the web interface was built, and a megabyte and more of it,
+  // so it is kept for the session rather than fetched again on every visit and
+  // on every reconnect while the page is open.
+  const { data, loading, error } = useOiQuery<AboutResult>("/about", {}, { cacheMs: 3_600_000 });
 
   return (
     <Box sx={{ p: 3, maxWidth: 900, mx: "auto" }}>
