@@ -4,6 +4,7 @@
 
 - All of Seedling is GPL-3.0-or-later. This card adds the licence file at the repository root and declares the licence on every crate; today only `crates/protocol` declares one.
 - The CLI gets an equivalent command, with the same links, licence and dependency listing as the web page.
+- The Debian package installs `/usr/share/doc/seedling/copyright`, generated from the same package listing. `etc/ci/build-deb.sh` installs only the README there today.
 
 ## Notes for the build
 
