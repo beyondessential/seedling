@@ -10,10 +10,6 @@
 - **Containers already running keep their old profile** until they are next started by the daemon. They are not replaced for it.
 - **Reinstall after removal** is told from an upgrade by a record the removal leaves in the data directory, naming the units that were enabled. The package manager passes the last configured version in both cases, so nothing else distinguishes them. Restoring the record rather than the first-install set keeps a unit the operator had disabled disabled.
 
-## With B10
-
-B10 moves the package's assembly from `release.yml` to `etc/ci/build-deb.sh`. Whichever lands second carries six changes across: the installed profile, the conffile entry, the `postinst` load, the `apparmor` recommendation, the `prerm` record of enabled units and the `postinst` restore of it.
-
 ## Checklist
 
 - [x] Specs: ACTU, LINUX, FLT, DEB
