@@ -33,7 +33,7 @@ A statement, signed by a node's identity key, naming the node's current mesh key
 
 ### Primary identity
 
-The one of a host's identities in a mesh that its outgoing connections use.
+The one of a host's identities that its outgoing connections use.
 
 ## Identity keys
 
@@ -97,9 +97,9 @@ That host MUST discard the shared identity without announcing its [departure](tr
 
 ## Several identities
 
-A host MAY hold several identities at once, in one mesh or in several.
-In each mesh, exactly one of a host's identities MUST be marked primary, and every connection the host opens in that mesh MUST use it.
-The first identity a host holds in a mesh is primary until an operator marks another.
+A host MUST be in one mesh at a time, and MAY hold several identities in it.
+Exactly one of a host's identities MUST be marked primary, and every connection the host opens MUST use it.
+The first identity a host holds in its mesh is primary until an operator marks another.
 A host signer MAY admit a further identity of its own, and a host member has one admitted by [redeeming a ticket](joining.md#joining-two-hosts) with it.
 A host MUST answer connections to each of its identities.
 An operator MAY give up any identity but the primary one, and the host MUST then announce its [departure](trust.md#departure) and discard its key.
