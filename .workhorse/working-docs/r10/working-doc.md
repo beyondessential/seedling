@@ -270,6 +270,10 @@ Félix put joining through Canopy ahead of relays, and expects parts of both to 
 9. Service discovery, and then users' devices
 10. Follow-ups: splitting and merging, then taking over hostnames and IP addresses
 
+The first two would land on `main` by themselves, since nothing in them is specific to the mesh. Félix decided that everything after them merges into R10's branch and lands through R10's own pull requests. R10's branch needs updating from `main` once `noq` has landed, before the third step starts.
+
+Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and would land in its own repository.
+
 ## Open questions
 
 - [ ] Which identity do an app's outgoing connections use, when a machine runs two?
