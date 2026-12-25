@@ -157,6 +157,23 @@ describe("Events", () => {
     expect(details()).toEqual(["d4 restarted", "d3 restarted", "d2 restarted", "d1 restarted"]);
   });
 
+  // spec: UI#event-feed
+  it("lets a mended gap go rather than mark it again at the next one", async () => {
+    let recorded = [event(1)];
+    const { deliver } = renderEvents(() => ({ events: recorded, more: false }));
+    await screen.findByText("d1 restarted");
+    recorded = [event(3), event(2), event(1)];
+    deliver({ type: "EventsDropped", timestamp: at(2), skipped: 1 });
+    expect(screen.getAllByText(/missed/)).toHaveLength(1);
+    deliver(event(3));
+    await screen.findByText("d2 restarted", {}, { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText(/missed/)).toBeNull());
+
+    recorded = [event(5), event(4), event(3), event(2), event(1)];
+    deliver({ type: "EventsDropped", timestamp: at(4), skipped: 2 });
+    expect(screen.getAllByText(/missed/)).toHaveLength(1);
+  });
+
   // spec: UI#events-page
   it("reads the history again after a read of it failed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

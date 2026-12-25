@@ -17,7 +17,7 @@ import {
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import { memo, useContext, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { SessionContext } from "../components/SessionProvider";
@@ -52,7 +52,7 @@ function useDebounced(value: string): string {
 
 /** The events the feed delivers that the event history does not hold: the web
  *  interface's own, and the feed's gaps. */
-function useUnrecordedEvents(): SeedlingEvent[] {
+function useUnrecordedEvents(): [SeedlingEvent[], () => void] {
   const { events, onEvent } = useContext(SessionContext);
   const [unrecorded, setUnrecorded] = useState(() => events.filter((ev) => !isRecorded(ev)));
   useEffect(
@@ -62,7 +62,15 @@ function useUnrecordedEvents(): SeedlingEvent[] {
       }),
     [onEvent],
   );
-  return unrecorded;
+  /** Let go of the gaps delivered, for a list that holds what they stood for. */
+  const forgetGaps = useCallback(
+    () =>
+      setUnrecorded((prev) =>
+        prev.some((ev) => ev.type === GAP) ? prev.filter((ev) => ev.type !== GAP) : prev,
+      ),
+    [],
+  );
+  return [unrecorded, forgetGaps];
 }
 
 function FilterSelect({
@@ -168,21 +176,28 @@ const Row = memo(function Row({ ev }: { ev: SeedlingEvent }) {
 function EventTable({
   filter,
   unrecorded,
+  forgetGaps,
 }: {
   filter: EventFilter;
   unrecorded: SeedlingEvent[];
+  forgetGaps: () => void;
 }) {
   const { list, loading, error, loadOlder } = useEventHistory(filter);
+  // Reading the history again mends a gap in the feed, but for the events the
+  // history does not hold, which only a list of session events waits on.
+  const mendable = !(filter.types?.includes("WebSessionStarted") ?? true);
+  const whole = list.brokenAfter === null;
+  useEffect(() => {
+    // Let the mended gaps go, rather than show them again at the next gap.
+    if (mendable && whole) forgetGaps();
+  }, [mendable, whole, forgetGaps]);
   const rows = useMemo(() => {
-    // Reading the history again mends a gap in the feed, but for the events
-    // the history does not hold.
-    const unmended =
-      list.brokenAfter !== null || (filter.types?.includes("WebSessionStarted") ?? true);
+    const unmended = !whole || !mendable;
     return withUnrecorded(
       list,
       unrecorded.filter((ev) => (ev.type === GAP ? unmended : meetsFilter(ev, filter))),
     );
-  }, [list, unrecorded, filter]);
+  }, [list, whole, mendable, unrecorded, filter]);
 
   return (
     <>
@@ -239,7 +254,7 @@ export default function Events() {
   const [actor, setActor] = useState("");
   const text = useDebounced(search.trim());
   const filters = useOiQuery<EventFilters>("/events/filters", {});
-  const unrecorded = useUnrecordedEvents();
+  const [unrecorded, forgetGaps] = useUnrecordedEvents();
 
   const filter = useMemo<EventFilter>(() => {
     const [kind, id] = actor ? (JSON.parse(actor) as [string, string]) : [];
@@ -308,7 +323,12 @@ export default function Events() {
         />
       </Box>
       {filters.error && <OiErrorAlert error={filters.error} />}
-      <EventTable key={JSON.stringify(filter)} filter={filter} unrecorded={unrecorded} />
+      <EventTable
+        key={JSON.stringify(filter)}
+        filter={filter}
+        unrecorded={unrecorded}
+        forgetGaps={forgetGaps}
+      />
     </Box>
   );
 }
