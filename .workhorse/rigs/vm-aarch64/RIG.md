@@ -68,7 +68,7 @@ From the host:
 What the seed changes beyond installing the package, all in `rigs/shared/vm/guest-seed`:
 
 - The guest is not logged in to Tailscale, so the daemon listens on loopback alone, and the web UI signs in by password and listens on every address of the guest.
-- `podman.socket` is enabled, the firewall lets Seedling's proxy and resolver containers reach the daemon, and `net.ipv6.ip_nonlocal_bind` is on. Each makes up for something the image, the package or the daemon does not do, so a problem in one of those areas may be hidden here.
+- `podman.socket` is enabled, and `net.ipv6.ip_nonlocal_bind` is on. Each makes up for something the image, the package or the daemon does not do, so a problem in one of those areas may be hidden here.
 
 The binaries are a debug build, so timings say nothing about a release.
 

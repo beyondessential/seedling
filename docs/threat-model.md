@@ -133,7 +133,9 @@ endpoint defined in
   them; the runtime drives ACME-DNS itself precisely so credentials
   never leave the daemon.
 - The cert-serving endpoint must restrict access by binding to a
-  non-routable bridge address and requiring a per-installation token.
+  bridge address, dropping packets that reach it from anywhere but the
+  proxy's network and the host itself, and requiring a per-installation
+  token.
 
 ## What we do not defend against
 
@@ -512,9 +514,12 @@ TLS handshake.
   bytes or keys, so the blue/green replay cache is safe to keep
   in plaintext ([TLS#serving](../.workhorse/specs/runtime/tls/certificates.md#serving)).
 - **Cert-serving endpoint scope.** The endpoint binds to the
-  seedling-proxy bridge gateway address (a ULA in `fd00::/8` reachable
-  only from Caddy and host processes) and requires a per-installation
-  token in the URL path. The token is stored as a 0600-permission file
+  seedling-proxy bridge gateway address, a ULA in `fd00::/8`. The kernel
+  accepts traffic for it on any interface, so the isolation table drops
+  what does not come from the proxy's network or the host itself, and the
+  endpoint does not listen until that table is installed
+  ([INFRA#access-to-runtime-endpoints](../.workhorse/specs/runtime/infrastructure.md#access-to-runtime-endpoints)).
+  It requires a per-installation token in the URL path. The token is stored as a 0600-permission file
   alongside the database secret key. Defence-in-depth against a
   non-root host process attempting to enumerate hostnames and harvest
   private keys.
