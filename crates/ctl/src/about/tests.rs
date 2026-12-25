@@ -22,7 +22,7 @@ fn sample() -> Listing {
 
 fn printed(command: Option<&AboutCommand>, listing: Option<&Listing>) -> io::Result<String> {
     let mut out = Vec::new();
-    run(command, listing, &mut out)?;
+    run(command, || listing, &mut out)?;
     Ok(String::from_utf8(out).unwrap())
 }
 

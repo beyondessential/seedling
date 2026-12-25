@@ -21,7 +21,7 @@ pub(super) enum AboutCommand {
 
 // spec: CLI#about
 pub(super) fn dispatch(command: Option<&AboutCommand>) {
-    if let Err(e) = run(command, listing(), &mut io::stdout().lock()) {
+    if let Err(e) = run(command, listing, &mut io::stdout().lock()) {
         // A pager that is closed early has seen what it wanted.
         if e.kind() == io::ErrorKind::BrokenPipe {
             return;
@@ -32,12 +32,14 @@ pub(super) fn dispatch(command: Option<&AboutCommand>) {
 }
 
 // spec: CLI#about
-fn run(
+// The listing is read only where it is shown, as parsing it costs more than
+// the whole of a command that does not.
+fn run<'a>(
     command: Option<&AboutCommand>,
-    listing: Option<&Listing>,
+    listing: impl FnOnce() -> Option<&'a Listing>,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let listing = || listing.ok_or_else(|| io::Error::other(NO_LISTING));
+    let listing = || listing().ok_or_else(|| io::Error::other(NO_LISTING));
     match command {
         None => {
             writeln!(out, "Seedling {}", env!("CARGO_PKG_VERSION"))?;
