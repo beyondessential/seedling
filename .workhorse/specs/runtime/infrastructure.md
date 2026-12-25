@@ -144,6 +144,7 @@ The metadata endpoint MUST be the address `<host prefix>:fffe::2`, the same for 
 The runtime MUST resolve the hostname `localmeta` to the metadata endpoint in every pod, and in the container of every shell session.
 The runtime MUST make the metadata endpoint reachable from every pod network at TCP port 80, and from nowhere else.
 The runtime MUST have the metadata endpoint reachable from a pod network before the first container on it starts, and MUST keep it reachable while any container on it runs, including across a restart of the runtime.
+These requirements do not extend to a host firewall that blocks pods from the endpoint, which the runtime reports through its [endpoint checks](#runtime-endpoint-checks).
 
 While the runtime cannot serve the metadata endpoint, it MUST file a [`metadata_endpoint_failed`](faults.md#host-faults) fault, and MUST try again with successive attempts spaced by an increasing delay up to a fixed maximum, for as long as it cannot.
 
