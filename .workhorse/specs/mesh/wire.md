@@ -230,6 +230,8 @@ A node MUST NOT send a version negotiation packet, a retry packet or a stateless
 ## Node certificates
 
 A node MUST have a node certificate for each of its mesh keys.
+The statement in it MUST name the mesh the node is in.
+While a node answers [stragglers](restructuring.md#stragglers) of a mesh it has left, it MUST also have certificates whose statements name that mesh, and MUST present those on a connection under that mesh's stealth secret.
 It MUST be an X.509 version 3 certificate whose public key is the mesh key, signed by that mesh key, with these contents:
 
 | part | value |
@@ -276,7 +278,7 @@ A node MUST abort the handshake unless all of these hold:
 - the identity key in the certificate is of an algorithm the node accepts;
 - the statement is a valid [signed statement](#signed-statements), signed by that identity key;
 - the mesh key in the statement is the certificate's public key;
-- where the connection is under a stealth secret of the node's own mesh, the statement names that mesh;
+- where the connection is under a stealth secret of a mesh the node is in or has left, the statement names that mesh;
 - where the opener meant to reach a given node, the acceptor is that node.
 
 > [!NOTE]
