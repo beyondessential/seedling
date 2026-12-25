@@ -56,7 +56,7 @@ A node MUST disguise the QUIC version of each packet, differently from one packe
 A node MUST NOT send, outside encryption, anything that identifies the mesh or the node, or that tells mesh traffic from other traffic beyond the port it uses.
 
 > [!NOTE]
-> Someone scanning the network finds nothing listening, and someone recording it finds no fixed bytes by which to tell that two connections belong to the same mesh.
+> Someone scanning the network finds nothing listening, and someone recording it finds no fixed bytes by which to tell that two connections belong to the same mesh, unless they hold the [stealth secret](#stealth-secrets).
 > Partners are told about the mesh openly: hiding is for strangers.
 
 ### Stealth secrets
@@ -76,7 +76,9 @@ A node that has lost its mesh's stealth secret is given it again when it redeems
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.
-> All it gives away is that the mesh is there.
+> Someone holding it can tell the mesh's traffic from other traffic, and can connect to a node to see the [mesh key](identity.md#mesh-keys) it is using, which tells that node apart from the others until it next replaces the key.
+> Answering at an address where a node expects a peer tells them that node's node ID and mesh ID as well.
+> They can neither read traffic nor have any node trust them, and a node they connect to shows them nothing else of itself, since it speaks only once the caller has proven itself.
 
 ### Rotation
 
@@ -93,7 +95,7 @@ The runtime MUST show the operator which nodes are not known to hold the current
 > [!NOTE]
 > Rotation is for a secret that has leaked.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
-> A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since a stranger holding the secret learns only that the mesh is there.
+> A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since the secret lets whoever holds it neither read traffic nor be trusted by any node.
 
 ## Finding peers
 

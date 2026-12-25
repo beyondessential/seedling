@@ -31,6 +31,7 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 - **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself.
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh view needs a command as well.
+- **The threat model.** It has nothing on the mesh yet. The connections card starts that section, since its wire format decides what an onlooker and a holder of the stealth secret each see, and later cards add to it.
 - **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to say that rebuilt hardware joins as a new node.
 
 ## Invites before there is a mesh app
