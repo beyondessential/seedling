@@ -143,7 +143,9 @@ R10's test cases list twelve under Identity and connections. This card automates
 
 ## Settled elsewhere
 
-One question is with R10: whether it is acceptable that someone who holds the stealth secret and already knows a node ID can pick out recorded connections to that node, by the node tag in the first packet. The build goes ahead on the basis that it is. Everything else here is decided, or decided elsewhere, and bears on the build.
+Nothing is open on this card. What follows is decided or decided elsewhere, and bears on the build.
+
+R10 has settled the node tag in a caller's first packet, and set a rule beside it that holds for everything added later, beacons included: what a node sends outside encryption must not let someone holding a stealth secret learn a node ID they do not already hold. Naming the wanted identity in the clear under the stealth secret would break that, which is why the tag is derived rather than carried.
 
 Not this card's, but it bears on the build: the certificate extension uses 32473, which RFC 5612 sets aside for examples, because BES has no private enterprise number that could be found in IANA's list on 25 December 2026. Félix expects the real one in the week of 28 December 2026, and R10 has planned the card that swaps it in, next after this one. Keep the number in one constant. Nodes with different numbers can't connect, so there is no migration and the swap lands before any mesh is in use.
 
