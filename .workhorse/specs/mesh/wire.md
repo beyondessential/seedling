@@ -207,6 +207,18 @@ A recovered payload MUST be one of these:
 
 A node MUST set the QUIC bit in every QUIC packet, and MUST NOT offer to receive packets without it.
 
+### Choice of stealth secret
+
+Until a handshake has finished, the opener MUST disguise its datagrams under the stealth secret it is trying, and the acceptor MUST answer under the one that recovered them.
+On an open connection between two nodes of one mesh, each end MUST disguise its datagrams under the latest of the mesh's stealth secrets that it knows the other to hold, in the order [rotation](connections.md#rotation) gives them.
+A node knows that another holds a secret once it has an [announcement](#announcements) from that node with the secret's ID, or a datagram from it under the secret.
+When it learns that the other end of an open connection holds a later secret, a node MUST send it a datagram under that secret at once.
+A node MUST go on recovering the datagrams of an open connection under a former secret until the other end has sent one under a later secret.
+A connection under any other stealth secret MUST stay under it.
+
+> [!NOTE]
+> A rotation therefore interrupts nothing, and traffic already flowing stops being recognisable to whoever holds the former secret.
+
 ### First packets
 
 A node MUST protect [initial packets](connections.md#borrowed-terms) as RFC 9001 section 5.2 specifies for QUIC version 1, with the [initial connection ID](#keys-derived-from-a-stealth-secret) in place of the connection ID that the opener chose for the acceptor.
