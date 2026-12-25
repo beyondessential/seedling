@@ -301,8 +301,9 @@ The console MUST let the operator:
 | --- | --- |
 | issue a ticket or a [link](../mesh/joining.md#links), choosing the node type it admits | `write` |
 | join with a ticket, while the host is in a mesh of one | `write` |
-| set the host's description, turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on or off, and set how fast it relays | `write` |
-| expose a service and set who can use it | `write` |
+| set the host's description and how fast it relays, and turn its relaying and each [built-in service](../mesh/services.md#built-in-services) on | `write` |
+| expose a service, and let more nodes use one | `write` |
+| turn relaying or a built-in service off, or let fewer nodes use a service | `dangerous` |
 | add an identity, and make one primary | `write` |
 | [rotate](../mesh/connections.md#rotation) the stealth secret | `write` |
 | cancel an invite, or stop exposing a service | `dangerous` |
