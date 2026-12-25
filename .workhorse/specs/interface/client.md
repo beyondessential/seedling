@@ -417,7 +417,7 @@ These commands MUST work without connecting to a server and without a [client id
 
 | command | prints |
 | --- | --- |
-| `about` | the CLI's Seedling version, the addresses of Seedling's [source](../licensing.md#seedlings-licence) and of Beyond Essential Systems, and the [licence notice](../licensing.md#licence-notice) |
+| `about` | the CLI's Seedling version, the addresses of Seedling's [source](../licensing.md#seedlings-licence) and of BES International, and the [licence notice](../licensing.md#licence-notice) |
 | `about licence` | the full text of Seedling's licence |
 | `about infrastructure` | the name, version, licence and address of each piece of [infrastructure software](../licensing.md#infrastructure-software-credits), one per line, in name order, saying where a version varies between hosts |
 | `about packages` | the name, version and licence of every package of the [package listing](../licensing.md#package-listing), one package per line, in name order |

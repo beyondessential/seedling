@@ -26,7 +26,7 @@ fn written(write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
 // spec: LIC#seedlings-licence
 #[test]
 fn the_notice_names_the_holder_the_licence_and_the_absence_of_warranty() {
-    assert!(NOTICE.contains("Beyond Essential Systems"));
+    assert!(NOTICE.contains("BES International"));
     assert!(NOTICE.contains("either version 3 of the License, or (at your option) any later"));
     assert!(NOTICE.contains("WITHOUT ANY WARRANTY"));
 }

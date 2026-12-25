@@ -280,7 +280,7 @@ export default function About() {
                   <ExternalLink href={data.source} />
                 </Fact>
                 <Fact label="Made by">
-                  <ExternalLink href={data.publisher}>Beyond Essential Systems</ExternalLink>
+                  <ExternalLink href={data.publisher}>BES International</ExternalLink>
                 </Fact>
               </TableBody>
             </Table>

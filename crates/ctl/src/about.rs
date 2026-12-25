@@ -48,7 +48,7 @@ fn run<'a>(
         None => {
             writeln!(out, "Seedling {}", env!("CARGO_PKG_VERSION"))?;
             writeln!(out, "Source: {SOURCE}")?;
-            writeln!(out, "Made by Beyond Essential Systems: {PUBLISHER}")?;
+            writeln!(out, "Made by BES International: {PUBLISHER}")?;
             writeln!(out, "\n{NOTICE}")
         }
         Some(AboutCommand::Licence) => write!(out, "{LICENCE}"),
