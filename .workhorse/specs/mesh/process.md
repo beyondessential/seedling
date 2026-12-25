@@ -14,7 +14,7 @@ The directory in which the mesh process keeps its keys and its state.
 
 ### Mesh state
 
-Everything the mesh process has to remember between runs other than its [identity keys](identity.md#identity-keys): the [mesh ID](joining.md#mesh-id), its [stealth secrets](connections.md#stealth-secrets), its [trust list](trust.md#trust-list) and [distrust list](trust.md#distrust-list), its [remembered addresses](connections.md#finding-peers), its [invites](joining.md#invites), its [counters](identity.md#counters), and what the runtime last [told it](#direction).
+Everything the mesh process has to remember between runs other than its [identity keys](identity.md#identity-keys): the [mesh ID](joining.md#mesh-id), its [stealth secrets](connections.md#stealth-secrets), its [trust list](trust.md#trust-list) and [distrust list](trust.md#distrust-list), its [remembered addresses](connections.md#finding-peers), the latest [announcement](wire.md#announcements) of each peer, its [invites](joining.md#invites), its [counters](identity.md#counters), the [reports](#reports) the runtime has not taken, and what the runtime last [told it](#direction).
 
 ### State key
 
