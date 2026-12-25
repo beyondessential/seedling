@@ -47,6 +47,7 @@ It MUST refuse with `not_found` a node, statement, invite or identity that the h
 | `description` | string or null | the host's description |
 | `node_type` | string or null | the host's node type |
 | `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address` and `primary`, a boolean |
+| `addresses` | array or null | each address the host [announces](../mesh/connections.md#finding-peers), with `address`, `learned`, a boolean that is true for a [learned address](../mesh/connections.md#learned-addresses), and `seen_at`, when a learned address was last seen, `null` for the host's own |
 | `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
 
 Every member but `state`, `problem` and `description` MUST be `null` unless `state` is `running`.
@@ -96,14 +97,14 @@ The result is `{}`.
 | member | type | required | meaning |
 | --- | --- | --- | --- |
 | `node_type` | string | no, default `host_signer` | the node type the ticket admits, `host_signer` or `host_member` |
-| `addresses` | array of string | no | addresses to put in the ticket ahead of the host's own |
+| `addresses` | array of string | no | further addresses to put in the ticket, ahead of those the host [announces](../mesh/joining.md#invites) |
 
 The result is an [invite entry](#listing-invites) that also has `ticket`, the [ticket's text](../mesh/wire.md#tickets), and `may_move`, a boolean that is true where the host is in a mesh of one and [may join the other host's mesh](../mesh/joining.md#joining-two-hosts).
 The server MUST NOT return the ticket's text again.
 The server MUST refuse the request with `requirements_invalid` where the ticket would have no address in it.
 
 > [!NOTE]
-> A host behind address translation does not know the address that others reach it at, so the operator can give it.
+> A host behind address translation that has no peers and is not enrolled in Canopy has not [learned](../mesh/connections.md#learned-addresses) the address others reach it at, so the operator gives it.
 
 ## Listing invites
 

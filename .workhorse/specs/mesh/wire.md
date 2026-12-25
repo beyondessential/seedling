@@ -21,6 +21,7 @@ Applies to the bytes that [mesh nodes](overview.md#node) exchange: how keys and 
 | AES-256-GCM | the authenticated cipher defined in [NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final), used with a 256-bit key, a 96-bit nonce and a 128-bit tag |
 | base64url | the URL-safe base64 alphabet, as defined in [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) section 5 |
 | all-nodes address | the IPv6 multicast address `ff02::1`, as defined in [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291) section 2.7.1 |
+| address discovery | the QUIC extension by which each end of a connection reports the address it sees the other at, as defined in [draft-seemann-quic-address-discovery](https://datatracker.ietf.org/doc/draft-seemann-quic-address-discovery/), with the transport parameter `0x9f81a176` |
 | QUIC bit | the second-highest bit of a QUIC packet's first byte, as named in [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) |
 
 ## Terminology
@@ -193,9 +194,12 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 | 5 | the addresses | array of addresses |
 | 6 | the number of the latest stealth secret the node holds | unsigned integer |
 | 7 | the secret ID of that secret | byte string |
+| 9 | the [learned addresses](connections.md#learned-addresses) | array of addresses |
 
 An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.
-A node MUST NOT announce a loopback address, a link-local address or a [mesh address](addresses.md#mesh-address).
+A node MUST NOT announce a loopback address, a link-local address or a [mesh address](addresses.md#mesh-address), in either field.
+A learned address MUST NOT also be in field 5, and its port MUST be the [mesh port](connections.md#mesh-port).
+A node MUST disregard all but the first 8 addresses in field 9.
 
 A node that has a [description](addresses.md#descriptions) MUST give it in its announcement, as a text string with the key 8.
 A description MUST be from 1 to 128 characters long, and MUST NOT hold a control character.
@@ -207,6 +211,9 @@ Of two announcements, the higher is the one whose first part is higher, or whose
 > [!NOTE]
 > A node restored from an old snapshot has forgotten how far its numbers had gone.
 > It is brought to a higher counter when it next connects, and its announcements then count again.
+
+> [!NOTE]
+> Learned addresses are a field of their own, so that a node of a version that does not know them goes on reading the rest of the announcement, and only misses the hints.
 
 > [!NOTE]
 > Two rotations made on either side of a partition have the same number, and the secret ID tells which of the two secrets a node holds.
@@ -376,6 +383,17 @@ A revision of this protocol that a node of the current revision cannot interoper
 > [!NOTE]
 > Resuming a session would let a node connect without proving again that it holds its mesh key.
 
+### Address reports
+
+A host node MUST offer, in its transport parameters, both to send and to receive address discovery reports, and a device node MUST offer neither.
+A node MAY send a report before its [connection checks](#connection-checks) have passed.
+A host node MUST act on a report only on a connection with a node it trusts as a host node, only once the connection checks have passed, and only where the connection goes through no [relay](relaying.md#relay).
+It MUST disregard every other report.
+
+> [!NOTE]
+> A report tells the other end only its own address.
+> Acting on a report from a node that is not trusted would let it have the host announce an address of its choosing.
+
 ### Handshake checks
 
 A node MUST abort the handshake unless all of these hold:
@@ -494,7 +512,7 @@ The map MUST have these fields:
 | key | field | type |
 | --- | --- | --- |
 | 1 | the node ID of the signer where the ticket is redeemed | byte string |
-| 2 | the addresses of that signer | array of addresses, as in an [announcement](#announcements) |
+| 2 | the addresses of that signer, as [invites](joining.md#invites) sets out | array of addresses, as in an [announcement](#announcements) |
 | 3 | the token | byte string |
 | 4 | the stealth secret made for the invite | byte string |
 
