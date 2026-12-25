@@ -7,11 +7,16 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error};
 
 use crate::runtime::db::{Db, DbHandle};
+use crate::runtime::event_history;
 use crate::runtime::identity::InstanceId;
 
 /// Restart records kept per resource instance unless the operator says otherwise.
 // spec: GC#restart-records
 pub const DEFAULT_RETAIN_RESTART_RECORDS: usize = 50;
+
+/// Events kept in the event history unless the operator says otherwise.
+// spec: GC#collection
+pub const DEFAULT_RETAIN_EVENTS: usize = 500_000;
 
 pub struct GcConfig {
     pub interval: Duration,
@@ -19,6 +24,7 @@ pub struct GcConfig {
     pub retain_cleared_faults: Duration,
     pub retain_completed_operations: Duration,
     pub retain_restart_records: usize,
+    pub retain_events: event_history::Retention,
 }
 
 impl Default for GcConfig {
@@ -29,6 +35,10 @@ impl Default for GcConfig {
             retain_cleared_faults: Duration::from_secs(7 * 24 * 60 * 60),
             retain_completed_operations: Duration::from_secs(7 * 24 * 60 * 60),
             retain_restart_records: DEFAULT_RETAIN_RESTART_RECORDS,
+            retain_events: event_history::Retention {
+                age: Duration::from_secs(90 * 24 * 60 * 60),
+                events: DEFAULT_RETAIN_EVENTS,
+            },
         }
     }
 }
@@ -43,8 +53,27 @@ pub fn spawn_gc_task(db: DbHandle, config: GcConfig) -> JoinHandle<()> {
             ticker.tick().await;
             let cfg = Arc::clone(&config);
             db.call(move |db| run_gc_cycle(db, &cfg));
+            gc_event_history(&db, config.retain_events);
         }
     })
+}
+
+/// Delete the events beyond `retention` in steps, letting other work reach the
+/// database between them: a retention an operator has shortened can leave most
+/// of the history to delete at once.
+// spec: GC#retention
+fn gc_event_history(db: &DbHandle, retention: event_history::Retention) {
+    loop {
+        match db.call(move |db| event_history::collect(db, retention, event_history::DELETE_BATCH))
+        {
+            Ok(0) => break,
+            Ok(n) => debug!(rows = n, "gc: pruned the event history"),
+            Err(e) => {
+                error!(error = %e, "gc: event history cleanup failed");
+                break;
+            }
+        }
+    }
 }
 
 fn run_gc_cycle(db: &Db, config: &GcConfig) {

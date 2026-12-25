@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use clap::Parser;
@@ -293,6 +293,7 @@ fn wt_bind_sources<'a>(
 
 #[tokio::main]
 async fn main() {
+    LazyLock::force(&daemon::STARTED_AT);
     let args = Args::parse();
 
     let mut _guard = lloggs::PreArgs::parse_with_env("SEEDLING_WEB_LOG")

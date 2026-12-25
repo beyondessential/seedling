@@ -10,7 +10,7 @@ use seedling_protocol::{
     OI_ALPN,
     actor::Actor,
     error::{ErrorCode, OiError},
-    events::EventSenderWithActor,
+    events::{EventReceiver, EventSenderWithActor, OiEvent, PublishedEvent},
     keys::{self, IdentityKey},
     tls,
 };
@@ -570,7 +570,7 @@ async fn handle_bidi_stream(
 
     // spec: STS#infrastructure-status
     if maybe_method.as_deref() == Some("/infra/status") {
-        let result = super::handler::get_infra_status(&state).await;
+        let result = super::handler::infra_status(&state).await;
         let response = match result {
             Ok(v) => serde_json::to_vec(&json!({ "result": v })).expect("serialisation"),
             Err(e) => serde_json::to_vec(&json!({
@@ -692,11 +692,7 @@ async fn read_rest(
 
 // spec: WIRE#subscription-requests
 // spec: EVT#ordering
-async fn event_stream_task(
-    state: Arc<OiState>,
-    mut send: noq::SendStream,
-    rx: tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>,
-) {
+async fn event_stream_task(state: Arc<OiState>, mut send: noq::SendStream, rx: EventReceiver) {
     // spec: SEC#responses-and-events
     let mut sensitive = super::redaction::SensitiveByApp::new(&state);
     pump_events(&mut send, rx, |event| {
@@ -714,26 +710,25 @@ async fn event_stream_task(
 /// it.
 async fn pump_events(
     send: &mut (impl tokio::io::AsyncWrite + Unpin),
-    mut rx: tokio::sync::broadcast::Receiver<seedling_protocol::events::OiEvent>,
-    mut withhold: impl FnMut(&seedling_protocol::events::OiEvent) -> Option<serde_json::Value>,
+    mut rx: EventReceiver,
+    mut withhold: impl FnMut(&PublishedEvent) -> Option<serde_json::Value>,
 ) {
     use tokio::io::AsyncWriteExt as _;
 
     loop {
-        let event = match rx.recv().await {
-            Ok(event) => event,
+        let sent = match rx.recv_published().await {
+            Ok(event) => withhold(&event).map_or_else(
+                // spec: EVT#gaps
+                || serde_json::to_vec(&OiEvent::events_dropped(None)),
+                |value| serde_json::to_vec(&value),
+            ),
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                 tracing::warn!("event subscriber lagged, dropped {n} events");
                 // spec: EVT#gaps
-                seedling_protocol::events::OiEvent::events_dropped(Some(n))
+                serde_json::to_vec(&OiEvent::events_dropped(Some(n)))
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         };
-        let sent = withhold(&event).map_or_else(
-            // spec: EVT#gaps
-            || serde_json::to_vec(&seedling_protocol::events::OiEvent::events_dropped(None)),
-            |value| serde_json::to_vec(&value),
-        );
         let mut bytes = match sent {
             Ok(b) => b,
             Err(e) => {
@@ -751,21 +746,15 @@ async fn pump_events(
 
 #[cfg(test)]
 mod event_stream_tests {
-    use seedling_protocol::events::OiEvent;
-
     use super::*;
 
     // spec: EVT#gaps
     #[tokio::test]
     async fn lagged_subscriber_receives_gap_marker() {
-        let (tx, rx) = tokio::sync::broadcast::channel(2);
+        let tx = seedling_protocol::events::event_channel(2, 0);
+        let rx = tx.subscribe();
         for i in 0..5 {
-            tx.send(OiEvent::ServerBusy {
-                timestamp: jiff::Timestamp::now(),
-                reason: format!("busy-{i}"),
-                actor: None,
-            })
-            .unwrap();
+            tx.server_busy(&format!("busy-{i}"));
         }
         drop(tx);
 
@@ -780,7 +769,9 @@ mod event_stream_tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0]["type"], "EventsDropped");
         assert_eq!(lines[0]["skipped"], 3);
+        assert_eq!(lines[0].get("event_id"), None);
         assert_eq!(lines[1]["reason"], "busy-3");
+        assert!(lines[1]["event_id"].as_u64() < lines[2]["event_id"].as_u64());
         assert_eq!(lines[2]["reason"], "busy-4");
     }
 
@@ -804,19 +795,17 @@ mod event_stream_tests {
             serde_json::json!({ "app": "demo", "params": { "db-password": "Kaka-Lagoon-19" } }),
         )
         .unwrap();
-        let (tx, rx) = tokio::sync::broadcast::channel(4);
-        tx.send(OiEvent::FaultFiled {
-            timestamp: jiff::Timestamp::now(),
-            id: "f1".into(),
-            app: "demo".parse().unwrap(),
-            resource_type: None,
-            resource_name: None,
-            instance_id: None,
-            kind: "operation_failed".into(),
-            description: "cannot reach postgres://app:Kaka-Lagoon-19@db".into(),
-            actor: None,
-        })
-        .unwrap();
+        let tx = seedling_protocol::events::new_event_channel();
+        let rx = tx.subscribe();
+        tx.fault_filed(
+            "f1",
+            &"demo".parse().unwrap(),
+            None,
+            None,
+            None,
+            "operation_failed",
+            "cannot reach postgres://app:Kaka-Lagoon-19@db",
+        );
         drop(tx);
 
         let state = std::sync::Arc::clone(&oi.state);
@@ -1482,20 +1471,21 @@ mod connection_tests {
                     .expect("connect")
             };
 
+            let listening_on = |addresses: [&str; 1]| {
+                json!({
+                    "addresses": addresses,
+                    "version": "0.26.0",
+                    "started_at": "2026-12-01T00:00:00Z",
+                })
+            };
             let first = connect(web("first")).await;
             let second = connect(web("second")).await;
             first
-                .request(
-                    "/server/web-listeners",
-                    json!({ "addresses": ["127.0.0.1:7894"] }),
-                )
+                .request("/server/web-listeners", listening_on(["127.0.0.1:7894"]))
                 .await
                 .expect("a web interface may report");
             second
-                .request(
-                    "/server/web-listeners",
-                    json!({ "addresses": ["127.0.0.1:9000"] }),
-                )
+                .request("/server/web-listeners", listening_on(["127.0.0.1:9000"]))
                 .await
                 .expect("a web interface may report");
             assert_eq!(oi.state.web_listeners.addresses().len(), 2);
@@ -1519,10 +1509,7 @@ mod connection_tests {
             })
             .await;
             let refused = ctl
-                .request(
-                    "/server/web-listeners",
-                    json!({ "addresses": ["127.0.0.1:1"] }),
-                )
+                .request("/server/web-listeners", listening_on(["127.0.0.1:1"]))
                 .await;
             assert!(
                 refused.is_err(),

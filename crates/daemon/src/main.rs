@@ -14,7 +14,8 @@ use seedling_core::{
     runtime::{
         AppRegistry, InstanceRegistry, Scheduler, audit,
         db::{Db, DbHandle},
-        gc::{DEFAULT_RETAIN_RESTART_RECORDS, GcConfig, InstanceGcConfig},
+        event_history::{self, Retention},
+        gc::{DEFAULT_RETAIN_EVENTS, DEFAULT_RETAIN_RESTART_RECORDS, GcConfig, InstanceGcConfig},
         registry::DbInstanceRegistry,
     },
     system::{
@@ -152,6 +153,14 @@ struct GcArgs {
     /// How many of the most recent restart records to keep per resource instance.
     #[arg(long, default_value_t = DEFAULT_RETAIN_RESTART_RECORDS)]
     gc_retain_restart_records: usize,
+
+    /// How long to retain events in the event history, in seconds.
+    #[arg(long, default_value_t = 90 * 86400)]
+    gc_retain_events_secs: u64,
+
+    /// How many of the most recent events to keep in the event history.
+    #[arg(long, default_value_t = DEFAULT_RETAIN_EVENTS)]
+    gc_retain_events: usize,
 }
 
 impl From<GcArgs> for GcConfig {
@@ -162,6 +171,10 @@ impl From<GcArgs> for GcConfig {
             retain_cleared_faults: Duration::from_secs(a.gc_retain_cleared_faults_secs),
             retain_completed_operations: Duration::from_secs(a.gc_retain_completed_operations_secs),
             retain_restart_records: a.gc_retain_restart_records,
+            retain_events: Retention {
+                age: Duration::from_secs(a.gc_retain_events_secs),
+                events: a.gc_retain_events,
+            },
         }
     }
 }
@@ -642,12 +655,24 @@ async fn main() {
     let obs_db =
         DbHandle::open(&db_path).unwrap_or_else(|e| fatal!("cannot open observations db: {e}"));
 
-    let event_tx = seedling_protocol::events::new_event_channel();
+    // spec: EVT#event-objects
+    // An event published and never recorded may have had the identifier after
+    // the last one recorded, which marking the gap it left will want.
+    let last_event_id = match db.call(event_history::last_id) {
+        Ok(id) => id + 1,
+        Err(e) => fatal!("cannot read the event history: {e}"),
+    };
+    let event_tx = seedling_protocol::events::event_channel(
+        seedling_protocol::events::DEFAULT_CAPACITY,
+        last_event_id,
+    );
     seedling_core::runtime::faults::init(event_tx.clone());
 
-    // Audit log: subscribe before anything emits events. The task that writes
-    // it starts once the state it masks each entry against exists.
+    // Audit log and event history: subscribe before anything emits events. The
+    // tasks that write them start once the state they mask each entry against
+    // exists.
     let audit_rx = event_tx.subscribe();
+    let history_rx = event_tx.subscribe();
 
     // spec: HIST#autonomous-operations
     // Before the reconciler starts, so no record it makes can be caught. Fatal
@@ -966,7 +991,14 @@ async fn main() {
         args.audit_log,
         audit_rx,
         db.clone(),
-        seedling_core::oi::audit_entries(Arc::clone(&oi_state)),
+        seedling_core::oi::event_entries(Arc::clone(&oi_state)),
+    );
+
+    // spec: HIST#published-events
+    let _event_history_handle = event_history::spawn_recorder(
+        history_rx,
+        db.clone(),
+        seedling_core::oi::event_entries(Arc::clone(&oi_state)),
     );
 
     // ---------------------------------------------------------------------------

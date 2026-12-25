@@ -1111,3 +1111,67 @@ fn canopy_events_wire_shape() {
     });
     assert_eq!(enrolled["actor"]["id"], "fp123");
 }
+
+// spec: EVT#event-objects
+#[test]
+fn event_ids_increase_with_the_clock_and_past_the_last_one_known() {
+    let before = u64::try_from(Timestamp::now().as_microsecond()).unwrap();
+    let tx = new_event_channel();
+    let mut rx = tx.subscribe();
+    tx.server_busy("one");
+    tx.server_busy("two");
+    let first = rx.try_recv_published().unwrap().event_id;
+    let second = rx.try_recv_published().unwrap().event_id;
+    assert!(before <= first && first < second);
+
+    // The clock has gone back an hour since the last event a host recorded.
+    let recorded = first + 3_600_000_000;
+    let tx = event_channel(DEFAULT_CAPACITY, recorded);
+    let mut rx = tx.subscribe();
+    tx.server_busy("after a restart");
+    tx.server_busy("again");
+    assert_eq!(rx.try_recv_published().unwrap().event_id, recorded + 1);
+    assert_eq!(rx.try_recv_published().unwrap().event_id, recorded + 2);
+}
+
+// spec: EVT#ordering
+#[test]
+fn events_published_at_once_arrive_in_the_order_of_their_ids() {
+    let tx = event_channel(4096, 0);
+    let mut rx = tx.subscribe();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..200 {
+                    tx.server_busy("busy");
+                }
+            });
+        }
+    });
+    let ids: Vec<u64> = std::iter::from_fn(|| rx.try_recv_published().ok())
+        .map(|e| e.event_id)
+        .collect();
+    assert_eq!(ids.len(), 1600);
+    assert!(ids.is_sorted_by(|a, b| a < b));
+}
+
+// spec: EVT#event-objects
+#[test]
+fn a_published_event_carries_its_id_beside_its_own_members() {
+    let tx = new_event_channel();
+    let mut rx = tx.subscribe();
+    tx.app_registered(&app(), 1, None);
+    let published = rx.try_recv_published().unwrap();
+    let value = serde_json::to_value(&published).unwrap();
+    assert_eq!(value["event_id"], json!(published.event_id));
+    assert_eq!(value["type"], "AppRegistered");
+    assert_eq!(value["app"], "web");
+    assert!(value["timestamp"].is_string());
+
+    assert_eq!(
+        serde_json::to_value(OiEvent::events_dropped(Some(3)))
+            .unwrap()
+            .get("event_id"),
+        None
+    );
+}

@@ -4,8 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use seedling_protocol::events::OiEvent;
-use seedling_protocol::names::AppName;
+use seedling_protocol::{
+    events::{EventReceiver, PublishedEvent},
+    names::AppName,
+};
 use tokio::{sync::broadcast, task::JoinHandle};
 use tracing::{error, warn};
 
@@ -189,15 +191,15 @@ impl AuditSink {
 /// Write each event from `rx` to the audit log as `entry` makes it.
 pub fn spawn_audit_task(
     path: PathBuf,
-    mut rx: broadcast::Receiver<OiEvent>,
+    mut rx: EventReceiver,
     db: DbHandle,
-    mut entry: impl FnMut(&OiEvent) -> Result<serde_json::Value, String> + Send + 'static,
+    mut entry: impl FnMut(&PublishedEvent) -> Result<serde_json::Value, String> + Send + 'static,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut sink = AuditSink::new(path);
         sink.open(&db);
         loop {
-            match rx.recv().await {
+            match rx.recv_published().await {
                 Ok(event) => sink.record(entry(&event), &db),
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     // spec: AUD#write-failures
@@ -232,6 +234,7 @@ pub fn spawn_audit_task(
 mod tests {
     use std::fs;
 
+    use seedling_protocol::events::OiEvent;
     use tempfile::TempDir;
 
     use super::*;

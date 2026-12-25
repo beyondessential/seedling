@@ -1,8 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::Timestamp;
 use serde::Serialize;
-use tokio::sync::broadcast;
+use tokio::sync::broadcast::{
+    self,
+    error::{RecvError, TryRecvError},
+};
 
 use crate::{
     actor::Actor,
@@ -865,14 +868,45 @@ impl From<AttachmentTargetRef<'_>> for AttachmentTargetFields {
     }
 }
 
-/// Newtype over `broadcast::Sender<OiEvent>` that carries event-emission methods.
-#[derive(Clone, Debug)]
-pub struct EventSender(broadcast::Sender<OiEvent>);
+/// An event as the host publishes it, with the identifier that places it among
+/// the host's other events.
+// spec: EVT#event-objects
+#[derive(Debug, Clone, Serialize)]
+pub struct PublishedEvent {
+    pub event_id: u64,
+    #[serde(flatten)]
+    pub event: OiEvent,
+}
 
-impl std::ops::Deref for EventSender {
-    type Target = broadcast::Sender<OiEvent>;
-    fn deref(&self) -> &Self::Target {
-        &self.0
+/// Publishes events, through its event-emission methods, to every receiver
+/// subscribed.
+#[derive(Clone, Debug)]
+pub struct EventSender {
+    tx: broadcast::Sender<PublishedEvent>,
+    /// The identifier last given out. Held while the event is sent, so that
+    /// receivers see events in the order of their identifiers.
+    last_id: Arc<Mutex<u64>>,
+}
+
+/// Receives the events published since it subscribed.
+#[derive(Debug)]
+pub struct EventReceiver(broadcast::Receiver<PublishedEvent>);
+
+impl EventReceiver {
+    pub async fn recv(&mut self) -> Result<OiEvent, RecvError> {
+        Ok(self.recv_published().await?.event)
+    }
+
+    pub fn try_recv(&mut self) -> Result<OiEvent, TryRecvError> {
+        Ok(self.try_recv_published()?.event)
+    }
+
+    pub async fn recv_published(&mut self) -> Result<PublishedEvent, RecvError> {
+        self.0.recv().await
+    }
+
+    pub fn try_recv_published(&mut self) -> Result<PublishedEvent, TryRecvError> {
+        self.0.try_recv()
     }
 }
 
@@ -885,9 +919,24 @@ pub enum CanopyEnrolledVia {
     Import,
 }
 
+/// How many events a receiver may fall behind by before it misses some.
+pub const DEFAULT_CAPACITY: usize = 256;
+
+/// A channel for a host that has published no event before.
 pub fn new_event_channel() -> EventSender {
-    let (tx, _) = broadcast::channel(256);
-    EventSender(tx)
+    event_channel(DEFAULT_CAPACITY, 0)
+}
+
+/// A channel on which a receiver may fall `capacity` events behind, and whose
+/// every event has an identifier greater than `last_id`, the greatest the host
+/// has given out so far as it knows.
+// spec: EVT#event-objects
+pub fn event_channel(capacity: usize, last_id: u64) -> EventSender {
+    let (tx, _) = broadcast::channel(capacity);
+    EventSender {
+        tx,
+        last_id: Arc::new(Mutex::new(last_id)),
+    }
 }
 
 fn now() -> Timestamp {
@@ -924,8 +973,26 @@ pub struct ExternalServiceMappingSnapshot<'a> {
 }
 
 impl EventSender {
+    pub fn subscribe(&self) -> EventReceiver {
+        EventReceiver(self.tx.subscribe())
+    }
+
+    /// Publish `event` under the next identifier.
+    ///
+    /// Identifiers follow the clock, in microseconds, wherever it has moved on
+    /// from the last one. An event that was published and never recorded, so
+    /// that a restart knows nothing of it, still has a lesser identifier than
+    /// the events after the restart.
+    // spec: EVT#event-objects
+    // spec: EVT#ordering
     fn emit(&self, event: OiEvent) {
-        let _ = self.0.send(event);
+        let now = u64::try_from(Timestamp::now().as_microsecond()).unwrap_or(0);
+        let mut last_id = self.last_id.lock().unwrap_or_else(PoisonError::into_inner);
+        *last_id = now.max(*last_id + 1);
+        let _ = self.tx.send(PublishedEvent {
+            event_id: *last_id,
+            event,
+        });
     }
 
     pub fn app_registered(&self, app: &AppName, generation: u64, actor: Option<Arc<Actor>>) {

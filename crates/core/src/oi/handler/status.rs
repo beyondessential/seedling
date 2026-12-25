@@ -1,33 +1,17 @@
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr};
 
-use seedling_protocol::error::{ErrorCode, OiError};
-use serde::Deserialize;
+use seedling_protocol::{
+    error::{ErrorCode, OiError},
+    infra::WebListenersParams,
+};
 use serde_json::json;
 
 use crate::{
-    oi::state::OiState,
+    oi::{state::OiState, web_listeners::WebInterface},
     runtime::{apps::status as app_status, faults},
-    system::{translator::Seen, types::ContainerStatus},
 };
 
 use super::{HandlerResult, RequestCtx};
-
-/// Whether any of the component's containers is running, or `None` when a
-/// container could not be inspected and none was seen running.
-async fn component_status(state: &Arc<OiState>, containers: &[&str]) -> Option<&'static str> {
-    let mut undetermined = false;
-    for name in containers {
-        match state.container_runtime.inspect(name).await {
-            Ok(Some(s)) if matches!(s.status, ContainerStatus::Running) => return Some("running"),
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(container = %name, error = %e, "could not inspect an infrastructure container");
-                undetermined = true;
-            }
-        }
-    }
-    if undetermined { None } else { Some("stopped") }
-}
 
 /// Liveness probe. Clients wanting to confirm the daemon is reachable and
 /// responsive use this instead of /server/status — it never touches the
@@ -36,43 +20,6 @@ async fn component_status(state: &Arc<OiState>, containers: &[&str]) -> Option<&
 // spec: STS#liveness
 pub(crate) fn ping() -> HandlerResult {
     Ok(json!({}))
-}
-
-// spec: STS#infrastructure-status
-pub(crate) async fn get_infra_status(state: &Arc<OiState>) -> HandlerResult {
-    let proxy = component_status(state, &["seedling-caddy-blue", "seedling-caddy-green"]).await;
-    let resolver = component_status(
-        state,
-        &["seedling-resolver-blue", "seedling-resolver-green"],
-    )
-    .await;
-    let nat64 = translator_status(state);
-    Ok(json!({ "proxy": proxy, "resolver": resolver, "nat64": nat64 }))
-}
-
-/// The NAT64 translator's state: `inactive` while NAT64 is not, otherwise
-/// whether the reconciler last found it set up, or `None` when it has not
-/// yet been able to establish that.
-///
-/// Read from what the reconciler last found rather than inspected here: an
-/// inspection reads the database, the container runtime and the host's
-/// networking, and the console asks for this on every event.
-// spec: STS#infrastructure-status
-fn translator_status(state: &Arc<OiState>) -> Option<&'static str> {
-    if !crate::sysconst::get().nat64_active {
-        return Some("inactive");
-    }
-    translator_state(state.driver.nat64_seen.get())
-}
-
-/// The translator's reported state, from what the reconciler last found.
-// spec: STS#infrastructure-status
-fn translator_state(seen: Seen) -> Option<&'static str> {
-    match seen {
-        Seen::SetUp => Some("running"),
-        Seen::NotSetUp => Some("stopped"),
-        Seen::Unknown => None,
-    }
 }
 
 // spec: STS#server-status
@@ -126,11 +73,6 @@ pub(crate) fn get_host(state: &OiState) -> HandlerResult {
         .map_err(|e| OiError::internal(format!("cannot encode the host checks and facts: {e}")))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct WebListenersParams {
-    addresses: Vec<String>,
-}
-
 // spec: STS#web-interface-listeners
 pub(crate) fn report_web_listeners(
     state: &OiState,
@@ -161,7 +103,14 @@ pub(crate) fn report_web_listeners(
             format!("not a socket address: {}", malformed.join(", ")),
         ));
     }
-    state.web_listeners.report(ctx.connection, addresses);
+    state.web_listeners.report(
+        ctx.connection,
+        WebInterface {
+            addresses,
+            version: params.version,
+            started_at: params.started_at,
+        },
+    );
     Ok(json!({}))
 }
 
@@ -302,6 +251,15 @@ mod tests {
             .collect()
     }
 
+    /// What a web interface listening on `addresses` reports.
+    fn listening_on(addresses: serde_json::Value) -> serde_json::Value {
+        json!({
+            "addresses": addresses,
+            "version": "0.26.0",
+            "started_at": "2026-12-01T00:00:00Z",
+        })
+    }
+
     // spec: STS#web-interface-listeners
     #[test]
     fn a_web_interface_reports_its_listeners_and_a_later_report_replaces_them() {
@@ -311,7 +269,7 @@ mod tests {
                 web(),
                 1,
                 "/server/web-listeners",
-                json!({ "addresses": ["127.0.0.1:7894", "[::1]:7894"] }),
+                listening_on(json!(["127.0.0.1:7894", "[::1]:7894"])),
             )
             .unwrap();
         assert_eq!(result, json!({}));
@@ -321,7 +279,7 @@ mod tests {
             web(),
             1,
             "/server/web-listeners",
-            json!({ "addresses": ["127.0.0.1:8000"] }),
+            listening_on(json!(["127.0.0.1:8000"])),
         )
         .unwrap();
         assert_eq!(reported(&oi), ["127.0.0.1:8000"]);
@@ -336,7 +294,7 @@ mod tests {
                 web(),
                 connection,
                 "/server/web-listeners",
-                json!({ "addresses": [address] }),
+                listening_on(json!([address])),
             )
             .unwrap();
         }
@@ -349,7 +307,7 @@ mod tests {
     #[test]
     fn a_client_that_is_not_a_web_interface_is_refused() {
         let oi = TestOi::new();
-        let params = json!({ "addresses": ["127.0.0.1:7894"] });
+        let params = listening_on(json!(["127.0.0.1:7894"]));
         let none = Actor::default();
         let ctl = Actor {
             kind: Some("ctl".into()),
@@ -372,15 +330,18 @@ mod tests {
             web(),
             1,
             "/server/web-listeners",
-            json!({ "addresses": ["127.0.0.1:7894"] }),
+            listening_on(json!(["127.0.0.1:7894"])),
         )
         .unwrap();
         for bad in [
-            json!({ "addresses": ["127.0.0.1"] }),
-            json!({ "addresses": ["localhost:7894"] }),
-            json!({ "addresses": ["127.0.0.1:7894", "::1:7894x"] }),
-            json!({ "addresses": [7894] }),
-            json!({ "addresses": "127.0.0.1:7894" }),
+            listening_on(json!(["127.0.0.1"])),
+            listening_on(json!(["localhost:7894"])),
+            listening_on(json!(["127.0.0.1:7894", "::1:7894x"])),
+            listening_on(json!([7894])),
+            listening_on(json!("127.0.0.1:7894")),
+            json!({ "addresses": [], "version": "0.26.0" }),
+            json!({ "addresses": [], "started_at": "2026-12-01T00:00:00Z" }),
+            json!({ "addresses": [], "version": "0.26.0", "started_at": "today" }),
             json!({}),
             json!(null),
         ] {
@@ -418,30 +379,5 @@ mod tests {
         let oi = TestOi::new();
         let status = oi.call("/server/status", json!({})).unwrap();
         assert_eq!(status["secret_key"], json!("sealed"));
-    }
-
-    // spec: STS#infrastructure-status
-    #[test]
-    fn the_translator_runs_only_while_set_up_and_is_null_when_unknown() {
-        use crate::system::translator::Seen;
-        assert_eq!(super::translator_state(Seen::SetUp), Some("running"));
-        assert_eq!(super::translator_state(Seen::NotSetUp), Some("stopped"));
-        assert_eq!(super::translator_state(Seen::Unknown), None);
-    }
-
-    // spec: STS#infrastructure-status
-    #[test]
-    fn a_component_that_cannot_be_inspected_is_null_not_stopped() {
-        let oi = TestOi::with_unreadable_containers();
-        let status = oi.block_on(super::get_infra_status(&oi.state)).unwrap();
-        assert_eq!(status["proxy"], json!(null));
-        assert_eq!(status["resolver"], json!(null));
-        assert_eq!(status["nat64"], json!("inactive"));
-
-        let healthy = TestOi::new();
-        let status = healthy
-            .block_on(super::get_infra_status(&healthy.state))
-            .unwrap();
-        assert_eq!(status["proxy"], json!("stopped"));
     }
 }

@@ -225,6 +225,7 @@ impl PodmanRuntime {
             finished_at,
             pod_addr,
             pod_addr_v4,
+            image: data.image_name.clone().filter(|name| !name.is_empty()),
             image_id: data.image.clone(),
             spec_hash: labels.and_then(|l| l.get(SPEC_HASH_LABEL)).cloned(),
             // spec: ACTU#user-namespaces

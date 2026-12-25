@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 seedling-bundle = { path = "../bundle" }
+seedling-licences = { path = "../licences" }
 seedling-protocol = { path = "../protocol", features = ["rusqlite"] }
 
 arc-swap = "1.9.5"
@@ -98,7 +99,6 @@ flate2 = "1.1.11"
 rcgen = { workspace = true, features = ["x509-parser"] }
 rusqlite = { version = "0.43.0", features = ["hooks"] }
 seedling-bundle = { path = "../bundle", features = ["source"] }
-seedling-licences = { path = "../licences" }
 tar = "0.4.46"
 tempfile = "3.27.0"
 time = "0.3.55"

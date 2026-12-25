@@ -3,9 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use seedling_protocol::events::OiEvent;
+use seedling_protocol::events::{OiEvent, PublishedEvent};
 use serde_json::{Value, json};
-use tokio::sync::broadcast::{Receiver, error::TryRecvError};
+use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{
     oi::test_support::TestOi,
@@ -57,7 +57,7 @@ fn wait_for<T>(oi: &TestOi, what: &str, mut check: impl FnMut() -> Result<T, Str
 /// The events `events` receives, gathered until `done` holds of them.
 fn events_until(
     oi: &TestOi,
-    events: &mut Receiver<OiEvent>,
+    events: &mut seedling_protocol::events::EventReceiver,
     what: &str,
     done: impl Fn(&[OiEvent]) -> bool,
 ) -> Vec<OiEvent> {
@@ -264,7 +264,7 @@ fn a_secret_that_cannot_be_decrypted_fails_the_run_before_anything_is_uploaded_a
 #[test]
 fn the_backup_events_are_written_to_the_audit_log() {
     let oi = enrolled_oi("[]");
-    let mut entry = crate::oi::audit_entries(Arc::clone(&oi.state));
+    let mut entry = crate::oi::event_entries(Arc::clone(&oi.state));
     let mut events = oi.state.event_tx.subscribe();
     oi.call("/backups/run", json!({ "type": "seedling-logs" }))
         .unwrap();
@@ -280,7 +280,10 @@ fn the_backup_events_are_written_to_the_audit_log() {
             OiEvent::BackupStarted { .. } | OiEvent::BackupEnded { .. }
         )
     })
-    .map(|e| entry(&e).expect("the event can be written"))
+    .map(|event| {
+        let published = PublishedEvent { event_id: 1, event };
+        entry(&published).expect("the event can be written")
+    })
     .collect();
     assert_eq!(written.len(), 2);
     assert_eq!(written[0]["type"], "BackupStarted");
