@@ -14,13 +14,13 @@ pub mod lockfiles;
 // spec: LIC#seedlings-licence
 pub const SOURCE: &str = "https://github.com/beyondessential/seedling";
 
-/// Beyond Essential Systems, who make Seedling.
+/// BES International, who make Seedling.
 pub const PUBLISHER: &str = "https://www.bes.au";
 
 // spec: LIC#licence-notice
 // spec: LIC#seedlings-licence
 pub const NOTICE: &str = "\
-Copyright © 2026 Beyond Essential Systems
+Copyright © 2026 BES International
 
 Seedling is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
 

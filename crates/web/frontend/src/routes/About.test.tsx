@@ -8,7 +8,7 @@ const about: AboutResult = {
   version: "0.26.0",
   source: "https://github.com/beyondessential/seedling",
   publisher: "https://www.bes.au",
-  notice: "Copyright © 2026 Beyond Essential Systems\n\nSeedling is free software.",
+  notice: "Copyright © 2026 BES International\n\nSeedling is free software.",
   licence: "GNU GENERAL PUBLIC LICENSE\nVersion 3",
   infrastructure: [
     {
@@ -63,7 +63,7 @@ describe("About", () => {
     await render();
     expect(screen.getByText("0.26.0")).toBeTruthy();
     expect(linkTo("github.com/beyondessential/seedling")).toBe(about.source);
-    expect(linkTo("Beyond Essential Systems")).toBe(about.publisher);
+    expect(linkTo("BES International")).toBe(about.publisher);
   });
 
   it("shows the licence notice, and the licence once opened", async () => {

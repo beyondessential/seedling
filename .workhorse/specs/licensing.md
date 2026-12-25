@@ -32,7 +32,7 @@ Third-party software that is not in a release, and that the runtime runs in cont
 Seedling is free software, distributed under the [GNU General Public License](https://www.gnu.org/licenses/gpl-3.0.html), version 3 or, at the recipient's option, any later version (`GPL-3.0-or-later`).
 Its source is published at `https://github.com/beyondessential/seedling`.
 
-The licence notice MUST name Beyond Essential Systems as the copyright holder, MUST say that Seedling may be redistributed and modified under that licence, and MUST say that it comes without warranty.
+The licence notice MUST name BES International as the copyright holder, MUST say that Seedling may be redistributed and modified under that licence, and MUST say that it comes without warranty.
 
 The [console](web/console.md#about) and the [CLI](interface/client.md#about) MUST each show the licence notice and the full text of the licence.
 

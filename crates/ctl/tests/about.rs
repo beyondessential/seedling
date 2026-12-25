@@ -9,7 +9,7 @@ fn about_needs_no_server_and_makes_no_client_key() {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("key");
     for (args, prints) in [
-        (&["about"][..], "Beyond Essential Systems"),
+        (&["about"][..], "BES International"),
         (&["about", "licence"], "GNU GENERAL PUBLIC LICENSE"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_seedling-ctl"))

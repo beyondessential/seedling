@@ -404,7 +404,7 @@ The result is an object with these members.
 | --- | --- | --- |
 | `version` | string | the web interface's Seedling version |
 | `source` | string | the address of Seedling's [source](../licensing.md#seedlings-licence) |
-| `publisher` | string | the address of Beyond Essential Systems |
+| `publisher` | string | the address of BES International |
 | `notice` | string | the [licence notice](../licensing.md#licence-notice), its paragraphs separated by blank lines |
 | `licence` | string | the full text of Seedling's licence |
 | `infrastructure` | array of objects | the [infrastructure software](../licensing.md#infrastructure-software-credits), in name order |
