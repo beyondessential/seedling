@@ -9,7 +9,7 @@ use seedling_protocol::{
 };
 use serde_json::json;
 
-use super::request;
+use super::{logs::one_line, request};
 
 #[derive(Subcommand)]
 pub(super) enum InfraCommand {
@@ -73,11 +73,11 @@ fn render_component(name: &str, component: &Component, out: &mut impl Write) -> 
         out,
         "{name:8}  {:12}  {} {}",
         component.state.map_or(UNDETERMINED, |s| s.as_str()),
-        component.software,
-        component.version
+        one_line(&component.software),
+        one_line(&component.version)
     )?;
     match &component.image {
-        Some(image) => writeln!(out, "  {image}")?,
+        Some(image) => writeln!(out, "  {}", one_line(image))?,
         None => writeln!(out)?,
     }
     let Some(instances) = &component.instances else {
@@ -97,8 +97,14 @@ fn render_instance(
     write!(
         out,
         "    {}  version {}  {}  started {}",
-        instance.name.as_deref().unwrap_or("instance"),
-        instance.version.as_deref().unwrap_or(UNDETERMINED),
+        instance
+            .name
+            .as_deref()
+            .map_or_else(|| "instance".to_owned(), |name| one_line(name)),
+        instance
+            .version
+            .as_deref()
+            .map_or_else(|| UNDETERMINED.to_owned(), one_line),
         match instance.serving {
             Some(true) => "serving",
             Some(false) => "not serving",
@@ -114,7 +120,10 @@ fn render_instance(
         write!(
             out,
             "  image {}",
-            instance.image.as_deref().unwrap_or(UNDETERMINED)
+            instance
+                .image
+                .as_deref()
+                .map_or_else(|| UNDETERMINED.to_owned(), one_line)
         )?;
     }
     writeln!(out)

@@ -53,3 +53,31 @@ web       disconnected  Seedling 0.26.0
 "
     );
 }
+
+// spec: CLI#infrastructure-status
+#[test]
+fn what_the_server_says_cannot_drive_the_terminal() {
+    let mut status = status();
+    status.web.software = "Seed\u{1b}[2Jling".to_owned();
+    status.web.version = "0.26.0\nproxy     running".to_owned();
+    status.web.instances = Some(vec![Instance {
+        name: Some("one\u{7}two".to_owned()),
+        serving: Some(true),
+        version: None,
+        image: Some("example.com/web\u{1b}]0;x\u{7}".to_owned()),
+        started_at: None,
+    }]);
+    status.web.image = Some("example.com/web\u{1b}[31m".to_owned());
+    let mut out = Vec::new();
+    render(&status, &mut out).unwrap();
+    let shown = String::from_utf8(out).unwrap();
+    assert!(
+        shown.ends_with(
+            "\
+web       disconnected  Seed\\u{1b}[2Jling 0.26.0\\nproxy     running  example.com/web\\u{1b}[31m
+    one\\u{7}two  version undetermined  serving  started undetermined  image example.com/web\\u{1b}]0;x\\u{7}
+"
+        ),
+        "{shown}"
+    );
+}
