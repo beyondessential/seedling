@@ -77,6 +77,7 @@ ML-DSA signatures MUST be made over the message itself, with an empty context st
 
 A signed statement MUST be a CBOR array of two byte strings in deterministic encoding, the body and then the signature.
 The body MUST itself be a CBOR map in deterministic encoding, whose keys are integers.
+Arrays, maps and tags MUST NOT be nested more than 16 deep in either.
 The signature MUST be made by the signer's identity key over the ASCII text `bes.grove/1 statement`, a zero byte and the body, in that order.
 
 Every body MUST have these fields:
@@ -131,11 +132,16 @@ A [mesh key statement](identity.md#mesh-key-statement) MUST have these fields as
 | 7 | the algorithms the node accepts for identity keys | array of unsigned integers |
 
 Each time a node raises its counter, it MUST raise it by an amount drawn at random from 1 to 65,536.
+A node that raises its counter because a peer [handed it](#counter-refusals) a higher one MUST start from that higher one, and MUST raise it by 4,294,967,296 more.
 A node with several [certificates](#node-certificates) MUST sign their statements together, all with the same counter.
 
 > [!NOTE]
 > Two machines cloned from one another start from the same counter.
 > Raising it by one on each would leave them with equal counters, which no peer refuses, and the clone would go unnoticed.
+
+> [!NOTE]
+> A node restored from an old snapshot has peers that last heard from it at different times, so the first to refuse it need not be the one that has seen its highest counter.
+> The larger raise takes it past all of them at once, and being overtaken again then means that [another machine](identity.md#shared-identities) has the same identity.
 
 > [!NOTE]
 > A peer remembers one highest counter for each node, so statements with different counters would have it refuse one certificate after seeing another.
@@ -308,12 +314,15 @@ Once the handshake has finished, and before it sends anything else on the connec
 - the other end is a node this one [trusts](trust.md#trusted-nodes), or one with which that section allows the exchange that is to follow;
 - the counter in the other end's statement is not lower than the highest the node has seen from it.
 
-When only the counter fails, the node MUST send a [counter refusal](#counter-refusals) before it closes the connection.
+When only the counter fails, the node MUST send a [counter refusal](#counter-refusals) before it closes the connection, and MUST still act on a counter refusal that it receives there itself.
 When anything else fails, the node MUST close the connection without sending anything on it.
 A node MUST close a connection it refuses with the application error code 1 and an empty reason, whatever the cause.
 
 > [!NOTE]
 > The end that is refused can have seen its own checks pass, and learns of the refusal as the connection closes.
+
+> [!NOTE]
+> Two nodes restored from old snapshots together each refuse the other for its counter, and neither would recover if each ignored what the other sent.
 
 ### Streams
 
@@ -330,11 +339,15 @@ A node MUST refuse a stream of a kind it does not know, and MUST NOT close the c
 ### Statement streams
 
 Nodes MUST send one another signed statements, other than those in certificates and counter refusals, on statement streams.
+A node MUST open one statement stream to each node it trusts once its [connection checks](#connection-checks) have passed, whether or not it has a statement to send.
 After its kind, a statement stream MUST hold any number of CBOR arrays in deterministic encoding, each of the signer's public identity key and then a signed statement.
 The key MUST be a byte string the first time a signer appears on the stream, and null each time after.
 
 A node MUST judge each statement by itself, and MUST go on reading the stream after one it disregards.
-A node MUST refuse the rest of a stream that it cannot decode, or on which one array is longer than 1,048,576 bytes.
+A node MUST refuse the rest of a stream that it cannot decode, on which one array is longer than 1,048,576 bytes, or on which more than 10,000 signers have appeared.
+
+> [!NOTE]
+> The opening of the stream tells the other end that its connection was not refused.
 
 > [!NOTE]
 > A public identity key is about 2 KB and many statements can share a signer, so it is sent once.

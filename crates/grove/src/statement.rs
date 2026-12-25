@@ -175,6 +175,73 @@ impl Statement {
     }
 }
 
+/// A statement with the key to check it by, as statements are passed on and
+/// kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signed {
+    pub key: PublicKey,
+    pub statement: Statement,
+}
+
+impl Signed {
+    pub fn encode(&self) -> Vec<u8> {
+        encode_passed(Some(&self.key), &self.statement)
+    }
+
+    pub fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
+        let (key, statement) = decode_passed(encoded).ok_or(Invalid::Encoding)?;
+        let key = key
+            .and_then(|key| PublicKey::decode(Usage::Identity, key).ok())
+            .ok_or(Invalid::WrongKey)?;
+        let statement = Statement::verify(statement, &key)?;
+        Ok(Self { key, statement })
+    }
+}
+
+/// One array of a statement stream: the signer's key, left out where the stream
+/// has already had it, and the statement.
+// spec: MWIR#statement-streams
+pub(crate) fn encode_passed(key: Option<&PublicKey>, statement: &Statement) -> Vec<u8> {
+    cbor::encode(|out| {
+        out.array(2)?;
+        match key {
+            Some(key) => out.bytes(key.encoded())?,
+            None => out.null()?,
+        };
+        out.writer_mut().extend_from_slice(statement.encoded());
+        Ok(())
+    })
+}
+
+/// Take apart what [`encode_passed`] makes. What is wrong inside the statement
+/// is left for [`Unverified`] to find.
+// spec: MWIR#statement-streams
+pub(crate) fn decode_passed(encoded: &[u8]) -> Option<(Option<&[u8]>, &[u8])> {
+    let mut decoder = Decoder::new(encoded);
+    if !matches!(decoder.array(), Ok(Some(2))) {
+        return None;
+    }
+    let key = match decoder.datatype().ok()? {
+        minicbor::data::Type::Null => {
+            decoder.null().ok()?;
+            None
+        }
+        _ => Some(decoder.bytes().ok()?),
+    };
+    let start = decoder.position();
+    // The head and key have to be in deterministic encoding too, which writing
+    // them again shows.
+    let again = cbor::encode(|out| {
+        out.array(2)?;
+        match key {
+            Some(key) => out.bytes(key)?,
+            None => out.null()?,
+        };
+        Ok(())
+    });
+    (encoded[..start] == again).then_some((key, &encoded[start..]))
+}
+
 /// A statement whose signature has yet to be checked.
 pub(crate) struct Unverified<'a> {
     encoded: &'a [u8],

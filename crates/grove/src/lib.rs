@@ -5,10 +5,14 @@
 //! identity key, somewhere to keep its state and the answer to who is trusted.
 
 mod cbor;
+mod certificate;
+mod handshake;
 pub mod id;
 pub mod key;
 pub mod secret;
+pub mod state;
 pub mod statement;
+pub mod trust;
 
 #[cfg(test)]
 mod testing;
