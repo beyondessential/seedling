@@ -45,14 +45,20 @@ pub(crate) fn list(state: &OiState, query: EventsQuery) -> HandlerResult {
     let mut sensitive = HashMap::new();
     let mut events: Vec<Value> = Vec::new();
     let mut before = query.before;
+    // How many rows are read for each the page needs, where text is matched.
+    let mut per_event = 1;
     // One more than was asked for, to tell whether there are more.
     while events.len() <= limit {
         // Text is matched here, against the masked event, so how many of the
-        // rows read will meet it is not known while reading them.
+        // rows read will meet it is not known while reading them: ask for what
+        // the page still needs, and read further ahead as the text proves rare,
+        // rather than reading a whole batch for a page of common words.
+        let needed = limit + 1 - events.len();
         let want = match &text {
-            Some(_) => SCAN_BATCH,
-            None => limit + 1 - events.len(),
+            Some(_) => needed.saturating_mul(per_event).min(SCAN_BATCH),
+            None => needed,
         };
+        per_event = (per_event * 20).min(SCAN_BATCH);
         let step = {
             let filter = filter.clone();
             state
