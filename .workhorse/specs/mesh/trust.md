@@ -40,7 +40,7 @@ Trust MUST lead back, through such approvals, to one of the node's trust roots.
 Approvals that lead back only to one another give no trust.
 
 A node MUST disregard an approval whose signer may not admit a node of the type it gives, as [node types](overview.md#node-types) sets out.
-A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to give and receive approvals, to tell it a [counter](identity.md#counters), or to hand it a [split or merge statement](restructuring.md#stragglers).
+A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to give and receive approvals, to tell it a [counter](identity.md#counters), to hand it a [split or merge statement](restructuring.md#stragglers), or to hand it a distrust entry against it.
 
 > [!NOTE]
 > Judging an approval by whether its signer is trusted, and not only by whether that signer has a distrust entry, means that removing a stolen signer also removes whatever it let in, however many approvals deep.
@@ -78,6 +78,8 @@ A node that hears of a distrust entry against a device node MUST apply it at onc
 A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
 Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
 An operator who asks for a distrust entry has confirmed it for their own host.
+A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
+A device that hears of one against itself MUST tell its holder.
 When a host applies a distrust entry against a host node, it MUST sign a statement that it has, and MUST pass it on.
 A device node MUST apply such an entry once it holds that statement from a host node among its [trust roots](#trust-roots), other than the one the entry is against.
 A device node with no other host node among its trust roots MUST apply it once it holds the statement from any other host node it trusts.
