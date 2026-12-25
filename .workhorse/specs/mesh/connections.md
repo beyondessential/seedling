@@ -53,7 +53,8 @@ A node MUST NOT answer a packet unless it is protected under a stealth secret th
 This includes a packet naming a QUIC version the node does not know, one naming a version it does, and one that is malformed.
 A node MUST protect its initial packets under keys that depend on the stealth secret as well as on the packet.
 A node MUST disguise the QUIC version of each packet, differently from one packet to the next.
-A node MUST NOT send, outside encryption, anything that identifies the mesh or the node, or that tells mesh traffic from other traffic beyond the port it uses.
+A node MUST NOT send, outside encryption, anything by which someone without a stealth secret it accepts can identify the mesh or the node, or tell mesh traffic from other traffic beyond the port it uses.
+What a node sends outside encryption MUST NOT let someone holding a stealth secret learn a [node ID](identity.md#node-id) they do not already hold.
 
 > [!NOTE]
 > Someone scanning the network finds nothing listening, and someone recording it finds no fixed bytes by which to tell that two connections belong to the same mesh, unless they hold the [stealth secret](#stealth-secrets).
@@ -80,6 +81,7 @@ A node that has lost its mesh's stealth secret is given it again when it redeems
 > Someone holding it can tell the mesh's traffic from other traffic, and can learn a node's node ID, its mesh ID and its public [identity key](identity.md#identity-keys) by connecting to it, since a node presents these before its caller has proven anything.
 > Those last for the node's life, so whoever holds the secret can find and recognise every node they can reach, and the mesh is hidden from them no longer.
 > They can neither read traffic, nor have any node trust them, nor read what is in a recording of a handshake.
+> A node a connection is opened to is named in its first packet, so from a recording they can test a node ID they already hold and see that a connection was opened to that node, which is less than they learn by connecting to it themselves.
 > [Rotation](#rotation) is what takes this back.
 
 ### Rotation
