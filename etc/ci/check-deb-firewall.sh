@@ -25,6 +25,8 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 mkdir bin
 for name in seedling seedling-ctl seedling-web; do
   printf '#!/bin/sh\n' > "bin/$name"
+  # The package build runs the daemon for the copyright file's contents.
+  chmod 755 "bin/$name"
 done
 /repo/etc/ci/build-deb.sh x86_64-unknown-linux-gnu 1.0.0 bin > /dev/null
 /repo/etc/ci/build-deb.sh x86_64-unknown-linux-gnu 1.0.1 bin > /dev/null
