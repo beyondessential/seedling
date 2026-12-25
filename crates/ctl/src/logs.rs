@@ -130,7 +130,7 @@ fn format_entry(line: &[u8]) -> String {
 
 /// `text` with every control character other than a tab written as an escape,
 /// so that an entry stays on one line and cannot drive the terminal.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
             if c.is_control() && c != '\t' {

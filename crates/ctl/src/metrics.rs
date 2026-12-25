@@ -4,17 +4,17 @@
 use std::{
     collections::BTreeMap,
     io::{self, Write},
-    str::FromStr,
 };
 
 use clap::{Args, Subcommand};
-use jiff::{SignedDuration, Span, SpanRelativeTo, Timestamp};
+use jiff::Timestamp;
 use seedling_protocol::{
     client::OiClient,
     metrics::{MetricsList, MetricsQuery, MetricsResult},
 };
-use serde::de::DeserializeOwned;
 use serde_json::json;
+
+use super::{range, request};
 
 #[derive(Subcommand)]
 pub(super) enum MetricsCommand {
@@ -45,74 +45,30 @@ pub(super) struct QueryArgs {
     step: Option<String>,
 }
 
-pub(super) async fn dispatch(client: &OiClient, command: MetricsCommand) {
-    let result = match command {
-        MetricsCommand::List => request::<MetricsList>(client, "/metrics/list", json!({}))
-            .await
-            .and_then(|list| render_list(&list, &mut io::stdout()).map_err(|e| e.to_string())),
-        MetricsCommand::Query(args) => query(client, args).await,
-    };
-    if let Err(e) = result {
-        eprintln!("error: {e}");
-        std::process::exit(1);
+pub(super) async fn dispatch(client: &OiClient, command: MetricsCommand) -> Result<(), String> {
+    match command {
+        MetricsCommand::List => {
+            let list: MetricsList = request(client, "/metrics/list", json!({})).await?;
+            render_list(&list, &mut io::stdout())
+        }
+        MetricsCommand::Query(args) => {
+            let query = build_query(&args, Timestamp::now())?;
+            let result: MetricsResult = request(client, "/metrics/query", json!(query)).await?;
+            render(&result, &mut io::stdout())
+        }
     }
-}
-
-async fn request<T: DeserializeOwned>(
-    client: &OiClient,
-    method: &str,
-    params: serde_json::Value,
-) -> Result<T, String> {
-    let value = client
-        .request(method, params)
-        .await
-        .map_err(|e| e.to_string())?;
-    serde_json::from_value(value).map_err(|e| format!("unreadable answer from the server: {e}"))
-}
-
-async fn query(client: &OiClient, args: QueryArgs) -> Result<(), String> {
-    let query = build_query(&args, Timestamp::now())?;
-    let result: MetricsResult = request(
-        client,
-        "/metrics/query",
-        serde_json::to_value(&query).map_err(|e| e.to_string())?,
-    )
-    .await?;
-    render(&result, &mut io::stdout()).map_err(|e| e.to_string())
-}
-
-fn duration(text: &str) -> Result<SignedDuration, String> {
-    let span = Span::from_str(text).map_err(|e| format!("{text:?} is not a duration: {e}"))?;
-    span.to_duration(SpanRelativeTo::days_are_24_hours())
-        .map_err(|e| format!("{text:?} is not a duration: {e}"))
-}
-
-fn timestamp(text: &str) -> Result<Timestamp, String> {
-    Timestamp::from_str(text).map_err(|e| format!("{text:?} is not an RFC 3339 timestamp: {e}"))
+    .map_err(|e| e.to_string())
 }
 
 // spec: CLI#metrics
 fn build_query(args: &QueryArgs, now: Timestamp) -> Result<MetricsQuery, String> {
-    let (from, to) = match (&args.since, &args.from) {
-        (Some(_), Some(_)) => {
-            return Err("pass either --since or --from, not both".to_owned());
-        }
-        (Some(since), None) => {
-            if args.to.is_some() {
-                return Err("--to goes with --from, not --since".to_owned());
-            }
-            let since = duration(since)?;
-            let from = now
-                .checked_sub(since)
-                .map_err(|e| format!("the range reaches too far back: {e}"))?;
-            (from, Some(now))
-        }
-        (None, Some(from)) => (
-            timestamp(from)?,
-            args.to.as_deref().map(timestamp).transpose()?,
-        ),
-        (None, None) => return Err("pass --since, or --from".to_owned()),
-    };
+    let (from, to) = range::range(
+        args.since.as_deref(),
+        args.from.as_deref(),
+        args.to.as_deref(),
+        now,
+    )?
+    .ok_or("pass --since, or --from")?;
     let mut labels = BTreeMap::new();
     for label in &args.labels {
         let (key, value) = label
@@ -122,7 +78,7 @@ fn build_query(args: &QueryArgs, now: Timestamp) -> Result<MetricsQuery, String>
     }
     let step = match &args.step {
         Some(step) => {
-            let step = duration(step)?;
+            let step = range::duration(step)?;
             let seconds = step.as_secs();
             Some(u64::try_from(seconds).map_err(|_| "--step must not be negative".to_owned())?)
         }
