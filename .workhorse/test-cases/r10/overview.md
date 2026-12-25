@@ -12,7 +12,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A node restored from an old snapshot rejoins, and files no fault (verifies spec: MIDN)
 - [ ] Two machines cloned with the same identity each file a fault, which clears once one of them has a new identity (verifies spec: MIDN)
 - [ ] A sender without the stealth secret gets no answer to any packet, including one with an unknown QUIC version and one with a short connection ID (verifies spec: MCON)
-- [ ] Packets recorded from two connections in the same mesh share no fixed bytes that would match them to each other (verifies spec: MCON)
+- [ ] Packets recorded from two connections in the same mesh share nothing that two ordinary QUIC connections would not (verifies spec: MCON)
 - [ ] Two nodes that share a stronger algorithm use it, and refuse a connection that offers only a weaker one (verifies spec: MIDN)
 - [ ] A peer that claims a higher counter without a statement signed by the node's own key is disregarded (verifies spec: MIDN)
 - [ ] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)

@@ -85,7 +85,9 @@ Tested on `noq` 1.7.0. It lets us supply our own keys for the first packets thro
 - `noq` answers a packet with an unknown QUIC version by listing the versions it accepts, which gives ours away.
 - `noq` answers a packet that has our version and a connection ID that is too short.
 
-The filter also has to mask the version number differently in every packet. The prototype sends it in the clear. A fixed value derived from the stealth secret isn't enough, since it would tie together every connection of one mesh.
+The secret covers the packets that open a connection and nothing after them. Félix decided against disguising the rest: masking the QUIC version would have hidden only that the traffic is QUIC, while the addresses, the port and the timing already show that two hosts are talking. The mesh uses QUIC version 1 as everyone else does, so there is no private version to hide, and a connection once open doesn't depend on the secret at all. That also means a rotation can't interrupt a connection, and no former secret has to be kept for one.
+
+What this costs is that a firewall can recognise the traffic as QUIC. It can't read the packets that open a connection, or tell which mesh they belong to, but it can apply whatever policy it has for QUIC. That makes the FortiGate question below sharper rather than softer.
 
 ### Clocks between machines
 
@@ -176,7 +178,9 @@ From search summaries only, since the vendors' pages couldn't be opened:
 - Palo Alto's advice is to block unidentified UDP.
 - WatchGuard's default wasn't found.
 
-Hidden traffic has no pattern to match, so the way to allow it is a rule by port and address, with application control and SSL inspection off for that rule. A firewall sees only the hosts' ordinary addresses, never mesh addresses.
+A firewall can recognise the traffic as QUIC, so the way to allow it is a rule by port and address, with application control and SSL inspection off for that rule. A firewall sees only the hosts' ordinary addresses, never mesh addresses.
+
+FortiGate inspecting QUIC by default since 7.4.2 matters more now that the traffic is recognisable as QUIC. If that inspection reaches beyond port 443, it meets a handshake it can't read, and what it does then is the first thing the FortiGate card has to find out.
 
 ### The host's own firewall
 
@@ -200,7 +204,7 @@ The specs for these are written once #X10 has landed and this branch is updated 
 
 Beacons belong to the membership card, not to connections: they find a peer whose address isn't known, and two nodes that already have each other's addresses never send one. #F11 leaves room for them in the datagram format without defining them, and found three things that constrain whoever writes it:
 
-- The disguise relies on a datagram's last 16 bytes looking random, so a beacon has to end in an authentication tag or something like it.
+- A beacon carries its own encryption and authentication, under a key derived from the stealth secret. Nothing else provides it, since the secret otherwise covers only the packets that open a connection, and a beacon is sent outside any connection. #F11 tells a beacon from QUIC by the QUIC bit being clear.
 - Joining a multicast group of the mesh's own would give the mesh away, because a host announces its group memberships to the local network. The IPv6 all-nodes address and IPv4 broadcast need no announcement.
 - Sending beacons and their answers from and to port 6374 puts them under the firewall rule that card already adds for UDP 6374.
 - A beacon carries no identity, which MCON now requires. It is the one thing sent under the stealth secret alone, so anything in it can be gathered by listening on a local network, which no other part of the design allows and no node could notice. #F11 found this while writing the threat model.

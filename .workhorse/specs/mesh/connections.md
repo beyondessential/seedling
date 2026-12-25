@@ -49,15 +49,15 @@ Both ends MUST use X25519MLKEM768 for key exchange, and MUST refuse a connection
 
 ## Hiding
 
-A node MUST NOT answer a packet unless it is protected under a stealth secret the node accepts.
+A node MUST NOT answer a packet that does not belong to a connection already open, unless it is protected under a stealth secret the node accepts.
 This includes a packet naming a QUIC version the node does not know, one naming a version it does, and one that is malformed.
-A node MUST protect its initial packets under keys that depend on the stealth secret as well as on the packet.
-A node MUST disguise the QUIC version of each packet, differently from one packet to the next.
-A node MUST NOT send, outside encryption, anything by which someone without a stealth secret it accepts can identify the mesh or the node, or tell mesh traffic from other traffic beyond the port it uses.
+A node MUST protect the packets that open a connection under keys that depend on the stealth secret as well as on the packet.
+A node MUST NOT send, outside encryption, anything by which someone without a stealth secret it accepts can identify the mesh or the node.
 What a node sends outside encryption MUST NOT let someone holding a stealth secret learn a [node ID](identity.md#node-id) they do not already hold.
 
 > [!NOTE]
-> Someone scanning the network finds nothing listening, and someone recording it finds no fixed bytes by which to tell that two connections belong to the same mesh, unless they hold the [stealth secret](#stealth-secrets).
+> Someone scanning the network finds nothing listening, and someone recording it can tell that the traffic is QUIC but cannot read the packets that open a connection, nor tell which mesh or node they are for unless they hold the [stealth secret](#stealth-secrets).
+> Disguising the traffic beyond that would hide only that it is QUIC, while the addresses, the port and the timing already show that two hosts are talking.
 > Partners are told about the mesh openly: hiding is for strangers.
 
 ### Stealth secrets
@@ -68,7 +68,6 @@ A node MUST accept these stealth secrets, and no others:
 | --- | --- |
 | the mesh's own | always |
 | one the mesh used before a [rotation](#rotation) | until every node has a later one |
-| one a connection already open is using | for that connection, until the other end sends under a later one |
 | one an [invite](joining.md#invites) carries | by the signer the invite names, until it is used, cancelled or expires |
 | one of a mesh that has been [split or merged](restructuring.md#stragglers) | to hand stragglers the statement, until none is left |
 
@@ -81,7 +80,7 @@ A node that has lost its mesh's stealth secret is given it again when it redeems
 > Someone holding it can tell the mesh's traffic from other traffic, and can learn a node's node ID, its mesh ID and its public [identity key](identity.md#identity-keys) by connecting to it, since a node presents these before its caller has proven anything.
 > Those last for the node's life, so whoever holds the secret can find and recognise every node they can reach, and the mesh is hidden from them no longer.
 > They can neither read traffic, nor have any node trust them, nor read what is in a recording of a handshake.
-> A node a connection is opened to is named in its first packet, so from a recording they can test a node ID they already hold and see that a connection was opened to that node, which is less than they learn by connecting to it themselves.
+> A node a connection is opened to is named in the packets that open it, so from a recording they can test a node ID they already hold and see that a connection was opened to that node, which is less than they learn by connecting to it themselves.
 > [Rotation](#rotation) is what takes this back.
 
 ### Rotation
@@ -99,7 +98,7 @@ The runtime MUST show the operator which nodes are not known to hold the current
 > [!NOTE]
 > Rotation is for a secret that has leaked.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
-> Traffic already flowing is not cut off, because a connection open under a former secret goes on under it until the other end moves, and a connection that is already open answers no stranger.
+> A connection that is already open no longer depends on the secret, so a rotation interrupts nothing.
 > A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since whoever holds the phone holds the current secret too and the former one gives them nothing more.
 
 ## Finding peers
@@ -118,7 +117,7 @@ Finding peers MUST work without DNS and without DHCP, over link-local addresses 
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
-A beacon and its answer MUST be protected under the stealth secret as every other packet is.
+A beacon and its answer MUST be encrypted and authenticated under a key derived from the stealth secret.
 A beacon and its answer MUST carry nothing that identifies the node or the mesh, which the nodes tell each other over the connection that follows.
 
 > [!NOTE]
