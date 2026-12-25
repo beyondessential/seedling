@@ -66,13 +66,29 @@ fn generate(root: &Path) -> Result<Listing, String> {
     Ok(listing)
 }
 
+/// A version in the parts it is ordered by: each dot-separated part as far as
+/// it is a number, then what follows it. Compared as strings, 0.10.1 would
+/// come before 0.9.5.
+fn version_key(version: &str) -> Vec<(u64, String)> {
+    version
+        .split('.')
+        .map(|part| {
+            let number = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            (
+                part[..number].parse().unwrap_or(0),
+                part[number..].to_owned(),
+            )
+        })
+        .collect()
+}
+
 /// The listing of `found`, or every package that cannot be listed and why.
 // spec: LIC#package-contents
 fn list(mut found: Vec<Found>) -> Result<Listing, String> {
     found.sort_by_cached_key(|p| {
         (
             p.name.trim_start_matches('@').to_lowercase(),
-            p.version.clone(),
+            version_key(&p.version),
         )
     });
 

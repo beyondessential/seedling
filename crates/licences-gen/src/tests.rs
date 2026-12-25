@@ -19,6 +19,8 @@ fn packages_are_listed_in_name_order_with_each_version() {
         found("@mui/material", "9.0.0", Some("MIT"), dir.path()),
         found("ape", "2.0.0", Some("MIT"), dir.path()),
         found("ape", "1.0.0", Some("MIT"), dir.path()),
+        found("ape", "1.10.0", Some("MIT"), dir.path()),
+        found("ape", "1.9.0", Some("MIT"), dir.path()),
     ])
     .unwrap();
     let names: Vec<_> = listing
@@ -30,6 +32,8 @@ fn packages_are_listed_in_name_order_with_each_version() {
         names,
         [
             "ape 1.0.0",
+            "ape 1.9.0",
+            "ape 1.10.0",
             "ape 2.0.0",
             "@mui/material 9.0.0",
             "zebra 1.0.0"
