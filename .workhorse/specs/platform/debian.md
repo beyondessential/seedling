@@ -84,13 +84,15 @@ Each rule the package adds MUST carry a comment that names Seedling and what the
 The package MUST NOT change, remove or take precedence over a rule it did not add.
 Where ufw already has a rule for exactly the same traffic, whether it allows or denies it, the package MUST leave that rule as it is.
 
-A failure to add a rule MUST NOT fail the install, and the package MUST print a warning naming the rule.
+A failure to add a rule MUST NOT fail the install or upgrade, and a failure to delete one MUST NOT fail the removal.
+In either case the package MUST print a warning naming the rule.
 
 > [!NOTE]
 > A firewall that denies incoming traffic otherwise drops these connections, and apps then do not answer over HTTPS and containers do not resolve outside names.
 > The [interface names](linux.md#network-interfaces) are Seedling's own, so the rules open nothing to the network.
 > ufw treats an allow and a deny of the same traffic as one rule, so adding an allow replaces an operator's deny.
 > A rule of the package's that an operator deletes returns with the next upgrade, while a deny put in its place stays.
+> Where ufw is installed or reset after Seedling, the rules are missing until the next upgrade, and the runtime's [endpoint checks](../runtime/infrastructure.md#runtime-endpoint-checks) report what that blocks.
 
 ## Upgrade
 
