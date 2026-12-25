@@ -4,6 +4,9 @@ R10's mesh specs hold the behaviour. This card adds what they left open: the for
 
 ## Notes from drafting the specs
 
+- **Dormancy came back as the answer to departures nobody heard.** R10 settled it for quiet nodes in general, which brought with it the weekly announcement, ages measured in the node's own running time, ending former secrets by hand, and keeping a distrusted signer's approvals. This card builds all of those; signing the year-long entry against a forgotten device is the phones and laptops card's, and this card only has to read one.
+- **Ages are the node's own running time,** never its clock, so they are kept on disk and added to across restarts. A host whose clock jumped a year ahead would otherwise distrust every device at once.
+- **An approval is kept by its statement ID,** as entries that stay in force already are, so whoever holds a removed signer's key cannot sign a new approval that counts as one kept.
 - **Approvals are large.** An ML-DSA-65 signature is 3,309 bytes, and every signer approves every node it meets. Twenty servers and a thousand devices would hold up to about 20,000 approvals, or some 68 MB. Grove sends everything it holds on each connection today, so MWIR has each end say first what it already holds, as 16 bytes of each statement's ID.
 - **Statements are named by the hash of their body.** An entry against a signer lists which of its entries stay in force. Naming those by the node each is against would let whoever holds the stolen key make a new one later that counts as listed.
 - **Kept, not dropped.** Grove disregards a statement from a signer it doesn't trust yet. Trust statements have to be kept and judged again, since the approval that makes the signer trusted can arrive later. A limit covers those from signers nothing vouches for.
@@ -48,7 +51,7 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - [x] A second distrust entry against a node the host already distrusts waits for its own confirmation. R10 answered otherwise: the host applies it without asking, unless it would bring back into force an entry by that node that the host doesn't apply. MTRU now says so, and MSHM's review shows which entries those are. The build has to work this out again when an operator's own entry is made while another's is pending, since the pending one may then need nobody
 - [x] The Mesh page shows what is wrong while the mesh process is unreachable or unreadable, and offers to discard what can't be read. "New invite" shows the announced addresses and takes more. R10 agreed, and its console spec and New invite mockup now say so. This card has the mockups of the unreadable page and its confirmation; the unreachable page is the same alert with no Discard
 - [x] A host in a mesh of one sends no beacons. R10 agreed, and MCON now says that it neither sends nor answers them
-- [ ] A node that left while no peer was connected stays in the other hosts' lists as unreachable. Félix ruled out distrusting it, and R10 is asked whether a departure can be carried by hand or stated by another host signer
+- [x] A node that left while no peer was connected stays in the other hosts' lists as unreachable. R10 answered that nothing clears it away: whatever handles this has to work for phones, which go quiet far more often, so it is settled for quiet nodes in general. A trusted node unheard for 30 days is dormant, stays trusted, and no longer holds a former stealth secret open. A host that left unheard simply goes dormant
 
 ## How it's to be built
 
@@ -59,6 +62,7 @@ Each is a question on R10, and cheap to change here if the answer differs.
 - **The control types live in `seedling-core`,** which both ends depend on. They aren't in `seedling-protocol`, since that crate is published and this interface isn't for others. The binary is therefore built for Linux only, as the daemon is.
 - **A review's value is a hash** over the choices made and everything the review shows. Asking for the change recomputes it, which is what refuses a review that has gone stale.
 - **The unit file is written only when its text changes,** and writing it never restarts the running process.
+- **The year-long entry is read but never signed here.** Its announcement number has a negative key, so a node of this version that met one without knowing the field would apply it for good, where a later announcement is meant to undo it. Reading it correctly is what this card owes.
 - **Two dependencies need no choosing:** `rusqlite` and `rtnetlink` are already in the tree, and grove already has `aws-lc-rs` for AES-GCM and HKDF.
 
 These parts of the specs on this branch are left to other cards:
@@ -70,6 +74,7 @@ These parts of the specs on this branch are left to other cards:
 | links, PINs, QR codes and device types in the console | Phones and laptops |
 | trust after a move, and stragglers | Splitting and merging |
 | draining | Mesh process drained onto a newer version |
+| signing a year-long entry against a forgotten device, and its event | Phones and laptops |
 
 ## Checklist
 
@@ -95,11 +100,14 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 - [ ] New `trust/list.rs`: a store of trust statements by ID that keeps them whether or not the signer is trusted, with the limit of 1,024 from signers nothing vouches for, oldest out first
 - [ ] Trust worked out from the roots down, so that two nodes approving only each other aren't trusted: a host's rule that only a host approves a host, a signer's type fixed by its approval, and departures that keep the listed approvals counting
+- [ ] Dormancy: how long since each node was heard from, counted in the node's own running time and kept on disk across restarts, with a node dormant at 30 days and out of it as soon as a later announcement arrives
+- [ ] An approval kept by a distrust entry counts as though its signer were trusted, and counts only where every entry the node applies against that signer lists it
+- [ ] A year-long entry against a device read correctly: disregarded while a later announcement is held, judged afresh when one arrives, and never signed here
 - [ ] Distrust entries: which signers may make which, those against devices applied at once, and those against host nodes `pending`, `applied`, `dismissed`, `against_self` or `disregarded`
 - [ ] Entries by a distrusted signer, with only those listed staying in force, and two signers that distrust each other both distrusted
 - [ ] A second entry against a node already distrusted, applied without asking unless it brings something back into force. Work this out again whenever an operator's own entry lands while another is pending
 - [ ] The signer of an applied entry becoming a trust root where the host's own admitter is the one distrusted
-- [ ] The review: what a node let in, its entries, and the outcome under given choices to undo, approve or also distrust. Applying the choices gives one batch of statements, all made or none
+- [ ] The review: what a node let in, its entries, and the outcome under given choices to undo, keep, approve or also distrust. Applying the choices gives one batch of statements, all made or none
 - [ ] `Trust` implemented by the list, in place of the tests' `Roster`, with "can't tell" while it can't be read. Keep `Roster` only where a test is about connections and not trust
 - [ ] Property tests: the result doesn't depend on the order statements arrive in, and nothing a distrusted key signs later changes it
 - [ ] `state.rs`: `Change` and `Saved` gain trust statements, dismissals, confirmations given, remembered addresses, invites and learned addresses, saved before they are acted on
@@ -113,6 +121,8 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [ ] A signer approves each node it trusts and connects with, where it may admit that type and hasn't yet, naming who admitted it. A host confirms each entry against a host node that it applies
 - [ ] Judge the kept statements again on each arrival, and close connections to nodes that stop being trusted. `trust_changed` does the closing today
 - [ ] A departing node announces itself, waits up to 30 seconds, and reports which peers received it
+- [ ] A fresh announcement when what it says changes, and weekly while connected to a peer, which is how nodes that never meet know each other is still there
+- [ ] A former secret held open only by nodes that aren't dormant, and the statement that ends former secrets by secret ID, passed on as the lists are and acted on once a later secret is held
 - [ ] Test that a host just admitted by A reaches C, which has never heard of it, with A switched off
 
 ### Grove: tickets and admission
@@ -133,7 +143,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [ ] A loop that keeps a connection to every trusted peer, trying remembered, announced, learned, configured and beacon addresses at once. It backs off from seconds to a cap, never gives up, and starts again when the network changes
 - [ ] New `beacon.rs`: the 46 bytes sealed under the beacon key, with test vectors, and decoding added to the fuzz target
 - [ ] `HiddenSocket` hands datagrams with the QUIC bit clear to the beacon code, with the interface and address they arrived on from `RecvMeta`, and never to `noq`
-- [ ] When beacons are sent: at the start, on a network change, and while a host last met on a local network, or every host, is out of reach. Waits of 5 seconds doubling to an hour, shortened at random. None in a mesh of one
+- [ ] When beacons are sent: at the start, on a network change, and while a host last met on a local network, or every host, is out of reach, dormant hosts left out. Waits of 5 seconds doubling to an hour, shortened at random. None in a mesh of one
 - [ ] What is answered: only the same local network, never the node's own, and answers only to a beacon sent in the last 10 seconds
 - [ ] A network change that calls `handle_network_change`, announces the new addresses, and drops only connections that no longer work
 - [ ] Extend `testing.rs` with local networks, broadcast and address translation, and `examples/two_machines.rs` to join by ticket
@@ -148,7 +158,8 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [ ] What the runtime last told it, kept and gone by while the daemon is away
 - [ ] Reports kept in `mesh.db` until taken, in order, with taking one twice harmless
 - [ ] The UDP socket on port 6374, and a watch on addresses and interfaces through `rtnetlink`, leaving out loopback, link-local and mesh addresses and the runtime's own interfaces
-- [ ] The blocked port check: an announced address that isn't learned, that answers a ping or a TCP connection, and whose mesh port hasn't answered for 15 minutes
+- [ ] The blocked port check: an announced address that isn't learned, belonging to a node that isn't dormant, that answers a ping or a TCP connection, and whose mesh port hasn't answered for 15 minutes
+- [ ] Dormant hosts still tried at least hourly, since two servers cut off from each other are each dormant to the other, and dormant devices droppable
 - [ ] Tests with two processes on loopback: join, restart each, leave, and kill one between saving and answering
 
 ### The runtime's side
@@ -166,10 +177,10 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### Operator interface
 
-- [ ] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the sixteen mesh events
+- [ ] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the seventeen mesh events
 - [ ] New `crates/protocol/src/mesh.rs` with the types of MSHM, tickets kept out of `Debug`
 - [ ] New `oi/handler/mesh.rs`: status, the lists, describe and peers' addresses, and the invites
-- [ ] Join, review, distrust, confirm, dismiss, leave, rotate, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
+- [ ] Join, review, distrust, confirm, dismiss, leave, rotate, ending the former secrets, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
 - [ ] Every refusal in MSHM, with a test for each, and one that no ticket reaches the audit log, an event, a log line or an error
 - [ ] `/infra/status` with the mesh component, its running and installed versions, and `infra: "mesh"` in the logs methods
 
@@ -177,15 +188,16 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 - [ ] New `crates/ctl/src/mesh.rs` with every command in the client spec's Mesh section
 - [ ] `mesh join` reading a ticket from standard input, and `mesh invite` writing the ticket alone to standard output
-- [ ] `mesh distrust` and `mesh statements confirm` show the whole review, and change something only with `--yes`
+- [ ] `mesh distrust` and `mesh statements confirm` show the whole review, and change something only with `--yes`. `--keep-all` keeps every approval the review allows
+- [ ] `mesh end-former-secrets` reports every node not known to hold the current secret before it asks
 - [ ] `infra status` and `infra logs` know the mesh
 
 ### Console
 
 - [ ] The route, the navigation entry under Network, and the events that refresh the page, in `App.tsx`, `lib/navigation.ts`, `lib/events.ts` and `lib/types.ts`
-- [ ] New `routes/Mesh.tsx`: the host's own node and identities, host nodes, invites, and requests awaiting an operator above everything else, following R10's mockups. Relaying, services and device parts are left out
+- [ ] New `routes/Mesh.tsx`: the host's own node and identities, host nodes, dormant nodes with when each was last heard from, the stealth secret row, invites, and requests awaiting an operator above everything else, following R10's mockups. Relaying, services and device parts are left out
 - [ ] The page in a mesh of one, and in place of everything else when the mesh is unreachable or unreadable, with Discard
-- [ ] The dialogs: New invite with its addresses, the ticket to copy, Join with a ticket with the warning for a host alone, distrust with its review and choices, confirm and dismiss, leave, give up an identity, rotate, describe and peers' addresses
+- [ ] The dialogs: New invite with its addresses, the ticket to copy, Join with a ticket with the warning for a host alone, distrust with its review and choices including Keep all, confirm and dismiss, leave, give up an identity, rotate, end the former secrets with the nodes that would need a new invite, describe and peers' addresses
 - [ ] The review asked for again at each choice, and once more with a word of explanation when it has gone stale
 - [ ] Leaving and giving up say who heard, and never suggest distrusting
 - [ ] Actions the host's node type doesn't allow aren't shown, and each has its safety mode from UI's table

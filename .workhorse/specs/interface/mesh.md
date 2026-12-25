@@ -27,6 +27,7 @@ A node summary is an object with these members, which every object below that de
 | `mesh_name` | string | the node's mesh name |
 | `description` | string or null | the node's own [description](../mesh/addresses.md#descriptions), `null` where it has none or the host does not know it |
 | `node_type` | string or null | the node's type, `null` where the host holds no approval of it |
+| `dormant` | boolean | whether the node is [dormant](../mesh/trust.md#dormant-node) |
 
 ## Refusals
 
@@ -52,6 +53,7 @@ While the host is [changing mesh](../mesh/joining.md#joining-two-hosts), it MUST
 | `identities` | array or null | the host's [identities](../mesh/identity.md#several-identities), the primary one first, each with `node_id`, `mesh_name`, `mesh_address`, `node_type` and `primary`, a boolean |
 | `addresses` | array or null | each address the host [announces](../mesh/connections.md#finding-peers), with `address`, `learned`, a boolean that is true for a [learned address](../mesh/connections.md#learned-addresses), and `seen_at`, when a learned address was last seen, `null` for the host's own |
 | `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
+| `former_secrets` | integer or null | how many former stealth secrets the host still accepts |
 
 Every member but `state`, `problem` and `description` MUST be `null` unless `state` is `running`.
 `description` MUST be null only where the host has none.
@@ -67,6 +69,7 @@ Each entry is a node summary that also has these members.
 | `mesh_address` | string | the node's [mesh address](../mesh/addresses.md#mesh-address) |
 | `route` | string | `direct` while a connection with the node is open, otherwise `none` |
 | `last_connected_at` | string or null | when a connection with the node was last open, `null` where none has been |
+| `last_heard_at` | string or null | when the host last [heard from](../mesh/trust.md#nodes-not-heard-from) the node, `null` where it has received no announcement by it |
 | `admitted_by` | object or null | a node summary of the signer that [admitted](../mesh/trust.md#approvals) it, `null` for the node that began the mesh |
 | `admitted_by_distrusted` | boolean | whether the host [distrusts](../mesh/trust.md#nodes-let-in-by-a-distrusted-signer) that signer, or one that the line of admissions above it leads through |
 | `addresses` | array of string | the further addresses an operator of this host has given for it |
@@ -163,11 +166,13 @@ The `message` of a `mesh_unreachable` refusal MUST name the addresses tried and 
 | `node` | string | one of `node` or `statement_id` | a node to distrust |
 | `statement_id` | string | one of `node` or `statement_id` | a distrust entry that is `pending` or `dismissed`, to be [confirmed](#confirming-and-dismissing) |
 | `undo` | array of string | no | the statement IDs, from `entries`, of those that are not to stay in force |
+| `keep` | array of string | no | the nodes, from `let_in`, whose [approval by the node concerned is to go on counting](../mesh/trust.md#approvals-by-a-distrusted-signer) |
 | `approve` | array of string | no | the nodes, from `let_in`, to approve again |
 | `also_distrust` | array of string | no | the nodes, from `let_in`, to distrust as well |
 
-`undo`, `approve` and `also_distrust` are the operator's choices, and the result MUST show what would follow with those choices made.
-The server MUST refuse with `requirements_invalid` a choice that names what the result would not hold, one that gives a node in both `approve` and `also_distrust`, and one that undoes an entry which another entry, whether one the host applies or the one being confirmed, keeps in force.
+`undo`, `keep`, `approve` and `also_distrust` are the operator's choices, and the result MUST show what would follow with those choices made.
+The server MUST refuse with `requirements_invalid` a choice that names what the result would not hold, one that gives a node in more than one of `keep`, `approve` and `also_distrust`, one that keeps an approval the result shows the entry may not keep, and one that undoes an entry which another entry, whether one the host applies or the one being confirmed, keeps in force.
+The server MUST refuse `keep` with `requirements_invalid` where the request gives `statement_id`, since the signer of that entry chose what it keeps.
 
 The result is an object with these members:
 
@@ -182,6 +187,8 @@ The result is an object with these members:
 | --- | --- | --- |
 | `trusted_after` | boolean | whether the host would still trust the node |
 | `through` | array | a node summary of each signer whose approval would keep it trusted |
+| `kept` | boolean | whether the entry keeps the approval of it by the node concerned |
+| `may_keep` | boolean | whether that approval may be kept, which it may only where the host holds it and the entry is this operator's to sign |
 | `may_approve` | boolean | whether the host may approve it again |
 
 | member of an `entries` entry | type | meaning |
@@ -193,8 +200,8 @@ The result is an object with these members:
 | `in_force_after` | boolean | whether the host would apply it afterwards |
 
 > [!NOTE]
-> Approving one node again, or distrusting another, can change whether the nodes it let in are still trusted, so a client asks again as the operator chooses.
-> A second entry against a node the host already distrusts awaits an operator only where it would [bring back into force](../mesh/trust.md#distrust-entries) an entry that is not in force now, and those are the ones to look at.
+> Approving one node again, keeping its approval, or distrusting another, can change whether the nodes it let in are still trusted, so a client asks again as the operator chooses.
+> A second entry against a node the host already distrusts awaits an operator only where it would [bring back into force](../mesh/trust.md#distrust-entries) an entry that is not in force now, or stop an approval counting that counts now, and those are the ones to look at.
 
 ## Distrusting a node
 
@@ -204,7 +211,7 @@ The result is an object with these members:
 | --- | --- | --- | --- |
 | `node` | string | yes | the node to distrust |
 | `review` | string | yes | the `review` that [`/mesh/distrust/review`](#reviewing-a-removal) gave for it with the same choices |
-| `undo`, `approve`, `also_distrust` | array of string | no | the choices, as the review takes them |
+| `undo`, `keep`, `approve`, `also_distrust` | array of string | no | the choices, as the review takes them |
 
 The result is `{ "statement_id": <string> }`.
 The server MUST refuse the request with `requirements_invalid`, changing nothing, where the review with the same choices would now show anything different, and `message` MUST say that it has to be reviewed again.
@@ -241,6 +248,7 @@ The server MUST leave out an entry that the host [disregards](../mesh/trust.md#d
 
 `/mesh/statements/confirm` applies an entry whose state is `pending` or `dismissed`.
 It takes `statement_id`, and `review`, `undo`, `approve` and `also_distrust` as `/mesh/distrust/add` does, and the same rules apply to them.
+It does not take `keep`, since the signer of the entry chose which approvals it keeps.
 `/mesh/statements/dismiss` takes `statement_id` and dismisses an entry whose state is `pending`.
 
 The result of each is `{}`.
@@ -270,6 +278,14 @@ The server MUST refuse the request with `requirements_invalid` while the host is
 
 `/mesh/secret/rotate` takes no parameters and [rotates](../mesh/connections.md#rotation) the mesh's stealth secret.
 The result is `{}`.
+
+`/mesh/secret/end-former` takes no parameters and [ends the former stealth secrets](../mesh/connections.md#rotation) the host still accepts.
+The result is `{ "ended": <integer> }`, how many it ended.
+The server MUST refuse the request with `requirements_invalid` where the host accepts no former secret.
+A client MUST show the operator the `secret_behind` nodes from the [status](#status) first, and MUST tell them that a node which has not received the current secret by then can return only with a new [invite](../mesh/joining.md#invites).
+
+> [!NOTE]
+> A [dormant](../mesh/trust.md#dormant-node) node does not hold a former secret open, so the host ends one by itself 30 days after the last node it hears from has the new one.
 
 ## Identities
 

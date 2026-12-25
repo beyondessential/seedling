@@ -215,6 +215,7 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 | `MeshDescriptionChanged` | `text` (string or null) | when an operator changes the host's [description](mesh.md#setting-the-description) |
 | `MeshPeerAddressesChanged` | `node_id`, `addresses` (array of string) | when an operator changes a [peer's further addresses](mesh.md#setting-a-peers-addresses) |
 | `MeshSecretRotated` | none | when an operator [rotates](mesh.md#rotating-the-stealth-secret) the stealth secret on this host |
+| `MeshFormerSecretsEnded` | `count` (integer) | when an operator [ends the former stealth secrets](mesh.md#rotating-the-stealth-secret) |
 | `MeshPrimaryIdentityChanged` | `node_id` | when an operator [makes an identity primary](mesh.md#identities) |
 | `MeshIdentityGivenUp` | `node_id` | when an operator [gives an identity up](mesh.md#identities) |
 | `MeshProcessReplaced` | `version` (string), `previous_version` (string or null) | when the mesh process is [replaced](../mesh/process.md#versions) by another version |

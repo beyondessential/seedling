@@ -116,6 +116,7 @@ The kinds are:
 | 5 | [distrust entry](#distrust-entries) |
 | 6 | [departure](#departures) |
 | 7 | [confirmation](#confirmations) |
+| 8 | [secret ending](#secret-endings) |
 
 A node MUST disregard a signed statement when any of these holds:
 
@@ -125,7 +126,7 @@ A node MUST disregard a signed statement when any of these holds:
 - the public key it is checked with does not have the node ID the statement gives for its signer;
 - the signature does not verify.
 
-A host with [several identities](identity.md#several-identities) MUST sign its approvals, distrust entries, confirmations and stealth secret statements with the key of its primary identity, and every other statement with the key of the identity that the statement is about.
+A host with [several identities](identity.md#several-identities) MUST sign its approvals, distrust entries, confirmations, stealth secret statements and secret endings with the key of its primary identity, and every other statement with the key of the identity that the statement is about.
 
 A node that passes on a signed statement MUST pass on the bytes it received.
 
@@ -241,11 +242,20 @@ A [distrust entry](trust.md#distrust-entries) MUST have these fields as well:
 | --- | --- | --- |
 | 4 | the node ID of the distrusted node | byte string |
 | 5 | the statement IDs of the distrust entries by that node that are to [stay in force](trust.md#entries-by-a-distrusted-signer) | array of byte strings |
+| 6 | the statement IDs of the approvals by that node that are to [go on counting](trust.md#approvals-by-a-distrusted-signer) | array of byte strings |
+| -1 | the number of the latest announcement by that node that the signer has heard | array of two unsigned integers |
 
-The array MUST be empty where the signer of the entry holds none to list.
+Each of the arrays MUST be empty where the signer of the entry holds none to list.
+
+Field -1 MUST be given only in an entry signed against a [device not heard from for a year](trust.md#devices-not-heard-from-for-a-year).
+A node MUST disregard an entry that has it while the node holds an [announcement](#announcements) by the distrusted node whose number is higher than the field gives, and MUST judge the entry afresh each time it gains a later announcement by that node.
 
 > [!NOTE]
-> Naming the entries by what they say, and not by the node each is against, means that whoever holds a stolen signer's key cannot make a new entry later that counts as one already listed.
+> Naming the entries and approvals by what they say, and not by the node each is about, means that whoever holds a stolen signer's key cannot make a new one later that counts as one already listed.
+
+> [!NOTE]
+> The announcement number limits what the entry means, so it takes a negative key.
+> A node that did not know the field would go on applying an entry that a later announcement is meant to undo.
 
 ### Departures
 
@@ -266,6 +276,17 @@ A confirmation MUST have this field as well:
 | 4 | the statement ID of the distrust entry applied | byte string |
 
 A node MUST disregard a confirmation signed by a node it does not trust as a host node.
+
+### Secret endings
+
+A statement that [ends former stealth secrets](connections.md#rotation) MUST have this field as well:
+
+| key | field | type |
+| --- | --- | --- |
+| 4 | the [secret IDs](#secret-id) of the secrets it ends | array of byte strings |
+
+A node MUST disregard a secret ending signed by a node it does not trust as a host signer.
+A node MUST keep one and pass it on while it holds any secret the ending names, and MAY discard it once it holds none.
 
 ### Kept trust statements
 
