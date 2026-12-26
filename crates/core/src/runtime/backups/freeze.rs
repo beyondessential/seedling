@@ -178,19 +178,22 @@ pub(super) async fn clear(volumes: &VolumeStore, dir: &Path) -> Result<(), Strin
                 continue;
             }
         };
+        // Listed in full before any is removed, since removing entries from a
+        // directory still being read can make the reading miss others.
+        let mut views = Vec::new();
         loop {
             match entries.next_entry().await {
-                Ok(Some(entry)) => {
-                    let path = entry.path();
-                    if let Err(e) = volumes.remove_view(&path).await {
-                        left.push(format!("{}: {e}", path.display()));
-                    }
-                }
+                Ok(Some(entry)) => views.push(entry.path()),
                 Ok(None) => break,
                 Err(e) => {
                     left.push(format!("{}: {e}", folder.display()));
                     break;
                 }
+            }
+        }
+        for path in views {
+            if let Err(e) = volumes.remove_view(&path).await {
+                left.push(format!("{}: {e}", path.display()));
             }
         }
         if left.is_empty()
