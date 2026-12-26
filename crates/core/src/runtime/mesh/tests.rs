@@ -1,6 +1,6 @@
 use seedling_protocol::{
     events::{EventReceiver, OiEvent, new_event_channel},
-    mesh::{NodeSummary, NodeType, Statement, StatementState},
+    mesh::{NodeSummary, NodeType, Reason, Removal, RemovalState},
     names::AppName,
 };
 use serde_json::json;
@@ -216,23 +216,27 @@ async fn a_report_that_cannot_be_recorded_is_not_taken() {
 #[tokio::test(start_paused = true)]
 async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
     let (db, process) = (db(), Arc::new(StubMesh::default()));
-    let entry = |id: &str, node: NodeSummary, state| Statement {
-        statement_id: id.into(),
-        node,
-        signer: node_named("signer"),
+    let removal = |of: &str, state, signers| Removal {
+        node: node(of, None),
         state,
-        applied_by: Vec::new(),
+        signers,
+        reason: Some(Reason::Revoked),
+        keep: Vec::new(),
+        undo: Vec::new(),
     };
-    fn node_named(name: &str) -> NodeSummary {
-        node(name, Some("Central"))
-    }
+    let central = || node("signer", Some("Central"));
     process.change(|so| {
         so.conditions = control::Conditions {
             shared: vec![node("own", None)],
-            pending: vec![entry("s1", node("old", None), StatementState::Pending)],
-            distrusted: vec![
-                entry("s2", node("own", None), StatementState::AgainstSelf),
-                entry("s3", node("own", None), StatementState::AgainstSelf),
+            pending: vec![removal("old", RemovalState::Pending, vec![central()])],
+            removed: vec![removal(
+                "own",
+                RemovalState::Own,
+                vec![central(), node("far", Some("Clinic"))],
+            )],
+            mixed: vec![
+                node("canopy-a", Some("Canopy production")),
+                node("canopy-b", Some("Canopy staging")),
             ],
             blocked: vec![Blocked {
                 node: node("far", Some("Clinic")),
@@ -241,7 +245,7 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
         };
     });
     let daemon = Daemon::start(&db, &process);
-    until("the faults are held", || held(&db).len() == 4).await;
+    until("the faults are held", || held(&db).len() == 5).await;
     let faults = held(&db);
     let subjects: Vec<_> = faults
         .iter()
@@ -250,21 +254,29 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
     assert_eq!(
         subjects,
         [
-            ("mesh_confirmation_pending", "s1"),
-            ("mesh_distrusted", "own"),
+            ("mesh_environments_mixed", ""),
             ("mesh_identity_shared", "own"),
             ("mesh_port_blocked", "far"),
+            ("mesh_removal_pending", "old"),
+            ("mesh_removed", "own"),
         ]
     );
     let says = |n: usize, what: &str| assert!(faults[n].2.contains(what), "{}", faults[n].2);
-    says(0, "Central (signer.mesh.internal)");
-    says(0, "old.mesh.internal");
-    says(1, "Central (signer.mesh.internal)");
-    says(1, "only as a new node");
-    says(2, "new identity");
-    says(3, "Clinic (far.mesh.internal)");
-    says(3, "192.0.2.7:6374");
-    says(3, "UDP port 6374");
+    says(0, "Canopy production (canopy-a.mesh.internal)");
+    says(0, "Canopy staging (canopy-b.mesh.internal)");
+    says(0, "leave its mesh");
+    says(1, "new identity");
+    says(2, "Clinic (far.mesh.internal)");
+    says(2, "192.0.2.7:6374");
+    says(2, "UDP port 6374");
+    says(3, "Central (signer.mesh.internal)");
+    says(3, "old.mesh.internal");
+    says(3, "whatever it let in");
+    says(
+        4,
+        "Central (signer.mesh.internal) and Clinic (far.mesh.internal)",
+    );
+    says(4, "only as a new node");
 
     // One that is gone, and stays gone, has not said that anything is over.
     process.change(|so| {
@@ -272,7 +284,7 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
         so.conditions = control::Conditions::default();
         so.installed.1 = REVISION + 1;
     });
-    until("it is out of reach", || held(&db).len() == 5).await;
+    until("it is out of reach", || held(&db).len() == 6).await;
     assert!(held(&db).iter().any(|f| f.0 == "mesh_unavailable"));
     assert!(daemon.mesh.running().is_err());
     let status = daemon.mesh.status().await.unwrap();

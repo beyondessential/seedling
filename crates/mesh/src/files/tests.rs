@@ -183,7 +183,7 @@ fn the_key_of_an_identity_no_longer_used_is_discarded() {
     let kept = directory.begin(true).unwrap();
     let old = kept.keys[0].node_id();
     let next = directory.new_identity(&kept.store.store, true).unwrap();
-    begin(&kept.store, &next).unwrap();
+    begin(&kept.store, next.node_id()).unwrap();
     assert_eq!(names(&directory).len(), 4, "both keys, until it's swept");
     // As though the process had stopped there.
     drop(kept);

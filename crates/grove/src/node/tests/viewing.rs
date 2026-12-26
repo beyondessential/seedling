@@ -19,7 +19,7 @@ async fn a_peer_shows_how_it_is_reached_and_who_let_it_in() {
     assert_eq!(before.route, Route::None);
     assert_eq!(before.last_connected, None);
     assert_eq!(before.last_heard, None);
-    assert_eq!(before.admitted_by, Some(id(2)));
+    assert_eq!(before.admitted_by, id(2));
 
     let connection = two.reach(&one).await.unwrap();
     settle().await;
@@ -34,7 +34,7 @@ async fn a_peer_shows_how_it_is_reached_and_who_let_it_in() {
     assert!(idle.last_connected.is_some());
 
     let let_in = seen(&two, 3);
-    assert_eq!(let_in.admitted_by, Some(id(1)));
+    assert_eq!(let_in.admitted_by, id(1));
     assert!(!let_in.admitted_by_revoked);
     assert!(two.node.peers().iter().all(|peer| peer.node != id(2)));
 }
@@ -46,7 +46,7 @@ async fn a_peer_let_in_by_a_revoked_signer_is_marked() {
     let mut saved = admitted(&[1], &mesh.nodes);
     saved.apply(&Change::Statement(admission(2, 4, HOST_SIGNER)));
     let one = mesh.restored(1, saved);
-    assert_eq!(seen(&one, 4).admitted_by, Some(id(2)));
+    assert_eq!(seen(&one, 4).admitted_by, id(2));
     assert!(!seen(&one, 4).admitted_by_revoked);
 
     let choices = Choices {
@@ -57,7 +57,7 @@ async fn a_peer_let_in_by_a_revoked_signer_is_marked() {
     let removed = one.node.remove(id(2), &choices, &Asker::NOBODY, |_| true);
     removed.unwrap();
     let marked = seen(&one, 4);
-    assert_eq!(marked.admitted_by, Some(id(1)));
+    assert_eq!(marked.admitted_by, id(1));
     assert!(marked.admitted_by_revoked);
     assert!(!seen(&one, 3).admitted_by_revoked);
 }

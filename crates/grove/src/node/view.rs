@@ -1,13 +1,16 @@
 //! What a node knows of its mesh, for the program around it to show.
 
-use std::{collections::BTreeSet, time::SystemTime};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::SystemTime,
+};
 
 use super::Node;
 use crate::{
     address::{Description, MeshName},
     id::NodeId,
     state::LearnedAddress,
-    statement::Reason,
+    statement::{Environment, Reason},
     trust::{Choices, NodeType},
 };
 
@@ -41,7 +44,8 @@ pub struct Peer {
     pub route: Route,
     pub last_connected: Option<SystemTime>,
     pub last_heard: Option<SystemTime>,
-    pub admitted_by: Option<NodeId>,
+    /// The node whose admission of it this one goes by.
+    pub admitted_by: NodeId,
     /// Whether a signer that this node has revoked admitted it.
     // spec: MTRU#revoking-a-signer
     pub admitted_by_revoked: bool,
@@ -131,7 +135,9 @@ impl Node {
                     route,
                     last_connected: contact.and_then(|last| last.last_connected),
                     last_heard: book.heard(node).and_then(|heard| heard.clock),
-                    admitted_by: view.admitted_by(node),
+                    admitted_by: view
+                        .admitted_by(node)
+                        .expect("a node is trusted by an admission"),
                     admitted_by_revoked: book.statements().admitters(node).any(is_revoked),
                 }
             })
@@ -178,6 +184,13 @@ impl Node {
             .collect();
         held.sort_by_key(|removal| (removal.state, removal.node));
         held
+    }
+
+    /// The environment that each Canopy node this one trusts says it is of.
+    // spec: MJN#canopy-nodes
+    pub fn environments(&self) -> BTreeMap<NodeId, Environment> {
+        let changing = self.inner.changing.lock().unwrap();
+        changing.book.view().environments().clone()
     }
 
     /// Every address that others see this node at.

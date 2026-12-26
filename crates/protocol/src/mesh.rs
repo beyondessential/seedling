@@ -2,7 +2,7 @@
 //!
 //! An operator sees through these the mesh their host is in, admits other
 //! hosts to it, joins and leaves one, and decides whom the host trusts. Node
-//! IDs, statement IDs and tickets are carried in their text forms.
+//! IDs and tickets are carried in their text forms.
 
 use std::fmt;
 
@@ -74,7 +74,6 @@ pub enum MeshState {
 pub struct StatusResult {
     pub state: MeshState,
     pub problem: Option<String>,
-    pub mesh_id: Option<String>,
     pub alone: Option<bool>,
     pub description: Option<String>,
     pub node_type: Option<NodeType>,
@@ -82,6 +81,7 @@ pub struct StatusResult {
     pub addresses: Option<Vec<AnnouncedAddress>>,
     pub names: Option<Vec<String>>,
     pub secret_behind: Option<Vec<NodeSummary>>,
+    pub canopy_nodes: Option<Vec<NodeSummary>>,
     pub former_secrets: Option<usize>,
 }
 
@@ -95,7 +95,6 @@ impl StatusResult {
         Self {
             state,
             problem: Some(problem.into()),
-            mesh_id: None,
             alone: None,
             description,
             node_type: None,
@@ -103,6 +102,7 @@ impl StatusResult {
             addresses: None,
             names: None,
             secret_behind: None,
+            canopy_nodes: None,
             former_secrets: None,
         }
     }
@@ -145,8 +145,8 @@ pub struct Node {
     pub route: Route,
     pub last_connected_at: Option<Timestamp>,
     pub last_heard_at: Option<Timestamp>,
-    pub admitted_by: Option<NodeSummary>,
-    pub admitted_by_distrusted: bool,
+    pub admitted_by: NodeSummary,
+    pub admitted_by_revoked: bool,
     pub addresses: Vec<String>,
 }
 
@@ -218,7 +218,6 @@ pub struct IssuedInvite {
     #[serde(flatten)]
     pub invite: Invite,
     pub ticket: String,
-    pub may_move: bool,
 }
 
 // spec: MSHM#events
@@ -227,7 +226,6 @@ impl fmt::Debug for IssuedInvite {
         f.debug_struct("IssuedInvite")
             .field("invite", &self.invite)
             .field("ticket", &"<redacted>")
-            .field("may_move", &self.may_move)
             .finish()
     }
 }
@@ -242,8 +240,9 @@ pub struct CancelInviteParams {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinParams {
     pub ticket: String,
-    #[serde(default = "NodeType::host_signer")]
-    pub admit_as: NodeType,
+    /// The hosts that an operator has agreed to join, from an earlier result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmed: Vec<String>,
 }
 
 // spec: MSHM#events
@@ -251,7 +250,7 @@ impl fmt::Debug for JoinParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JoinParams")
             .field("ticket", &"<redacted>")
-            .field("admit_as", &self.admit_as)
+            .field("confirmed", &self.confirmed)
             .finish()
     }
 }
@@ -261,40 +260,55 @@ impl fmt::Debug for JoinParams {
 #[serde(rename_all = "snake_case")]
 pub enum JoinOutcome {
     Joined,
-    Admitted,
     Renewed,
+    Unconfirmed,
 }
 
 // spec: MSHM#joining
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinResult {
     pub outcome: JoinOutcome,
-    pub mesh_id: String,
     pub node: NodeSummary,
+    pub hosts: Vec<NodeSummary>,
+    pub devices: u64,
+    pub removed: Vec<NodeSummary>,
 }
 
-/// What an operator chooses as they distrust a node, by node ID and statement
-/// ID.
+// spec: MSHM#reviewing-a-removal
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Retired,
+    Revoked,
+}
+
+impl Reason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Retired => "retired",
+            Self::Revoked => "revoked",
+        }
+    }
+}
+
+/// What an operator chooses as they remove a node.
 // spec: MSHM#reviewing-a-removal
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choices {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub undo: Vec<String>,
+    /// Given for a signer only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub approve: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub also_distrust: Vec<String>,
+    pub undo: Vec<String>,
 }
 
+/// A removal to review.
 // spec: MSHM#reviewing-a-removal
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub statement_id: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalParams {
+    pub node: String,
     #[serde(flatten)]
     pub choices: Choices,
 }
@@ -304,91 +318,77 @@ pub struct ReviewParams {
 pub struct Review {
     pub review: String,
     pub node: NodeSummary,
-    pub let_in: Vec<LetIn>,
-    pub entries: Vec<ReviewedEntry>,
+    pub admitted: Vec<Admitted>,
+    pub removed: Vec<Removed>,
 }
 
+/// A node that the signer being removed let in, or that one it let in did.
 // spec: MSHM#reviewing-a-removal
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LetIn {
+pub struct Admitted {
     #[serde(flatten)]
     pub node: NodeSummary,
-    pub trusted_after: bool,
-    pub through: Vec<NodeSummary>,
+    pub admitted_by: NodeSummary,
     pub kept: bool,
-    pub may_keep: bool,
-    pub may_approve: bool,
 }
 
+/// A device that the signer being removed had itself removed.
 // spec: MSHM#reviewing-a-removal
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewedEntry {
-    pub statement_id: String,
-    pub node: NodeSummary,
-    pub signer: NodeSummary,
-    pub in_force_now: bool,
-    pub in_force_after: bool,
-}
-
-// spec: MSHM#distrusting-a-node
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DistrustParams {
-    pub node: String,
-    pub review: String,
+pub struct Removed {
     #[serde(flatten)]
-    pub choices: Choices,
+    pub node: NodeSummary,
+    pub removed_by: NodeSummary,
+    pub undone: bool,
+    pub trusted_after: bool,
 }
 
-/// A distrust entry, as `/mesh/distrust/add` names the one it made and
-/// `/mesh/statements/dismiss` takes one.
-// spec: MSHM#distrusting-a-node
-// spec: MSHM#confirming-and-dismissing
+/// A removal to make, as it was reviewed.
+// spec: MSHM#removing-a-node
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatementRef {
-    pub statement_id: String,
+pub struct RemoveParams {
+    #[serde(flatten)]
+    pub removal: RemovalParams,
+    pub review: String,
 }
 
-// spec: MSHM#statements
+// spec: MSHM#listing-removals
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StatementState {
+pub enum RemovalState {
     Pending,
-    Applied,
     Dismissed,
-    AgainstSelf,
-    Disregarded,
+    Removed,
+    Own,
 }
 
-impl StatementState {
+impl RemovalState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
-            Self::Applied => "applied",
             Self::Dismissed => "dismissed",
-            Self::AgainstSelf => "against_self",
-            Self::Disregarded => "disregarded",
+            Self::Removed => "removed",
+            Self::Own => "own",
         }
     }
 }
 
-/// An entry of `/mesh/statements/list`.
-// spec: MSHM#statements
+/// An entry of `/mesh/removals/list`.
+// spec: MSHM#listing-removals
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Statement {
-    pub statement_id: String,
+pub struct Removal {
     pub node: NodeSummary,
-    pub signer: NodeSummary,
-    pub state: StatementState,
-    pub applied_by: Vec<NodeSummary>,
+    pub state: RemovalState,
+    pub signers: Vec<NodeSummary>,
+    pub reason: Option<Reason>,
+    pub keep: Vec<String>,
+    pub undo: Vec<String>,
 }
 
-// spec: MSHM#confirming-and-dismissing
+// spec: MSHM#dismissing-a-removal
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConfirmParams {
-    pub statement_id: String,
-    pub review: String,
-    #[serde(flatten)]
-    pub choices: Choices,
+pub struct DismissParams {
+    pub node: String,
 }
 
 /// Result of `/mesh/leave` and `/mesh/identities/give-up`.
@@ -463,11 +463,10 @@ mod tests {
                 held_for: None,
             },
             ticket: "sesame".into(),
-            may_move: true,
         };
         let join = JoinParams {
             ticket: "sesame".into(),
-            admit_as: NodeType::HostSigner,
+            confirmed: vec![],
         };
         let add = AddIdentityParams {
             ticket: Some("sesame".into()),
@@ -491,8 +490,8 @@ mod tests {
             route: Route::None,
             last_connected_at: None,
             last_heard_at: None,
-            admitted_by: Some(summary()),
-            admitted_by_distrusted: false,
+            admitted_by: summary(),
+            admitted_by_revoked: false,
             addresses: vec![],
         };
         let wire = serde_json::to_value(&node).unwrap();
@@ -510,10 +509,11 @@ mod tests {
         assert_eq!((invite.node_type, invite.days), (NodeType::HostSigner, 1));
         // spec: MSHM#joining
         let join: JoinParams = serde_json::from_value(json!({"ticket": "t"})).unwrap();
-        assert_eq!(join.admit_as, NodeType::HostSigner);
+        assert!(join.confirmed.is_empty());
         // spec: MSHM#reviewing-a-removal
-        let review: ReviewParams = serde_json::from_value(json!({"node": "n"})).unwrap();
+        let review: RemovalParams = serde_json::from_value(json!({"node": "n"})).unwrap();
         assert_eq!(review.choices, Choices::default());
+        assert_eq!(serde_json::to_value(&review).unwrap(), json!({"node": "n"}));
     }
 
     // spec: MSHM#setting-the-description

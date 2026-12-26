@@ -5,7 +5,10 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::{actor::Actor, mesh::NodeType};
+use crate::{
+    actor::Actor,
+    mesh::{NodeType, Reason},
+};
 
 // spec: EVT#mesh-events
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -39,31 +42,31 @@ pub enum MeshChange {
     },
     #[serde(rename = "MeshJoined")]
     Joined {
-        mesh_id: String,
-        previous_mesh_id: String,
         node_id: String,
         node_type: NodeType,
     },
     #[serde(rename = "MeshLeft")]
     Left {
-        mesh_id: String,
+        node_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        previous_mesh_id: Option<String>,
-        node_id: String,
+        previous_node_id: Option<String>,
     },
-    #[serde(rename = "MeshNodeApproved")]
-    NodeApproved {
+    #[serde(rename = "MeshNodeRemoved")]
+    NodeRemoved {
         node_id: String,
-        node_type: NodeType,
+        signer: String,
+        reason: Option<Reason>,
     },
-    #[serde(rename = "MeshNodeDistrusted")]
-    NodeDistrusted(MeshEntry),
-    #[serde(rename = "MeshEntryUndone")]
-    EntryUndone(MeshEntry),
-    #[serde(rename = "MeshStatementPending")]
-    StatementPending(MeshEntry),
-    #[serde(rename = "MeshStatementDismissed")]
-    StatementDismissed(MeshEntry),
+    #[serde(rename = "MeshRemovalUndone")]
+    RemovalUndone { node_id: String, signer: String },
+    #[serde(rename = "MeshRemovalPending")]
+    RemovalPending {
+        node_id: String,
+        signer: String,
+        reason: Option<Reason>,
+    },
+    #[serde(rename = "MeshRemovalDismissed")]
+    RemovalDismissed { node_id: String },
     #[serde(rename = "MeshDescriptionChanged")]
     DescriptionChanged { text: Option<String> },
     #[serde(rename = "MeshNamesChanged")]
@@ -88,15 +91,6 @@ pub enum MeshChange {
     },
 }
 
-/// The distrust entry that an event is of.
-// spec: EVT#mesh-events
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MeshEntry {
-    pub node_id: String,
-    pub statement_id: String,
-    pub signer: String,
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{json, to_value};
@@ -109,12 +103,12 @@ mod tests {
     fn a_mesh_event_has_the_form_of_every_other() {
         let events = new_event_channel();
         let mut heard = events.subscribe();
-        let entry = MeshEntry {
+        let removed = MeshChange::NodeRemoved {
             node_id: "n".into(),
-            statement_id: "s".into(),
             signer: "m".into(),
+            reason: None,
         };
-        events.mesh(MeshChange::NodeDistrusted(entry), None);
+        events.mesh(removed, None);
         let mut event = to_value(heard.try_recv_published().unwrap()).unwrap();
         let object = event.as_object_mut().unwrap();
         assert!(object.remove("event_id").unwrap().is_u64());
@@ -122,8 +116,8 @@ mod tests {
         assert_eq!(
             event,
             json!({
-                "type": "MeshNodeDistrusted",
-                "node_id": "n", "statement_id": "s", "signer": "m",
+                "type": "MeshNodeRemoved",
+                "node_id": "n", "signer": "m", "reason": null,
             })
         );
 

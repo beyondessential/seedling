@@ -16,10 +16,7 @@ use jiff::Timestamp;
 use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
-    events::{
-        EventSender,
-        mesh::{MeshChange, MeshEntry},
-    },
+    events::{EventSender, mesh::MeshChange},
     mesh::{AddressesParams, DescribeParams, MeshState, NamesParams, ReplaceResult, StatusResult},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -31,8 +28,8 @@ use tokio::{
 use tracing::{error, info, warn};
 
 use self::control::{
-    AskError, Entry, HELLO, Happened, Hello, Request, Standing, TELL, Taken, Told, WATCH,
-    WATCH_FOR, WatchParams, Watched, can_direct,
+    AskError, HELLO, Happened, Hello, Request, Standing, TELL, Taken, Told, WATCH, WATCH_FOR,
+    WatchParams, Watched, can_direct,
 };
 use crate::{
     runtime::{
@@ -604,11 +601,6 @@ fn request(
 /// The event that something the mesh process reports is of.
 // spec: EVT#mesh-events
 fn change(what: Happened) -> Option<MeshChange> {
-    let entry = |entry: Entry| MeshEntry {
-        node_id: entry.node_id,
-        statement_id: entry.statement_id,
-        signer: entry.signer,
-    };
     Some(match what {
         Happened::InviteIssued {
             invite_id,
@@ -629,33 +621,36 @@ fn change(what: Happened) -> Option<MeshChange> {
             node_type,
             invite_id,
         },
-        Happened::Joined {
-            mesh_id,
-            previous_mesh_id,
-            node_id,
-            node_type,
-        } => MeshChange::Joined {
-            mesh_id,
-            previous_mesh_id,
-            node_id,
-            node_type,
-        },
+        Happened::Joined { node_id, node_type } => MeshChange::Joined { node_id, node_type },
         Happened::Left {
-            mesh_id,
-            previous_mesh_id,
             node_id,
+            previous_node_id,
         } => MeshChange::Left {
-            mesh_id,
-            previous_mesh_id,
             node_id,
+            previous_node_id,
         },
-        Happened::NodeApproved { node_id, node_type } => {
-            MeshChange::NodeApproved { node_id, node_type }
+        Happened::NodeRemoved {
+            node_id,
+            signer,
+            reason,
+        } => MeshChange::NodeRemoved {
+            node_id,
+            signer,
+            reason,
+        },
+        Happened::RemovalUndone { node_id, signer } => {
+            MeshChange::RemovalUndone { node_id, signer }
         }
-        Happened::NodeDistrusted(of) => MeshChange::NodeDistrusted(entry(of)),
-        Happened::EntryUndone(of) => MeshChange::EntryUndone(entry(of)),
-        Happened::EntryPending(of) => MeshChange::StatementPending(entry(of)),
-        Happened::EntryDismissed(of) => MeshChange::StatementDismissed(entry(of)),
+        Happened::RemovalPending {
+            node_id,
+            signer,
+            reason,
+        } => MeshChange::RemovalPending {
+            node_id,
+            signer,
+            reason,
+        },
+        Happened::RemovalDismissed { node_id } => MeshChange::RemovalDismissed { node_id },
         Happened::SecretRotated => MeshChange::SecretRotated,
         Happened::FormerSecretsEnded { count } => MeshChange::FormerSecretsEnded { count },
         Happened::PrimaryChanged { node_id } => MeshChange::PrimaryIdentityChanged { node_id },

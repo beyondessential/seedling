@@ -202,11 +202,11 @@ In `PostgresDatabaseMapped`, `restored` is present where the mapping restored a 
 | `type` | members | emitted |
 | --- | --- | --- |
 | `MeshInviteIssued` | `invite_id`, `node_type` (string), `expires_at` (string) | when an operator [issues an invite](mesh.md#issuing-an-invite) |
-| `MeshInviteCancelled` | `invite_id` | when an invite is [cancelled](mesh.md#cancelling-an-invite), by an operator or because the host [left its mesh](mesh.md#leaving) |
+| `MeshInviteCancelled` | `invite_id` | when an invite is [cancelled](mesh.md#cancelling-an-invite), by an operator or because the host [left its mesh](mesh.md#leaving) or [changed its primary identity](mesh.md#identities) |
 | `MeshNodeAdmitted` | `node_id`, `node_type` (string), `invite_id` (optional) | when the host [admits](../mesh/joining.md#admission) a node, or an operator adds an [identity](mesh.md#identities) |
 | `MeshJoined` | `node_id`, `node_type` (string) | when the host [joins another](../mesh/joining.md#joining-two-hosts) by redeeming a ticket |
 | `MeshLeft` | `node_id`, `previous_node_id` (string, optional) | when the host [leaves its mesh](mesh.md#leaving), or [discards](mesh.md#discarding-an-unreadable-node) a node it cannot read |
-| `MeshNodeRemoved` | `node_id`, `signer` (string), `reason` (string or null) | when the host starts to go by a [removal](../mesh/trust.md#removal) of a node that it trusted |
+| `MeshNodeRemoved` | `node_id`, `signer` (string), `reason` (string or null) | when the host starts to go by a [removal](../mesh/trust.md#removal), of a node that it trusted or by its own node |
 | `MeshRemovalUndone` | `node_id`, `signer` (string) | when the host trusts a device node again because it has [revoked](../mesh/trust.md#revoking-a-signer) the signer that removed it |
 | `MeshRemovalPending` | `node_id`, `signer` (string), `reason` (string or null) | when a removal of a host node comes to [await an operator](../mesh/trust.md#removing-a-host-node) of the host |
 | `MeshRemovalDismissed` | `node_id` | when an operator [dismisses](mesh.md#dismissing-a-removal) one |

@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use seedling_protocol::{mesh::NodeSummary, names::AppName};
+use seedling_protocol::{
+    mesh::{NodeSummary, Reason},
+    names::AppName,
+};
 use tracing::error;
 
 use super::control::{Blocked, Conditions, Standing};
@@ -14,8 +17,9 @@ use crate::runtime::{
 pub const UNAVAILABLE: &str = "mesh_unavailable";
 pub const IDENTITY_UNREADABLE: &str = "mesh_identity_unreadable";
 pub const IDENTITY_SHARED: &str = "mesh_identity_shared";
-pub const CONFIRMATION_PENDING: &str = "mesh_confirmation_pending";
-pub const DISTRUSTED: &str = "mesh_distrusted";
+pub const REMOVAL_PENDING: &str = "mesh_removal_pending";
+pub const REMOVED: &str = "mesh_removed";
+pub const ENVIRONMENTS_MIXED: &str = "mesh_environments_mixed";
 pub const PORT_BLOCKED: &str = "mesh_port_blocked";
 
 /// The mesh name of a node, after its description where it has one.
@@ -25,6 +29,11 @@ fn name(node: &NodeSummary) -> String {
         Some(description) => format!("{description} ({})", node.mesh_name),
         None => node.mesh_name.clone(),
     }
+}
+
+fn names<'a>(nodes: impl IntoIterator<Item = &'a NodeSummary>) -> String {
+    let names: Vec<_> = nodes.into_iter().map(name).collect();
+    names.join(" and ")
 }
 
 /// Hold a fault of one kind for each of `current`, by its subject, and for
@@ -102,35 +111,43 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
     });
     sync(db, IDENTITY_SHARED, shared.collect())?;
 
-    let pending = so.pending.iter().map(|entry| {
-        let (node, signer) = (name(&entry.node), name(&entry.signer));
+    let pending = so.pending.iter().map(|removal| {
+        let node = name(&removal.node);
+        let let_in = match removal.reason {
+            Some(Reason::Revoked) => ", and trusting whatever it let in that is not kept",
+            Some(Reason::Retired) | None => "",
+        };
         let description = format!(
-            "{signer} distrusts the host {node} and asks this host to do the same; confirming \
-             it stops this host trusting {node} and closes its connections with it, and \
-             dismissing it leaves things as they are"
+            "{} removed the host {node} from the mesh, and this host still trusts it; \
+             confirming the removal stops this host trusting {node}{let_in}, and closes its \
+             connections with it, while dismissing the removal leaves things as they are",
+            names(&removal.signers)
         );
-        (entry.statement_id.clone(), description)
+        (removal.node.node_id.clone(), description)
     });
-    sync(db, CONFIRMATION_PENDING, pending.collect())?;
+    sync(db, REMOVAL_PENDING, pending.collect())?;
 
-    let mut distrusted: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-    for entry in &so.distrusted {
-        let (_, signers) = distrusted
-            .entry(entry.node.node_id.clone())
-            .or_insert_with(|| (name(&entry.node), Vec::new()));
-        signers.push(name(&entry.signer));
-    }
-    let distrusted = distrusted.into_iter().map(|(id, (node, mut signers))| {
-        signers.sort();
+    let removed = so.removed.iter().map(|removal| {
         let description = format!(
-            "{} distrusted this host's mesh identity {node}, and the hosts that agree refuse \
-             its connections; this host can return to the mesh only as a new node, by leaving \
-             it and joining again",
-            signers.join(" and ")
+            "{} removed this host's mesh identity {} from the mesh, and the hosts that agree \
+             refuse its connections; this host can return only as a new node, by leaving the \
+             mesh and joining again",
+            names(&removal.signers),
+            name(&removal.node)
         );
-        (id, description)
+        (removal.node.node_id.clone(), description)
     });
-    sync(db, DISTRUSTED, distrusted.collect())?;
+    sync(db, REMOVED, removed.collect())?;
+
+    let mixed = (!so.mixed.is_empty()).then(|| {
+        let description = format!(
+            "this host's mesh is of more than one of Canopy's environments, since it trusts {}; \
+             move this host in Canopy to the environment it belongs to, or have it leave its mesh",
+            names(&so.mixed)
+        );
+        (String::new(), description)
+    });
+    sync(db, ENVIRONMENTS_MIXED, mixed.into_iter().collect())?;
 
     let blocked = so.blocked.iter().map(|Blocked { node, address }| {
         let port = address.rsplit(':').next().unwrap_or_default();

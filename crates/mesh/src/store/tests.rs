@@ -3,13 +3,12 @@ use std::sync::Arc;
 use grove::{
     key::IdentityKey,
     state::{Asker, Happening, MemoryState},
-    statement::{Approval, Content, SecretStatement},
+    statement::{Admission, Content, Membership, SecretStatement},
 };
 use seedling_core::runtime::secrets::key_file::generate;
 
 use super::*;
 
-const MESH: MeshId = MeshId::from_bytes([5; 16]);
 const SECRET: [u8; 32] = [0xab; 32];
 const TOKEN: [u8; 32] = [0xcd; 32];
 
@@ -21,13 +20,14 @@ fn id(seed: u8) -> NodeId {
     identity(seed).node_id()
 }
 
-fn approval(of: u8) -> Signed {
-    let content = Content::Approval(Approval {
+fn admission(of: u8) -> Signed {
+    let mut said = Membership::default();
+    said.admits.push(Admission {
         node: id(of),
         node_type: NodeType::HOST_MEMBER,
-        admitted_by: id(1),
+        invited_by: None,
     });
-    Signed::by(&identity(1), MESH, content)
+    Signed::by(&identity(1), Content::Membership(said))
 }
 
 fn secret(number: u64, bytes: [u8; 32]) -> HeldSecret {
@@ -39,7 +39,7 @@ fn secret(number: u64, bytes: [u8; 32]) -> HeldSecret {
     HeldSecret {
         number,
         secret,
-        signed: Some(Signed::by(&identity(1), MESH, content)),
+        signed: Some(Signed::by(&identity(1), content)),
     }
 }
 
@@ -61,7 +61,6 @@ fn invite(seed: u8, held_for: Option<NodeId>) -> Invite {
 
 /// Changes of every kind, some of which undo or replace others.
 fn everything() -> Vec<Change> {
-    let entry = approval(4).id();
     let held = secret(u64::MAX, [7; 32]);
     let reached = |port, local| ReachedAddress {
         address: SocketAddr::from(([10, 0, 0, 1], port)),
@@ -69,7 +68,6 @@ fn everything() -> Vec<Change> {
     };
     vec![
         Change::Identities(vec![id(1), id(2), id(3)]),
-        Change::Mesh(MESH),
         Change::Counter {
             identity: id(2),
             counter: u64::MAX,
@@ -79,7 +77,7 @@ fn everything() -> Vec<Change> {
             counter: 4,
         },
         Change::Identities(vec![id(2), id(1)]),
-        Change::Seen(approval(8)),
+        Change::Seen(admission(8)),
         Change::Secret(HeldSecret {
             number: 0,
             secret: StealthSecret::from_bytes(SECRET),
@@ -90,36 +88,19 @@ fn everything() -> Vec<Change> {
         Change::Secret(secret(3, [9; 32])),
         Change::Retired(secret(3, [9; 32]).secret.id()),
         Change::LimitedSecrets(vec![held.signed.clone().unwrap()]),
-        Change::LimitedSecrets(vec![held.signed.unwrap(), approval(3)]),
+        Change::LimitedSecrets(vec![held.signed.unwrap(), admission(3)]),
         Change::Announcement(Box::new(HeldAnnouncement {
-            newest: approval(3),
-            understood: Some(approval(4)),
+            newest: admission(3),
+            understood: Some(admission(4)),
         })),
-        Change::Statement(approval(3)),
-        Change::Statement(approval(4)),
-        Change::Statement(approval(5)),
-        Change::Statement(approval(5)),
-        Change::Decided {
-            entry,
-            decision: Decision::Dismissed,
-        },
-        Change::Decided {
-            entry,
-            decision: Decision::Accepted,
-        },
-        Change::Decided {
-            entry: approval(3).id(),
-            decision: Decision::Dismissed,
-        },
-        Change::Dropped(approval(3).id()),
-        Change::Root {
-            node: id(1),
-            node_type: NodeType::HOST_MEMBER,
-        },
-        Change::Root {
-            node: id(1),
-            node_type: NodeType::HOST_SIGNER,
-        },
+        Change::Statement(admission(3)),
+        Change::Statement(admission(4)),
+        Change::Statement(admission(5)),
+        Change::Statement(admission(5)),
+        Change::Dismissed(id(4)),
+        Change::Dismissed(id(7)),
+        Change::Dismissed(id(4)),
+        Change::Dropped(admission(3).id()),
         Change::Heard {
             node: id(4),
             heard: Heard {
@@ -189,7 +170,6 @@ fn assert_same(one: Saved, other: Saved) {
         ($($field:ident),+) => { $(assert_eq!(one.$field, other.$field);)+ };
     }
     same!(
-        mesh,
         identities,
         counters,
         seen,
@@ -197,15 +177,7 @@ fn assert_same(one: Saved, other: Saved) {
         retired,
         limited_secrets
     );
-    same!(
-        announcements,
-        decisions,
-        roots,
-        heard,
-        ran,
-        contacts,
-        learned
-    );
+    same!(announcements, dismissed, heard, ran, contacts, learned);
     assert!(one.invites == other.invites);
 }
 
@@ -225,14 +197,13 @@ fn all_that_is_saved_is_there_again_after_a_restart() {
     drop(store);
     let again = files.open();
     assert_same(again.load().unwrap(), memory.snapshot());
-    assert!(again.store.has_mesh().unwrap());
+    assert!(again.store.has_identity().unwrap());
 
     // spec: MJN#leaving
     for state in [&memory as &dyn State, &again] {
         state.save(&[Change::Cleared]).unwrap();
     }
     assert_same(again.load().unwrap(), memory.snapshot());
-    assert!(!again.store.has_mesh().unwrap());
 }
 
 // spec: MPRC#mesh-directory-contents
@@ -243,7 +214,7 @@ fn a_change_that_cannot_be_saved_leaves_everything_as_it_was() {
     let before = store.load().unwrap();
     let too_late = Change::Ran(Duration::MAX);
     store
-        .save(&[Change::Mesh(MeshId::from_bytes([6; 16])), too_late])
+        .save(&[Change::Dismissed(id(6)), too_late])
         .unwrap_err();
     assert!(store.load().unwrap() == before);
 }
@@ -290,7 +261,7 @@ fn a_report_is_kept_with_its_change_until_it_is_taken() {
     told.mark_unchanged();
     store
         .save(&[
-            Change::Mesh(MESH),
+            Change::Dismissed(id(6)),
             happened(Happening::SecretRotated, operator),
         ])
         .unwrap();
@@ -378,5 +349,5 @@ fn migrations_are_as_they_were() {
         .iter()
         .map(|step| u64::from_be_bytes(*Sha256::digest(step).first_chunk().unwrap()))
         .collect();
-    assert_eq!(hashes, [0xba6fe4e4d368620a]);
+    assert_eq!(hashes, [0x5c23f3293795beeb]);
 }

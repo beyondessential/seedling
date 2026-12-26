@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use seedling_protocol::{
     actor::Actor,
     error::OiError,
-    mesh::{NodeSummary, NodeType, Statement},
+    mesh::{NodeSummary, NodeType, Reason, Removal},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -148,12 +148,16 @@ pub struct Conditions {
     /// The host's identities that another machine has as well.
     #[serde(default)]
     pub shared: Vec<NodeSummary>,
-    /// The entries that an operator of this host has yet to decide on.
+    /// The removals that an operator of this host has yet to decide on.
     #[serde(default)]
-    pub pending: Vec<Statement>,
-    /// The entries against this host's own identities.
+    pub pending: Vec<Removal>,
+    /// The removals of this host's own identities.
     #[serde(default)]
-    pub distrusted: Vec<Statement>,
+    pub removed: Vec<Removal>,
+    /// The Canopy nodes that this host trusts, where they are of more than one
+    /// environment.
+    #[serde(default)]
+    pub mixed: Vec<NodeSummary>,
     #[serde(default)]
     pub blocked: Vec<Blocked>,
 }
@@ -197,25 +201,31 @@ pub enum Happened {
         invite_id: Option<String>,
     },
     Joined {
-        mesh_id: String,
-        previous_mesh_id: String,
         node_id: String,
         node_type: NodeType,
     },
     Left {
-        mesh_id: String,
+        node_id: String,
         #[serde(default)]
-        previous_mesh_id: Option<String>,
+        previous_node_id: Option<String>,
+    },
+    NodeRemoved {
+        node_id: String,
+        signer: String,
+        reason: Option<Reason>,
+    },
+    RemovalUndone {
+        node_id: String,
+        signer: String,
+    },
+    RemovalPending {
+        node_id: String,
+        signer: String,
+        reason: Option<Reason>,
+    },
+    RemovalDismissed {
         node_id: String,
     },
-    NodeApproved {
-        node_id: String,
-        node_type: NodeType,
-    },
-    NodeDistrusted(Entry),
-    EntryUndone(Entry),
-    EntryPending(Entry),
-    EntryDismissed(Entry),
     SecretRotated,
     FormerSecretsEnded {
         count: usize,
@@ -229,14 +239,6 @@ pub enum Happened {
     /// Something a later version of the mesh process has to say.
     #[serde(other)]
     Unknown,
-}
-
-/// A distrust entry that something happened to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
-    pub node_id: String,
-    pub statement_id: String,
-    pub signer: String,
 }
 
 #[cfg(test)]

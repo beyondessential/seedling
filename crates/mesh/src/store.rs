@@ -13,7 +13,7 @@ use std::{
 };
 
 use grove::{
-    id::{InviteId, MeshId, NodeId, StatementId},
+    id::{InviteId, NodeId},
     secret::{SecretId, StealthSecret},
     state::{
         Asker, Change, Contact, Heard, HeldAnnouncement, HeldSecret, Invite, LearnedAddress,
@@ -21,7 +21,7 @@ use grove::{
     },
     statement::Signed,
     ticket::Token,
-    trust::{Decision, NodeType},
+    trust::NodeType,
 };
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, named_params, params,
@@ -103,11 +103,10 @@ impl Store {
     }
 
     /// Whether a mesh has been begun in it.
-    pub fn has_mesh(&self) -> Result<bool> {
+    pub fn has_identity(&self) -> Result<bool> {
         let connection = self.connection.lock().unwrap();
-        let mesh: Option<Vec<u8>> =
-            connection.query_row("SELECT mesh FROM node", [], |row| row.get(0))?;
-        Ok(mesh.is_some())
+        let any = "SELECT EXISTS (SELECT 1 FROM identity)";
+        Ok(connection.query_row(any, [], |row| row.get(0))?)
     }
 
     /// What the runtime last said, or nothing where it never has.
@@ -341,23 +340,18 @@ impl Unlocked {
         let key = |node: &NodeId| node.as_bytes().to_vec();
         match change {
             Change::Cleared => transaction.execute_batch(
-                "UPDATE node SET mesh = NULL;
-                 DELETE FROM seen;
+                "DELETE FROM seen;
                  DELETE FROM stealth_secret;
                  DELETE FROM retired_secret;
                  DELETE FROM limited_secret;
                  DELETE FROM announcement;
                  DELETE FROM statement;
-                 DELETE FROM decision;
-                 DELETE FROM root;
+                 DELETE FROM dismissed;
                  DELETE FROM heard;
                  DELETE FROM contact;
                  DELETE FROM learned_address;
                  DELETE FROM invite;",
             )?,
-            Change::Mesh(mesh) => {
-                transaction.execute("UPDATE node SET mesh = ?1", [&mesh.as_bytes()[..]])?;
-            }
             Change::Identities(identities) => {
                 transaction.execute_batch(
                     "INSERT INTO key_to_discard (node) SELECT node FROM identity WHERE true
@@ -448,24 +442,12 @@ impl Unlocked {
                 )?;
             }
             Change::Dropped(id) => {
-                let id = &id.as_bytes()[..];
-                transaction.execute("DELETE FROM statement WHERE id = ?1", [id])?;
-                transaction.execute("DELETE FROM decision WHERE entry = ?1", [id])?;
+                transaction.execute("DELETE FROM statement WHERE id = ?1", [&id.as_bytes()[..]])?;
             }
-            Change::Decided { entry, decision } => {
+            Change::Dismissed(node) => {
                 transaction.execute(
-                    "INSERT INTO decision (entry, accepted) VALUES (?1, ?2)
-                     ON CONFLICT (entry) DO UPDATE SET accepted = excluded.accepted",
-                    params![&entry.as_bytes()[..], *decision == Decision::Accepted],
-                )?;
-            }
-            Change::Root { node, node_type } => {
-                transaction.execute(
-                    "INSERT INTO root (node, host, signer) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (node) DO UPDATE SET
-                         host = excluded.host,
-                         signer = excluded.signer",
-                    params![key(node), node_type.host, node_type.signer],
+                    "INSERT INTO dismissed (node) VALUES (?1) ON CONFLICT DO NOTHING",
+                    [key(node)],
                 )?;
             }
             Change::Heard { node, heard } => {
@@ -571,14 +553,7 @@ impl Unlocked {
         let connection = self.store.connection.lock().unwrap();
         let mut found = Vec::new();
 
-        let (mesh, ran): (Option<Vec<u8>>, i64) =
-            connection.query_row("SELECT mesh, ran_ms FROM node", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        if let Some(mesh) = mesh {
-            let mesh = bytes(&mesh, "mesh ID")?;
-            found.push(Change::Mesh(MeshId::from_bytes(mesh)));
-        }
+        let ran = connection.query_row("SELECT ran_ms FROM node", [], |row| row.get(0))?;
         found.push(Change::Ran(duration(ran)?));
 
         let mut each = |query: &str,
@@ -648,24 +623,9 @@ impl Unlocked {
                 Ok(vec![Change::Statement(signed)])
             },
         )?;
-        each("SELECT entry, accepted FROM decision", &mut |row| {
-            let entry = bytes(&row.get::<_, Vec<u8>>(0)?, "decisions")?;
-            Ok(vec![Change::Decided {
-                entry: StatementId::from_bytes(entry),
-                decision: match row.get(1)? {
-                    true => Decision::Accepted,
-                    false => Decision::Dismissed,
-                },
-            }])
-        })?;
-        each("SELECT node, host, signer FROM root", &mut |row| {
-            Ok(vec![Change::Root {
-                node: node_id(&row.get::<_, Vec<u8>>(0)?)?,
-                node_type: NodeType {
-                    host: row.get(1)?,
-                    signer: row.get(2)?,
-                },
-            }])
+        each("SELECT node FROM dismissed", &mut |row| {
+            let node = node_id(&row.get::<_, Vec<u8>>(0)?)?;
+            Ok(vec![Change::Dismissed(node)])
         })?;
         each("SELECT node, at_ms, clock_ms FROM heard", &mut |row| {
             Ok(vec![Change::Heard {

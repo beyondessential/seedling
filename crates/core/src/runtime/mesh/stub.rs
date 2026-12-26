@@ -14,11 +14,11 @@ use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
     mesh::{
-        AddIdentityParams, AddressesParams, AnnouncedAddress, CancelInviteParams, Choices,
-        ConfirmParams, DescribeParams, DistrustParams, EndFormerResult, Identity, IdentityRef,
-        Invite, IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
-        LetIn, MeshState, NamesParams, Node, NodeSummary, NodeType, Review, ReviewParams,
-        ReviewedEntry, Route, Statement, StatementRef, StatementState, StatusResult,
+        AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
+        Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
+        IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
+        MeshState, NamesParams, Node, NodeSummary, NodeType, Reason, Removal, RemovalParams,
+        RemovalState, RemoveParams, Removed, Review, Route, StatusResult,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -28,8 +28,8 @@ use tokio::{sync::watch, time::timeout};
 use super::{
     MeshProcess,
     control::{
-        AskError, Conditions, Entry, HELLO, Happened, Hello, REVISION, Report, Request, Standing,
-        TELL, Told, WATCH, WATCH_FOR, WatchParams, Watched,
+        AskError, Conditions, HELLO, Happened, Hello, REVISION, Report, Request, Standing, TELL,
+        Told, WATCH, WATCH_FOR, WatchParams, Watched,
     },
 };
 use crate::system::{BoxError, BoxFuture};
@@ -53,11 +53,10 @@ pub struct Pretence {
     /// The number of the last report made, which none after it is given again.
     last: u64,
     pub told: Option<Told>,
-    mesh_id: String,
     identities: Vec<Identity>,
     nodes: Vec<Node>,
     invites: Vec<Invite>,
-    statements: Vec<Statement>,
+    removals: Vec<Removal>,
     former_secrets: usize,
 }
 
@@ -79,11 +78,10 @@ impl Default for StubMesh {
             reports: Vec::new(),
             last: 0,
             told: None,
-            mesh_id: String::new(),
             identities: Vec::new(),
             nodes: Vec::new(),
             invites: Vec::new(),
-            statements: Vec::new(),
+            removals: Vec::new(),
             former_secrets: 0,
         };
         so.begin(0);
@@ -130,7 +128,6 @@ fn answer(result: impl Serialize) -> Answer {
 impl Pretence {
     /// Be in a mesh of one, as a node that has never been.
     fn begin(&mut self, n: usize) {
-        self.mesh_id = format!("{:032x}", n + 0xa0);
         self.identities = vec![Identity {
             node_id: node_id(n),
             mesh_name: mesh_name(n),
@@ -140,7 +137,7 @@ impl Pretence {
         }];
         self.nodes.clear();
         self.invites.clear();
-        self.statements.clear();
+        self.removals.clear();
         self.conditions = Conditions::default();
         self.former_secrets = 0;
     }
@@ -164,24 +161,14 @@ impl Pretence {
             .ok_or_else(|| OiError::not_found("this host holds no such node"))
     }
 
-    fn statement(&mut self, id: &str) -> Result<&mut Statement, OiError> {
-        self.statements
-            .iter_mut()
-            .find(|s| s.statement_id == id)
-            .ok_or_else(|| OiError::not_found("this host holds no such statement"))
-    }
-
-    /// Take in what was changed about the statements.
+    /// Take in what was changed about the removals.
     fn settle(&mut self) {
-        let pending = |s: &&Statement| s.state == StatementState::Pending;
-        self.conditions.pending = self.statements.iter().filter(pending).cloned().collect();
-        let distrusted: Vec<_> = self
-            .statements
-            .iter()
-            .filter(|s| s.state == StatementState::Applied)
-            .map(|s| s.node.node_id.clone())
-            .collect();
-        self.nodes.retain(|n| !distrusted.contains(&n.node.node_id));
+        let pending = |r: &&Removal| r.state == RemovalState::Pending;
+        self.conditions.pending = self.removals.iter().filter(pending).cloned().collect();
+        let gone = |r: &&Removal| r.state == RemovalState::Removed;
+        let gone = self.removals.iter().filter(gone);
+        let gone: Vec<_> = gone.map(|r| r.node.node_id.clone()).collect();
+        self.nodes.retain(|n| !gone.contains(&n.node.node_id));
     }
 
     pub fn report(&mut self, actor: Option<Actor>, what: Happened) {
@@ -194,69 +181,37 @@ impl Pretence {
         });
     }
 
-    fn review(&self, params: &ReviewParams) -> Result<Review, OiError> {
-        let subject = match (&params.node, &params.statement_id) {
-            (Some(node), None) => self.node(node)?.node.clone(),
-            (None, Some(id)) => self
-                .statements
-                .iter()
-                .find(|s| s.statement_id == *id)
-                .map(|s| s.node.clone())
-                .ok_or_else(|| OiError::not_found("this host holds no such statement"))?,
-            _ => return Err(invalid("give one of node and statement_id")),
-        };
-        let Choices {
-            undo,
-            keep,
-            approve,
-            ..
-        } = &params.choices;
-        let has = |among: &[String], node: &NodeSummary| among.contains(&node.node_id);
-        let let_in = self.nodes.iter().filter(|n| {
-            n.admitted_by
-                .as_ref()
-                .is_some_and(|by| by.node_id == subject.node_id)
-        });
-        let let_in = let_in.map(|n| {
-            let (kept, approved) = (has(keep, &n.node), has(approve, &n.node));
-            LetIn {
-                node: n.node.clone(),
-                trusted_after: kept || approved,
-                through: match (kept, approved) {
-                    (_, true) => vec![self.itself()],
-                    (true, _) => vec![subject.clone()],
-                    _ => Vec::new(),
-                },
-                kept,
-                may_keep: params.node.is_some(),
-                may_approve: true,
-            }
-        });
-        let by_it = |s: &&Statement| s.signer.node_id == subject.node_id;
-        let entries = self.statements.iter().filter(by_it).map(|s| ReviewedEntry {
-            statement_id: s.statement_id.clone(),
-            node: s.node.clone(),
-            signer: s.signer.clone(),
-            in_force_now: s.state == StatementState::Applied,
-            in_force_after: s.state == StatementState::Applied && !undo.contains(&s.statement_id),
-        });
-        let (let_in, entries) = (let_in.collect(), entries.collect());
-        Ok(Review {
-            review: json!([subject.node_id, params.choices, self.statements.len()]).to_string(),
-            node: subject,
-            let_in,
-            entries,
-        })
-    }
-
-    fn check(&self, params: &ReviewParams, review: &str) -> Result<Review, OiError> {
-        let now = self.review(params)?;
-        if now.review != review {
-            return Err(invalid(
-                "what follows from this has changed: review it again",
-            ));
+    fn review(&self, params: &RemovalParams) -> Result<Review, OiError> {
+        let subject = self.node(&params.node)?.node.clone();
+        let Choices { reason, keep, undo } = &params.choices;
+        if reason.is_none() {
+            return Err(invalid("say whether the signer is retired or revoked"));
         }
-        Ok(now)
+        let revoked = *reason == Some(Reason::Revoked);
+        if !revoked && !(keep.is_empty() && undo.is_empty()) {
+            return Err(invalid("there is nothing to keep or undo"));
+        }
+        let by_it = |by: &NodeSummary| revoked && by.node_id == subject.node_id;
+        let admitted = self.nodes.iter().filter(|n| by_it(&n.admitted_by));
+        let admitted = admitted.map(|n| Admitted {
+            node: n.node.clone(),
+            admitted_by: n.admitted_by.clone(),
+            kept: keep.contains(&n.node.node_id),
+        });
+        let removed = self.removals.iter().filter(|r| by_it(&r.signers[0]));
+        let removed = removed.map(|r| Removed {
+            node: r.node.clone(),
+            removed_by: r.signers[0].clone(),
+            undone: undo.contains(&r.node.node_id),
+            trusted_after: undo.contains(&r.node.node_id),
+        });
+        let (admitted, removed) = (admitted.collect(), removed.collect());
+        Ok(Review {
+            review: json!([subject.node_id, params.choices, self.removals.len()]).to_string(),
+            node: subject,
+            admitted,
+            removed,
+        })
     }
 }
 
@@ -318,7 +273,6 @@ impl StubMesh {
         }
         let own = self.next();
         so.begin(own);
-        so.mesh_id = format!("{first:032x}");
         let named = |n: usize, description: &str, node_type| {
             summary(first + n, Some(description), node_type)
         };
@@ -329,28 +283,29 @@ impl StubMesh {
         old.dormant = true;
         let hour = SignedDuration::from_hours(1);
         let now = Timestamp::now();
-        let node = |node: &NodeSummary, route, by: Option<&NodeSummary>, ago: i32| Node {
+        let node = |node: &NodeSummary, route, by: &NodeSummary, ago: i32| Node {
             node: node.clone(),
             mesh_address: format!("fd6d:6573:6800::{}", &node.node_id[60..]),
             route,
             last_connected_at: Some(now - hour * ago),
             last_heard_at: Some(now - hour * ago),
-            admitted_by: by.cloned(),
-            admitted_by_distrusted: false,
+            admitted_by: by.clone(),
+            admitted_by_revoked: false,
             addresses: Vec::new(),
         };
         so.nodes = vec![
-            node(&central, Route::Direct, None, 0),
-            node(&clinic, Route::Direct, Some(&central), 0),
-            node(&laptop, Route::None, Some(&clinic), 5),
-            node(&old, Route::None, Some(&clinic), 24 * 45),
+            node(&central, Route::Direct, &so.itself(), 0),
+            node(&clinic, Route::Direct, &central, 0),
+            node(&laptop, Route::None, &clinic, 5),
+            node(&old, Route::None, &clinic, 24 * 45),
         ];
-        so.statements = vec![Statement {
-            statement_id: format!("{:064x}", first + 0x1000),
+        so.removals = vec![Removal {
             node: old,
-            signer: central,
-            state: StatementState::Pending,
-            applied_by: Vec::new(),
+            state: RemovalState::Pending,
+            signers: vec![central],
+            reason: Some(Reason::Retired),
+            keep: Vec::new(),
+            undo: Vec::new(),
         }];
         so.former_secrets = 1;
         so.settle();
@@ -379,7 +334,6 @@ impl StubMesh {
                 answer(StatusResult {
                     state: MeshState::Running,
                     problem: None,
-                    mesh_id: Some(so.mesh_id.clone()),
                     alone: Some(so.nodes.is_empty()),
                     description: own.description,
                     node_type: own.node_type,
@@ -406,6 +360,7 @@ impl StubMesh {
                             .map(|n| n.node.clone())
                             .collect(),
                     }),
+                    canopy_nodes: Some(Vec::new()),
                     former_secrets: Some(so.former_secrets),
                 })
             }
@@ -452,7 +407,6 @@ impl StubMesh {
                 answer(IssuedInvite {
                     invite,
                     ticket: format!("{TICKET}-{n}"),
-                    may_move: so.nodes.is_empty(),
                 })
             }
             "/mesh/invites/cancel" => {
@@ -466,100 +420,91 @@ impl StubMesh {
                 nothing()
             }
             "/mesh/join" => {
-                let JoinParams { ticket, .. } = read(params)?;
+                let JoinParams { ticket, confirmed } = read(params)?;
                 if !ticket.trim().starts_with(TICKET) {
                     return Err(invalid("that is not a ticket"));
                 }
-                let previous_mesh_id = so.mesh_id.clone();
-                if !so.nodes.is_empty() {
-                    return Err(OiError::new(
-                        ErrorCode::MeshRefused,
-                        "this host refused: it is in a mesh with others already",
-                    ));
+                if let Some(node) = so.nodes.first() {
+                    return answer(JoinResult {
+                        outcome: match confirmed.contains(&node.node.node_id) {
+                            true => JoinOutcome::Renewed,
+                            false => JoinOutcome::Unconfirmed,
+                        },
+                        node: node.node.clone(),
+                        hosts: vec![node.node.clone()],
+                        devices: 0,
+                        removed: Vec::new(),
+                    });
                 }
                 self.join(so);
-                let own = so.itself();
+                let node = so.nodes[0].node.clone();
                 let joined = Happened::Joined {
-                    mesh_id: so.mesh_id.clone(),
-                    previous_mesh_id,
-                    node_id: own.node_id,
+                    node_id: node.node_id.clone(),
                     node_type: NodeType::HostSigner,
                 };
                 so.report(actor, joined);
-                let entry = entry(&so.statements[0]);
-                so.report(None, Happened::EntryPending(entry));
+                let pending = &so.removals[0];
+                let pending = Happened::RemovalPending {
+                    node_id: pending.node.node_id.clone(),
+                    signer: pending.signers[0].node_id.clone(),
+                    reason: pending.reason,
+                };
+                so.report(None, pending);
+                let hosts = so.nodes[1..].iter().map(|n| n.node.clone()).collect();
                 answer(JoinResult {
                     outcome: JoinOutcome::Joined,
-                    mesh_id: so.mesh_id.clone(),
-                    node: so.nodes[0].node.clone(),
-                })
-            }
-            "/mesh/distrust/review" => answer(so.review(&read(params)?)?),
-            "/mesh/distrust/add" => {
-                let DistrustParams {
                     node,
-                    review,
-                    choices,
-                } = read(params)?;
-                let params = ReviewParams {
-                    node: Some(node),
-                    statement_id: None,
-                    choices,
-                };
-                let reviewed = so.check(&params, &review)?;
-                let mut against = vec![reviewed.node];
-                for node in &params.choices.also_distrust {
-                    against.push(so.node(node)?.node.clone());
-                }
-                let mut made = Vec::new();
-                for node in against {
-                    let statement = Statement {
-                        statement_id: format!("{:064x}", self.next() + 0x2000),
-                        node,
-                        signer: so.itself(),
-                        state: StatementState::Applied,
-                        applied_by: vec![so.itself()],
-                    };
-                    so.report(actor.clone(), Happened::NodeDistrusted(entry(&statement)));
-                    made.push(statement.statement_id.clone());
-                    so.statements.push(statement);
-                }
-                so.settle();
-                answer(StatementRef {
-                    statement_id: made.swap_remove(0),
+                    hosts,
+                    devices: 2,
+                    removed: Vec::new(),
                 })
             }
-            "/mesh/statements/list" => answer(&so.statements),
-            "/mesh/statements/confirm" => {
-                let ConfirmParams {
-                    statement_id,
-                    review,
-                    choices,
-                } = read(params)?;
-                let params = ReviewParams {
-                    node: None,
-                    statement_id: Some(statement_id.clone()),
-                    choices,
-                };
-                so.check(&params, &review)?;
+            "/mesh/removals/review" => answer(so.review(&read(params)?)?),
+            "/mesh/removals/add" => {
+                let RemoveParams { removal, review } = read(params)?;
+                let now = so.review(&removal)?;
+                if now.review != review {
+                    return Err(invalid(
+                        "what follows from this has changed: review it again",
+                    ));
+                }
+                let Choices { reason, keep, undo } = removal.choices;
+                so.removals
+                    .retain(|r| r.node != now.node && !undo.contains(&r.node.node_id));
+                let ends = now.admitted.into_iter().filter(|a| !a.kept);
+                let gone: Vec<_> = ends.map(|a| a.node.node_id).collect();
+                so.nodes.retain(|n| !gone.contains(&n.node.node_id));
                 let own = so.itself();
-                let statement = so.statement(&statement_id)?;
-                statement.state = StatementState::Applied;
-                statement.applied_by.push(own);
-                let applied = Happened::NodeDistrusted(entry(statement));
-                so.report(actor, applied);
+                let removed = Happened::NodeRemoved {
+                    node_id: now.node.node_id.clone(),
+                    signer: own.node_id.clone(),
+                    reason,
+                };
+                so.report(actor, removed);
+                so.removals.push(Removal {
+                    node: now.node,
+                    state: RemovalState::Removed,
+                    signers: vec![own],
+                    reason,
+                    keep,
+                    undo,
+                });
                 so.settle();
                 nothing()
             }
-            "/mesh/statements/dismiss" => {
-                let StatementRef { statement_id } = read(params)?;
-                let statement = so.statement(&statement_id)?;
-                if statement.state != StatementState::Pending {
-                    return Err(invalid("that entry does not await an operator"));
+            "/mesh/removals/list" => answer(&so.removals),
+            "/mesh/removals/dismiss" => {
+                let DismissParams { node } = read(params)?;
+                let mut held = so.removals.iter_mut();
+                let removal = held
+                    .find(|r| r.node.node_id == node || r.node.mesh_name == node)
+                    .ok_or_else(|| OiError::not_found("this host holds no such removal"))?;
+                if removal.state != RemovalState::Pending {
+                    return Err(invalid("that removal does not await an operator"));
                 }
-                statement.state = StatementState::Dismissed;
-                let dismissed = Happened::EntryDismissed(entry(statement));
-                so.report(actor, dismissed);
+                removal.state = RemovalState::Dismissed;
+                let node_id = removal.node.node_id.clone();
+                so.report(actor, Happened::RemovalDismissed { node_id });
                 so.settle();
                 nothing()
             }
@@ -573,13 +518,12 @@ impl StubMesh {
                 }
                 let told = so.nodes.iter().filter(|n| n.route == Route::Direct);
                 let told = told.map(|n| n.node.clone()).collect();
-                let previous_mesh_id = left.then(|| so.mesh_id.clone());
+                let previous_node_id = left.then(|| so.itself().node_id);
                 so.begin(self.next());
                 so.standing = Standing::Running;
                 let gone = Happened::Left {
-                    mesh_id: so.mesh_id.clone(),
-                    previous_mesh_id,
                     node_id: so.itself().node_id,
+                    previous_node_id,
                 };
                 so.report(actor, gone);
                 match left {
@@ -650,14 +594,6 @@ impl StubMesh {
             }
             _ => Err(OiError::not_found("no such method")),
         }
-    }
-}
-
-fn entry(statement: &Statement) -> Entry {
-    Entry {
-        node_id: statement.node.node_id.clone(),
-        statement_id: statement.statement_id.clone(),
-        signer: statement.signer.node_id.clone(),
     }
 }
 

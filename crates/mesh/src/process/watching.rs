@@ -1,6 +1,8 @@
 //! What the runtime is told of as it happens.
 
-use grove::trust::EntryState;
+use std::collections::BTreeSet;
+
+use grove::node::RemovalState;
 use seedling_core::runtime::mesh::control::{
     Blocked, Conditions, Standing, WATCH_FOR, WatchParams, Watched,
 };
@@ -79,13 +81,17 @@ impl Process {
                 .collect(),
             ..Conditions::default()
         };
-        for held in node.entries() {
+        for held in node.removals() {
             let into = match held.state {
-                EntryState::Pending => &mut conditions.pending,
-                EntryState::AgainstSelf => &mut conditions.distrusted,
-                EntryState::Applied | EntryState::Dismissed | EntryState::Disregarded => continue,
+                RemovalState::Pending => &mut conditions.pending,
+                RemovalState::Own => &mut conditions.removed,
+                RemovalState::Removed | RemovalState::Dismissed => continue,
             };
-            into.push(forms::statement(node, &held));
+            into.push(forms::removal(node, &held));
+        }
+        let given = node.environments();
+        if given.values().collect::<BTreeSet<_>>().len() > 1 {
+            conditions.mixed = given.keys().map(|of| forms::summary(node, *of)).collect();
         }
         conditions.blocked = self
             .blocked

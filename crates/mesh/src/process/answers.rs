@@ -4,20 +4,20 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use grove::{
     address::Place,
-    id::{InviteId, NodeId, StatementId},
+    id::{InviteId, NodeId},
     node::{ChangeError, InviteError, JoinError, Left, Node, NodeError, Offer, Outcome, Refusal},
     state::{Asker, StateError},
     ticket::Ticket,
-    trust::{self, ReviewError, Subject},
+    trust::{self, ReviewError},
 };
 use seedling_core::runtime::mesh::control::{HELLO, Hello, REVISION, Request, TELL, WATCH};
 use seedling_protocol::{
     error::{ErrorCode, OiError},
     mesh::{
-        AddIdentityParams, AddressesParams, AnnouncedAddress, CancelInviteParams, Choices,
-        ConfirmParams, DescribeParams, DistrustParams, EndFormerResult, Identity, IdentityRef,
-        Invite, IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
-        LetIn, MeshState, NamesParams, Review, ReviewParams, ReviewedEntry, Route, StatementRef,
+        AddIdentityParams, AddressesParams, Admitted, AnnouncedAddress, CancelInviteParams,
+        Choices, DescribeParams, DismissParams, EndFormerResult, Identity, IdentityRef, Invite,
+        IssueInviteParams, IssuedInvite, JoinOutcome, JoinParams, JoinResult, LeaveResult,
+        MeshState, NamesParams, NodeSummary, RemovalParams, RemoveParams, Removed, Review, Route,
         StatusResult,
     },
 };
@@ -53,7 +53,7 @@ fn internal(error: impl std::fmt::Display) -> OiError {
 }
 
 fn busy() -> OiError {
-    refused("this host is changing mesh, or an operator is changing something else about it")
+    refused("this host is leaving its mesh, or an operator is changing something else about it")
 }
 
 fn answer(result: impl Serialize) -> Answer {
@@ -112,28 +112,27 @@ impl Process {
                 Ok(json!({}))
             }
             "/mesh/join" => {
-                let takes = "ticket, a string, and admit_as, either host_signer or host_member";
+                let takes = "ticket, a string, and confirmed, an array of node IDs";
                 answer(
                     self.join(read_with_ticket(params, takes)?, asked_by)
                         .await?,
                 )
             }
-            "/mesh/distrust/review" => answer(self.review(read(params)?)?),
-            "/mesh/distrust/add" => answer(self.distrust(read(params)?, asked_by).await?),
-            "/mesh/statements/list" => {
-                let live = self.live()?;
-                let entries = live.node.entries();
-                let entries = entries
-                    .iter()
-                    .map(|held| forms::statement(&live.node, held));
-                answer(entries.collect::<Vec<_>>())
-            }
-            "/mesh/statements/confirm" => {
-                self.confirm(read(params)?, asked_by).await?;
+            "/mesh/removals/review" => answer(self.review(read(params)?)?),
+            "/mesh/removals/add" => {
+                self.remove(read(params)?, asked_by)?;
                 Ok(json!({}))
             }
-            "/mesh/statements/dismiss" => {
-                self.dismiss(read(params)?, asked_by).await?;
+            "/mesh/removals/list" => {
+                let live = self.live()?;
+                let held = live.node.removals();
+                let held = held.iter().map(|held| forms::removal(&live.node, held));
+                answer(held.collect::<Vec<_>>())
+            }
+            "/mesh/removals/dismiss" => {
+                let (_changing, live) = self.change()?;
+                let node = known(&live.node, &read::<DismissParams>(params)?.node)?;
+                live.node.dismiss(node, asked_by).map_err(of_change)?;
                 Ok(json!({}))
             }
             "/mesh/leave" => {
@@ -142,7 +141,6 @@ impl Process {
                 if live.node.is_alone() {
                     return Err(invalid("this host is in a mesh of its own already"));
                 }
-                self.ready(&live)?;
                 answer(self.leave(&live, asked_by).await?)
             }
             "/mesh/secret/rotate" => {
@@ -195,21 +193,12 @@ impl Process {
         Err(OiError::new(ErrorCode::MeshUnavailable, problem))
     }
 
-    // spec: MSHM#refusals
-    fn ready(&self, live: &Live) -> Answer<()> {
-        match live.node.is_moving() {
-            true => Err(busy()),
-            false => Ok(()),
-        }
-    }
-
     /// Change something that leaves the host in its mesh, while no other
-    /// request takes it to another.
+    /// request takes it out.
     // spec: MSHM#refusals
     fn change(&self) -> Answer<(RwLockReadGuard<'_, ()>, Arc<Live>)> {
         let live = self.live()?;
         let changing = self.changing.try_read().map_err(|_| busy())?;
-        self.ready(&live)?;
         Ok((changing, live))
     }
 
@@ -241,7 +230,6 @@ impl Process {
             }
         };
         let node = &live.node;
-        let mesh = node.mesh();
         let identities = node.identities();
         let primary = identities[0];
         let type_of = |identity| node.about(identity).node_type.map(forms::node_type);
@@ -272,7 +260,6 @@ impl Process {
         Ok(StatusResult {
             state: MeshState::Running,
             problem: None,
-            mesh_id: Some(mesh.to_string()),
             alone: Some(node.is_alone()),
             description: told.description,
             node_type: type_of(primary),
@@ -282,7 +269,7 @@ impl Process {
                     .map(|identity| Identity {
                         node_id: identity.to_string(),
                         mesh_name: grove::address::MeshName::of(*identity).to_string(),
-                        mesh_address: grove::address::mesh_address(mesh, *identity).to_string(),
+                        mesh_address: grove::address::mesh_address(*identity).to_string(),
                         node_type: type_of(*identity),
                         primary: *identity == primary,
                     })
@@ -291,6 +278,12 @@ impl Process {
             addresses: Some(own.chain(learned).collect()),
             names: Some(told.names),
             secret_behind: Some(behind.into_iter().map(|of| summary(node, of)).collect()),
+            canopy_nodes: Some(
+                node.environments()
+                    .keys()
+                    .map(|of| summary(node, *of))
+                    .collect(),
+            ),
             former_secrets: Some(former),
         })
     }
@@ -299,13 +292,12 @@ impl Process {
     fn nodes(&self) -> Answer<Vec<seedling_protocol::mesh::Node>> {
         let live = self.live()?;
         let node = &live.node;
-        let mesh = node.mesh();
         let told = self.told().unwrap_or_default();
         let peers = node.peers().into_iter().map(|peer| {
             let id = peer.node.to_string();
             seedling_protocol::mesh::Node {
                 node: summary(node, peer.node),
-                mesh_address: grove::address::mesh_address(mesh, peer.node).to_string(),
+                mesh_address: grove::address::mesh_address(peer.node).to_string(),
                 route: match peer.route {
                     grove::node::Route::Direct => Route::Direct,
                     grove::node::Route::Idle => Route::Idle,
@@ -313,8 +305,8 @@ impl Process {
                 },
                 last_connected_at: peer.last_connected.map(forms::timestamp),
                 last_heard_at: peer.last_heard.map(forms::timestamp),
-                admitted_by: peer.admitted_by.map(|by| summary(node, by)),
-                admitted_by_distrusted: peer.admitted_by_distrusted,
+                admitted_by: summary(node, peer.admitted_by),
+                admitted_by_revoked: peer.admitted_by_revoked,
                 addresses: told.addresses.get(&id).cloned().unwrap_or_default(),
             }
         });
@@ -395,7 +387,6 @@ impl Process {
         Ok(IssuedInvite {
             invite: entry_of(&live.node, &invite),
             ticket: ticket.to_text().to_string(),
-            may_move: live.node.is_alone(),
         })
     }
 
@@ -423,118 +414,98 @@ impl Process {
     }
 
     // spec: MSHM#joining
-    async fn join(self: &Arc<Self>, params: JoinParams, asked_by: &Asker) -> Answer<JoinResult> {
-        let admit_as = forms::host_type(params.admit_as)?;
+    async fn join(&self, params: JoinParams, asked_by: &Asker) -> Answer<JoinResult> {
         let ticket: Ticket = params.ticket.parse().map_err(unreadable_ticket)?;
-        // Only a host that is alone can come to change mesh by this.
-        let _alone;
-        let _changing;
-        let live = self.live()?;
-        match live.node.is_alone() {
-            true => _alone = self.alone().await?,
-            false => _changing = self.change()?.0,
+        let mut confirmed = BTreeSet::new();
+        let mut names = Vec::new();
+        for text in &params.confirmed {
+            match forms::named(text)? {
+                Named::Id(node) => _ = confirmed.insert(node),
+                Named::Name(name) => names.push(name),
+            }
         }
-        self.ready(&live)?;
+        let (_changing, live) = self.change()?;
+        let node = &live.node;
         let _listening = self.listen().map_err(cannot_listen)?;
-        let redeemed = live.node.redeem(&ticket, admit_as, asked_by).await;
-        let redeemed = redeemed.map_err(|error| of_join(error, &ticket))?;
-        let outcome = match redeemed.outcome {
-            Outcome::Joined => JoinOutcome::Joined,
-            Outcome::Admitted => JoinOutcome::Admitted,
-            Outcome::Renewed => JoinOutcome::Renewed,
-        };
-        if redeemed.outcome == Outcome::Joined {
-            self.restart(&live).await;
+        let mut redeemed;
+        loop {
+            redeemed = node
+                .redeem(&ticket, &confirmed, asked_by)
+                .await
+                .map_err(|error| of_join(error, &ticket))?;
+            // Which nodes a name is of is only known once the other host has
+            // said whom it trusts.
+            // spec: MSHM#shared-forms
+            let before = confirmed.len();
+            let hosts = redeemed.hosts.iter().map(|host| host.node);
+            confirmed.extend(hosts.filter(|host| names.iter().any(|name| name.is_of(*host))));
+            if redeemed.outcome != Outcome::Unconfirmed || confirmed.len() == before {
+                break;
+            }
         }
-        let node = match self.state() {
-            State::Running(now) => summary(&now.node, redeemed.node),
-            // It has joined all the same, and says what is wrong when next
-            // asked.
-            State::Waiting | State::Unreadable(_) => summary(&live.node, redeemed.node),
-        };
+        self.stir();
+        let hosts = redeemed.hosts.iter().map(|host| NodeSummary {
+            description: host.description.as_ref().map(ToString::to_string),
+            ..summary(node, host.node)
+        });
+        let removed = redeemed.removed.iter().map(|of| summary(node, *of));
         Ok(JoinResult {
-            outcome,
-            mesh_id: redeemed.mesh.to_string(),
-            node,
+            outcome: match redeemed.outcome {
+                Outcome::Joined => JoinOutcome::Joined,
+                Outcome::Renewed => JoinOutcome::Renewed,
+                Outcome::Unconfirmed => JoinOutcome::Unconfirmed,
+            },
+            node: summary(node, redeemed.node),
+            hosts: hosts.collect(),
+            devices: redeemed.devices,
+            removed: removed.collect(),
         })
     }
 
     // spec: MSHM#reviewing-a-removal
-    fn review(&self, params: ReviewParams) -> Answer<Review> {
+    fn review(&self, params: RemovalParams) -> Answer<Review> {
         let live = self.live()?;
         let node = &live.node;
-        let subject = match (&params.node, &params.statement_id) {
-            (Some(name), None) => Subject::Node(known(node, name)?),
-            (None, Some(entry)) => Subject::Entry(statement_id(entry)?),
-            _ => return Err(invalid("give either node or statement_id")),
-        };
         let choices = chosen(node, &params.choices)?;
-        let review = node.review(subject, &choices).map_err(of_review)?;
-        let summaries = |nodes: &[NodeId]| nodes.iter().map(|of| summary(node, *of)).collect();
+        let review = node.review(known(node, &params.node)?, &choices);
+        let review = review.map_err(of_review)?;
         Ok(Review {
-            review: stands_for(subject, &choices, &review),
+            review: stands_for(&choices, &review),
             node: summary(node, review.node),
-            let_in: review
-                .let_in
+            admitted: review
+                .admitted
                 .iter()
-                .map(|let_in| LetIn {
+                .map(|let_in| Admitted {
                     node: summary(node, let_in.node),
-                    trusted_after: let_in.trusted_after,
-                    through: summaries(&let_in.through),
+                    admitted_by: summary(node, let_in.admitted_by),
                     kept: let_in.kept,
-                    may_keep: let_in.may_keep,
-                    may_approve: let_in.may_approve,
                 })
                 .collect(),
-            entries: review
-                .entries
+            removed: review
+                .removed
                 .iter()
-                .map(|entry| ReviewedEntry {
-                    statement_id: entry.entry.to_string(),
-                    node: summary(node, entry.node),
-                    signer: summary(node, entry.signer),
-                    in_force_now: entry.in_force_now,
-                    in_force_after: entry.in_force_after,
+                .map(|dropped| Removed {
+                    node: summary(node, dropped.node),
+                    removed_by: summary(node, dropped.removed_by),
+                    undone: dropped.undone,
+                    trusted_after: dropped.trusted_after,
                 })
                 .collect(),
         })
     }
 
-    // spec: MSHM#distrusting-a-node
-    async fn distrust(&self, params: DistrustParams, asked_by: &Asker) -> Answer<StatementRef> {
+    /// Make the removal that a review was of, where it would still come to the
+    /// same.
+    // spec: MSHM#removing-a-node
+    fn remove(&self, params: RemoveParams, asked_by: &Asker) -> Answer<()> {
+        let RemoveParams { removal, review } = params;
         let (_changing, live) = self.change()?;
-        let subject = Subject::Node(known(&live.node, &params.node)?);
-        let entry = remove(
-            &live.node,
-            subject,
-            &params.choices,
-            &params.review,
-            asked_by,
-        )?;
-        Ok(StatementRef {
-            statement_id: entry.to_string(),
-        })
-    }
-
-    // spec: MSHM#confirming-and-dismissing
-    async fn confirm(&self, params: ConfirmParams, asked_by: &Asker) -> Answer<()> {
-        let (_changing, live) = self.change()?;
-        let subject = Subject::Entry(statement_id(&params.statement_id)?);
-        remove(
-            &live.node,
-            subject,
-            &params.choices,
-            &params.review,
-            asked_by,
-        )
-        .map(drop)
-    }
-
-    // spec: MSHM#confirming-and-dismissing
-    async fn dismiss(&self, params: StatementRef, asked_by: &Asker) -> Answer<()> {
-        let (_changing, live) = self.change()?;
-        let entry = statement_id(&params.statement_id)?;
-        live.node.dismiss(entry, asked_by).map_err(of_change)
+        let node = known(&live.node, &removal.node)?;
+        let choices = chosen(&live.node, &removal.choices)?;
+        let removed = live.node.remove(node, &choices, asked_by, |now| {
+            stands_for(&choices, now) == review
+        });
+        removed.map_err(of_change)
     }
 
     /// Leave the mesh for one of this host's own. Nothing else may be changing
@@ -566,7 +537,7 @@ impl Process {
                 self.blocking(move |own| own.directory.new_identity(&store.store, sealed))
             };
             let key = key.await.map_err(of_files)?;
-            node.leave(&key, announce, asked_by)
+            node.leave(key.node_id(), announce, asked_by)
                 .await
                 .map_err(of_change)
         };
@@ -733,11 +704,6 @@ fn own_identity(node: &Node, text: &str) -> Answer<NodeId> {
     }
 }
 
-fn statement_id(text: &str) -> Answer<StatementId> {
-    let parsed = text.trim().parse();
-    parsed.map_err(|_| invalid(format!("{text:?} is not a statement ID")))
-}
-
 /// Read an operator's choices. One that names something unknown is of
 /// something that no review holds.
 // spec: MSHM#reviewing-a-removal
@@ -749,77 +715,42 @@ fn chosen(node: &Node, choices: &Choices) -> Answer<trust::Choices> {
         found.collect()
     };
     Ok(trust::Choices {
-        undo: choices
-            .undo
-            .iter()
-            .map(|text| statement_id(text))
-            .collect::<Answer<_>>()?,
+        reason: choices.reason.map(forms::read_reason),
         keep: nodes(&choices.keep)?,
-        approve: nodes(&choices.approve)?,
-        also_distrust: nodes(&choices.also_distrust)?,
+        undo: nodes(&choices.undo)?,
     })
 }
 
 /// A value for what an operator was shown, and for what they had chosen.
 // spec: MSHM#reviewing-a-removal
-fn stands_for(subject: Subject, choices: &trust::Choices, review: &trust::Review) -> String {
-    let texts = |nodes: &mut dyn Iterator<Item = &NodeId>| -> Vec<String> {
-        nodes.map(NodeId::to_string).collect()
-    };
-    let let_in = review.let_in.iter().map(|let_in| {
+fn stands_for(choices: &trust::Choices, review: &trust::Review) -> String {
+    let texts =
+        |nodes: &BTreeSet<NodeId>| -> Vec<String> { nodes.iter().map(NodeId::to_string).collect() };
+    let admitted = review.admitted.iter().map(|let_in| {
         json!([
             let_in.node.to_string(),
-            let_in.trusted_after,
-            texts(&mut let_in.through.iter()),
+            let_in.admitted_by.to_string(),
             let_in.kept,
-            let_in.may_keep,
-            let_in.may_approve,
         ])
     });
-    let entries = review.entries.iter().map(|entry| {
+    let removed = review.removed.iter().map(|dropped| {
         json!([
-            entry.entry.to_string(),
-            entry.node.to_string(),
-            entry.signer.to_string(),
-            entry.in_force_now,
-            entry.in_force_after,
+            dropped.node.to_string(),
+            dropped.removed_by.to_string(),
+            dropped.undone,
+            dropped.trusted_after,
         ])
     });
     let said = json!([
-        match subject {
-            Subject::Node(node) => json!(["node", node.to_string()]),
-            Subject::Entry(entry) => json!(["entry", entry.to_string()]),
-        },
-        choices
-            .undo
-            .iter()
-            .map(StatementId::to_string)
-            .collect::<Vec<_>>(),
-        texts(&mut choices.keep.iter()),
-        texts(&mut choices.approve.iter()),
-        texts(&mut choices.also_distrust.iter()),
         review.node.to_string(),
-        let_in.collect::<Vec<_>>(),
-        entries.collect::<Vec<_>>(),
+        choices.reason.map(|reason| forms::reason(reason).as_str()),
+        texts(&choices.keep),
+        texts(&choices.undo),
+        admitted.collect::<Vec<_>>(),
+        removed.collect::<Vec<_>>(),
     ]);
     let digest = Sha256::digest(said.to_string());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Make the change that a review was of, where it would still come to the same.
-// spec: MSHM#distrusting-a-node
-fn remove(
-    node: &Node,
-    subject: Subject,
-    choices: &Choices,
-    reviewed: &str,
-    asked_by: &Asker,
-) -> Answer<StatementId> {
-    let choices = chosen(node, choices)?;
-    let removed = node.remove(subject, &choices, asked_by, |review| {
-        stands_for(subject, &choices, review) == reviewed
-    });
-    removed.map_err(of_change)
 }
 
 // spec: MSHM#listing-invites
@@ -865,7 +796,6 @@ fn of_invite(error: InviteError) -> OiError {
         InviteError::NotAllowed => {
             refused("this host is a host member, and only a host signer issues tickets")
         }
-        InviteError::Moving => busy(),
         InviteError::Lasts | InviteError::NowhereToGo => invalid(error.to_string()),
         InviteError::State { source } => of_state(&source),
     }
@@ -873,10 +803,8 @@ fn of_invite(error: InviteError) -> OiError {
 
 fn of_review(error: ReviewError) -> OiError {
     match error {
-        ReviewError::UnknownNode { .. } | ReviewError::UnknownEntry { .. } => {
-            not_found(error.to_string())
-        }
-        ReviewError::MayNotDistrust { .. } => refused(error.to_string()),
+        ReviewError::UnknownNode { .. } => not_found(error.to_string()),
+        ReviewError::NotAllowed { .. } => refused(error.to_string()),
         _ => invalid(error.to_string()),
     }
 }
@@ -887,7 +815,6 @@ fn of_change(error: ChangeError) -> OiError {
         ChangeError::Outdated => {
             invalid("what this comes to has changed since it was reviewed, so review it again")
         }
-        ChangeError::UnknownEntry { .. } => not_found(error.to_string()),
         ChangeError::NotHostSigner => refused(error.to_string()),
         ChangeError::NotPending { .. } | ChangeError::NotSpare { .. } => invalid(error.to_string()),
         ChangeError::State { source } => of_state(&source),
@@ -906,14 +833,11 @@ pub(super) fn of_join(error: JoinError, ticket: &Ticket) -> OiError {
             refused(format!("the other host refused: {}", why(refusal, "it")))
         }
         JoinError::RefusedHere {
-            refusal: Refusal::Moving,
+            refusal: Refusal::Busy,
         } => busy(),
         JoinError::RefusedHere { refusal } => {
             refused(format!("this host refused: {}", why(refusal, "this host")))
         }
-        JoinError::OtherMesh => refused(
-            "this host refused: the ticket is for another mesh than the one this host is in",
-        ),
         JoinError::Unacceptable { reason } => {
             refused(format!("this host refused the one that answered: {reason}"))
         }
@@ -942,19 +866,28 @@ fn why(refusal: Refusal, whoever: &str) -> String {
         Refusal::Ticket => {
             "the ticket has been used, or no longer admits a host of this type".into()
         }
-        Refusal::BothHaveSeveral => {
-            "both hosts are in meshes of several nodes, which have to be merged".into()
+        Refusal::OtherEnvironment => {
+            "the two are in meshes of different Canopy environments".into()
         }
-        Refusal::NotHostSigner => {
-            "the host that redeems the ticket would have to admit the other, and it is not a \
-             host signer"
+        Refusal::Removed => format!(
+            "the other has left the mesh, or was removed by {whoever} or by one that {whoever} \
+             trusts"
+        ),
+        Refusal::AddressTaken => "another node of the mesh has the same mesh address".into(),
+        Refusal::Busy => format!("{whoever} is joining another, or is leaving its mesh"),
+        Refusal::HostMember => {
+            "it is a host member that trusts other nodes, and whatever a host member admits \
+             counts for that host alone"
                 .into()
         }
-        Refusal::Distrusted => {
-            format!("{whoever} distrusts the other, or knows it to have left the mesh")
+        Refusal::ForHostMember => {
+            "the ticket is for a host member, and this host trusts other nodes already".into()
         }
-        Refusal::AddressTaken => "another node of the mesh has the same mesh address".into(),
-        Refusal::Moving => format!("{whoever} is changing mesh"),
+        Refusal::NotInMesh => {
+            "a further identity is admitted by a host of the same mesh, and the two do not trust \
+             each other"
+                .into()
+        }
         Refusal::Unexplained => "it gave no reason that this version knows".into(),
     }
 }

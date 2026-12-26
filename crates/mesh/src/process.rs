@@ -83,8 +83,8 @@ pub struct Process {
     blocked: watch::Sender<BTreeMap<NodeId, SocketAddr>>,
     /// Goes off when anything the runtime is told of may have changed.
     stirred: watch::Sender<()>,
-    /// Held alone by whatever takes the host to another mesh or another node.
-    /// Anything else that changes something shares it.
+    /// Held alone by whatever takes the host out of its mesh. Anything else that
+    /// changes something shares it.
     changing: RwLock<()>,
     /// Held while one node makes way for another.
     starting: tokio::sync::Mutex<()>,
@@ -276,7 +276,7 @@ impl Process {
             .map_err(|error| Fault::of_state(error.to_string()))?;
         self.directory.sweep(&store);
         node.try_also(self.given());
-        info!(node = %node.identities()[0], mesh = %node.mesh(), "in a mesh");
+        info!(node = %node.identities()[0], alone = node.is_alone(), "in a mesh");
         let live = Arc::new(Live { store, node });
         self.become_(State::Running(live.clone()));
         tokio::spawn(self.clone().follow(live.clone(), events));
@@ -320,11 +320,6 @@ impl Process {
         while self.is_current(&live) {
             tokio::select! {
                 event = events.next() => match event {
-                    Some(Event::Moved(mesh)) => {
-                        info!(%mesh, "moving to another mesh");
-                        self.restart(&live).await;
-                        return;
-                    }
                     // spec: MIDN#shared-identities
                     Some(Event::IdentityShared(node)) => {
                         error!(%node, "another machine uses an identity of this host");
@@ -555,7 +550,7 @@ impl Process {
         let listening = self.listening.lock().unwrap();
         let answers = |live: &Live| {
             let node = &live.node;
-            node.is_moving() || !node.is_alone() || !node.invites().is_empty()
+            !node.is_alone() || !node.invites().is_empty()
         };
         let wanted = *listening > 0
             || matches!(&*self.state.borrow(), State::Running(live) if answers(live));

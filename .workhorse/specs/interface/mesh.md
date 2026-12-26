@@ -140,7 +140,7 @@ The server MUST refuse the request with `requirements_invalid` where the ticket 
 | `expires_at` | string | when it expires |
 | `held_for` | object or null | a node summary of the node that is part way through [joining with it](../mesh/joining.md#invites), `null` while there is none |
 
-An invite issued in a mesh the host is no longer in is cancelled.
+An invite is cancelled when the identity it names is no longer the host's [primary identity](../mesh/identity.md#primary-identity).
 
 ## Cancelling an invite
 

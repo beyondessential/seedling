@@ -1,6 +1,11 @@
 use std::net::{IpAddr, UdpSocket};
 
-use grove::node::JoinError;
+use grove::{
+    node::JoinError,
+    state::{Change, State as _},
+    statement::{Admission, Content, Environment, Membership, Signed},
+    trust::NodeType,
+};
 use seedling_core::runtime::{
     mesh::control::{Happened, Request, Standing, TELL, Taken, WATCH, WatchParams, Watched},
     secrets::key_file::{KeyStoreProbe, KeyStoreProvider},
@@ -51,13 +56,16 @@ impl Host {
     }
 
     async fn untold() -> Self {
-        let directory = TempDir::new().unwrap();
+        Self::on(TempDir::new().unwrap())
+    }
+
+    fn on(directory: TempDir) -> Self {
         // Free a moment ago, and taken by nothing else that runs here.
         let port = UdpSocket::bind("[::]:0").unwrap().local_addr().unwrap();
         let held = Held::default();
         let (_, held) = watch::channel(Some(held));
         let process = Process::new(
-            Directory::new(directory.path().join("mesh"), Box::new(NoKeyStore)).unwrap(),
+            files(&directory),
             Port::new(port.port()),
             held,
             watch::Sender::default(),
@@ -140,6 +148,10 @@ impl Host {
     }
 }
 
+fn files(directory: &TempDir) -> Directory {
+    Directory::new(directory.path().join("mesh"), Box::new(NoKeyStore)).unwrap()
+}
+
 fn operator() -> Actor {
     Actor {
         kind: Some("ctl".into()),
@@ -177,7 +189,7 @@ async fn a_mesh_is_begun_only_where_none_was() {
     assert!(matches!(
         &reports[0].what,
         Happened::Left {
-            previous_mesh_id: None,
+            previous_node_id: None,
             ..
         }
     ));
@@ -193,7 +205,7 @@ async fn a_host_alone_listens_only_while_it_has_an_invite_out() {
     assert!(!host.process.port.is_open());
     let ticket = json!({"addresses": ["192.0.2.7"]});
     let issued: mesh::IssuedInvite = host.ask("/mesh/invites/issue", ticket).await;
-    assert!(issued.may_move && host.process.port.is_open());
+    assert!(host.process.port.is_open());
     let listed: Vec<mesh::Invite> = host.ask("/mesh/invites/list", Value::Null).await;
     assert_eq!(listed, std::slice::from_ref(&issued.invite));
 
@@ -258,15 +270,13 @@ async fn what_makes_no_sense_is_refused() {
             "/mesh/join",
             json!({"ticket": "seedling-ticket-1.nonsense"}),
         ),
-        ("/mesh/join", json!({"ticket": "", "admit_as": "nonsense"})),
+        ("/mesh/join", json!({"ticket": "", "confirmed": "nonsense"})),
         ("/mesh/join", json!("nonsense")),
         ("/mesh/identities/add", json!("nonsense")),
-        ("/mesh/distrust/review", json!({})),
-        ("/mesh/distrust/review", json!({"node": own})),
-        (
-            "/mesh/statements/dismiss",
-            json!({"statement_id": "nonsense"}),
-        ),
+        ("/mesh/removals/review", json!({})),
+        ("/mesh/removals/review", json!({"node": own})),
+        ("/mesh/removals/dismiss", json!({"node": "nonsense"})),
+        ("/mesh/removals/dismiss", json!({"node": own})),
         ("/mesh/secret/end-former", json!({})),
         (
             "/mesh/identities/add",
@@ -292,9 +302,8 @@ async fn what_makes_no_sense_is_refused() {
             "/mesh/nodes/addresses",
             json!({"node": unknown, "addresses": []}),
         ),
-        ("/mesh/distrust/review", json!({"node": unknown})),
-        ("/mesh/distrust/review", json!({"statement_id": unknown})),
-        ("/mesh/statements/dismiss", json!({"statement_id": unknown})),
+        ("/mesh/removals/review", json!({"node": unknown})),
+        ("/mesh/removals/dismiss", json!({"node": unknown})),
         ("/mesh/identities/make-primary", json!({"node_id": unknown})),
         ("/mesh/invites/cancel", json!({"invite_id": "nonsense"})),
     ] {
@@ -349,7 +358,8 @@ async fn hosts_join_and_leave() {
     assert_eq!(joined.outcome, mesh::JoinOutcome::Joined);
     assert_eq!(joined.node.node_id, one.id().await);
     let status = two.status().await;
-    assert_eq!(status.mesh_id.as_ref(), Some(&joined.mesh_id));
+    assert!(joined.hosts.is_empty() && joined.removed.is_empty());
+    assert_eq!(status.canopy_nodes, Some(vec![]));
     assert_eq!(status.node_type, Some(mesh::NodeType::HostMember));
     assert_eq!(status.alone, Some(false));
 
@@ -364,7 +374,7 @@ async fn hosts_join_and_leave() {
     two.until("the two are connected", connected).await;
     let listed = &one.nodes().await[0];
     assert_eq!(listed.node.node_id, two.id().await);
-    assert_eq!(listed.admitted_by.as_ref().unwrap().node_id, one.id().await);
+    assert_eq!(listed.admitted_by.node_id, one.id().await);
 
     // spec: MADR#descriptions
     let told = json!({
@@ -388,7 +398,6 @@ async fn hosts_join_and_leave() {
         ("/mesh/invites/issue", json!({"addresses": ["192.0.2.7"]})),
         ("/mesh/secret/rotate", json!({})),
         ("/mesh/secret/end-former", json!({})),
-        ("/mesh/distrust/review", json!({"node": one.id().await})),
     ] {
         assert_eq!(two.refuses(method, params).await, refused, "{method}");
     }
@@ -445,28 +454,15 @@ async fn hosts_join_and_leave() {
     assert!(kept.is_empty(), "{kept:?}");
 }
 
-// spec: MSHM#reviewing-a-removal
-// spec: MSHM#distrusting-a-node
-// spec: MSHM#confirming-and-dismissing
-#[tokio::test]
-async fn a_removal_is_reviewed_and_then_made() {
-    let Some(ip) = own_address() else {
-        eprintln!("skipped, since this machine has no network");
-        return;
-    };
+/// Three hosts that all trust each other, and are all connected.
+async fn three_hosts(ip: IpAddr) -> [Host; 3] {
     let (one, two, three) = tokio::join!(Host::new(), Host::new(), Host::new());
     two.join(&one.ticket(ip, "host_signer").await).await;
     three.join(&two.ticket(ip, "host_signer").await).await;
-    let (first, second, third) = (one.id().await, two.id().await, three.id().await);
-    one.until("all three are known", async |host| {
-        host.nodes().await.len() == 2
-    })
-    .await;
-    three
-        .until("all three are known", async |host| {
-            host.nodes().await.len() == 2
-        })
-        .await;
+    let (first, third) = (one.id().await, three.id().await);
+    let knows_both = async |host: &Host| host.nodes().await.len() == 2;
+    one.until("all three are known", knows_both).await;
+    three.until("all three are known", knows_both).await;
 
     // Neither announces an address, so each is told where the other is.
     for (host, other, port) in [(&one, &third, three.port), (&three, &first, one.port)] {
@@ -480,35 +476,49 @@ async fn a_removal_is_reviewed_and_then_made() {
         })
         .await;
     }
+    [one, two, three]
+}
 
-    let review: mesh::Review = one
-        .ask("/mesh/distrust/review", json!({"node": second}))
-        .await;
-    assert_eq!(review.let_in.len(), 1);
-    assert_eq!(review.let_in[0].node.node_id, third);
-    // It may have been approved by the first host as the two met.
-    let choices = match review.let_in[0].may_approve {
-        true => json!([third]),
-        false => json!([]),
+// spec: MSHM#reviewing-a-removal
+// spec: MSHM#removing-a-node
+// spec: MSHM#listing-removals
+#[tokio::test]
+async fn a_removal_is_reviewed_and_then_made() {
+    let Some(ip) = own_address() else {
+        eprintln!("skipped, since this machine has no network");
+        return;
     };
-    let params = json!({"node": second, "review": review.review, "approve": choices});
-    if review.let_in[0].may_approve {
-        let stale = one.refuses("/mesh/distrust/add", params).await;
-        assert_eq!(stale, ErrorCode::RequirementsInvalid);
-    }
-    let review: mesh::Review = one
-        .ask(
-            "/mesh/distrust/review",
-            json!({"node": second, "approve": choices}),
-        )
-        .await;
-    assert!(review.let_in[0].trusted_after);
-    let params = json!({"node": second, "review": review.review, "approve": choices});
-    let made: mesh::StatementRef = one.ask("/mesh/distrust/add", params).await;
-    let entries: Vec<mesh::Statement> = one.ask("/mesh/statements/list", Value::Null).await;
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].statement_id, made.statement_id);
-    assert_eq!(entries[0].state, mesh::StatementState::Applied);
+    let [one, two, three] = three_hosts(ip).await;
+    let (first, second, third) = (one.id().await, two.id().await, three.id().await);
+
+    let missing = one.refuses("/mesh/removals/review", json!({"node": second}));
+    assert_eq!(missing.await, ErrorCode::RequirementsInvalid);
+    let mut params = json!({"node": second, "reason": "revoked"});
+    let review: mesh::Review = one.ask("/mesh/removals/review", params.clone()).await;
+    assert_eq!(review.admitted.len(), 1);
+    assert_eq!(review.admitted[0].node.node_id, third);
+    assert_eq!(review.admitted[0].admitted_by.node_id, second);
+    assert!(!review.admitted[0].kept);
+
+    // It was reviewed with other choices.
+    params["review"] = json!(review.review);
+    params["keep"] = json!([third]);
+    let stale = one.refuses("/mesh/removals/add", params.clone()).await;
+    assert_eq!(stale, ErrorCode::RequirementsInvalid);
+    let review: mesh::Review = one.ask("/mesh/removals/review", params.clone()).await;
+    assert!(review.admitted[0].kept);
+    params["review"] = json!(review.review);
+    one.ask::<Value>("/mesh/removals/add", params.clone()).await;
+    let again = one.refuses("/mesh/removals/review", params).await;
+    assert_eq!(again, ErrorCode::RequirementsInvalid);
+    let nodes = one.nodes().await;
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].node.node_id, third);
+    let held: Vec<mesh::Removal> = one.ask("/mesh/removals/list", Value::Null).await;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].node.node_id, second);
+    assert_eq!(held[0].state, mesh::RemovalState::Removed);
+    assert_eq!(held[0].reason, Some(mesh::Reason::Revoked));
 
     // spec: FLT#mesh-faults
     three
@@ -516,35 +526,136 @@ async fn a_removal_is_reviewed_and_then_made() {
             !host.watched().await.conditions.pending.is_empty()
         })
         .await;
-    two.until("it hears that it is distrusted", async |host| {
-        !host.watched().await.conditions.distrusted.is_empty()
+    two.until("it hears that it is removed", async |host| {
+        !host.watched().await.conditions.removed.is_empty()
     })
     .await;
-    let pending = three.watched().await.conditions.pending;
-    assert_eq!(
-        (&pending[0].node.node_id, &pending[0].signer.node_id),
-        (&second, &first)
-    );
+    let own = &two.watched().await.conditions.removed[0];
+    assert_eq!(own.node.node_id, second);
+    let pending = &three.watched().await.conditions.pending[0];
+    assert_eq!(pending.node.node_id, second);
+    assert_eq!(pending.signers[0].node_id, first);
 
-    let entry = &pending[0].statement_id;
-    three
-        .ask::<Value>("/mesh/statements/dismiss", json!({"statement_id": entry}))
-        .await;
-    let again = three
-        .refuses("/mesh/statements/dismiss", json!({"statement_id": entry}))
-        .await;
-    assert_eq!(again, ErrorCode::RequirementsInvalid);
-    let review: mesh::Review = three
-        .ask("/mesh/distrust/review", json!({"statement_id": entry}))
-        .await;
-    let confirm = json!({"statement_id": entry, "review": review.review});
-    three
-        .ask::<Value>("/mesh/statements/confirm", confirm)
-        .await;
+    // spec: MSHM#dismissing-a-removal
+    let node = json!({"node": pending.node.mesh_name});
+    let dismiss = "/mesh/removals/dismiss";
+    three.ask::<Value>(dismiss, node.clone()).await;
     assert!(three.watched().await.conditions.pending.is_empty());
+    let again = three.refuses(dismiss, node).await;
+    assert_eq!(again, ErrorCode::RequirementsInvalid);
+    let held: Vec<mesh::Removal> = three.ask("/mesh/removals/list", Value::Null).await;
+    assert_eq!(held[0].state, mesh::RemovalState::Dismissed);
+
+    // It is confirmed as any node is removed, from the choices it came with.
+    let mut confirm = json!({
+        "node": second,
+        "reason": held[0].reason,
+        "keep": held[0].keep,
+        "undo": held[0].undo,
+    });
+    let review: mesh::Review = three.ask("/mesh/removals/review", confirm.clone()).await;
+    confirm["review"] = json!(review.review);
+    three.ask::<Value>("/mesh/removals/add", confirm).await;
     let nodes = three.nodes().await;
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].node.node_id, first);
+    let happened = three.happened().await;
+    let [
+        Happened::Joined { .. },
+        Happened::RemovalPending {
+            node_id: awaited, ..
+        },
+        Happened::RemovalDismissed { .. },
+        Happened::NodeRemoved {
+            node_id, signer, ..
+        },
+    ] = &happened[..]
+    else {
+        panic!("{happened:?}");
+    };
+    assert_eq!((awaited, node_id, signer), (&second, &second, &third));
+}
+
+// spec: MSHM#joining
+#[tokio::test]
+async fn an_operator_agrees_to_the_hosts_that_come_with_another() {
+    let Some(ip) = own_address() else {
+        eprintln!("skipped, since this machine has no network");
+        return;
+    };
+    let hosts = tokio::join!(Host::new(), Host::new(), Host::new(), Host::new());
+    let (one, two, three, four) = hosts;
+    two.join(&one.ticket(ip, "host_signer").await).await;
+    four.join(&three.ticket(ip, "host_signer").await).await;
+    two.tell(json!({"sealed": false, "begun": true, "description": "Clinic"}))
+        .await;
+    one.until("the description arrives", async |host| {
+        host.nodes().await[0].node.description.is_some()
+    })
+    .await;
+
+    let ticket = one.ticket(ip, "host_signer").await;
+    let shown = three.join(&ticket).await;
+    assert_eq!(shown.outcome, mesh::JoinOutcome::Unconfirmed);
+    assert_eq!(three.nodes().await.len(), 1);
+    assert_eq!(shown.node.node_id, one.id().await);
+    let other = shown
+        .hosts
+        .iter()
+        .find(|host| host.node_id != shown.node.node_id);
+    let other = other.unwrap();
+    assert_eq!(other.node_id, two.id().await);
+    assert_eq!(other.description.as_deref(), Some("Clinic"));
+
+    // spec: MSHM#shared-forms
+    let confirmed: Vec<_> = shown.hosts.iter().map(|host| &host.mesh_name).collect();
+    let params = json!({"ticket": ticket, "confirmed": confirmed});
+    let joined: mesh::JoinResult = three.ask("/mesh/join", params).await;
+    assert_eq!(joined.outcome, mesh::JoinOutcome::Joined);
+    three
+        .until("all four are known", async |host| {
+            host.nodes().await.len() == 3
+        })
+        .await;
+}
+
+// spec: FLT#mesh-faults
+// spec: MSHM#status
+#[tokio::test]
+async fn canopy_nodes_of_two_environments_are_told_of() {
+    let directory = TempDir::new().unwrap();
+    let kept = files(&directory).begin(false).unwrap();
+    let canopy = [1, 2].map(|seed| IdentityKey::from_seed(&[seed; 32]));
+    let mut admits = Membership::default();
+    admits.admits = canopy
+        .iter()
+        .map(|node| Admission {
+            node: node.node_id(),
+            node_type: NodeType::HOST_SIGNER,
+            invited_by: None,
+        })
+        .collect();
+    let mut said = vec![(&kept.keys[0], admits)];
+    for (node, name) in canopy.iter().zip(["production", "staging"]) {
+        let mut of = Membership::default();
+        of.environment = Environment::from_bytes(name.as_bytes());
+        said.push((node, of));
+    }
+    for (by, content) in said {
+        let signed = Signed::by(by, Content::Membership(content));
+        kept.store.save(&[Change::Statement(signed)]).unwrap();
+    }
+    drop(kept);
+
+    let host = Host::on(directory);
+    host.tell(json!({"sealed": false, "begun": true})).await;
+    let mut expected = canopy.map(|node| node.node_id().to_string());
+    expected.sort();
+    let ids = |nodes: Vec<mesh::NodeSummary>| -> Vec<_> {
+        nodes.into_iter().map(|node| node.node_id).collect()
+    };
+    assert_eq!(ids(host.status().await.canopy_nodes.unwrap()), expected);
+    assert_eq!(ids(host.watched().await.conditions.mixed), expected);
 }
 
 // spec: MSHM#identities

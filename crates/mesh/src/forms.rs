@@ -1,16 +1,17 @@
 //! How the things of a mesh are written for the runtime and for people.
 
-use std::time::SystemTime;
+use std::{collections::BTreeSet, time::SystemTime};
 
 use grove::{
     address::{MESH_PORT, MeshName, ParsePlaceError, Place},
     id::NodeId,
-    node::{HeldEntry, Node},
+    node::{HeldRemoval, Node, RemovalState},
     state::Happening,
-    trust::{EntryState, NodeType},
+    statement::Reason,
+    trust::NodeType,
 };
 use jiff::Timestamp;
-use seedling_core::runtime::mesh::control::{Entry, Happened};
+use seedling_core::runtime::mesh::control::Happened;
 use seedling_protocol::{error::OiError, mesh};
 
 use crate::invalid;
@@ -33,7 +34,6 @@ pub fn node_type(of: NodeType) -> mesh::NodeType {
 
 /// A node type that a ticket can admit.
 // spec: MSHM#issuing-an-invite
-// spec: MSHM#joining
 pub fn host_type(of: mesh::NodeType) -> Result<NodeType, OiError> {
     match of {
         mesh::NodeType::HostSigner => Ok(NodeType::HOST_SIGNER),
@@ -44,14 +44,18 @@ pub fn host_type(of: mesh::NodeType) -> Result<NodeType, OiError> {
     }
 }
 
-// spec: MSHM#statements
-pub fn entry_state(state: EntryState) -> mesh::StatementState {
-    match state {
-        EntryState::Pending => mesh::StatementState::Pending,
-        EntryState::Applied => mesh::StatementState::Applied,
-        EntryState::Dismissed => mesh::StatementState::Dismissed,
-        EntryState::AgainstSelf => mesh::StatementState::AgainstSelf,
-        EntryState::Disregarded => mesh::StatementState::Disregarded,
+// spec: MSHM#reviewing-a-removal
+pub fn reason(of: Reason) -> mesh::Reason {
+    match of {
+        Reason::Retired => mesh::Reason::Retired,
+        Reason::Revoked => mesh::Reason::Revoked,
+    }
+}
+
+pub fn read_reason(of: mesh::Reason) -> Reason {
+    match of {
+        mesh::Reason::Retired => Reason::Retired,
+        mesh::Reason::Revoked => Reason::Revoked,
     }
 }
 
@@ -67,18 +71,21 @@ pub fn summary(of: &Node, node: NodeId) -> mesh::NodeSummary {
     }
 }
 
-// spec: MSHM#statements
-pub fn statement(of: &Node, held: &HeldEntry) -> mesh::Statement {
-    mesh::Statement {
-        statement_id: held.entry.to_string(),
+// spec: MSHM#listing-removals
+pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
+    let ids = |nodes: &BTreeSet<NodeId>| nodes.iter().map(NodeId::to_string).collect();
+    mesh::Removal {
         node: summary(of, held.node),
-        signer: summary(of, held.signer),
-        state: entry_state(held.state),
-        applied_by: held
-            .applied_by
-            .iter()
-            .map(|node| summary(of, *node))
-            .collect(),
+        state: match held.state {
+            RemovalState::Pending => mesh::RemovalState::Pending,
+            RemovalState::Dismissed => mesh::RemovalState::Dismissed,
+            RemovalState::Removed => mesh::RemovalState::Removed,
+            RemovalState::Own => mesh::RemovalState::Own,
+        },
+        signers: held.signers.iter().map(|by| summary(of, *by)).collect(),
+        reason: held.reason.map(reason),
+        keep: ids(&held.choices.keep),
+        undo: ids(&held.choices.undo),
     }
 }
 
@@ -120,11 +127,6 @@ pub fn placed(place: &Place) -> String {
 
 // spec: EVT#mesh-events
 pub fn happened(what: &Happening) -> Happened {
-    let entry = |node: &NodeId, entry: &grove::id::StatementId, signer: &NodeId| Entry {
-        node_id: node.to_string(),
-        statement_id: entry.to_string(),
-        signer: signer.to_string(),
-    };
     match what {
         Happening::InviteIssued {
             invite,
@@ -148,52 +150,41 @@ pub fn happened(what: &Happening) -> Happened {
             invite_id: invite.map(|invite| invite.to_string()),
         },
         Happening::Joined {
-            mesh,
-            previous,
             node,
             node_type: of,
         } => Happened::Joined {
-            mesh_id: mesh.to_string(),
-            previous_mesh_id: previous.to_string(),
             node_id: node.to_string(),
             node_type: node_type(*of),
         },
-        Happening::Left {
-            mesh,
-            previous,
+        Happening::Left { node, previous } => Happened::Left {
+            node_id: node.to_string(),
+            previous_node_id: previous.map(|node| node.to_string()),
+        },
+        Happening::NodeRemoved {
             node,
-        } => Happened::Left {
-            mesh_id: mesh.to_string(),
-            previous_mesh_id: previous.map(|mesh| mesh.to_string()),
+            signer,
+            reason: why,
+        } => Happened::NodeRemoved {
+            node_id: node.to_string(),
+            signer: signer.to_string(),
+            reason: why.map(reason),
+        },
+        Happening::RemovalUndone { node, signer } => Happened::RemovalUndone {
+            node_id: node.to_string(),
+            signer: signer.to_string(),
+        },
+        Happening::RemovalPending {
+            node,
+            signer,
+            reason: why,
+        } => Happened::RemovalPending {
+            node_id: node.to_string(),
+            signer: signer.to_string(),
+            reason: why.map(reason),
+        },
+        Happening::RemovalDismissed { node } => Happened::RemovalDismissed {
             node_id: node.to_string(),
         },
-        Happening::NodeApproved {
-            node,
-            node_type: of,
-        } => Happened::NodeApproved {
-            node_id: node.to_string(),
-            node_type: node_type(*of),
-        },
-        Happening::NodeDistrusted {
-            node,
-            entry: id,
-            signer,
-        } => Happened::NodeDistrusted(entry(node, id, signer)),
-        Happening::EntryUndone {
-            node,
-            entry: id,
-            signer,
-        } => Happened::EntryUndone(entry(node, id, signer)),
-        Happening::EntryPending {
-            node,
-            entry: id,
-            signer,
-        } => Happened::EntryPending(entry(node, id, signer)),
-        Happening::EntryDismissed {
-            node,
-            entry: id,
-            signer,
-        } => Happened::EntryDismissed(entry(node, id, signer)),
         Happening::SecretRotated => Happened::SecretRotated,
         Happening::FormerSecretsEnded { count } => Happened::FormerSecretsEnded { count: *count },
         Happening::PrimaryChanged { node } => Happened::PrimaryChanged {

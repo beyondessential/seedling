@@ -320,7 +320,7 @@ and is not a node of the mesh, can:
 
 - tell which mesh a connection belongs to from its first packets, and read what
   they hold, which names neither a node nor the mesh;
-- learn a node's node ID and mesh ID, and see its mesh key and public
+- learn a node's node ID, and see its mesh key and public
   identity key, by connecting to it, because the node that is called shows its
   certificate first ([MWIR#handshake-checks](../.workhorse/specs/mesh/wire.md#handshake-checks));
 - learn the same of a node on their local network that is looking for peers,
@@ -333,14 +333,14 @@ and is not a node of the mesh, can:
 They cannot read or change traffic, be trusted by any node, or get anything
 further out of a node, which sends nothing more to one it does not trust
 ([MWIR#connection-checks](../.workhorse/specs/mesh/wire.md#connection-checks)). A node ID is
-a hash and a mesh ID is random, so neither says whose they are. Having the node
-that is called wait for the caller to prove itself would hide its IDs, at the
+a hash, which does not say whose it is. Having the node
+that is called wait for the caller to prove itself would hide it, at the
 cost of a round trip and a protocol of our own between the handshake and the
 first use of a connection, against someone who already holds the secret.
 
 Recording the network gives them no node's identity. A node's certificate
 travels under keys drawn from the key exchange, which a recording cannot
-reproduce, and nothing outside that encryption carries a node ID or a mesh ID.
+reproduce, and nothing outside that encryption carries a node ID.
 Learning one therefore takes an active connection: they have to call a node,
 or have one follow their answer to its beacon. The first packet of a
 connection does carry a tag made from the node ID it is meant for, because the

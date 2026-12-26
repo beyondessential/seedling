@@ -16,7 +16,7 @@ use crate::{
 use super::*;
 
 /// Every method that waits on the mesh process.
-const THROUGH_IT: [&str; 20] = [
+const THROUGH_IT: [&str; 19] = [
     "/mesh/nodes/list",
     "/mesh/describe",
     "/mesh/names",
@@ -25,11 +25,10 @@ const THROUGH_IT: [&str; 20] = [
     "/mesh/invites/list",
     "/mesh/invites/cancel",
     "/mesh/join",
-    "/mesh/distrust/review",
-    "/mesh/distrust/add",
-    "/mesh/statements/list",
-    "/mesh/statements/confirm",
-    "/mesh/statements/dismiss",
+    "/mesh/removals/review",
+    "/mesh/removals/add",
+    "/mesh/removals/list",
+    "/mesh/removals/dismiss",
     "/mesh/leave",
     "/mesh/secret/rotate",
     "/mesh/secret/end-former",
@@ -120,13 +119,13 @@ fn what_the_mesh_process_refuses_is_refused_as_it_says() {
             ErrorCode::NotFound,
         ),
         (
-            "/mesh/distrust/review",
+            "/mesh/removals/review",
             json!({ "node": unknown }),
             ErrorCode::NotFound,
         ),
         (
-            "/mesh/statements/dismiss",
-            json!({ "statement_id": unknown }),
+            "/mesh/removals/dismiss",
+            json!({ "node": unknown }),
             ErrorCode::NotFound,
         ),
         ("/mesh/leave", json!({}), ErrorCode::RequirementsInvalid),
@@ -143,8 +142,6 @@ fn what_the_mesh_process_refuses_is_refused_as_it_says() {
         );
     }
     oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
-    let again = oi.call("/mesh/join", json!({ "ticket": TICKET }));
-    assert_eq!(code(again), "mesh_refused");
 }
 
 // spec: MSHM#setting-the-description
@@ -177,22 +174,25 @@ fn what_the_runtime_keeps_is_shown_once_set() {
     assert_eq!(nodes()[0].addresses, ["192.0.2.9"]);
 }
 
-// spec: MSHM#distrusting-a-node
+// spec: MSHM#removing-a-node
 #[test]
-fn a_node_is_distrusted_as_it_was_reviewed() {
+fn a_node_is_removed_as_it_was_reviewed() {
     let oi = TestOi::with_mesh();
     oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
     let nodes = oi.call("/mesh/nodes/list", Value::Null).unwrap();
     let node = nodes[0]["node_id"].clone();
     let review = oi
-        .call("/mesh/distrust/review", json!({ "node": node }))
+        .call(
+            "/mesh/removals/review",
+            json!({ "node": node, "reason": "retired" }),
+        )
         .unwrap();
     let review: Review = serde_json::from_value(review).unwrap();
-    let mut stale = json!({ "node": node, "review": "another" });
-    let refused = oi.call("/mesh/distrust/add", stale.clone());
+    let mut stale = json!({ "node": node, "reason": "retired", "review": "another" });
+    let refused = oi.call("/mesh/removals/add", stale.clone());
     assert_eq!(code(refused), "requirements_invalid");
     stale["review"] = json!(review.review);
-    oi.call("/mesh/distrust/add", stale).unwrap();
+    oi.call("/mesh/removals/add", stale).unwrap();
     let left = oi.call("/mesh/nodes/list", Value::Null).unwrap();
     assert!(
         left.as_array()
@@ -214,7 +214,7 @@ fn a_ticket_can_be_redeemed_with_no_operator_asking() {
         .unwrap();
     let joined: JoinResult = serde_json::from_value(joined).unwrap();
     let (shown, _) = next(&oi, &mut events, "MeshJoined");
-    assert_eq!(shown["mesh_id"], joined.mesh_id);
+    assert_eq!(shown["node_id"], joined.node.node_id);
     assert!(shown["actor"].is_null());
 }
 
@@ -231,7 +231,7 @@ fn a_ticket_is_given_once_and_told_to_nobody_else() {
     let ticket = json!({ "ticket": issued.ticket });
     oi.call("/mesh/join", ticket.clone()).unwrap();
     told.push(next(&oi, &mut events, "MeshJoined"));
-    let (_, refused) = oi.call("/mesh/join", ticket).unwrap_err();
+    let again = oi.call("/mesh/join", ticket).unwrap();
     let invites = oi.call("/mesh/invites/list", Value::Null).unwrap();
 
     let kept = oi.state.db.call(everything_kept);
@@ -239,7 +239,7 @@ fn a_ticket_is_given_once_and_told_to_nobody_else() {
         kept.contains("MeshJoined"),
         "the event history is looked at"
     );
-    for said in [refused, invites.to_string(), kept] {
+    for said in [again.to_string(), invites.to_string(), kept] {
         assert!(!said.contains(TICKET), "{said}");
     }
     for (shown, _) in told {

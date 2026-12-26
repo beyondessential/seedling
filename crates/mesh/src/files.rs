@@ -163,7 +163,7 @@ impl Directory {
         let read = |error: StoreError| of_state(error.to_string());
         let store = Store::open(&self.state()).map_err(read)?;
         self.sweep_with(&store);
-        if !store.has_mesh().map_err(read)? {
+        if !store.has_identity().map_err(read)? {
             // The process stopped as it was beginning, before anything was
             // known of the mesh that it had in mind.
             let left = self
@@ -171,7 +171,7 @@ impl Directory {
                 .map_err(|error| of_state(error.to_string()))?;
             return match left.is_empty() {
                 true => Ok(Found::Nothing),
-                false => Err(of_state("it holds no mesh".into())),
+                false => Err(of_state("it holds no identity".into())),
             };
         }
 
@@ -223,7 +223,7 @@ impl Directory {
     /// Begin a mesh of one where there is nothing.
     // spec: MJN#meshes-of-one
     pub fn begin(&self, sealed: bool) -> Result<Kept, FilesError> {
-        self.make(sealed, |store, identity| begin(store, identity).map(drop))
+        self.make(sealed, |store, node| begin(store, node))
     }
 
     /// Discard everything here, whatever state it's in, and begin a mesh of
@@ -239,15 +239,13 @@ impl Directory {
         remove(&self.state())?;
         self.state_key().remove()?;
         warn!("discarded the keys and state of a node that could not be read");
-        self.make(sealed, |store, identity| {
-            begin_again(store, identity, asked_by).map(drop)
-        })
+        self.make(sealed, |store, node| begin_again(store, node, asked_by))
     }
 
     fn make(
         &self,
         sealed: bool,
-        begin: impl FnOnce(&Unlocked, &IdentityKey) -> Result<(), StateError>,
+        begin: impl FnOnce(&Unlocked, NodeId) -> Result<(), StateError>,
     ) -> Result<Kept, FilesError> {
         // One left by an attempt that got no further has protected nothing yet.
         let (key, _) = self
@@ -255,7 +253,7 @@ impl Directory {
             .load_or_else(&*self.provider, !sealed, generate)?;
         let store = Unlocked::new(Store::open(&self.state())?, &key)?;
         let identity = self.new_identity(&store.store, sealed)?;
-        begin(&store, &identity)?;
+        begin(&store, identity.node_id())?;
         info!(node = %identity.node_id(), "began a mesh of one");
         Ok(Kept {
             store,

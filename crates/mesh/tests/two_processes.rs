@@ -264,7 +264,6 @@ async fn a_mesh_outlives_its_processes() {
     a.until_connected().await;
     assert_eq!(a.status().await.identities, first.identities);
     assert_eq!(b.status().await.identities, second.identities);
-    assert_eq!(a.status().await.mesh_id, b.status().await.mesh_id);
     assert!(matches!(&b.happened().await[..], [Happened::Joined { .. }]));
 }
 
@@ -319,7 +318,7 @@ async fn a_departure_cut_off_is_seen_through() {
         let join = json!({"ticket": issued.ticket});
         b.ask::<Value>("/mesh/join", join).await;
         b.until_connected().await;
-        let (mesh, former) = (b.status().await.mesh_id, b.id().await);
+        let former = b.id().await;
 
         let socket = b.socket();
         let leave = async move { ask(&socket, &request("/mesh/leave", Value::Null)).await };
@@ -347,12 +346,9 @@ async fn a_departure_cut_off_is_seen_through() {
             assert_eq!(b.id().await, former);
             b.ask::<Value>("/mesh/leave", Value::Null).await;
         }
-        b.until("it has left", async |host| {
-            host.status().await.mesh_id != mesh
-        })
-        .await;
+        b.until("it has left", async |host| host.id().await != former)
+            .await;
         left += 1;
-        assert_ne!(b.id().await, former);
         assert_eq!(b.status().await.alone, Some(true));
         let happened = b.happened().await;
         let lefts = happened

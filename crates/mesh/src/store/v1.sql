@@ -1,6 +1,5 @@
 CREATE TABLE node (
     only    INTEGER PRIMARY KEY CHECK (only = 1),
-    mesh    BLOB,
     ran_ms  INTEGER NOT NULL DEFAULT 0
 );
 INSERT INTO node (only) VALUES (1);
@@ -42,13 +41,8 @@ CREATE TABLE statement (
     id                BLOB NOT NULL UNIQUE,
     signed_ciphertext BLOB NOT NULL
 );
-CREATE TABLE decision (entry BLOB PRIMARY KEY, accepted INTEGER NOT NULL);
+CREATE TABLE dismissed (node BLOB PRIMARY KEY);
 
-CREATE TABLE root (
-    node   BLOB PRIMARY KEY,
-    host   INTEGER NOT NULL,
-    signer INTEGER NOT NULL
-);
 CREATE TABLE heard (
     node     BLOB PRIMARY KEY,
     at_ms    INTEGER NOT NULL,
