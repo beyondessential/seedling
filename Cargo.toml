@@ -17,6 +17,7 @@ axum = "0.8.9"
 http-body-util = "0.1.5"
 mime_guess = "2.0.5"
 rust-embed = "8.14.0"
+strum = { version = "0.28.0", features = ["derive"] }
 toml = "1.2.1"
 tower-http = { version = "0.7.1", features = ["set-header"] }
 clap = { version = "4.6.8", features = ["derive"] }

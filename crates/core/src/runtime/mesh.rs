@@ -415,7 +415,8 @@ impl Mesh {
         })
     }
 
-    /// The mesh process that is running, or why there's none that answers.
+    /// The mesh process that is running, as it was when it was reached, or why
+    /// there's none that answers.
     pub fn running(&self) -> Result<Hello, String> {
         self.reached.read().clone()
     }

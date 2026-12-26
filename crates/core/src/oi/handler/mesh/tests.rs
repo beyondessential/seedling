@@ -127,8 +127,8 @@ fn what_the_mesh_process_refuses_is_refused_as_it_says() {
 #[test]
 fn a_request_without_the_params_its_method_takes_is_refused() {
     let oi = TestOi::with_mesh();
-    let refused = oi.call("/mesh/invites/issue", Value::Null).unwrap_err();
-    assert_eq!(refused.0, ErrorCode::RequirementsInvalid);
+    let refused = code(oi.call("/mesh/invites/issue", Value::Null));
+    assert_eq!(refused, "requirements_invalid");
     oi.call("/mesh/invites/issue", json!({})).unwrap();
 }
 

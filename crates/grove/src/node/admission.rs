@@ -695,7 +695,9 @@ impl Inner {
     pub(super) fn use_up(&self, peer: NodeId) {
         // Where that fails it stays held for the same node, and is used up when
         // that node next connects.
-        self.forget_invites("has been used", |invite| invite.held_for == Some(peer));
+        self.forget_invites("could not forget an invite that has been used", |invite| {
+            invite.held_for == Some(peer)
+        });
     }
 }
 

@@ -135,6 +135,17 @@ mod tests {
         assert_eq!(event["actor"], json!({"id": "me"}));
     }
 
+    /// The list of kinds tells one that is garbled from one that is not known.
+    // spec: MPRC#versions
+    #[test]
+    fn every_kind_is_listed_as_it_is_written() {
+        for kind in MeshChange::VARIANTS {
+            let read = MeshChange::deserialize(json!({ "type": kind }));
+            let unknown = read.is_err_and(|e| e.to_string().contains("unknown variant"));
+            assert!(!unknown, "{kind}");
+        }
+    }
+
     // spec: MPRC#reports
     #[test]
     fn an_event_that_cannot_be_recorded_first_is_not_published() {

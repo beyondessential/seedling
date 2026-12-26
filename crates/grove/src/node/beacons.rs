@@ -68,7 +68,8 @@ impl Changing {
             let last = contact.and_then(|contact| contact.addresses.first());
             last.is_some_and(|last| last.local) && !self.book.is_dormant(*node)
         };
-        reached.is_empty() && !missed.is_empty() || missed.iter().any(is_neighbour)
+        let reaches_none = reached.is_empty() && !missed.is_empty();
+        reaches_none || missed.iter().any(is_neighbour)
     }
 }
 

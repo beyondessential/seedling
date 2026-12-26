@@ -276,7 +276,8 @@ pub struct ReachedAddress {
     pub local: bool,
 }
 
-/// An invite that this node issued and that is still good.
+/// An invite that this node issued and that is still good. Its secrets keep
+/// themselves out of debug output, as the type of any other here has to.
 // spec: MJN#invites
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {
