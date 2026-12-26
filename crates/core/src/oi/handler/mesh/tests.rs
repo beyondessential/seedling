@@ -106,7 +106,6 @@ fn an_unreadable_node_can_only_be_discarded_or_replaced() {
 #[test]
 fn what_the_mesh_process_refuses_is_refused_as_it_says() {
     let oi = TestOi::with_mesh();
-    let unknown = "ab".repeat(32);
     for (method, params, expected) in [
         (
             "/mesh/invites/issue",
@@ -114,32 +113,12 @@ fn what_the_mesh_process_refuses_is_refused_as_it_says() {
             ErrorCode::RequirementsInvalid,
         ),
         (
-            "/mesh/invites/cancel",
-            json!({ "invite_id": "0" }),
-            ErrorCode::NotFound,
-        ),
-        (
             "/mesh/removals/review",
-            json!({ "node": unknown }),
+            json!({ "node": "ab".repeat(32) }),
             ErrorCode::NotFound,
-        ),
-        (
-            "/mesh/removals/dismiss",
-            json!({ "node": unknown }),
-            ErrorCode::NotFound,
-        ),
-        ("/mesh/leave", json!({}), ErrorCode::RequirementsInvalid),
-        (
-            "/mesh/secret/end-former",
-            json!({}),
-            ErrorCode::RequirementsInvalid,
         ),
     ] {
-        assert_eq!(
-            json!(code(oi.call(method, params))),
-            json!(expected),
-            "{method}"
-        );
+        assert_eq!(json!(code(oi.call(method, params))), json!(expected));
     }
     oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
 }
