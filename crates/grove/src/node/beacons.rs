@@ -89,23 +89,17 @@ impl Inner {
                 let missing = self.changing.lock().unwrap().misses_a_neighbour();
                 if !missing {
                     wait = FIRST_WAIT;
-                    tokio::select! {
-                        changed = networks.changed() => match changed {
-                            Ok(()) => break,
-                            Err(_) => return,
-                        },
-                        changed = stirred.changed() => match changed {
-                            Ok(()) => continue,
-                            Err(_) => return,
-                        },
-                    }
                 }
                 tokio::select! {
                     changed = networks.changed() => match changed {
                         Ok(()) => break,
                         Err(_) => return,
                     },
-                    () = tokio::time::sleep(shortened(wait)) => {}
+                    changed = stirred.changed(), if !missing => match changed {
+                        Ok(()) => continue,
+                        Err(_) => return,
+                    },
+                    () = tokio::time::sleep(shortened(wait)), if missing => {}
                 }
                 // It may have come back meanwhile.
                 if self.changing.lock().unwrap().misses_a_neighbour() {
