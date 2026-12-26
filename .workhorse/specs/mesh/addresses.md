@@ -59,8 +59,11 @@ Traffic addressed to a mesh name MUST go over the mesh to that node, and MUST NO
 A node MAY have a description, which the operator of its host or the holder of its device sets.
 A device node's description MUST default to the device's model.
 A [Canopy node](joining.md#canopy-nodes)'s description MUST name its environment as Canopy shows it.
+A node MUST give its description in its [announcements](wire.md#announcements), and a change to it reaches the other nodes as its next announcement spreads.
 A node MUST show a peer's description as that peer's own words, beside its mesh name wherever an operator is deciding something about it.
 A node MUST NOT use a description to choose which node to connect to or whether to trust it.
 
 > [!NOTE]
 > Defaulting to the model keeps people's names from spreading through the mesh unless they choose it.
+> An announcement is signed by the node it is about, so a description is nobody else's to set and no relay can alter it.
+> A node too far away to reach is still described, since its announcements come by way of its peers.
