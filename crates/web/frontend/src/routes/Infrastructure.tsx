@@ -109,15 +109,14 @@ function ComponentRows({
   label,
   component,
   note,
-  outdated,
   onReplace,
 }: {
   id: InfraComponentKey;
   label: string;
   component: InfraComponent;
-  note: string | null;
-  outdated: boolean;
-  onReplace: () => void;
+  note?: string;
+  /** Given where the component is behind what the host has installed. */
+  onReplace?: () => void;
 }) {
   const navigate = useNavigate();
   const { instances } = component;
@@ -151,7 +150,7 @@ function ComponentRows({
         <TableCell sx={only?.name ? mono : secondary}>{only ? (only.name ?? "—") : absent}</TableCell>
         <TableCell sx={startedCell}>{only ? <Started instance={only} /> : absent}</TableCell>
         <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-          {outdated && (
+          {onReplace && (
             <IconActionButton
               safety="dangerous"
               tooltip="Replace the mesh process"
@@ -190,10 +189,10 @@ function ComponentRows({
   );
 }
 
-/** How the running mesh process is behind what the host has installed, and what
- *  replacing it would do. */
+/** How the running mesh process is behind what the host has installed, or that
+ *  it can't be told, and what replacing it would do where it is behind. */
 // spec: UI#infrastructure
-function outdatedMesh(status: InfraStatus | null): { shown: string; replacing: string } | null {
+function meshNote(status: InfraStatus | null): { shown: string; replacing?: string } | null {
   const running = status?.mesh.instances?.[0];
   const installed = status?.mesh.version;
   if (running?.version && installed && running.version !== installed) {
@@ -210,14 +209,7 @@ function outdatedMesh(status: InfraStatus | null): { shown: string; replacing: s
       replacing: `The new process uses the updated ${libraries.join(", ")}.`,
     };
   }
-  return null;
-}
-
-/** What to say where a running mesh process can't tell whether it's behind. */
-// spec: UI#infrastructure
-function unknownLibraries(status: InfraStatus): string | null {
-  const running = status.mesh.instances?.[0];
-  return running?.replaced_libraries === null ? "library updates unknown" : null;
+  return libraries === null ? { shown: "library updates unknown" } : null;
 }
 
 // spec: UI#infrastructure
@@ -225,7 +217,7 @@ export default function Infrastructure() {
   const { data, loading, error, refetch } = useOiQuery<InfraStatus>("/infra/status", {});
   const [metricsRefresh, setMetricsRefresh] = useState(0);
   const replace = useDialogAction<true>(refetch);
-  const outdated = outdatedMesh(data);
+  const mesh = meshNote(data);
 
   const refresh = useCallback(() => {
     refetch();
@@ -273,9 +265,10 @@ export default function Infrastructure() {
                   id={id}
                   label={label}
                   component={data[id]}
-                  note={id === "mesh" ? (outdated?.shown ?? unknownLibraries(data)) : null}
-                  outdated={id === "mesh" && outdated !== null}
-                  onReplace={() => replace.open(true)}
+                  {...(id === "mesh" && {
+                    note: mesh?.shown,
+                    onReplace: mesh?.replacing ? () => replace.open(true) : undefined,
+                  })}
                 />
               ))}
             </TableBody>
@@ -286,7 +279,7 @@ export default function Infrastructure() {
         <ConfirmDialog
           title="Replace the mesh process?"
           consequence={
-            `${outdated?.replacing ?? "The installed version is running already."} Connections over the mesh can drop.`
+            `${mesh?.replacing ?? "The installed version is running already."} Connections over the mesh can drop.`
           }
           confirmLabel="Replace"
           safety="dangerous"
