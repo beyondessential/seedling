@@ -306,6 +306,7 @@ The runtime MUST file and clear the faults below against `seedling`, with an emp
 | `canopy_unreachable` | the host is enrolled and Canopy has not been contacted for the period [unreachable](canopy.md#unreachable-fault) specifies | the runtime makes contact with Canopy, or a [deregistration](canopy.md#deregistration) | latched |
 | `canopy_registration_unreadable` | the runtime cannot read the [Canopy registration](canopy.md#unreadable-registration) or decrypt its device key | the runtime next reads it, or an enrolment, import or unenrolment replaces or discards it | condition |
 | `backup_failed` | a [backup run](backups.md#failure-fault) fails | a run of the same type, or of the same backup source, succeeds, or a [deregistration](canopy.md#deregistration) | condition |
+| `backup_view_left` | the runtime cannot take away a [snapshot or view](backups.md#freezing-app-volumes) of an app's volumes that a run left | nothing that a run of that app backup left remains | condition |
 | `log_staging_failed` | the runtime cannot read the system journal or write the staging directory of [journal log files](backups.md#journal-log-files) | a later attempt to stage succeeds, finding entries or not | condition |
 | `logs_culled` | journal log entries are lost before a backup holds them: disk pressure [removes staged entries](backups.md#staging-retention) no successful run's snapshot holds, or the journal [no longer holds](backups.md#journal-log-files) entries not yet staged | an operator clears it | event |
 | `audit_lag` | the runtime [drops audit log entries](audit-log.md#write-failures) because it fell behind in writing them | an operator clears it | event |
@@ -318,6 +319,8 @@ A `check_reports_unreadable` fault MUST carry the failure.
 A `canopy_registration_unreadable` fault MUST carry the failure.
 The runtime MUST file `backup_failed` with the backup type as its subject, or for a [Postgres cluster](postgres/clusters.md#backups)'s backup source with the source's instance, and the fault MUST carry the latest failure of that type or source.
 An app backup's `backup_failed` is an [app fault](#app-faults) instead.
+The runtime MUST file `backup_view_left` with the subject `<app>/<type>`, the app's name and the backup type.
+A `backup_view_left` fault MUST carry the latest failure and where on the host the snapshot or view is.
 A `canopy_unreachable` fault MUST say what [unreachable](canopy.md#unreachable-fault) requires.
 An `audit_lag` fault MUST state how many events were dropped.
 A `log_staging_failed` fault MUST carry the latest failure.

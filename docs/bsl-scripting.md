@@ -1050,6 +1050,7 @@ app.backup("media")
 - A backup that covers no volume, or a tmpfs volume, fails the evaluation.
 - It is declared at the top level only, never inside an action.
 - An external volume is backed up as whatever it is mapped to when the backup runs: a managed or snapshot site volume, or another app's exported volume. A run fails if it is unmapped, or mapped to a bind site volume, which is a path on the host that the operator looks after.
+- To keep files out of a backup, such as thumbnails or a cache, have the app write a [`.kopiaignore`](https://kopia.io/docs/advanced/kopiaignore/) file in the volume, whose rules cover the directory it is in and those below, or a [`CACHEDIR.TAG`](https://bford.info/cachedir/) file in a directory to leave out what that directory holds. Nothing reports what was left out, so look for these files in a volume that software you did not write puts its data in.
 
 The app goes on running while it is backed up. Where the host's storage can snapshot every volume the backup covers, each is frozen in a snapshot at the start of the run, one after another, so a volume is consistent within itself as it would be after a power cut, but two volumes of the same backup can differ by a moment. Otherwise the volumes are read as they stand while the app runs. Files that have to agree with each other belong in one volume. A database kept with [`app.postgres`](#postgres-databases) is not in a volume of the app's, so these backups do not hold it.
 

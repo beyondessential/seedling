@@ -51,6 +51,7 @@ A definition in which a volume a backup covers is a tmpfs volume MUST fail to ev
 A backup covering an [external volume](volume.md#external-volume) covers whatever the external volume is mapped to when a run freezes it, as [app backup contents](../runtime/backups.md#app-backup-contents) specifies.
 
 A volume MAY be covered by more than one of the app's backups.
+Files in a volume can leave others out of its backups, as [app backup contents](../runtime/backups.md#app-backup-contents) specifies.
 
 A definition that declares a backup covering no volume MUST fail to evaluate, with an error naming the backup's type.
 

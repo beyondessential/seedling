@@ -241,6 +241,7 @@ Neither holds what the runtime has running or has observed, or the Canopy regist
 
 A run starts when Canopy lists its type to back up now, when an operator asks, and, for the configuration, five minutes after the last change to it.
 A run that fails holds the type back for a growing pause of up to an hour and files a `backup_failed` fault; a run Canopy has nowhere to put yet is skipped without one.
+The host carries out one run at a time, and the others wait their turn.
 
 An app's definition can declare backups of its volumes, which run on the same path.
 Canopy knows each by its type and the app's name.

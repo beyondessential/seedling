@@ -22,7 +22,8 @@ Applies to the [Operator Interface](../overview.md#operator-interface) methods b
 | `change_pending` | boolean or null | for `seedling-config`, whether a [configuration change](../runtime/backups.md#configuration-changes) is waiting for a run; `null` for any other type, and while the registration cannot be read and nothing has been written since the latest successful run |
 | `staging` | object or null | for `seedling-logs`, the state of the [journal log staging](../runtime/backups.md#journal-log-files); `null` for any other type |
 
-`running` carries `run_id`, `started_at`, `trigger`, and `progress`.
+`running` carries `run_id`, `started_at`, `trigger`, `waiting`, and `progress`.
+`waiting` is a boolean, whether the run is [waiting its turn](../runtime/backups.md#starting-a-run).
 `trigger` is `canopy`, `change` or `operator`, naming what started the run.
 `progress` carries `bytes_uploaded` and `bytes_estimated`, each `null` until the run has measured it.
 

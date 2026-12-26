@@ -16,6 +16,8 @@ Applies to the backups the [runtime](../overview.md#runtime) runs through [Canop
 | snapshot moment | the moment a run froze the data it backs up, per BAK |
 | backup target | the coordinates and passphrase of the group's repository that Canopy hands a machine agent, per BAK's [target](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#target) |
 | repository | the kopia repository a backup target names, in the [kopia](https://kopia.io/docs/) repository format |
+| ignore file | a file named `.kopiaignore`, whose rules leave files out of a snapshot, per kopia's [ignore files](https://kopia.io/docs/advanced/kopiaignore/) |
+| cache directory tag | a file named `CACHEDIR.TAG` marking the directory that holds it as one not worth backing up, per the [Cache Directory Tagging Specification](https://bford.info/cachedir/) |
 
 ## Terminology
 
@@ -213,6 +215,12 @@ A run MUST fail, naming the external volume, where one the backup covers is unma
 > A bind site volume is a host path the operator supplies and keeps, so it is the operator's to back up.
 > A site volume mapped into several apps that each back it up is in each of their snapshots.
 
+A snapshot leaves out the files that an ignore file in a volume excludes, and what a directory holding a cache directory tag has in it.
+
+> [!NOTE]
+> An app keeps what is not worth restoring, such as thumbnails or a cache, out of its backups by writing these files in its own volumes.
+> Nothing reports what was left out, so an app that did not mean to write one finds out when it restores.
+
 ### Freezing app volumes
 
 Where every volume an app backup covers, external volumes resolved, is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each.
@@ -239,6 +247,11 @@ The runtime MUST take a run's views away when the run ends.
 It MUST take away any view it finds left behind when it starts.
 The runtime MUST NOT remove what is in a view by descending into it.
 Where the runtime cannot confirm that a view is gone, it MUST fail rather than remove anything where the view stood.
+
+When the runtime cannot take away one of a run's snapshots or views, it MUST file [`backup_view_left`](faults.md#reporting-faults).
+It MUST log the failure.
+The runtime MUST try again until none of that app backup's are left, with a wait that starts at one minute, doubles with each failure, and is capped at one hour.
+It MUST NOT try again while a run of the same backup source is in progress.
 
 > [!NOTE]
 > What is in a view is the volume itself, so removing a view's contents, or removing a view that is still there, destroys the data the backup is of.
@@ -283,6 +296,15 @@ It MUST start a run of a source when an operator asks for one, through [`/backup
 The runtime MUST run at most one run of each backup source at a time.
 A start of a source while a run of it is in progress MUST NOT start a second run.
 
+The runtime MUST carry out one run at a time on the host, whatever the backup sources.
+A run started while another is being carried out MUST wait its turn.
+Waiting runs MUST take their turns in the order they were started.
+A waiting run is in progress.
+A run MUST NOT fetch anything from Canopy or freeze anything before its turn.
+
+> [!NOTE]
+> Canopy can list every source of a host at once, as after an outage, and uploading them together would take the disk and the network from the apps.
+
 After a run of a backup source fails, the runtime MUST NOT start another run of it until a back-off has passed, which starts at one minute, doubles with each consecutive failure of that source, and is capped at one hour.
 A successful run MUST reset the back-off of its source.
 A restart MUST NOT reset a back-off.
@@ -317,6 +339,14 @@ A run MUST:
 The runtime MUST fetch the backup target afresh for each run, and MUST NOT keep the repository passphrase once the run ends.
 It MUST fetch fresh credentials before those it holds expire, for as long as the run needs them.
 It MUST NOT give storage credentials to anything other than the run they were issued for.
+
+### Stalled runs
+
+A run is stalled when an hour has passed during its upload in which no more was read, hashed or uploaded.
+The runtime MUST end a stalled run as failed, with a failure that says it stopped making progress.
+
+> [!NOTE]
+> The host's other backups wait for a run to end, so one that never ended would stop them all.
 
 ### Skipped runs
 
@@ -356,7 +386,8 @@ The runtime MUST record durably the outcome of the latest run of each backup sou
 
 When a report cannot be sent because Canopy cannot be contacted, or cannot take it just now, the runtime MUST keep it durably and send it once Canopy can be contacted.
 A report Canopy refuses outright is not kept.
-The runtime MUST keep at most the 100 most recent reports waiting to be sent, dropping the oldest to keep a newer one, and MUST log each report it drops.
+For each backup source, the runtime MUST keep at most the 100 most recent reports waiting to be sent, dropping the source's oldest to keep a newer one.
+It MUST log each report it drops.
 The runtime MUST send kept reports oldest first.
 
 > [!NOTE]
