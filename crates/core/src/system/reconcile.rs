@@ -2189,6 +2189,10 @@ impl Reconciler {
         if caddy_addrs.is_some() {
             self.resume_listener_ledger();
         }
+        // The build still runs with the listeners unknown, over a ledger that
+        // has taken nothing: it makes `ledger_coverage` Partial, so nothing
+        // the build concludes is applied or filed, and a tick that goes on to
+        // read them is one build away from being able to apply.
         let unknown = listeners::Ledger::default();
         let ledger_coverage = Coverage::of_read(self.listener_ledger.as_ref());
         let ledger = self.listener_ledger.as_ref().unwrap_or(&unknown);
@@ -2367,19 +2371,27 @@ impl Reconciler {
                 // particular the plane's fault must neither be filed nor
                 // cleared, and no readiness may be recorded.
                 //
-                // With the ledger unread both planes are withheld, so there is
-                // nothing to enter in one.
-                let mut unread = listeners::Ledger::default();
+                // With the ledger unread both planes are Partial, so both
+                // applies are withheld and there is nothing to enter in one.
+                let proxy_and_rules = async {
+                    match self.listener_ledger.as_mut() {
+                        Some(ledger) => {
+                            apply_proxy_then_rules(
+                                &*self.driver.proxy,
+                                &*self.driver.data_plane,
+                                (&proxy_config, proxy_coverage),
+                                (&dp_rules, rules_coverage),
+                                rule_listeners,
+                                ledger,
+                            )
+                            .await
+                        }
+                        None => (None, None),
+                    }
+                };
                 let (routes_res, (proxy_res, rules_res)) = tokio::join!(
                     apply_routes_plane(&*self.driver.data_plane, &all_routes, routes_coverage),
-                    apply_proxy_then_rules(
-                        &*self.driver.proxy,
-                        &*self.driver.data_plane,
-                        (&proxy_config, proxy_coverage),
-                        (&dp_rules, rules_coverage),
-                        rule_listeners,
-                        self.listener_ledger.as_mut().unwrap_or(&mut unread),
-                    ),
+                    proxy_and_rules,
                 );
 
                 // spec: FLT#ingress-and-service-faults
@@ -4205,7 +4217,10 @@ mod tests {
             .expect("the apply was not withheld");
 
         let e = outcome.expect_err("an apply that did not finish is not a success");
-        assert!(e.to_string().contains("did not take its configuration"), "{e}");
+        assert!(
+            e.to_string().contains("did not take its configuration"),
+            "{e}"
+        );
     }
 
     fn standing(
