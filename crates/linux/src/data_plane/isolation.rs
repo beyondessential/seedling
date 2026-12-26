@@ -33,8 +33,8 @@ use seedling_core::{
 };
 
 use super::nft::{
-    NFPROTO_IPV4, NFPROTO_IPV6, PRIO_SRCNAT, base_chain, match_ct_translated, match_eq,
-    match_meta_eq, match_metadata_endpoint, match_metadata_port, match_nfproto,
+    NFPROTO_IPV4, NFPROTO_IPV6, PRIO_SRCNAT, base_chain, loopback_v4_expr, match_ct_translated,
+    match_eq, match_meta_eq, match_metadata_endpoint, match_metadata_port, match_nfproto,
     match_not_pod_bridge, match_pod_bridge, meta, payload_expr, prefix_expr, rule_obj, table,
 };
 
@@ -74,7 +74,7 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
             NfChainType::Filter,
             NfHook::Prerouting,
             PRIO_RAW,
-            pod_source_rules(host_prefix),
+            [pod_source_rules(host_prefix), proxy_loopback_rules()].concat(),
         ),
         (
             CHAIN_FORWARD,
@@ -119,6 +119,26 @@ pub(super) fn isolation_batch(host_prefix: &Ipv6Net) -> Batch<'static> {
         }
     }
     batch
+}
+
+/// The proxy network is kept from the host's loopback addresses, which
+/// [`super::loopback_replies`] would otherwise open to it over IPv4. The
+/// kernel itself refuses `::1` from any interface but loopback.
+///
+/// The proxy's replies to the host's loopback connections pass: conntrack
+/// restores their loopback addresses only after this hook's raw priority, and
+/// until then they are between the proxy and its bridge.
+// spec: INFRA#host-originated-traffic
+pub(super) fn proxy_loopback_rules() -> Vec<Vec<Statement<'static>>> {
+    ["daddr", "saddr"]
+        .map(|field| {
+            vec![
+                match_meta_eq(MetaKey::Iifname, PROXY_BRIDGE),
+                match_eq(payload_expr("ip", field), loopback_v4_expr()),
+                Statement::Drop(None),
+            ]
+        })
+        .to_vec()
 }
 
 pub(super) fn pod_source_rules(host_prefix: &Ipv6Net) -> Vec<Vec<Statement<'static>>> {

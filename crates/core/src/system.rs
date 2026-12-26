@@ -381,6 +381,15 @@ pub trait DataPlane: Send + Sync + 'static {
     // spec: INFRA#metadata-endpoint-addressing
     fn ensure_metadata_address<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
 
+    /// Have the proxy's replies to connections the host makes to its own
+    /// loopback addresses reach them, which the host refuses of its own
+    /// accord. Idempotent, and called on every reconciliation pass the proxy
+    /// is up in, as what it sets goes with the proxy network's interface.
+    /// Called only once the isolation rules are installed, which keep the
+    /// proxy network from the loopback addresses otherwise.
+    // spec: INFRA#host-originated-traffic
+    fn ensure_loopback_replies<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>>;
+
     /// Why the rules that depend on the host's own addresses are not following
     /// changes to them, or `None` while they are. The rules held as absolute
     /// state take the addresses the host holds whenever they are applied, and
