@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use super::registry::ForwardProto;
 use crate::defs::{app::AppDef, pod::PodDef, resource::Resource, service::Service};
 
-/// What an app's services carry, as `(service, port, proto)`.
-pub type CarriedPorts = HashSet<(String, u16, ForwardProto)>;
+/// What an app's services carry: the port of each `(service, proto)`.
+pub type CarriedPorts = HashMap<(String, ForwardProto), u16>;
 
 // spec: FWD#requesting-a-forward
 // spec: FWD#forward-lifetime
@@ -19,7 +19,7 @@ pub fn carried_ports(def: &AppDef) -> CarriedPorts {
     for resource in def.resources.values() {
         match resource {
             Resource::Service(service) if service.is_http() => {
-                carried.insert(carries(service, ForwardProto::Tcp));
+                carried.extend([carries(service, ForwardProto::Tcp)]);
             }
             Resource::Deployment(dep) => {
                 collect_pod_ports(&dep.def.lock().pod.lock(), &mut carried)
@@ -34,13 +34,15 @@ pub fn carried_ports(def: &AppDef) -> CarriedPorts {
 /// The port of `service`, if it carries `proto` in `def`.
 pub fn port_carrying(def: &AppDef, service: &str, proto: &ForwardProto) -> Option<u16> {
     carried_ports(def)
-        .into_iter()
-        .find(|(name, _, carried)| name == service && carried == proto)
-        .map(|(_, port, _)| port)
+        .get(&(service.to_owned(), proto.clone()))
+        .copied()
 }
 
-fn carries(service: &Service, proto: ForwardProto) -> (String, u16, ForwardProto) {
-    (service.name.as_str().to_owned(), service.port.get(), proto)
+fn carries(service: &Service, proto: ForwardProto) -> ((String, ForwardProto), u16) {
+    (
+        (service.name.as_str().to_owned(), proto),
+        service.port.get(),
+    )
 }
 
 fn collect_pod_ports(pod: &PodDef, carried: &mut CarriedPorts) {

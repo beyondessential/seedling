@@ -27,7 +27,7 @@ pub(crate) fn end_undeclared_forwards(state: &OiState, app: &str) {
         .map(|e| target::carried_ports(&e.app.def.load()));
     let stale = state.forwards.lock().remove_stale_for_app(app, |fwd| {
         carried.as_ref().is_none_or(|carried| {
-            !carried.contains(&(fwd.service.clone(), fwd.port, fwd.proto.clone()))
+            carried.get(&(fwd.service.clone(), fwd.proto.clone())) != Some(&fwd.port)
         })
     });
     for entry in stale {
