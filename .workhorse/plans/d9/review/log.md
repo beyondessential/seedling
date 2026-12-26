@@ -58,6 +58,6 @@ Found: 3 critical, 7 suggestions, 2 nits. Not clean.
 - **Ignore files turned against the host** (critical, two findings). kopia follows a symlinked `.kopiaignore` out of the volume even through a mount that follows no symlink, because it reads the link and opens the path itself, and it can print a line of the outside file. A 4 MB ignore file cost about 860 MB of memory. Both confirmed with real kopia. The person accepts the risk: settled.
 - **One long upload holds up every other backup** (critical), the host's configuration and logs included. The person keeps strictly one at a time: settled.
 - **What the queue left behind**: the status could hide the run others wait for, durations counted the wait, and a run could back up a namesake of an app deregistered while it waited.
-- **`backup_view_left` kept its first failure.** The conventions and the design reviewers had each reported this as working; the bug reviewer was right, checked against `file_once`.
+- **Wrong**: `backup_view_left` was said to keep its first failure. `file_once` re-describes an active fault, so it never did; a test now pins it.
 - **Skipped**: a limit on how many backups an app declares, since definitions are the operator's to install and nothing else in one is limited.
 - **Needing a card**: bestool-kopia goes on sending progress for a run that was dropped.
