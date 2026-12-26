@@ -409,7 +409,7 @@ A lookup for a hostname that no stored certificate could cover MUST be answered 
 
 While the certificate selected for a managed hostname is a `manual` or `csr` certificate whose `notAfter` is within fourteen days, the runtime MUST hold a fault of kind `cert_expiring_soon` against each ingress and site ingress declaring the hostname.
 The fault MUST name the hostname, the certificate's origin, its expiry and its identifier, and MUST direct the operator to [renew it](#certificate-signing-requests) or upload a replacement.
-The runtime MUST clear the fault when the certificate selected for the hostname is no longer such a certificate, or when the ingress no longer exists.
+The runtime MUST clear the fault when the certificate selected for the hostname is no longer such a certificate, or when the ingress or site ingress no longer declares the hostname.
 
 Certificates of other origins are renewed by the runtime or by a strategy chain, and MUST NOT raise this fault.
 

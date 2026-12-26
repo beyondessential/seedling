@@ -221,7 +221,7 @@ The runtime MUST hold a fault of kind `canopy_certificate_failed` against each i
 - the hostname's chain includes Canopy and at least one other strategy, and a cycle replacing a certificate has reached the last of them.
 
 The fault MUST name the hostname and the reason.
-The runtime MUST clear the fault when none of these holds, or when the ingress or site ingress no longer exists.
+The runtime MUST clear the fault when none of these holds, or when the ingress or site ingress no longer declares the hostname.
 The runtime MUST bring these faults into line on every report tick, whether or not the Seedling report succeeded, and MUST log each fault it files.
 
 > [!NOTE]
