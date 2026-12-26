@@ -212,6 +212,8 @@ Félix's idea, from 26 December 2026, for after the core work. An exposed servic
 - **Idle connections cost nothing.** Apps keep HTTP connections open between requests. Forwarded as TCP, each one keeps the mesh connection in use for as long as the app holds it, so a phone could seldom close it. Here the idle connection ends at the app's own host.
 - **Upgrades hardly show.** Most requests finish in seconds, so a mesh process being replaced can finish the ones it has while the new one takes the rest. The connections that outlast a drain are left as WebSockets, long downloads and services that aren't HTTP.
 - **A lost packet holds up one request.** This helps HTTP/2, which puts every request on one TCP connection. Over HTTP/1.1 each connection already has its own stream, so there is little to gain in speed. An HTTP/3 service would otherwise run its own QUIC inside the mesh's.
+- **It makes more of several paths.** Every stream on a mesh connection gets multipath, forwarded TCP included. With several paths in use, `noq` puts each packet on whichever path has room, so packets arrive out of order wherever the paths' delays differ, and a stream waits for its missing ones. With a stream for each request, only that request waits.
+- **Each request can go to a different node,** where a link has endpoints on several. TCP forwarding chooses once for each connection, and apps keep those for a long time.
 - **Requests can be retried,** where the method is safe to repeat or the far end says it never started the request.
 - **The two apps needn't speak the same version of HTTP.**
 - **The service can be told which node is asking** in a header, with any such header from the client removed.
