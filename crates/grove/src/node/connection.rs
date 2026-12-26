@@ -621,7 +621,10 @@ impl Inner {
                 address,
                 local: self.is_local(address),
             });
-            changing.book.note_met(peer, reached)
+            match changing.book.has_left() {
+                true => Ok(()),
+                false => changing.book.note_met(peer, reached),
+            }
         };
         if let Err(error) = noted {
             error!("could not remember where a node was reached: {error}");

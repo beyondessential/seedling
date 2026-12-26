@@ -55,6 +55,7 @@ While the host is [leaving its mesh](../mesh/joining.md#leaving), it MUST refuse
 | `secret_behind` | array or null | a node summary of each node not known to hold the current [stealth secret](../mesh/connections.md#rotation), empty where no other secret is accepted |
 | `canopy_nodes` | array or null | a node summary of each [Canopy node](../mesh/joining.md#canopy-nodes) the host trusts, whose description names the environment the mesh is of |
 | `former_secrets` | integer or null | how many former stealth secrets the host still accepts |
+| `secret_changed_at` | string or null | when the host came to hold the current stealth secret |
 
 Every member but `state`, `problem` and `description` MUST be `null` unless `state` is `running`.
 `description` MUST be null only where the host has none.

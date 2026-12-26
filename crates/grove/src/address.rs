@@ -332,7 +332,7 @@ impl fmt::Display for Place {
 pub struct Description(String);
 
 #[derive(Debug, Snafu, PartialEq, Eq)]
-#[snafu(display("a description is from 1 to 128 characters, none of them a control character"))]
+#[snafu(display("a description is from 1 to 64 bytes, with no control character"))]
 pub struct ParseDescriptionError;
 
 impl Description {
@@ -347,7 +347,7 @@ impl FromStr for Description {
     // spec: MWIR#announcements
     fn from_str(text: &str) -> Result<Self, ParseDescriptionError> {
         ensure!(
-            (1..=128).contains(&text.chars().count()) && !text.chars().any(char::is_control),
+            (1..=64).contains(&text.len()) && !text.chars().any(char::is_control),
             ParseDescriptionSnafu
         );
         Ok(Self(text.to_owned()))
@@ -474,10 +474,10 @@ mod tests {
     // spec: MWIR#announcements
     #[test]
     fn a_description_has_limits() {
-        for good in ["a", "Central, Suva", &"\u{101}".repeat(128)] {
+        for good in ["a", "Central, Suva", &"\u{101}".repeat(32)] {
             assert!(good.parse::<Description>().is_ok(), "{good}");
         }
-        for bad in ["", &"a".repeat(129), "two\nlines", "\u{7}"] {
+        for bad in ["", &"a".repeat(65), "two\nlines", "\u{7}"] {
             assert!(bad.parse::<Description>().is_err(), "{bad:?}");
         }
     }

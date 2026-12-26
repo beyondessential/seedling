@@ -62,8 +62,8 @@ fn sync(db: &Db, kind: &str, current: BTreeMap<String, String>) -> rusqlite::Res
 // spec: FLT#mesh-faults
 pub fn unavailable(db: &Db, why: &str) -> rusqlite::Result<()> {
     let description = format!(
-        "the mesh process cannot be started or reached: {why}; until it can, this host's mesh \
-         can be neither seen nor changed, and may be down"
+        "the mesh process cannot be started or reached: {why}; until it can, this server's \
+         mesh can be neither seen nor changed, and may be down"
     );
     sync(
         db,
@@ -87,7 +87,7 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
         // spec: MPRC#unreadable-state
         Standing::Unreadable { file, problem } => {
             let description = format!(
-                "the mesh process cannot go on with {file}: {problem}; this host is out of its \
+                "the mesh process cannot go on with {file}: {problem}; this server is out of its \
                  mesh until the file can be read, or until an operator discards its identity and \
                  joins again as a new node"
             );
@@ -102,8 +102,8 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
 
     let shared = so.shared.iter().map(|node| {
         let description = format!(
-            "another machine uses this host's mesh identity {}, as one restored or cloned from \
-             this host would; give one of the two machines a new identity, by having it leave \
+            "another machine uses this server's mesh identity {}, as one restored or cloned from \
+             this server would; give one of the two machines a new identity, by having it leave \
              the mesh and join again",
             name(node)
         );
@@ -114,13 +114,12 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
     let pending = so.pending.iter().map(|removal| {
         let node = name(&removal.node);
         let let_in = match removal.reason {
-            Some(Reason::Revoked) => ", and trusting whatever it let in that is not kept",
+            Some(Reason::Revoked) => " and whatever it let in that is not kept",
             Some(Reason::Retired) | None => "",
         };
         let description = format!(
-            "{} removed the host {node} from the mesh, and this host still trusts it; \
-             confirming the removal stops this host trusting {node}{let_in}, and closes its \
-             connections with it, while dismissing the removal leaves things as they are",
+            "{} removed {node}, and this server still trusts it; an operator has either to \
+             remove it here too, which cuts off {node}{let_in}, or to keep it",
             names(&removal.signers)
         );
         (removal.node.node_id.clone(), description)
@@ -129,9 +128,9 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
 
     let removed = so.removed.iter().map(|removal| {
         let description = format!(
-            "{} removed this host's mesh identity {} from the mesh, and the hosts that agree \
-             refuse its connections; this host can return only as a new node, by leaving the \
-             mesh and joining again",
+            "{} removed this server from the mesh, as {}, and each server whose operator agrees \
+             has cut it off; it can come back only as a new node, by leaving the mesh and joining \
+             again with a new invite",
             names(&removal.signers),
             name(&removal.node)
         );
@@ -141,8 +140,8 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
 
     let mixed = (!so.mixed.is_empty()).then(|| {
         let description = format!(
-            "this host's mesh is of more than one of Canopy's environments, since it trusts {}; \
-             move this host in Canopy to the environment it belongs to, or have it leave its mesh",
+            "this server's mesh is of more than one of Canopy's environments, since it trusts {}; \
+             move this server in Canopy to the environment it belongs to, or have it leave its mesh",
             names(&so.mixed)
         );
         (String::new(), description)
@@ -152,8 +151,8 @@ pub fn settle(db: &Db, standing: &Standing, so: &Conditions) -> rusqlite::Result
     let blocked = so.blocked.iter().map(|Blocked { node, address }| {
         let port = address.rsplit(':').next().unwrap_or_default();
         let description = format!(
-            "the host of {} can be reached, but nothing answers at its mesh port, {address}; a \
-             firewall on or between the two hosts has to allow UDP port {port}",
+            "the server of {} can be reached, but nothing answers at its mesh port, {address}; a \
+             firewall on or between the two servers has to allow UDP port {port}",
             name(node)
         );
         (node.node_id.clone(), description)

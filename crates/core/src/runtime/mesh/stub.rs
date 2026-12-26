@@ -58,6 +58,7 @@ pub struct Pretence {
     invites: Vec<Invite>,
     removals: Vec<Removal>,
     former_secrets: usize,
+    secret_changed_at: Timestamp,
 }
 
 pub struct StubMesh {
@@ -83,6 +84,7 @@ impl Default for StubMesh {
             invites: Vec::new(),
             removals: Vec::new(),
             former_secrets: 0,
+            secret_changed_at: Timestamp::now(),
         };
         so.begin(0);
         Self {
@@ -158,7 +160,7 @@ impl Pretence {
         self.nodes
             .iter()
             .find(|n| n.node.node_id == named || n.node.mesh_name == named)
-            .ok_or_else(|| OiError::not_found("this host holds no such node"))
+            .ok_or_else(|| OiError::not_found("this server holds no such node"))
     }
 
     /// Take in what was changed about the removals.
@@ -362,6 +364,7 @@ impl StubMesh {
                     }),
                     canopy_nodes: Some(Vec::new()),
                     former_secrets: Some(so.former_secrets),
+                    secret_changed_at: Some(so.secret_changed_at),
                 })
             }
             "/mesh/nodes/list" => {
@@ -414,7 +417,7 @@ impl StubMesh {
                 let before = so.invites.len();
                 so.invites.retain(|invite| invite.invite_id != invite_id);
                 if so.invites.len() == before {
-                    return Err(OiError::not_found("this host holds no such invite"));
+                    return Err(OiError::not_found("this server holds no such invite"));
                 }
                 so.report(actor, Happened::InviteCancelled { invite_id });
                 nothing()
@@ -498,7 +501,7 @@ impl StubMesh {
                 let mut held = so.removals.iter_mut();
                 let removal = held
                     .find(|r| r.node.node_id == node || r.node.mesh_name == node)
-                    .ok_or_else(|| OiError::not_found("this host holds no such removal"))?;
+                    .ok_or_else(|| OiError::not_found("this server holds no such removal"))?;
                 if removal.state != RemovalState::Pending {
                     return Err(invalid("that removal does not await an operator"));
                 }
@@ -511,10 +514,10 @@ impl StubMesh {
             "/mesh/leave" | "/mesh/discard" => {
                 let left = method == "/mesh/leave";
                 if left && so.nodes.is_empty() {
-                    return Err(invalid("this host is alone in its mesh"));
+                    return Err(invalid("this server is alone in its mesh"));
                 }
                 if !left && so.standing == Standing::Running {
-                    return Err(invalid("this host can read its keys and state"));
+                    return Err(invalid("this server can read its keys and state"));
                 }
                 let told = so.nodes.iter().filter(|n| n.route == Route::Direct);
                 let told = told.map(|n| n.node.clone()).collect();
@@ -533,13 +536,14 @@ impl StubMesh {
             }
             "/mesh/secret/rotate" => {
                 so.former_secrets += 1;
+                so.secret_changed_at = Timestamp::now();
                 so.report(actor, Happened::SecretRotated);
                 nothing()
             }
             "/mesh/secret/end-former" => {
                 let ended = std::mem::take(&mut so.former_secrets);
                 if ended == 0 {
-                    return Err(invalid("this host accepts no former secret"));
+                    return Err(invalid("this server accepts no old secret"));
                 }
                 so.report(actor, Happened::FormerSecretsEnded { count: ended });
                 answer(EndFormerResult { ended })
@@ -573,7 +577,8 @@ impl StubMesh {
                     .identities
                     .iter()
                     .position(|own| own.node_id == node_id || own.mesh_name == node_id);
-                let at = at.ok_or_else(|| OiError::not_found("this host has no such identity"))?;
+                let at =
+                    at.ok_or_else(|| OiError::not_found("this server has no such identity"))?;
                 if method == "/mesh/identities/give-up" {
                     if at == 0 {
                         return Err(invalid("the primary identity cannot be given up"));

@@ -71,6 +71,16 @@ pub fn summary(of: &Node, node: NodeId) -> mesh::NodeSummary {
     }
 }
 
+/// What an operator knows a node by, for a message about it.
+// spec: MADR#descriptions
+pub fn called(of: &Node, node: NodeId) -> String {
+    let name = MeshName::of(node);
+    match of.about(node).description {
+        Some(description) => format!("{description} ({name})"),
+        None => name.to_string(),
+    }
+}
+
 // spec: MSHM#listing-removals
 pub fn removal(of: &Node, held: &HeldRemoval) -> mesh::Removal {
     let ids = |nodes: &BTreeSet<NodeId>| nodes.iter().map(NodeId::to_string).collect();

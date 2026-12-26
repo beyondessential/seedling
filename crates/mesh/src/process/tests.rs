@@ -491,8 +491,13 @@ async fn a_removal_is_reviewed_and_then_made() {
     let [one, two, three] = three_hosts(ip).await;
     let (first, second, third) = (one.id().await, two.id().await, three.id().await);
 
-    let missing = one.refuses("/mesh/removals/review", json!({"node": second}));
-    assert_eq!(missing.await, ErrorCode::RequirementsInvalid);
+    let missing = one.try_to::<Value>("/mesh/removals/review", json!({"node": second}));
+    let missing = missing.await.unwrap_err();
+    assert_eq!(missing.code, ErrorCode::RequirementsInvalid);
+    // spec: UI#mesh
+    for said in ["mesh.internal", "replaced or returned", "lost or stolen"] {
+        assert!(missing.message.contains(said), "{}", missing.message);
+    }
     let mut params = json!({"node": second, "reason": "revoked"});
     let review: mesh::Review = one.ask("/mesh/removals/review", params.clone()).await;
     assert_eq!(review.admitted.len(), 1);
@@ -678,7 +683,11 @@ async fn a_host_changes_its_identities_and_secret() {
     let status = host.status().await;
     assert_eq!(status.identities.unwrap().len(), 1);
     assert_eq!(status.alone, Some(true));
+    // spec: MSHM#status
+    let changed_before = status.secret_changed_at.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
     host.ask::<Value>("/mesh/secret/rotate", Value::Null).await;
+    assert!(host.status().await.secret_changed_at.unwrap() > changed_before);
     let happened = host.happened().await;
     assert!(
         matches!(

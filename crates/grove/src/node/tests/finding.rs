@@ -367,7 +367,7 @@ async fn a_host_says_which_announced_addresses_have_not_answered() {
 
     // A firewall comes between them.
     mesh.network.rule(|_| Fate::Drop);
-    minutes(20).await;
+    minutes(25).await;
     let unanswered = one.node.unanswered();
     let [silent] = &unanswered[..] else {
         panic!("{unanswered:?}");

@@ -257,6 +257,20 @@ impl Store {
         .collect()
     }
 
+    /// When this node came to hold a stealth secret that it still accepts.
+    // spec: MSHM#status
+    pub fn secret_held_since(&self, id: SecretId) -> Result<Option<SystemTime>> {
+        let connection = self.connection.lock().unwrap();
+        let held: Option<i64> = connection
+            .query_row(
+                "SELECT held_ms FROM stealth_secret WHERE id = ?1",
+                [&id.as_bytes()[..]],
+                |row| row.get(0),
+            )
+            .optional()?;
+        held.map(time).transpose()
+    }
+
     /// Note that another machine showed itself under an identity of this one.
     // spec: MIDN#shared-identities
     pub fn note_shared(&self, node: NodeId, at: SystemTime) -> Result<()> {
@@ -390,8 +404,9 @@ impl Unlocked {
             Change::Secret(held) => {
                 let signed = held.signed.as_ref().map(|signed| self.seal_signed(signed));
                 transaction.execute(
-                    "INSERT INTO stealth_secret (id, number, secret_ciphertext, signed_ciphertext)
-                     VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO stealth_secret
+                         (id, number, secret_ciphertext, signed_ciphertext, held_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT (id) DO UPDATE SET
                          number = excluded.number,
                          secret_ciphertext = excluded.secret_ciphertext,
@@ -401,6 +416,7 @@ impl Unlocked {
                         held.number.cast_signed(),
                         self.seal(held.secret.as_bytes())?,
                         signed.transpose()?,
+                        millis(SystemTime::now())?,
                     ],
                 )?;
             }

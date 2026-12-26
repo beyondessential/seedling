@@ -1187,7 +1187,7 @@ mod tests {
             Ok(())
         };
         assert!(announced(2, empty).unwrap().addresses.is_empty());
-        for bad in ["", "two\nlines", &"a".repeat(129)] {
+        for bad in ["", "two\nlines", &"a".repeat(65)] {
             let said = announced(3, |out| {
                 out.i64(8)?.str(bad)?;
                 empty(out)

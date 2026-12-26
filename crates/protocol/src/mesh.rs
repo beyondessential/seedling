@@ -83,6 +83,7 @@ pub struct StatusResult {
     pub secret_behind: Option<Vec<NodeSummary>>,
     pub canopy_nodes: Option<Vec<NodeSummary>>,
     pub former_secrets: Option<usize>,
+    pub secret_changed_at: Option<Timestamp>,
 }
 
 impl StatusResult {
@@ -104,6 +105,7 @@ impl StatusResult {
             secret_behind: None,
             canopy_nodes: None,
             former_secrets: None,
+            secret_changed_at: None,
         }
     }
 }

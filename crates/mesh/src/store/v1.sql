@@ -20,7 +20,8 @@ CREATE TABLE stealth_secret (
     id                BLOB PRIMARY KEY,
     number            INTEGER NOT NULL,
     secret_ciphertext BLOB NOT NULL,
-    signed_ciphertext BLOB
+    signed_ciphertext BLOB,
+    held_ms           INTEGER NOT NULL
 );
 CREATE TABLE retired_secret (id BLOB PRIMARY KEY);
 CREATE TABLE limited_secret (

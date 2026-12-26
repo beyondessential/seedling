@@ -349,5 +349,5 @@ fn migrations_are_as_they_were() {
         .iter()
         .map(|step| u64::from_be_bytes(*Sha256::digest(step).first_chunk().unwrap()))
         .collect();
-    assert_eq!(hashes, [0x5c23f3293795beeb]);
+    assert_eq!(hashes, [0x6462a319ad99d60d]);
 }

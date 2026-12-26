@@ -197,6 +197,7 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 | 5 | the addresses | array of addresses |
 | 6 | the number of the latest stealth secret the node holds | unsigned integer |
 | 7 | the secret ID of that secret | byte string |
+| 8 | the node's [description](addresses.md#descriptions), where it has one | text string |
 | 9 | the [learned addresses](connections.md#learned-addresses) | array of addresses |
 | 10 | the [DNS names](connections.md#finding-peers) an operator gave the node to announce | array of names |
 
@@ -212,8 +213,7 @@ A node MUST disregard an address that a name resolves to and that the node could
 > A name that resolves to a loopback or mesh address would otherwise have a node try to reach a peer on itself.
 > A host that has only link-local addresses has none to give.
 
-A node that has a [description](addresses.md#descriptions) MUST give it in its announcement, as a text string with the key 8.
-A description MUST be from 1 to 128 characters long, and MUST NOT hold a control character.
+A description MUST be at most 64 bytes, MUST NOT be empty, and MUST NOT hold a control character.
 A node MUST take a description that breaks this rule as absent, and MUST still act on the rest of the announcement.
 
 The first part of an announcement's number MUST be the counter of the node's newest mesh key statement, and the second MUST be higher than in any earlier announcement with the same first part.

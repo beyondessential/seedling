@@ -542,26 +542,26 @@ async fn two_hosts_that_redeem_each_others_tickets_at_once_both_refuse() {
 
 /// Which of the two ends of an admission trust others, from the start.
 #[derive(Clone, Copy)]
-enum Ends {
-    IssuerHasOthers,
-    RedeemerHasOthers,
-    BothHaveOthers,
-    NeitherHasOthers,
+enum HasOthers {
+    Issuer,
+    Redeemer,
+    Both,
+    Neither,
 }
 
 /// Cut an admission off after each number of datagrams, and see that trying
 /// again finishes it.
 // spec: MJN#invites
 // spec: MWIR#admission
-async fn cut_off_everywhere(ends: Ends, restarts: bool) {
+async fn cut_off_everywhere(ends: HasOthers, restarts: bool) {
     let mut cuts = 0;
     for passed in 0.. {
         let network = Mesh::new(&[HOST_SIGNER, HOST_SIGNER]);
         let (issuer, redeemer) = match ends {
-            Ends::IssuerHasOthers => (network.node(1), alone(&network, 9)),
-            Ends::RedeemerHasOthers => (alone(&network, 9), network.node(1)),
-            Ends::BothHaveOthers => (elsewhere(&network, 9, [9, 10], 7), network.node(1)),
-            Ends::NeitherHasOthers => (alone(&network, 9), alone(&network, 1)),
+            HasOthers::Issuer => (network.node(1), alone(&network, 9)),
+            HasOthers::Redeemer => (alone(&network, 9), network.node(1)),
+            HasOthers::Both => (elsewhere(&network, 9, [9, 10], 7), network.node(1)),
+            HasOthers::Neither => (alone(&network, 9), alone(&network, 1)),
         };
         let ticket = issuer.ticket();
         let mut left = passed;
@@ -590,7 +590,7 @@ async fn cut_off_everywhere(ends: Ends, restarts: bool) {
         }
         let (issuer, redeemer) = (go_on(issuer), go_on(redeemer));
         assert!(issuer.is_with(&redeemer), "{context}");
-        if !matches!(ends, Ends::NeitherHasOthers) {
+        if !matches!(ends, HasOthers::Neither) {
             // Whichever side it is, the others keep the secret they had.
             let current = issuer.node.accepted_secrets()[0];
             assert_eq!(current, first_secret().id(), "{context}");
@@ -608,26 +608,26 @@ async fn cut_off_everywhere(ends: Ends, restarts: bool) {
 
 #[tokio::test(start_paused = true)]
 async fn joining_a_mesh_can_be_cut_off_at_any_point() {
-    cut_off_everywhere(Ends::IssuerHasOthers, false).await;
-    cut_off_everywhere(Ends::IssuerHasOthers, true).await;
+    cut_off_everywhere(HasOthers::Issuer, false).await;
+    cut_off_everywhere(HasOthers::Issuer, true).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_mesh_joining_a_host_on_its_own_can_be_cut_off_at_any_point() {
-    cut_off_everywhere(Ends::RedeemerHasOthers, false).await;
-    cut_off_everywhere(Ends::RedeemerHasOthers, true).await;
+    cut_off_everywhere(HasOthers::Redeemer, false).await;
+    cut_off_everywhere(HasOthers::Redeemer, true).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn two_meshes_joining_can_be_cut_off_at_any_point() {
-    cut_off_everywhere(Ends::BothHaveOthers, false).await;
-    cut_off_everywhere(Ends::BothHaveOthers, true).await;
+    cut_off_everywhere(HasOthers::Both, false).await;
+    cut_off_everywhere(HasOthers::Both, true).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn two_hosts_on_their_own_joining_can_be_cut_off_at_any_point() {
-    cut_off_everywhere(Ends::NeitherHasOthers, false).await;
-    cut_off_everywhere(Ends::NeitherHasOthers, true).await;
+    cut_off_everywhere(HasOthers::Neither, false).await;
+    cut_off_everywhere(HasOthers::Neither, true).await;
 }
 
 // spec: MIDN#several-identities

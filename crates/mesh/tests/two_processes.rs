@@ -162,10 +162,12 @@ impl<'a> Host<'a> {
     }
 
     async fn id(&self) -> String {
+        self.until_read().await;
         self.status().await.identities.unwrap()[0].node_id.clone()
     }
 
     async fn nodes(&self) -> Vec<mesh::Node> {
+        self.until_read().await;
         self.ask("/mesh/nodes/list", Value::Null).await
     }
 
@@ -186,6 +188,15 @@ impl<'a> Host<'a> {
         };
         let waited = tokio::time::timeout(Duration::from_secs(40), waited).await;
         waited.unwrap_or_else(|_| panic!("{}: it never came to be that {what}", self.name));
+    }
+
+    /// Wait for it to have read what it keeps, since its socket answers before
+    /// that.
+    async fn until_read(&self) {
+        self.until("it has read its state", async |host| {
+            host.status().await.state == mesh::MeshState::Running
+        })
+        .await;
     }
 
     async fn until_connected(&self) {
@@ -344,6 +355,7 @@ async fn a_departure_cut_off_is_seen_through() {
         b.start().await;
         if !was_begun && !was_done {
             assert_eq!(b.id().await, former);
+            b.until_connected().await;
             b.ask::<Value>("/mesh/leave", Value::Null).await;
         }
         b.until("it has left", async |host| host.id().await != former)
