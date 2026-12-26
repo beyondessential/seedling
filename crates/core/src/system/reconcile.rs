@@ -106,6 +106,10 @@ const ISOLATION_FAULT_SUBJECT: &str = "isolation";
 /// IPv4 addresses into the rules held as absolute state between applies.
 const HOST_ADDRESSES_FAULT_SUBJECT: &str = "host_addresses";
 
+/// The subject of the `packet_filter_failed` fault for having the proxy's
+/// replies reach the host's loopback addresses.
+const LOOPBACK_FAULT_SUBJECT: &str = "loopback";
+
 /// The subject of the `packet_filter_failed` fault for shell sessions' mount
 /// translations.
 const SESSIONS_FAULT_SUBJECT: &str = "sessions";
@@ -2293,6 +2297,8 @@ impl Reconciler {
                     }
                 }
 
+                self.settle_loopback_replies().await;
+
                 // `None` means the apply was withheld because the build did
                 // not cover every app. It is deliberately not `Ok(())`: no
                 // apply ran, so nothing may be concluded from it — in
@@ -2749,6 +2755,28 @@ impl Reconciler {
         }
     }
 
+    /// Have the proxy's replies reach the host's loopback addresses, holding a
+    /// fault for as long as they cannot. Called while the proxy is up, and
+    /// apart from the rules, so a withheld apply does not hold it back.
+    // spec: INFRA#host-originated-traffic
+    // spec: FLT#host-faults
+    async fn settle_loopback_replies(&self) {
+        match self.driver.data_plane.ensure_loopback_replies().await {
+            Ok(()) => self.clear_system_fault_for("packet_filter_failed", LOOPBACK_FAULT_SUBJECT),
+            Err(e) => {
+                error!(error = %e, "data_plane: ensure_loopback_replies failed");
+                self.file_system_fault_for(
+                    "packet_filter_failed",
+                    LOOPBACK_FAULT_SUBJECT,
+                    &format!(
+                        "the proxy's replies cannot reach the host's loopback addresses, so no \
+                         ingress can be reached from the host at ::1 or 127.0.0.1: {e}"
+                    ),
+                );
+            }
+        }
+    }
+
     async fn tear_down_idle(&mut self) {
         let empty_rules = DataPlaneRules::default();
         if let Err(e) = self.driver.data_plane.apply_rules(&empty_rules).await {
@@ -2767,6 +2795,8 @@ impl Reconciler {
         self.caddy_upgrade_rejected = false;
         self.clear_system_fault("caddy_failed");
         self.clear_system_fault("resolver_failed");
+        // The proxy network's interface goes with the proxy.
+        self.clear_system_fault_for("packet_filter_failed", LOOPBACK_FAULT_SUBJECT);
 
         // spec: NAT64#translator-lifecycle
         self.reconcile_translator(true).await;
@@ -5388,6 +5418,53 @@ mod tests {
         plane.fail_host_addresses(None);
         oi.block_on(reconciler.tick());
         assert!(!filed(&oi), "cleared once the addresses are followed again");
+    }
+
+    // spec: INFRA#host-originated-traffic
+    // spec: FLT#host-faults
+    #[test]
+    fn a_failure_to_have_replies_reach_the_loopback_addresses_is_filed_while_it_lasts() {
+        let dir = tempfile::tempdir().unwrap();
+        let container = Arc::new(crate::system::stub::StubContainerRuntime::new(
+            dir.path().join("vols"),
+        ));
+        let process = Arc::new(crate::system::stub::StubProcessManager::new(Arc::clone(
+            &container,
+        )));
+        let plane = Arc::new(crate::system::stub::StubDataPlane::default());
+        let mut system = crate::system::System::for_tests(
+            crate::system::backends::Backends::working(container, process),
+            Arc::new(crate::system::stub::StubNetworkProxy),
+            dir.path(),
+        );
+        system.data_plane = Arc::clone(&plane) as _;
+        let oi = crate::oi::test_support::TestOi::with_driver(Arc::new(system));
+        let mut reconciler = test_reconciler(&oi);
+        let filed = |subject: &str| {
+            active_kinds(&oi, "_system")
+                .contains(&("packet_filter_failed".to_owned(), subject.to_owned()))
+        };
+
+        plane.refuse_loopback_replies(true);
+        oi.block_on(reconciler.settle_loopback_replies());
+        assert!(
+            filed(LOOPBACK_FAULT_SUBJECT),
+            "{:?}",
+            active_kinds(&oi, "_system")
+        );
+        assert!(!filed(""), "the rules themselves were not refused");
+
+        plane.refuse_loopback_replies(false);
+        oi.block_on(reconciler.settle_loopback_replies());
+        assert!(!filed(LOOPBACK_FAULT_SUBJECT));
+
+        plane.refuse_loopback_replies(true);
+        oi.block_on(reconciler.settle_loopback_replies());
+        oi.block_on(reconciler.tear_down_idle());
+        assert!(
+            !filed(LOOPBACK_FAULT_SUBJECT),
+            "a stopped proxy has no replies to send"
+        );
     }
 
     // spec: INFRA#mount-endpoint-addressing
@@ -8844,6 +8921,12 @@ mod tests {
         }
 
         fn ensure_metadata_address<'a>(
+            &'a self,
+        ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn ensure_loopback_replies<'a>(
             &'a self,
         ) -> crate::system::BoxFuture<'a, Result<(), crate::system::BoxError>> {
             Box::pin(async { Ok(()) })

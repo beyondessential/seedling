@@ -1176,6 +1176,7 @@ pub struct StubDataPlane {
     refuse_isolation: AtomicBool,
     metadata_address_ensures: AtomicUsize,
     refuse_metadata_address: AtomicBool,
+    refuse_loopback_replies: AtomicBool,
     host_addresses_failure: Mutex<Option<String>>,
     session_mounts: Mutex<SessionTable>,
     session_writes: Mutex<Vec<SessionTable>>,
@@ -1203,6 +1204,12 @@ impl StubDataPlane {
     /// Make ensuring the metadata endpoint's address fail, or succeed again.
     pub fn refuse_metadata_address(&self, refuse: bool) {
         self.refuse_metadata_address.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Make having the proxy's replies reach the loopback addresses fail, or
+    /// succeed again.
+    pub fn refuse_loopback_replies(&self, refuse: bool) {
+        self.refuse_loopback_replies.store(refuse, Ordering::SeqCst);
     }
 
     /// Report following the host's addresses as failing for `failure`, or as
@@ -1338,6 +1345,18 @@ impl DataPlane for StubDataPlane {
         async move {
             if refused {
                 Err("the metadata endpoint's address was refused".into())
+            } else {
+                Ok(())
+            }
+        }
+        .boxed()
+    }
+
+    fn ensure_loopback_replies<'a>(&'a self) -> BoxFuture<'a, Result<(), BoxError>> {
+        let refused = self.refuse_loopback_replies.load(Ordering::SeqCst);
+        async move {
+            if refused {
+                Err("the loopback route was refused".into())
             } else {
                 Ok(())
             }
