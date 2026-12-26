@@ -55,12 +55,14 @@ function NodeList({ nodes }: { nodes: MeshNodeSummary[] }) {
   );
 }
 
-/** One ticket being redeemed. The page holds it, since what came of the ticket
- *  has to stay on screen while the page changes under it. */
+/** One ticket being redeemed, and whether the dialog that takes it is open. The
+ *  page holds it, since what came of the ticket has to stay on screen while the
+ *  page changes under it. */
 export function useJoin(onChanged: () => void) {
   const { execute, loading, error, clearError } = useOiAction();
   const [ticket, setTicket] = useState("");
   const [result, setResult] = useState<MeshJoinResult | null>(null);
+  const [open, setOpen] = useState(false);
   const join = async (confirmed: MeshNodeSummary[]) => {
     const answer = await execute("/mesh/join", {
       ticket: ticket.trim(),
@@ -70,12 +72,25 @@ export function useJoin(onChanged: () => void) {
     setResult(answer as MeshJoinResult);
     onChanged();
   };
-  const reset = () => {
+  const reset = (nowOpen: boolean) => {
     setTicket("");
     setResult(null);
     clearError();
+    setOpen(nowOpen);
   };
-  return { ticket, setTicket, result, join, reset, loading, error, ready: ticket.trim() !== "" };
+  return {
+    ticket,
+    setTicket,
+    ready: ticket.trim() !== "",
+    result,
+    join,
+    loading,
+    error,
+    open,
+    start: () => reset(true),
+    cancel: () => setOpen(false),
+    finish: () => reset(false),
+  };
 }
 
 type Joining = ReturnType<typeof useJoin>;
@@ -84,9 +99,8 @@ type Joining = ReturnType<typeof useJoin>;
  *  one mesh. */
 // spec: UI#mesh
 // spec: MSHM#joining
-export function JoinOutcome({ joining }: { joining: Joining }) {
-  const { result, join, reset, loading, error } = joining;
-  if (result === null) return null;
+export function JoinOutcome({ joining, result }: { joining: Joining; result: MeshJoinResult }) {
+  const { join, finish, loading, error } = joining;
   const { outcome, node, hosts, devices, removed } = result;
   if (outcome === "unconfirmed") {
     return (
@@ -97,7 +111,7 @@ export function JoinOutcome({ joining }: { joining: Joining }) {
         loading={loading}
         error={error}
         onSubmit={() => void join(hosts)}
-        onClose={reset}
+        onClose={finish}
       >
         <Typography variant="body2">
           <NodeInText node={node} /> comes with these servers, which this server and those it is
@@ -113,7 +127,7 @@ export function JoinOutcome({ joining }: { joining: Joining }) {
     );
   }
   return (
-    <Dialog open onClose={reset} fullWidth maxWidth="sm">
+    <Dialog open onClose={finish} fullWidth maxWidth="sm">
       <DialogTitle>{outcome === "joined" ? "Joined" : "Already joined"}</DialogTitle>
       <DialogContent>
         <Stack spacing={2}>
@@ -140,14 +154,14 @@ export function JoinOutcome({ joining }: { joining: Joining }) {
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={reset}>Close</Button>
+        <Button onClick={finish}>Close</Button>
       </DialogActions>
     </Dialog>
   );
 }
 
 // spec: UI#mesh
-export function JoinDialog({ joining, onClose }: { joining: Joining; onClose: () => void }) {
+export function JoinDialog({ joining }: { joining: Joining }) {
   return (
     <ActionDialog
       title="Join with a ticket"
@@ -157,7 +171,7 @@ export function JoinDialog({ joining, onClose }: { joining: Joining; onClose: ()
       loading={joining.loading}
       error={joining.error}
       onSubmit={() => void joining.join([])}
-      onClose={onClose}
+      onClose={joining.cancel}
     >
       <TicketField value={joining.ticket} onChange={joining.setTicket} />
     </ActionDialog>

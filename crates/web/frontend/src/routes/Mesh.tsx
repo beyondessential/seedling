@@ -191,7 +191,6 @@ function Running({
   }, [refetchStatus, refetchNodes, refetchInvites, refetchRemovals]);
 
   const joining = useJoin(refresh);
-  const [joinOpen, setJoinOpen] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [removing, setRemoving] = useState<MeshNodeSummary | null>(null);
 
@@ -219,14 +218,7 @@ function Running({
       actions={
         !status.alone && (
           <>
-            <OutlinedActionButton
-              safety="write"
-              size="small"
-              onClick={() => {
-                joining.reset();
-                setJoinOpen(true);
-              }}
-            >
+            <OutlinedActionButton safety="write" size="small" onClick={joining.start}>
               Join with a ticket
             </OutlinedActionButton>
             {inviteButton}
@@ -276,17 +268,9 @@ function Running({
         <InviteDialog status={status} onIssued={refresh} onClose={() => setInviting(false)} />
       )}
       {joining.result ? (
-        <JoinOutcome
-          joining={{
-            ...joining,
-            reset: () => {
-              joining.reset();
-              setJoinOpen(false);
-            },
-          }}
-        />
+        <JoinOutcome joining={joining} result={joining.result} />
       ) : (
-        joinOpen && <JoinDialog joining={joining} onClose={() => setJoinOpen(false)} />
+        joining.open && <JoinDialog joining={joining} />
       )}
       {removing && (
         <RemoveDialog
