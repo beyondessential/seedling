@@ -100,7 +100,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut shown = Vec::new();
     loop {
         tokio::select! {
-            event = events.next() => match event {
+            event = events.recv() => match event {
                 Some(Event::Connected(connection)) => println!(
                     "connected to {} at {}",
                     connection.peer(),

@@ -39,7 +39,7 @@ use crate::{
     trust::{NodeType, Standing},
 };
 
-use self::{admission::Joining, beacons::Called, finding::Silences};
+use self::{admission::Joining, beacons::Called, dial::ConnectError, finding::Silences};
 #[cfg(fuzzing)]
 pub(crate) use self::{
     admission::{AdmissionAnswer, AdmissionRequest, Head},
@@ -49,7 +49,6 @@ pub(crate) use self::{
 pub use self::{
     admission::{Host, JoinError, Outcome, Redeemed, Refusal},
     connection::{Connection, End},
-    dial::ConnectError,
     finding::Unanswered,
     invites::{InviteError, Offer},
     lookup::{Looking, Resolver, SystemResolver},
@@ -152,15 +151,8 @@ pub enum Event {
 }
 
 /// The things a node has to tell, in the order they happen. A node waits for
-/// them to be taken.
-pub struct Events(mpsc::Receiver<Event>);
-
-impl Events {
-    /// The next event, or nothing once the node is closed.
-    pub async fn next(&mut self) -> Option<Event> {
-        self.0.recv().await
-    }
-}
+/// them to be taken, and there are no more once it is closed.
+pub type Events = mpsc::Receiver<Event>;
 
 /// Everything about a node that changes as it runs.
 struct Changing {
@@ -303,12 +295,8 @@ impl Node {
                 inner,
                 _running: running,
             },
-            Events(receiver),
+            receiver,
         ))
-    }
-
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.inner.transport.local_addr()
     }
 
     /// Every identity of the node, the primary one first.

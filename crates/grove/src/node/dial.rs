@@ -8,7 +8,7 @@ use tokio::{task::JoinSet, time::timeout};
 use tracing::debug;
 
 use super::{
-    Event, Inner, Node,
+    Event, Inner,
     connection::{ADMISSIONS_LIMIT, Connection, Failure, Opened, Reception, Terms},
     lookup::look_up,
 };
@@ -31,8 +31,7 @@ pub(super) const RECOVERING: Duration = Duration::from_millis(250);
 
 /// Why a node could not be reached.
 #[derive(Debug, Snafu)]
-#[non_exhaustive]
-pub enum ConnectError {
+pub(super) enum ConnectError {
     #[snafu(display("this node has no stealth secret to connect under"))]
     NoSecret,
     #[snafu(display("there is no address to try"))]
@@ -51,23 +50,12 @@ pub enum ConnectError {
     Counter,
 }
 
-impl Node {
-    /// Connect to a node at any of `addresses`, all tried at once, under the
+impl Inner {
+    /// Connect to a node at any of `places`, all tried at once, under the
     /// current stealth secret and then under each former one. With no `node`
     /// given, whichever node answers is taken if it is trusted.
     // spec: MCON#rotation
     // spec: MCON#finding-peers
-    pub async fn connect(
-        &self,
-        node: Option<NodeId>,
-        addresses: &[SocketAddr],
-    ) -> Result<Connection, ConnectError> {
-        let places: Vec<_> = addresses.iter().copied().map(Place::Address).collect();
-        self.inner.connect(node, &places).await
-    }
-}
-
-impl Inner {
     pub(super) async fn connect(
         self: &Arc<Self>,
         node: Option<NodeId>,

@@ -121,6 +121,17 @@ fn name(text: &str) -> NamedPort {
     }
 }
 
+impl Node {
+    async fn connect(
+        &self,
+        node: Option<NodeId>,
+        addresses: &[SocketAddr],
+    ) -> Result<Connection, ConnectError> {
+        let places: Vec<_> = addresses.iter().copied().map(Place::Address).collect();
+        self.inner.connect(node, &places).await
+    }
+}
+
 struct Running {
     node: Node,
     events: Events,
@@ -142,14 +153,14 @@ impl Running {
     }
 
     async fn connected(&mut self) -> Connection {
-        match self.events.next().await {
+        match self.events.recv().await {
             Some(Event::Connected(connection)) => connection,
             other => panic!("expected a connection, not {other:?}"),
         }
     }
 
     fn told(&mut self) -> Vec<Event> {
-        std::iter::from_fn(|| self.events.0.try_recv().ok()).collect()
+        std::iter::from_fn(|| self.events.try_recv().ok()).collect()
     }
 
     /// Remove another node, with an operator asking for it.
@@ -1205,7 +1216,7 @@ async fn two_nodes_connect_over_udp() {
     };
     let ((one, _), (two, _)) = (start(1), start(2));
     let connection = two
-        .connect(Some(id(1)), &[one.local_addr().unwrap()])
+        .connect(Some(id(1)), &[one.inner.transport.local_addr().unwrap()])
         .await
         .unwrap();
     assert_eq!(connection.peer(), id(1));

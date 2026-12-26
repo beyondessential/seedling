@@ -319,7 +319,7 @@ impl Process {
         let mut reported = live.store.store.reported();
         while self.is_current(&live) {
             tokio::select! {
-                event = events.next() => match event {
+                event = events.recv() => match event {
                     // spec: MIDN#shared-identities
                     Some(Event::IdentityShared(node)) => {
                         error!(%node, "another machine uses an identity of this host");
