@@ -218,7 +218,7 @@ The runtime MUST hold a fault of kind `canopy_certificate_failed` against each i
 - the hostname is [pinned to Canopy](#canopy-only-policy) and Canopy cannot be asked about it;
 - the last answer Canopy gave for the hostname rejected the runtime's CSR;
 - the hostname's chain includes Canopy, a cycle is running, no usable certificate serves the hostname, and a reason is recorded for the responsible strategy's last failure;
-- a cycle replacing a certificate has reached the last strategy of a chain of more than one.
+- the hostname's chain includes Canopy and at least one other strategy, and a cycle replacing a certificate has reached the last of them.
 
 The fault MUST name the hostname and the reason.
 The runtime MUST clear the fault when none of these holds, or when the ingress or site ingress no longer exists.
