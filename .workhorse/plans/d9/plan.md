@@ -24,7 +24,7 @@ The specs are App backups (BKD), Backups (BKP), Backup management (BKPM), Faults
 
 - A run takes the row of its source when it starts, and records its outcome with an update of that row by its identifier. Deregistration deletes the row, so the update then matches nothing, and a new app under the same name gets a new row. The identifier has to be `AUTOINCREMENT`, or SQLite could give the deleted one out again.
 - Whether to file `backup_failed` is decided in the transaction that records the outcome, by asking whether the source is still an app backup.
-- H10, which clears an app's faults when it is uninstalled, is not on main yet. `backup_failed` is cleared here by its own rule and does not rely on it.
+- The end of an uninstall clears the app's faults, `backup_failed` among them and `canopy_not_enrolled` not. That agrees with what is done here, where `backup_failed` is also cleared by its own rule once a new generation stops declaring the backup.
 
 ### Freezing and live reads
 
@@ -36,7 +36,7 @@ The specs are App backups (BKD), Backups (BKP), Backup management (BKPM), Faults
 ## Before it ships
 
 - `bes-canopy-api` 4.1.1 has `backup_sources_now` as a required member of the status answer. Against a Canopy that does not send it, every host report fails to decode, for every host and not only those with app backups. The deployed Canopy has to be recent enough before a release carries this.
-- The migration is numbered 102. Another branch that lands a migration first takes the number, and this one is then renumbered.
+- The migration is numbered 103, R9's held databases having landed 102 first. Another branch that lands a migration first takes the number, and this one is then renumbered.
 - `kopia` descending into a read-only bind mount, and recording a path that ends in `apps/<app>/<type>`, was checked by hand against a throwaway repository.
 
 ## Backup sources in place of own types
