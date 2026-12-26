@@ -36,7 +36,7 @@ The specs are App backups (BKD), Backups (BKP), Backup management (BKPM), Faults
 ## Before it ships
 
 - `bes-canopy-api` 4.1.1 has `backup_sources_now` as a required member of the status answer. Against a Canopy that does not send it, every host report fails to decode, for every host and not only those with app backups. The deployed Canopy has to be recent enough before a release carries this.
-- The migration is numbered 103, R9's held databases having landed 102 first. Another branch that lands a migration first takes the number, and this one is then renumbered.
+- The migration is `20261226140428-backup-sources`, named by timestamp as main now has it. It was numbered 103 before the branch was brought up to that.
 - `kopia` descending into a read-only bind mount, and recording a path that ends in `apps/<app>/<type>`, was checked by hand against a throwaway repository.
 
 ## Backup sources in place of own types
