@@ -193,7 +193,8 @@ A `bestool-sql-audit-logs` snapshot MUST hold the [database shell audit](../inte
 The runtime's app backups are the [backups](../language/backup.md#app-backup) declared by the current generation of each app that is installed, other than one being uninstalled.
 
 > [!NOTE]
-> An app's instance is its name, which Canopy matches to the application it reports the app as, so Canopy names an app backup by its app.
+> An app backup's instance is its app's name, which is also the key of the application an app [relying on Canopy](canopy-reporting.md#relying-on-canopy) is reported as, so Canopy names such an app's backups by its application.
+> Canopy names the backups of any other app by the instance alone.
 
 ### App backup contents
 
