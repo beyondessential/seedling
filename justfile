@@ -36,6 +36,15 @@ test *args:
     fi
     cargo test --doc
 
+# Create an empty database migration, named for what it does (e.g. mesh-settings)
+migration name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    file="crates/core/src/runtime/db/migrations/$(date -u +%Y%m%d%H%M%S)-{{ name }}.sql"
+    set -o noclobber
+    : > "$file"
+    echo "$file"
+
 # Watch source files and rebuild on changes
 watch-build:
     SKIP_FRONTEND_BUILD=1 watchexec -I cargo build

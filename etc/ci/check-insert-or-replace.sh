@@ -33,7 +33,7 @@ allowed=(
 violations=()
 while IFS= read -r hit; do
     file="${hit%%:*}"
-    [[ "$file" == *"/migrations/"* ]] && continue
+    [[ "$file" == *"/db/migrations/"* || "$file" == *"/db/numbered/"* ]] && continue
     # A comment mentioning the statement is not a use of it. Only a genuine
     # comment line is skipped: an earlier version skipped any line containing a
     # quote unless `INTO` was on that same line too, which let a statement
