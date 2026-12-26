@@ -50,6 +50,7 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A host that joined through Canopy is a host signer, and can issue a ticket for another while Canopy cannot be reached (verifies spec: MJN)
 - [ ] Two nodes on separate networks with no way in reach each other through the Canopy node, and a server nearby is chosen before it (verifies spec: MJN, MRLY)
 - [ ] An invite link is redeemed at the Canopy node from another network, and at the issuing host where the Canopy node cannot be reached (verifies spec: MJN)
+- [ ] An enrolled host that reaches Canopy's API but not its node holds a blocked port fault before it has ever joined, and one that is not enrolled holds none about a Canopy node in its mesh (verifies spec: MCON)
 - [ ] Canopy relays nothing between two meshes it takes part in (verifies spec: MJN)
 - [ ] After every host signer of a mesh is lost, a new host enrolled in Canopy joins that mesh, and a device from before trusts it without joining again (verifies spec: MJN)
 - [ ] The Canopy node refuses a node that a distrust entry it holds is against, confirmed or not (verifies spec: MJN)

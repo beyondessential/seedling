@@ -167,9 +167,12 @@ A beacon and its answer MUST carry nothing that identifies the node or the mesh,
 ## Blocked port
 
 When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) that is not [dormant](trust.md#dormant-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
+While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST hold the same fault when the host can reach Canopy's API address, and for 15 minutes nothing has answered at the mesh port at any address or DNS name of a [Canopy node](joining.md#canopy-nodes) that the host trusts or holds a [ticket](joining.md#bringing-hosts-together) from.
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]
 > A node says nothing to those it does not answer, so the host cannot tell these apart.
-> An address found from a DNS name does not count, since the name can be out of date.
+> Between hosts, an address found from a DNS name does not count, since the name can be out of date.
+> For Canopy it does, and so does a ticket not yet redeemed, since a site that blocks the port keeps a newly enrolled host from ever joining.
+> A host that is not enrolled has no need to reach Canopy, and may have no internet, so it holds no fault about a Canopy node its mesh has.
 > A [learned address](#learned-addresses) does not count either, since what answers there can be the site's router, with no mesh port forwarded and none needed.
