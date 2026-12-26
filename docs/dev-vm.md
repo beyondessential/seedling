@@ -53,7 +53,7 @@ is enough:
 ```bash
 cd ~/seedling
 mkdir -p crates/web/frontend/dist
-SKIP_FRONTEND_BUILD=1 cargo build -p seedling -p seedling-web -p seedling-ctl
+SKIP_FRONTEND_BUILD=1 cargo build -p seedling -p seedling-web -p seedling-ctl -p seedling-mesh
 ```
 
 ## Installing the build as the package

@@ -23,7 +23,7 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 { apt-get update -qq && apt-get install -y -qq --no-install-recommends ufw; } > apt.log 2>&1 || { cat apt.log >&2; exit 1; }
 
 mkdir bin
-for name in seedling seedling-ctl seedling-web; do
+for name in seedling seedling-ctl seedling-web seedling-mesh; do
   printf '#!/bin/sh\n' > "bin/$name"
   # The package build runs the daemon for the copyright file's contents.
   chmod 755 "bin/$name"
@@ -72,12 +72,14 @@ expect_warning() {
 proxy="allow in on sdl-proxy to any port 7892 proto tcp comment 'Seedling: certificates for the proxy'"
 resolver="allow in on sdl-resolver to any port 53 comment 'Seedling: DNS for the resolver'"
 metadata="allow in on sdp-+ to any port 80 proto tcp comment 'Seedling: metadata endpoint for pods'"
+mesh="allow 6374/udp comment 'Seedling: other servers of the mesh'"
 
 reset
 install_deb old.deb
 expect "a first install adds the rules" <<< "$proxy
 $resolver
-$metadata"
+$metadata
+$mesh"
 if ! grep -qx 'ENABLED=no' /etc/ufw/ufw.conf; then
   echo "FAILED: installing the package enabled ufw" >&2
   failed=1
@@ -86,7 +88,8 @@ fi
 install_deb new.deb
 expect "an upgrade adds a missing rule and repeats none" <<< "$proxy
 $resolver
-$metadata"
+$metadata
+$mesh"
 "$real_ufw" allow 443/tcp > /dev/null 2>&1
 remove_deb
 expect "a removal deletes the package's rules alone" <<< "allow 443/tcp"
@@ -95,8 +98,9 @@ reset
 "$real_ufw" deny in on sdl-proxy to any port 7892 proto tcp comment 'no certificates' > /dev/null 2>&1
 "$real_ufw" allow in on sdl-resolver to any port 53 > /dev/null 2>&1
 "$real_ufw" deny in on sdp-+ log to any port 80 proto tcp > /dev/null 2>&1
+"$real_ufw" deny 6374/udp > /dev/null 2>&1
 operators="$(rules)"
-if [ "$(wc -l <<< "$operators")" -ne 3 ]; then
+if [ "$(wc -l <<< "$operators")" -ne 4 ]; then
   printf 'FAILED: ufw did not take the operator'"'"'s rules:\n%s\n' "$operators" >&2
   failed=1
 fi
@@ -145,7 +149,8 @@ echo delete > /tmp/ufw-fails
 remove_deb
 expect "rules that cannot be deleted do not fail the removal" <<< "$proxy
 $resolver
-$metadata"
+$metadata
+$mesh"
 expect_warning "rules that cannot be deleted" "could not delete the firewall rule 'ufw allow in on sdl-proxy"
 rm /tmp/ufw-fails /usr/local/sbin/ufw
 
