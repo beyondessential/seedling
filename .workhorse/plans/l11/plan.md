@@ -381,3 +381,27 @@ Several shared pieces of the console turned out to differ in looks or words, and
 
 Bugs found on the way, each fixed in its own commit: the mesh process took a request without the params its method defines (740cdaacf), a peer not trusted yet read as a device member (f06c27100), and a ticket stayed after its dialog was cancelled (c95c3fdbe).
 Two older ones are recorded as needing a card.
+
+### Round 2 triage
+
+Three fresh surveys: `r2-altitude.md`, `r2-duplication.md`, `r2-structure.md`.
+They found the code within about 5% of a from-scratch size, and what is worth doing comes to under 1% of it, so the survey is clean and the loop ends with the one small package below.
+
+| entry | decision | lines | why |
+| --- | --- | --- | --- |
+| One pass for devices in `Statements::view`, run for signers and then members | Do | 15 | The two passes differ only by the step. The first round left the merge of all three, which is another matter. A model on 20,000 random cases covers it. |
+| `encode_passed` taking bytes, used by `decode_passed`, by certificates and by two tests | Do | 28, 21 tests | The same head was written by hand in three places. |
+| One reader of rows in the mesh store | Do | 20 | The same steps written five ways. |
+| `SecretId` made by the `id!` macro | Do | 16 | |
+| The defaults of an invite given once | Do | 10 | |
+| `request` in the daemon's mesh runtime folded into its one caller | Do | 8 | |
+| `Statement::sign` through `sign_body` | Do | 7 | |
+| `Set` with its own numbers in place of `index`; the mesh port check as a comparison | Do | 10 | |
+| Test fixtures: `latest()`, `Signed::by`, the shared `identity`, one stand-in key store | Do | 35 tests | |
+| A test of what the console's shared dialog hook does with a refusal; five misleading comments or names | Do | 0 | From the review of package 5 and the structure survey. |
+| One `settle` for what follows a change in grove | Leave | 45 | It orders locks, closes connections and hands on departures at 31 call sites, and the departure of a device's only admitter has no test. The fault it would have cured is fixed by one line. |
+| One keyed table for what grove saves | Leave | 200 | As in round 1. |
+| A simpler review token | Leave | 28 | Its value would change. |
+| One `refuse` in the operator interface server, one systemd manager helper, the ingress conflict keys, one read of the kernel's addresses | Leave | 43 | Mostly code older than this card, which only passes through it. |
+
+Bugs, fixed apart: a secret that was ended stayed if the node stopped just then, and three retry loops of the mesh process went back to quick retries after each longest wait. Two older loops with the second fault are recorded as needing a card.
