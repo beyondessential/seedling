@@ -320,6 +320,19 @@ mod uninstall {
         rig.uninstall_phase();
         assert_eq!(rig.hold_faults().len(), 1);
 
+        // Started first, so that the deletion always has a unit to see stopped.
+        let cluster_units = |oi: &crate::oi::test_support::TestOi| {
+            oi.block_on(
+                oi.state
+                    .driver
+                    .process
+                    .list_units("seedling-postgres.down-"),
+            )
+            .unwrap()
+        };
+        rig.oi.block_on(rig.reconciler.tick());
+        assert_eq!(cluster_units(&rig.oi).len(), 1, "the cluster is started");
+
         // The reconcile loop is what stops the cluster the deletion waits on,
         // with the uninstall it is also busy with waiting on that cluster.
         let Rig { oi, reconciler, .. } = &mut rig;
@@ -340,6 +353,7 @@ mod uninstall {
             deleting.join().unwrap()
         });
         assert_eq!(deleted.unwrap()["unmapped"][0]["app"], "shop");
+        assert!(cluster_units(&rig.oi).is_empty(), "the cluster is stopped");
 
         rig.uninstall_phase();
         assert!(!rig.is_installed_or_uninstalling());
