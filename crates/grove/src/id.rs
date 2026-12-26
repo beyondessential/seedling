@@ -1,4 +1,4 @@
-//! Node IDs, mesh IDs and statement IDs.
+//! What nodes, meshes, statements and invites are named by.
 
 use std::{fmt, str::FromStr};
 
@@ -70,6 +70,13 @@ id!(
     /// Which signed statement a statement is: the SHA-256 digest of its body.
     StatementId,
     32
+);
+
+// spec: MSHM#listing-invites
+id!(
+    /// Names an invite, and tells nothing of what is in it.
+    InviteId,
+    16
 );
 
 impl StatementId {

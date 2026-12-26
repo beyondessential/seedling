@@ -15,6 +15,7 @@ pub mod node;
 pub mod secret;
 pub mod state;
 pub mod statement;
+pub mod ticket;
 pub mod trust;
 
 #[cfg(fuzzing)]

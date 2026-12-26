@@ -2579,6 +2579,7 @@ name = "grove"
 version = "0.26.1"
 dependencies = [
  "aws-lc-rs",
+ "base64 0.23.1",
  "bytes",
  "hex",
  "minicbor",

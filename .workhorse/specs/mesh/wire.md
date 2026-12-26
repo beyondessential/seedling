@@ -522,6 +522,8 @@ Whenever a node has several statements to send on the stream, it MUST send trust
 > [!NOTE]
 > A statement of another kind counts only when its signer is already trusted, and is not sent again on the same connection.
 
+A node MAY open a further statement stream for statements it has to know the other end has received, such as a [departure](trust.md#departure), and MUST then send those alone on it and finish it.
+
 A node MUST judge each statement by itself, and MUST go on reading the stream after one it disregards.
 A node MUST refuse the rest of a stream that it cannot decode, on which one array is longer than 1,048,576 bytes, or on which more than 10,000 signers have appeared.
 
@@ -638,7 +640,7 @@ It MUST refuse a ticket that begins with any other text, that it cannot decode, 
 ## Admission
 
 A host [redeems a ticket](joining.md#admission) by opening a connection to the node the ticket names, under the ticket's stealth secret, and opening one [stream](#streams) of the admission kind on it.
-On a connection under an invite's stealth secret, the opener MUST open no other stream, and the acceptor MUST open none but a [counter refusal](#counter-refusals).
+On a connection under an invite's stealth secret, the two ends MUST NOT open any other stream but a [counter refusal](#counter-refusals).
 
 Everything on an admission stream after its kind MUST be in deterministic encoding.
 An end MUST give an admission up when 30 seconds pass with nothing arriving that it waits for.

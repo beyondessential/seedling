@@ -2,24 +2,32 @@ use std::{fmt, net::SocketAddr, sync::Arc, time::Duration};
 
 use noq::{Connecting, ConnectionError, PathId};
 use snafu::Snafu;
-use tokio::{sync::watch, time::timeout};
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout},
+};
 use tracing::{debug, warn};
 
-use super::{Event, Inner, streams};
+use super::{
+    Changing, Event, Inner,
+    held::{Asks, Buckets, Ends, Named, Summary},
+    streams,
+};
 use crate::{
-    book::ConnectionNumber,
-    handshake::{Handshake, Outcome, Refused},
+    book::{Book, ConnectionNumber},
+    certificate::Shown,
+    handshake::{Handshake, Refused},
     id::{MeshId, NodeId},
     key::strongest,
     secret::SecretId,
     state::StateError,
-    statement::{Signed, Statement},
-    transport::{Arrival, REFUSED},
-    trust::{CannotTell, NodeType, Standing},
+    statement::{Content, Signed, Statement},
+    transport::{Arrival, Closing},
+    trust::{NodeType, Standing},
 };
 
 // spec: MWIR#connection-opening
-pub(super) const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
 
 // spec: MWIR#counter-refusals
 const REFUSAL_LIMIT: Duration = Duration::from_secs(30);
@@ -27,6 +35,12 @@ const REFUSAL_LIMIT: Duration = Duration::from_secs(30);
 /// How long the refused end gets to read a refusal that has reached it, before
 /// the closing of the connection takes that away.
 const READING_LIMIT: Duration = Duration::from_secs(1);
+
+/// How long to wait for approvals of a node that isn't trusted, and of how many
+/// at once.
+// spec: MWIR#untrusted-nodes
+pub(super) const APPROVALS_LIMIT: Duration = Duration::from_secs(30);
+const MAX_STRANGERS: usize = 64;
 
 /// How a connection stands with the other end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,15 +52,48 @@ pub(super) enum Reception {
     CounterRefused,
 }
 
+/// What the other end has said so far of what it holds.
+// spec: MWIR#held-statements
+#[derive(Clone, Default)]
+pub(super) struct Compared {
+    /// Whether it asked for this node's own approvals alone.
+    pub(super) asked_alone: bool,
+    pub(super) summary: Option<Arc<Summary>>,
+    pub(super) listed: Option<Arc<Buckets>>,
+    pub(super) named: Option<Arc<Named>>,
+}
+
+/// How a connection came to an end.
+// spec: MWIR#closing-connections
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// This node closed it.
+    Here,
+    /// The other end refused this one.
+    Refused,
+    /// The other end had no use for it, and is still within reach.
+    OutOfUse,
+    /// The other end asked for it to be opened again.
+    Again,
+    /// It was lost, or closed for a reason not known here.
+    Lost,
+}
+
 struct Shared {
     quic: noq::Connection,
+    number: ConnectionNumber,
     local: NodeId,
     peer: NodeId,
-    peer_type: NodeType,
+    /// The type of the other end, once it is trusted.
+    peer_type: watch::Sender<Option<NodeType>>,
+    /// The mesh key statement it presented.
+    presented: Signed,
     secret: SecretId,
     /// Where the other end was when the connection opened.
     first_address: SocketAddr,
+    opened: Instant,
     reception: watch::Sender<Reception>,
+    compared: watch::Sender<Compared>,
 }
 
 /// An open connection with a node that is trusted.
@@ -60,7 +107,8 @@ impl Connection {
     }
 
     pub fn peer_type(&self) -> NodeType {
-        self.0.peer_type
+        // Nothing hands out a connection whose other end has not been trusted.
+        self.0.peer_type.borrow().unwrap_or(NodeType::DEVICE_MEMBER)
     }
 
     /// Which of this node's identities the connection is with.
@@ -87,13 +135,28 @@ impl Connection {
         self.0.quic.close_reason().is_some()
     }
 
-    pub async fn closed(&self) {
-        self.0.quic.closed().await;
+    /// Wait until it has ended, and say how it did.
+    // spec: MWIR#closing-connections
+    pub async fn closed(&self) -> End {
+        End::of(&self.0.quic.closed().await)
     }
 
+    /// Close it for being out of use. The other end goes on taking this node to
+    /// be within reach.
+    // spec: MCON#open-connections
     pub fn close(&self) {
-        // spec: MWIR#connection-checks
-        self.0.quic.close(REFUSED, b"");
+        self.close_as(Closing::OutOfUse);
+    }
+
+    pub(super) fn close_as(&self, closing: Closing) {
+        self.0.quic.close(closing.code(), b"");
+    }
+
+    pub(super) fn was_closed_here(&self) -> bool {
+        matches!(
+            self.0.quic.close_reason(),
+            Some(ConnectionError::LocallyClosed)
+        )
     }
 
     pub(super) fn quic(&self) -> &noq::Connection {
@@ -101,7 +164,62 @@ impl Connection {
     }
 
     pub(super) fn number(&self) -> ConnectionNumber {
-        self.0.quic.stable_id()
+        self.0.number
+    }
+
+    pub(super) fn opened(&self) -> Instant {
+        self.0.opened
+    }
+
+    pub(super) fn is_opener(&self) -> bool {
+        self.0.quic.side().is_client()
+    }
+
+    pub(super) fn ends(&self) -> Ends {
+        [self.0.local, self.0.peer]
+    }
+
+    pub(super) fn is_trusted(&self) -> bool {
+        self.0.peer_type.borrow().is_some()
+    }
+
+    pub(super) fn trust(&self, peer_type: NodeType) {
+        self.0.peer_type.send_if_modified(|now| {
+            let changed = *now != Some(peer_type);
+            *now = Some(peer_type);
+            changed
+        });
+    }
+
+    /// Wait until the other end is trusted, and say whether that came about
+    /// before the connection ended.
+    pub(super) async fn trusted(&self) -> bool {
+        let mut peer_type = self.0.peer_type.subscribe();
+        tokio::select! {
+            biased;
+            trusted = peer_type.wait_for(Option::is_some) => trusted.is_ok(),
+            _ = self.closed() => false,
+        }
+    }
+
+    /// Take the counter that the other end presented as the highest seen from
+    /// it, and say whether it is no lower than that.
+    // spec: MIDN#counters
+    pub(super) fn accept_counter(&self, book: &mut Book) -> Result<bool, StateError> {
+        let peer = self.0.peer;
+        let counter = |signed: &Signed| match signed.statement.unlimited() {
+            Content::MeshKey(said) => said.counter,
+            _ => 0,
+        };
+        let shown = counter(&self.0.presented);
+        let highest = book.highest_seen(peer).map(|(highest, _)| highest);
+        if highest.is_some_and(|highest| shown < highest) {
+            return Ok(false);
+        }
+        if highest != Some(shown) {
+            book.note_seen(self.0.presented.clone())?;
+        }
+        Ok(true)
     }
 
     pub(super) fn received(&self, reception: Reception) {
@@ -122,6 +240,34 @@ impl Connection {
                 shown.map_or(Reception::Waiting, |shown| *shown)
             }
             _ = self.closed() => *self.0.reception.borrow(),
+        }
+    }
+
+    pub(super) fn compared(&self) -> watch::Receiver<Compared> {
+        self.0.compared.subscribe()
+    }
+
+    /// Take in more of what the other end says it holds.
+    pub(super) fn compare(&self, take_in: impl FnOnce(&mut Compared)) {
+        self.0.compared.send_modify(take_in);
+    }
+}
+
+impl End {
+    fn of(error: &ConnectionError) -> Self {
+        let code = match error {
+            ConnectionError::LocallyClosed => return Self::Here,
+            ConnectionError::ApplicationClosed(closed) => closed.error_code,
+            _ => return Self::Lost,
+        };
+        match Closing::ALL
+            .into_iter()
+            .find(|closing| closing.code() == code)
+        {
+            Some(Closing::Refused) => Self::Refused,
+            Some(Closing::OutOfUse) => Self::OutOfUse,
+            Some(Closing::Again) => Self::Again,
+            None => Self::Lost,
         }
     }
 }
@@ -150,8 +296,6 @@ pub(super) enum Failure {
     WeakAlgorithm,
     #[snafu(display("{peer} is not trusted"))]
     NotTrusted { peer: NodeId },
-    #[snafu(display("{source}"), context(false))]
-    CannotTell { source: CannotTell },
     #[snafu(display("{peer} is this node itself"))]
     Itself { peer: NodeId },
     #[snafu(display("{peer} presented an old mesh key statement, and has been told"))]
@@ -167,17 +311,33 @@ pub(super) struct Terms {
     pub(super) secret: SecretId,
 }
 
-/// Why a node that finished the handshake is refused all the same.
-enum Refusal {
-    /// It is told of a counter it has signed before.
-    Counter(Box<Statement>),
-    Silent(Failure),
+/// A connection just opened, closed again unless it is [taken](Self::take).
+///
+/// Several can be opened at once to reach one node, and only one is wanted.
+pub(super) struct Opened(Option<Connection>);
+
+impl Opened {
+    pub(super) fn take(mut self) -> Connection {
+        self.0.take().expect("held until it is taken")
+    }
 }
 
-impl<F: Into<Failure>> From<F> for Refusal {
-    fn from(failure: F) -> Self {
-        Self::Silent(failure.into())
+impl Drop for Opened {
+    fn drop(&mut self) {
+        if let Some(connection) = &self.0 {
+            connection.close_as(Closing::OutOfUse);
+        }
     }
+}
+
+/// A connection whose handshake has finished, and that has passed every check
+/// but those of trust and of the counter.
+pub(super) struct Shaken {
+    pub(super) quic: noq::Connection,
+    pub(super) shown: Shown,
+    pub(super) local: NodeId,
+    secret: SecretId,
+    pub(super) address: SocketAddr,
 }
 
 impl Inner {
@@ -203,13 +363,12 @@ impl Inner {
         }
     }
 
-    /// Take a connection from its first packets to where it can be used.
-    pub(super) async fn establish(
-        self: &Arc<Self>,
+    pub(super) async fn shake_hands(
+        &self,
         connecting: Connecting,
         terms: Terms,
-    ) -> Result<Connection, Failure> {
-        let first_address = connecting.remote_address();
+    ) -> Result<Shaken, Failure> {
+        let address = connecting.remote_address();
         // spec: MWIR#connection-opening
         let quic = match timeout(HANDSHAKE_LIMIT, connecting).await {
             Err(_) | Ok(Err(ConnectionError::TimedOut)) => return Err(Failure::NoAnswer),
@@ -221,70 +380,125 @@ impl Inner {
             }
             Ok(Ok(quic)) => quic,
         };
+        let refuse = |failure| {
+            quic.close(Closing::Refused.code(), b"");
+            Err(failure)
+        };
         let Some(outcome) = terms.handshake.outcome() else {
-            quic.close(REFUSED, b"");
-            return Err(Failure::NoAnswer);
+            return refuse(Failure::NoAnswer);
         };
 
-        let peer = outcome.shown.identity.node_id();
-        match self.check(outcome) {
-            Ok(peer_type) => Ok(Connection(Arc::new(Shared {
-                quic,
-                local: terms.local,
-                peer,
-                peer_type,
-                secret: terms.secret,
-                first_address,
-                reception: watch::Sender::new(Reception::Waiting),
-            }))),
-            Err(Refusal::Silent(failure)) => {
-                quic.close(REFUSED, b"");
-                Err(failure)
+        // spec: MWIR#connection-checks
+        let shown = outcome.shown;
+        let strongest = strongest(&self.accepted.mesh, &shown.mesh_key.mesh_algorithms);
+        if strongest != Some(outcome.presented) || strongest != Some(shown.mesh_key.key.algorithm())
+        {
+            return refuse(Failure::WeakAlgorithm);
+        }
+        let peer = shown.identity.node_id();
+        if self.changing.lock().unwrap().identity(peer).is_some() {
+            return refuse(Failure::Itself { peer });
+        }
+        Ok(Shaken {
+            quic,
+            shown,
+            local: terms.local,
+            secret: terms.secret,
+            address,
+        })
+    }
+
+    /// Take a connection from its first packets to where it can be used.
+    pub(super) async fn establish(
+        self: &Arc<Self>,
+        connecting: Connecting,
+        terms: Terms,
+    ) -> Result<Opened, Failure> {
+        let shaken = self.shake_hands(connecting, terms).await?;
+        let peer = shaken.shown.identity.node_id();
+        let standing = self.standing(peer);
+        if matches!(standing, Standing::Trusted(_)) {
+            self.check_counter(&shaken).await?;
+        }
+
+        let connection = Connection(Arc::new(Shared {
+            quic: shaken.quic,
+            number: self.next_connection(),
+            local: shaken.local,
+            peer,
+            peer_type: watch::Sender::new(None),
+            presented: Signed {
+                key: shaken.shown.identity,
+                statement: shaken.shown.statement,
+            },
+            secret: shaken.secret,
+            first_address: shaken.address,
+            opened: Instant::now(),
+            reception: watch::Sender::new(Reception::Waiting),
+            compared: watch::Sender::default(),
+        }));
+        match standing {
+            Standing::Trusted(_) => {}
+            // spec: MWIR#untrusted-nodes
+            Standing::Distrusted => {
+                let against = {
+                    let book = &self.changing.lock().unwrap().book;
+                    let entries = book.assessment().applied_against(peer);
+                    entries
+                        .filter_map(|id| book.signed(id).cloned())
+                        .collect::<Vec<_>>()
+                };
+                if streams::hand_over(&connection, &against).await {
+                    let _ = timeout(READING_LIMIT, connection.closed()).await;
+                }
+                connection.close_as(Closing::Refused);
+                return Err(Failure::NotTrusted { peer });
             }
-            Err(Refusal::Counter(highest)) => {
-                self.refuse_counter(&quic, terms.local, &highest).await;
-                Err(Failure::CounterBehind { peer })
+            Standing::Departed => {
+                connection.close_as(Closing::Refused);
+                return Err(Failure::NotTrusted { peer });
+            }
+            Standing::Unknown => {
+                let changing = self.changing.lock().unwrap();
+                let strangers = changing.connections.values();
+                if strangers.filter(|other| !other.is_trusted()).count() >= MAX_STRANGERS {
+                    connection.close_as(Closing::Refused);
+                    return Err(Failure::NotTrusted { peer });
+                }
+            }
+        }
+
+        let opened = Opened(Some(connection.clone()));
+        self.carry(&connection);
+        match timeout(APPROVALS_LIMIT, connection.trusted()).await {
+            Ok(true) => {
+                self.met(&connection);
+                Ok(opened)
+            }
+            Ok(false) | Err(_) => {
+                connection.close_as(Closing::Refused);
+                Err(Failure::NotTrusted { peer })
             }
         }
     }
 
-    /// The checks that every connection passes before anything else is done
-    /// with it.
+    /// Refuse the other end where it shows a lower counter than it has before.
     // spec: MWIR#connection-checks
-    fn check(&self, outcome: Outcome) -> Result<NodeType, Refusal> {
-        let shown = outcome.shown;
-        let peer = shown.identity.node_id();
-        let strongest = strongest(&self.accepted.mesh, &shown.mesh_key.mesh_algorithms);
-        if strongest != Some(outcome.presented) || strongest != Some(shown.mesh_key.key.algorithm())
-        {
-            return Err(Failure::WeakAlgorithm.into());
-        }
-
-        if self.identity(peer).is_some() {
-            return Err(Failure::Itself { peer }.into());
-        }
-        let peer_type = match self.trust.standing(peer).map_err(Failure::from)? {
-            Standing::Trusted(peer_type) => peer_type,
-            Standing::NotTrusted => return Err(Failure::NotTrusted { peer }.into()),
+    // spec: MIDN#counters
+    pub(super) async fn check_counter(self: &Arc<Self>, shaken: &Shaken) -> Result<(), Failure> {
+        let peer = shaken.shown.identity.node_id();
+        let highest = {
+            let book = &self.changing.lock().unwrap().book;
+            book.highest_seen(peer)
+                .filter(|(highest, _)| shaken.shown.mesh_key.counter < *highest)
+                .map(|(_, signed)| signed.statement.clone())
         };
-
-        // spec: MIDN#counters
-        let counter = shown.mesh_key.counter;
-        let book = &mut self.changing.lock().unwrap().book;
-        let highest = book.highest_seen(peer);
-        if let Some((highest, signed)) = highest
-            && counter < highest
-        {
-            return Err(Refusal::Counter(Box::new(signed.statement.clone())));
-        }
-        if highest.is_none_or(|(highest, _)| counter > highest) {
-            book.note_seen(Signed {
-                key: shown.identity,
-                statement: shown.statement,
-            })
-            .map_err(Failure::from)?;
-        }
-        Ok(peer_type)
+        let Some(highest) = highest else {
+            return Ok(());
+        };
+        self.refuse_counter(&shaken.quic, shaken.local, &highest)
+            .await;
+        Err(Failure::CounterBehind { peer })
     }
 
     // spec: MWIR#counter-refusals
@@ -314,18 +528,19 @@ impl Inner {
             () = send => {}
             () = receive => {}
         }
-        quic.close(REFUSED, b"");
+        quic.close(Closing::Refused.code(), b"");
     }
 
     /// Act on a refusal of this node's counter, and say whether it was one.
     // spec: MIDN#counters
     pub(super) async fn hear_refusal(&self, local: NodeId, statement: &[u8]) -> bool {
-        let handed = self
-            .identity(local)
-            .and_then(|identity| Statement::verify(statement, identity.public()).ok());
-        let Some(crate::statement::Content::MeshKey(said)) =
-            handed.as_ref().and_then(Statement::understood)
-        else {
+        let handed = {
+            let changing = self.changing.lock().unwrap();
+            changing
+                .identity(local)
+                .and_then(|identity| Statement::verify(statement, identity.public()).ok())
+        };
+        let Some(Content::MeshKey(said)) = handed.as_ref().and_then(Statement::understood) else {
             return false;
         };
         if let Err(error) = self.overtaken(local, said.counter).await {
@@ -336,33 +551,44 @@ impl Inner {
     }
 
     /// Set going what every connection carries, for as long as it is open.
-    pub(super) fn carry(self: &Arc<Self>, connection: &Connection) {
+    fn carry(self: &Arc<Self>, connection: &Connection) {
         let number = connection.number();
-        self.changing
-            .lock()
-            .unwrap()
-            .connections
-            .insert(number, connection.clone());
-        // Trust can have gone between the check and the connection being where
-        // `trust_changed` finds it.
-        if let Ok(Standing::NotTrusted) = self.trust.standing(connection.peer()) {
-            connection.close();
+        {
+            let changing = &mut *self.changing.lock().unwrap();
+            changing.connections.insert(number, connection.clone());
+            self.follow(changing, connection);
         }
 
         let inner = self.clone();
         let connection = connection.clone();
         tokio::spawn(async move {
-            tokio::select! {
-                () = connection.closed() => {}
-                ((), ()) = async {
-                    tokio::join!(
-                        inner.send_statements(&connection),
-                        inner.receive_streams(&connection),
-                    )
-                } => {}
-            }
-            inner.changing.lock().unwrap().connections.remove(&number);
+            tokio::join!(
+                async {
+                    tokio::select! {
+                        _ = connection.closed() => {}
+                        () = inner.send_statements(&connection) => {}
+                    }
+                },
+                // Whatever reached this node ahead of the end of the connection
+                // is still taken in.
+                inner.receive_streams(&connection),
+            );
+            connection.closed().await;
+            inner.parted(&connection);
         });
+    }
+
+    /// Go on from a connection having opened with a node that is trusted.
+    fn met(&self, _connection: &Connection) {
+        // spec: MTRU#approvals
+        self.judged();
+        self.announce_if_old();
+    }
+
+    /// Go on from the end of a connection.
+    fn parted(&self, connection: &Connection) {
+        let changing: &mut Changing = &mut self.changing.lock().unwrap();
+        changing.connections.remove(&connection.number());
     }
 
     /// Answer everyone who opens a connection under an accepted secret.
@@ -380,33 +606,41 @@ impl Inner {
     }
 
     async fn answer(self: &Arc<Self>, arrival: Arrival) -> Result<Connection, Failure> {
-        // spec: MWIR#first-packets
-        // spec: MIDN#several-identities
-        let local = self
-            .identities
-            .iter()
-            .map(|identity| identity.node_id())
-            .find(|node| arrival.is_for(*node))
-            .unwrap_or_else(|| self.primary().node_id());
         let secret = arrival.secret().id();
-        let (presenting, required) = {
+        let (local, mesh) = {
             let changing = self.changing.lock().unwrap();
-            let besides = changing
-                .besides
+            // spec: MWIR#first-packets
+            // spec: MIDN#several-identities
+            let local = changing
+                .book
+                .identities()
                 .iter()
-                .find(|besides| besides.secret == *arrival.secret());
-            match besides {
-                // spec: MWIR#node-certificates
-                Some(besides) => (besides.left.unwrap_or(self.mesh), besides.left),
-                None => (self.mesh, Some(self.mesh)),
-            }
+                .copied()
+                .find(|node| arrival.is_for(*node))
+                .unwrap_or_else(|| changing.primary().node_id());
+            // spec: MWIR#node-certificates
+            let former = changing
+                .former
+                .iter()
+                .find(|former| former.secret == *arrival.secret());
+            (local, former.map_or(self.mesh, |former| former.mesh))
         };
-        let terms = self.terms(local, presenting, secret, required, None);
+        let terms = self.terms(local, mesh, secret, Some(mesh), None);
         let connecting = arrival
             .accept(terms.handshake.server())
             .map_err(|source| Failure::Lost { source })?;
-        let connection = self.establish(connecting, terms).await?;
-        self.carry(&connection);
-        Ok(connection)
+        Ok(self.establish(connecting, terms).await?.take())
+    }
+
+    /// What this node asks of the other end, for how far its lists go.
+    // spec: MWIR#held-statements
+    pub(super) fn asks(&self, connection: &Connection) -> Asks {
+        if !connection.is_trusted() {
+            Asks::Approvals
+        } else if self.changing.lock().unwrap().has_signer() {
+            Asks::Both
+        } else {
+            Asks::Main
+        }
     }
 }

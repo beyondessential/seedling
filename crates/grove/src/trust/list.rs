@@ -63,7 +63,7 @@ pub enum EntryState {
 }
 
 /// Whom a node trusts, and what follows from each distrust entry.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Assessment {
     /// Every node that would be trusted were there no distrust entries,
     /// departed ones among them.

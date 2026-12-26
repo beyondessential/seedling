@@ -6,19 +6,18 @@ use tracing::debug;
 
 use super::{
     Event, Inner, Node,
-    connection::{Connection, Failure, HANDSHAKE_LIMIT, Reception},
+    connection::{APPROVALS_LIMIT, Connection, Failure, Opened, Reception},
 };
-use crate::{
-    id::{MeshId, NodeId},
-    secret::StealthSecret,
-    state::StateError,
-    trust::CannotTell,
-};
+use crate::{id::NodeId, secret::StealthSecret, state::StateError, transport::Closing};
 
 /// How long the current stealth secret has to itself before a former one is
 /// tried beside it, and each of those before the next. It is long enough for a
 /// lost first packet to have been sent again.
 const HEAD_START: Duration = Duration::from_secs(2);
+
+/// How long the other end has to show that it takes the connection, which it may
+/// do only once approvals of this node have reached it.
+const WELCOME_LIMIT: Duration = APPROVALS_LIMIT.saturating_add(Duration::from_secs(5));
 
 /// How often to connect again when either end has just recovered its counter.
 const ATTEMPTS: u32 = 3;
@@ -41,17 +40,9 @@ pub enum ConnectError {
     #[snafu(display("{node} is not trusted"))]
     NotTrusted { node: NodeId },
     #[snafu(display("{source}"), context(false))]
-    CannotTell { source: CannotTell },
-    #[snafu(display("{source}"), context(false))]
     State { source: StateError },
     #[snafu(display("the counters of the two nodes could not be settled"))]
     Counter,
-}
-
-struct Secret {
-    secret: StealthSecret,
-    /// The mesh the other end has to be in.
-    required: Option<MeshId>,
 }
 
 impl Node {
@@ -67,21 +58,6 @@ impl Node {
     ) -> Result<Connection, ConnectError> {
         self.inner.connect(node, addresses).await
     }
-
-    /// Connect under a stealth secret that isn't one of the mesh's, as one from
-    /// an invite isn't.
-    pub async fn connect_under(
-        &self,
-        secret: StealthSecret,
-        node: Option<NodeId>,
-        addresses: &[SocketAddr],
-    ) -> Result<Connection, ConnectError> {
-        let secret = Secret {
-            secret,
-            required: None,
-        };
-        self.inner.dial(&[secret], node, addresses).await
-    }
 }
 
 impl Inner {
@@ -93,11 +69,7 @@ impl Inner {
         let secrets: Vec<_> = {
             let changing = self.changing.lock().unwrap();
             let held = changing.book.secrets().iter();
-            held.map(|held| Secret {
-                secret: held.secret.clone(),
-                required: Some(self.mesh),
-            })
-            .collect()
+            held.map(|held| held.secret.clone()).collect()
         };
         self.dial(&secrets, node, addresses).await
     }
@@ -121,7 +93,7 @@ impl Inner {
 
     async fn dial(
         self: &Arc<Self>,
-        secrets: &[Secret],
+        secrets: &[StealthSecret],
         node: Option<NodeId>,
         addresses: &[SocketAddr],
     ) -> Result<Connection, ConnectError> {
@@ -134,17 +106,16 @@ impl Inner {
         for attempt in 0..ATTEMPTS {
             tokio::time::sleep(RECOVERING * attempt).await;
             let connection = match self.race(secrets, node, addresses).await {
-                Ok(connection) => connection,
+                Ok(opened) => opened.take(),
                 Err(Failure::CounterBehind { .. }) => continue,
                 Err(failure) => return Err(failure.into()),
             };
-            self.carry(&connection);
-            match timeout(HANDSHAKE_LIMIT, connection.reception()).await {
+            match timeout(WELCOME_LIMIT, connection.reception()).await {
                 Ok(Reception::Welcome) => return Ok(connection),
-                Ok(Reception::CounterRefused) => connection.close(),
+                Ok(Reception::CounterRefused) => connection.close_as(Closing::Refused),
                 Ok(Reception::Waiting) => return RefusedByPeerSnafu.fail(),
                 Err(_) => {
-                    connection.close();
+                    connection.close_as(Closing::Refused);
                     return NoAnswerSnafu.fail();
                 }
             }
@@ -155,23 +126,23 @@ impl Inner {
     /// Try every address under every secret, and take the first to connect.
     async fn race(
         self: &Arc<Self>,
-        secrets: &[Secret],
+        secrets: &[StealthSecret],
         node: Option<NodeId>,
         addresses: &[SocketAddr],
-    ) -> Result<Connection, Failure> {
+    ) -> Result<Opened, Failure> {
         let mut attempts = JoinSet::new();
         for (nth, secret) in secrets.iter().enumerate() {
             for address in addresses {
                 let inner = self.clone();
                 let address = *address;
-                let required = secret.required;
-                let secret = secret.secret.clone();
+                let secret = secret.clone();
                 attempts.spawn(async move {
                     tokio::time::sleep(HEAD_START * nth as u32).await;
                     // spec: MWIR#connection-opening
                     // spec: MIDN#several-identities
-                    let local = inner.primary().node_id();
-                    let terms = inner.terms(local, inner.mesh, secret.id(), required, node);
+                    let local = inner.changing.lock().unwrap().primary().node_id();
+                    let mesh = inner.mesh;
+                    let terms = inner.terms(local, mesh, secret.id(), Some(mesh), node);
                     let connecting = inner
                         .transport
                         .connect(address, secret, node, terms.handshake.client())
@@ -187,7 +158,7 @@ impl Inner {
         let mut failed = Failure::NoAnswer;
         while let Some(attempt) = attempts.join_next().await {
             match attempt {
-                Ok(Ok(connection)) => return Ok(connection),
+                Ok(Ok(opened)) => return Ok(opened),
                 Ok(Err(failure)) if failure.is_final(node) => return Err(failure),
                 Ok(Err(Failure::NoAnswer)) => {}
                 Ok(Err(failure)) => failed = failure,
@@ -205,7 +176,7 @@ impl Failure {
             Self::CounterBehind { peer } | Self::NotTrusted { peer } | Self::Itself { peer } => {
                 Some(*peer) == node
             }
-            Self::State { .. } | Self::CannotTell { .. } => true,
+            Self::State { .. } => true,
             Self::NoAnswer | Self::Lost { .. } | Self::Certificate { .. } | Self::WeakAlgorithm => {
                 false
             }
@@ -219,7 +190,6 @@ impl From<Failure> for ConnectError {
             Failure::NoAnswer => Self::NoAnswer,
             Failure::Lost { .. } => Self::RefusedByPeer,
             Failure::NotTrusted { peer } => Self::NotTrusted { node: peer },
-            Failure::CannotTell { source } => source.into(),
             Failure::State { source } => source.into(),
             Failure::CounterBehind { .. } => Self::Counter,
             Failure::Certificate { .. } | Failure::WeakAlgorithm | Failure::Itself { .. } => {

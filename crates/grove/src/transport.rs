@@ -143,8 +143,8 @@ impl Transport {
         self.endpoint.connect_with(config, address, "mesh")
     }
 
-    pub(crate) fn close(&self) {
-        self.endpoint.close(REFUSED, b"");
+    pub(crate) fn close(&self, closing: Closing) {
+        self.endpoint.close(closing.code(), b"");
     }
 
     pub(crate) async fn wait_idle(&self) {
@@ -152,8 +152,27 @@ impl Transport {
     }
 }
 
-// spec: MWIR#connection-checks
-pub(crate) const REFUSED: VarInt = VarInt::from_u32(1);
+/// Why a connection is closed.
+// spec: MWIR#closing-connections
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Closing {
+    Refused,
+    OutOfUse,
+    /// The other end is to connect again if it has a use for a connection.
+    Again,
+}
+
+impl Closing {
+    pub(crate) const ALL: [Self; 3] = [Self::Refused, Self::OutOfUse, Self::Again];
+
+    pub(crate) const fn code(self) -> VarInt {
+        VarInt::from_u32(match self {
+            Self::Refused => 1,
+            Self::OutOfUse => 2,
+            Self::Again => 3,
+        })
+    }
+}
 
 /// A connection someone is opening under a secret the node accepts.
 pub(crate) struct Arrival {

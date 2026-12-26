@@ -3,7 +3,10 @@
 //! Nothing here reads a clock, a socket or a disk, so that a review of a change
 //! and the change itself come from the same functions.
 
-pub(crate) use self::list::{Assessment, Standpoint, TrustList};
+pub(crate) use self::{
+    list::{Assessment, Standpoint, TrustList},
+    review::{Plan, Position},
+};
 pub use self::{
     list::{Decision, EntryState},
     review::{Choices, EntryOutcome, LetIn, Review, ReviewError, Subject},

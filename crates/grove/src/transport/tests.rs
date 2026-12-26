@@ -212,7 +212,7 @@ async fn recording(network: &Network, secret: &StealthSecret) -> Vec<Datagram> {
     network.forget();
     let opener = opener(network);
     let connection = open(&opener, secret).await.expect("connected");
-    connection.close(REFUSED, b"");
+    connection.close(Closing::Refused.code(), b"");
     settle().await;
     network.recorded()
 }

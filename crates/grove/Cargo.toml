@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+base64 = "0.23.1"
 bytes = "1.12.2"
 minicbor = { version = "2.3.1", features = ["std"] }
 noq-proto = { version = "1.7.0", default-features = false, features = ["aws-lc-rs", "rustls"] }

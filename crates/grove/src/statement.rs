@@ -313,6 +313,18 @@ pub struct Signed {
 }
 
 impl Signed {
+    pub(crate) fn by(identity: &IdentityKey, mesh: MeshId, content: Content) -> Self {
+        Self {
+            key: identity.public().clone(),
+            statement: Statement::sign(identity, mesh, content),
+        }
+    }
+
+    /// Names the statement, whoever's key came with it.
+    pub fn id(&self) -> StatementId {
+        self.statement.id()
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         encode_passed(Some(&self.key), &self.statement)
     }
@@ -441,10 +453,10 @@ impl<'a> Unverified<'a> {
 }
 
 /// The fields of a statement's body, each still encoded.
-struct Fields<'a>(BTreeMap<i128, &'a [u8]>);
+pub(crate) struct Fields<'a>(BTreeMap<i128, &'a [u8]>);
 
 impl<'a> Fields<'a> {
-    fn decode(body: &'a [u8]) -> Result<Self, Invalid> {
+    pub(crate) fn decode(body: &'a [u8]) -> Result<Self, Invalid> {
         // spec: MWIR#signed-statements
         if !cbor::is_deterministic(body) {
             return Err(Invalid::Encoding);
@@ -462,6 +474,26 @@ impl<'a> Fields<'a> {
         Ok(Self(fields))
     }
 
+    /// Whether it has a field with a negative key, which is a limit not known
+    /// here on anything but a distrust entry.
+    // spec: MWIR#unknown-fields
+    pub(crate) fn is_limited(&self) -> bool {
+        self.0.keys().any(|field| *field < 0)
+    }
+
+    // spec: MWIR#announcements
+    pub(crate) fn addresses(&self, field: i64) -> Result<Vec<SocketAddr>, Invalid> {
+        self.list(field, decode_address)
+    }
+
+    /// The first `most` names, less any of those that is no DNS name.
+    // spec: MWIR#announcements
+    pub(crate) fn names(&self, field: i64, most: usize) -> Result<Vec<NamedPort>, Invalid> {
+        let mut names = self.list(field, decode_name)?;
+        names.truncate(most);
+        Ok(names.into_iter().flatten().collect())
+    }
+
     fn get(&self, field: i64) -> Result<Decoder<'a>, Invalid> {
         self.0
             .get(&field.into())
@@ -469,15 +501,15 @@ impl<'a> Fields<'a> {
             .ok_or(Invalid::Field)
     }
 
-    fn unsigned(&self, field: i64) -> Result<u64, Invalid> {
+    pub(crate) fn unsigned(&self, field: i64) -> Result<u64, Invalid> {
         self.get(field)?.u64().map_err(|_| Invalid::Field)
     }
 
-    fn boolean(&self, field: i64) -> Result<bool, Invalid> {
+    pub(crate) fn boolean(&self, field: i64) -> Result<bool, Invalid> {
         self.get(field)?.bool().map_err(|_| Invalid::Field)
     }
 
-    fn node(&self, field: i64) -> Result<NodeId, Invalid> {
+    pub(crate) fn node(&self, field: i64) -> Result<NodeId, Invalid> {
         self.array(field).map(NodeId::from_bytes)
     }
 
@@ -502,11 +534,11 @@ impl<'a> Fields<'a> {
         self.get(field).ok()?.str().ok()?.parse().ok()
     }
 
-    fn bytes(&self, field: i64) -> Result<&'a [u8], Invalid> {
+    pub(crate) fn bytes(&self, field: i64) -> Result<&'a [u8], Invalid> {
         self.get(field)?.bytes().map_err(|_| Invalid::Field)
     }
 
-    fn array<const N: usize>(&self, field: i64) -> Result<[u8; N], Invalid> {
+    pub(crate) fn array<const N: usize>(&self, field: i64) -> Result<[u8; N], Invalid> {
         self.bytes(field)?.try_into().map_err(|_| Invalid::Field)
     }
 
@@ -548,17 +580,13 @@ impl<'a> Fields<'a> {
             }),
             kind::ANNOUNCEMENT => Content::Announcement(Announcement {
                 number: self.announcement_number(field::ANNOUNCEMENT_NUMBER)?,
-                addresses: self.list(field::ADDRESSES, decode_address)?,
+                addresses: self.addresses(field::ADDRESSES)?,
                 learned: {
-                    let mut learned = self.list(field::LEARNED, decode_address)?;
+                    let mut learned = self.addresses(field::LEARNED)?;
                     learned.truncate(MAX_LEARNED);
                     learned
                 },
-                names: {
-                    let mut names = self.list(field::NAMES, decode_name)?;
-                    names.truncate(MAX_NAMES);
-                    names.into_iter().flatten().collect()
-                },
+                names: self.names(field::NAMES, MAX_NAMES)?,
                 description: self.description(field::DESCRIPTION),
                 latest_secret: LatestSecret {
                     number: self.unsigned(field::LATEST_NUMBER)?,
@@ -623,7 +651,7 @@ fn decode_array<const N: usize>(decoder: &mut Decoder<'_>) -> Result<[u8; N], In
 
 /// A name of the right type, or nothing where what it holds is no DNS name.
 // spec: MWIR#announcements
-pub(crate) fn decode_name(decoder: &mut Decoder<'_>) -> Result<Option<NamedPort>, Invalid> {
+fn decode_name(decoder: &mut Decoder<'_>) -> Result<Option<NamedPort>, Invalid> {
     if !matches!(decoder.array(), Ok(Some(2))) {
         return Err(Invalid::Field);
     }
@@ -633,7 +661,7 @@ pub(crate) fn decode_name(decoder: &mut Decoder<'_>) -> Result<Option<NamedPort>
 }
 
 // spec: MWIR#announcements
-pub(crate) fn decode_address(decoder: &mut Decoder<'_>) -> Result<SocketAddr, Invalid> {
+fn decode_address(decoder: &mut Decoder<'_>) -> Result<SocketAddr, Invalid> {
     if !matches!(decoder.array(), Ok(Some(2))) {
         return Err(Invalid::Field);
     }

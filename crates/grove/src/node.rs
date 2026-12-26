@@ -3,44 +3,58 @@
 use std::{
     collections::{BTreeSet, HashMap},
     io,
-    net::{IpAddr, SocketAddr, UdpSocket},
-    sync::{Arc, Mutex},
+    net::{SocketAddr, UdpSocket},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
 use noq::{AsyncUdpSocket, Runtime, TokioRuntime};
 use rand::RngExt;
 use rustls::sign::CertifiedKey;
-use snafu::{OptionExt, ResultExt, Snafu};
+use snafu::{OptionExt, ResultExt, Snafu, ensure};
 use tokio::{
     sync::{mpsc, watch},
     task::AbortHandle,
+    time::Instant,
 };
-use tracing::{debug, error, warn};
+use tracing::{debug, error};
 
 use crate::{
-    book::{Book, BookError, ConnectionNumber, HeldSecret},
+    address::{Description, NamedPort, announceable},
+    book::{Book, BookError, ConnectionNumber, mesh_of_one},
     certificate,
     handshake::Credential,
     id::{MeshId, NodeId},
     key::{Accepted, IdentityKey, MeshKey},
     secret::{SecretId, StealthSecret},
-    state::{State, StateError},
+    state::{Asker, HeldSecret, State, StateError},
     statement::{
-        Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretStatement, Signed,
-        Statement,
+        Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretEnding, SecretStatement,
+        Signed, Statement,
     },
-    transport::Transport,
-    trust::{CannotTell, NodeType, Standing, Trust},
+    transport::{Closing, Transport},
+    trust::{NodeType, Standing},
 };
 
+pub use self::{
+    connection::{Connection, End},
+    dial::ConnectError,
+    trusting::{ChangeError, Left},
+};
 #[cfg(fuzzing)]
-pub(crate) use self::streams::{Signers, decode_retired};
-pub use self::{connection::Connection, dial::ConnectError};
+pub(crate) use self::{
+    held::{Summary, decode_buckets, decode_named},
+    streams::{Signers, decode_retired},
+};
 
 mod connection;
 mod dial;
+mod held;
 mod streams;
+mod trusting;
 
 #[cfg(test)]
 mod tests;
@@ -48,32 +62,52 @@ mod tests;
 /// How many things a node waits to tell the program around it.
 const EVENTS: usize = 64;
 
+/// How often a node looks at what changes with time alone.
+const TICK: Duration = Duration::from_secs(60 * 60);
+
+// spec: MCON#finding-peers
+const ANNOUNCE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 /// What a node is made from.
 pub struct Config {
-    /// The mesh it is in. A node that has not joined one names a mesh of its
-    /// own.
-    pub mesh: MeshId,
-    /// Its identities, the primary one first.
+    /// The keys of its identities, in any order. Those that its state names
+    /// have to be among them, and any other is left alone.
     pub identities: Vec<IdentityKey>,
-    /// Where it can be reached.
-    pub addresses: Vec<SocketAddr>,
+    pub announces: Announces,
+    /// What it has saved, in which a mesh has to have been [begun](begin).
     pub state: Arc<dyn State>,
-    pub trust: Arc<dyn Trust>,
+}
+
+/// What a node says of itself to the others.
+// spec: MWIR#announcements
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Announces {
+    /// Where it can be reached, less any address that means nothing to another
+    /// node.
+    pub addresses: Vec<SocketAddr>,
+    pub names: Vec<NamedPort>,
+    pub description: Option<Description>,
+}
+
+/// Begin a mesh of one with a host in it, in state that has none yet.
+// spec: MJN#meshes-of-one
+pub fn begin(state: &dyn State, identity: &IdentityKey) -> Result<MeshId, StateError> {
+    let (mesh, changes) = mesh_of_one(identity);
+    state.save(&changes)?;
+    Ok(mesh)
 }
 
 #[derive(Debug, Snafu)]
 pub enum NodeError {
-    #[snafu(display("a node needs an identity"))]
-    NoIdentity,
+    #[snafu(display("the key of the identity {node} is missing"))]
+    MissingKey { node: NodeId },
     #[snafu(display("{source}"), context(false))]
     Book { source: BookError },
     #[snafu(display("{source}"), context(false))]
     State { source: StateError },
     #[snafu(display("the socket could not be used: {source}"))]
     Socket { source: io::Error },
-    #[snafu(display("{source}"), context(false))]
-    Trust { source: CannotTell },
-    #[snafu(display("only a host signer rotates the stealth secret"))]
+    #[snafu(display("only a host signer rotates or ends a stealth secret"))]
     NotHostSigner,
     #[snafu(display("the mesh has no stealth secret yet"))]
     NoSecret,
@@ -103,31 +137,32 @@ impl Events {
     }
 }
 
-/// A stealth secret accepted besides those of the mesh.
-struct Besides {
+/// A stealth secret of a mesh that this node has left.
+struct Former {
     secret: StealthSecret,
-    /// The mesh it is of, where this node was once in that mesh.
-    left: Option<MeshId>,
+    mesh: MeshId,
 }
 
 /// Everything about a node that changes as it runs.
 struct Changing {
     book: Book,
+    /// The primary one first.
+    identities: Vec<Arc<IdentityKey>>,
     credentials: HashMap<(NodeId, MeshId), Vec<Credential>>,
     /// How often each identity has been overtaken since the node started.
     overtaken: HashMap<NodeId, u32>,
-    besides: Vec<Besides>,
-    addresses: Vec<SocketAddr>,
+    former: Vec<Former>,
+    announces: Announces,
+    announced_at: Instant,
     connections: HashMap<ConnectionNumber, Connection>,
 }
 
 struct Inner {
     mesh: MeshId,
     accepted: Accepted,
-    identities: Vec<IdentityKey>,
-    trust: Arc<dyn Trust>,
     transport: Transport,
     changing: Mutex<Changing>,
+    connections_so_far: AtomicU64,
     /// The revision of the book, for those that pass on what is in it.
     revision: watch::Sender<u64>,
     events: mpsc::Sender<Event>,
@@ -141,7 +176,7 @@ struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.inner.transport.close();
+        self.inner.transport.close(Closing::Again);
         for task in &self.tasks {
             task.abort();
         }
@@ -176,34 +211,42 @@ impl Node {
         config: Config,
         accepted: Accepted,
     ) -> Result<(Self, Events), NodeError> {
-        if config.identities.is_empty() {
-            return NoIdentitySnafu.fail();
-        }
         let book = Book::open(config.state)?;
+        let mut keys: Vec<_> = config.identities.into_iter().map(Arc::new).collect();
+        let identities = book
+            .identities()
+            .iter()
+            .map(|node| {
+                let held = keys.iter().position(|key| key.node_id() == *node);
+                Ok(keys.swap_remove(held.context(MissingKeySnafu { node: *node })?))
+            })
+            .collect::<Result<_, NodeError>>()?;
         let (events, receiver) = mpsc::channel(EVENTS);
         let inner = Arc::new(Inner {
-            mesh: config.mesh,
+            mesh: book.mesh(),
             accepted,
-            identities: config.identities,
-            trust: config.trust,
             transport: Transport::new(socket).context(SocketSnafu)?,
+            connections_so_far: AtomicU64::new(0),
             revision: watch::Sender::new(book.revision()),
             changing: Mutex::new(Changing {
                 book,
+                identities,
                 credentials: HashMap::new(),
                 overtaken: HashMap::new(),
-                besides: Vec::new(),
-                addresses: announceable(config.addresses),
+                former: Vec::new(),
+                announces: config.announces.kept(),
+                announced_at: Instant::now(),
                 connections: HashMap::new(),
             }),
             events,
         });
         // spec: MIDN#mesh-keys
         inner.renew_mesh_keys()?;
-        inner.changed();
+        inner.judged();
         let tasks = vec![
             tokio::spawn(inner.clone().answer_everyone()).abort_handle(),
             tokio::spawn(inner.clone().renew_from_time_to_time()).abort_handle(),
+            tokio::spawn(inner.clone().tick()).abort_handle(),
         ];
         let running = Arc::new(Running {
             inner: inner.clone(),
@@ -221,110 +264,105 @@ impl Node {
     }
 
     /// Every identity of the node, the primary one first.
-    pub fn identities(&self) -> impl Iterator<Item = NodeId> {
-        self.inner.identities.iter().map(IdentityKey::node_id)
+    pub fn identities(&self) -> Vec<NodeId> {
+        let changing = self.inner.changing.lock().unwrap();
+        changing.book.identities().to_vec()
     }
 
-    /// Hold a stealth secret of the mesh that came by some other way than a
-    /// statement: the one it began with, or one from an invite.
-    pub fn hold_secret(&self, number: u64, secret: StealthSecret) -> Result<(), NodeError> {
-        let changed = self
-            .inner
-            .changing
-            .lock()
-            .unwrap()
-            .book
-            .hold_secret(number, secret, None, None)?;
-        if changed {
-            self.inner.secrets_changed();
-        }
-        Ok(())
-    }
-
-    /// Accept a stealth secret that isn't one of the mesh's, until
-    /// [`Self::stop_accepting`] or the end of the run. Where it is of a mesh
-    /// that this node has left, naming that mesh has connections under it use
-    /// certificates that name it too.
+    /// Accept a stealth secret of a mesh that this node has left, until
+    /// [`Self::stop_answering`] or the end of the run. Whoever connects under it
+    /// is shown certificates that name that mesh.
     // spec: MCON#stealth-secrets
-    pub fn accept_besides(
-        &self,
-        secret: StealthSecret,
-        left: Option<MeshId>,
-    ) -> Result<(), NodeError> {
+    pub fn answer_stragglers(&self, secret: StealthSecret, mesh: MeshId) -> Result<(), NodeError> {
         self.inner
             .changing
             .lock()
             .unwrap()
-            .besides
-            .push(Besides { secret, left });
-        if left.is_some() {
-            self.inner.renew_mesh_keys()?;
-        }
+            .former
+            .push(Former { secret, mesh });
+        self.inner.renew_mesh_keys()?;
         self.inner.changed();
         Ok(())
     }
 
-    /// Stop accepting a secret that [`Self::accept_besides`] had accepted.
-    pub fn stop_accepting(&self, id: SecretId) {
+    /// Stop accepting a secret given to [`Self::answer_stragglers`].
+    pub fn stop_answering(&self, id: SecretId) {
         self.inner
             .changing
             .lock()
             .unwrap()
-            .besides
-            .retain(|besides| besides.secret.id() != id);
+            .former
+            .retain(|former| former.secret.id() != id);
         self.inner.changed();
     }
 
     /// Give the mesh a new stealth secret, which spreads to every node.
     // spec: MCON#rotation
-    pub fn rotate_secret(&self) -> Result<SecretId, NodeError> {
-        let identity = self.inner.primary();
-        match self.inner.trust.standing(identity.node_id())? {
-            Standing::Trusted(NodeType {
-                host: true,
-                signer: true,
-            }) => {}
-            _ => return NotHostSignerSnafu.fail(),
-        }
-
+    pub fn rotate_secret(&self, asked_by: &Asker) -> Result<SecretId, NodeError> {
         let secret = StealthSecret::generate();
         let id = secret.id();
         {
             let mut changing = self.inner.changing.lock().unwrap();
+            ensure!(changing.is_host_signer(), NotHostSignerSnafu);
             let current = changing.book.current_secret().context(NoSecretSnafu)?;
             let number = current
                 .number
                 .checked_add(1)
                 .context(SecretNumberSpentSnafu)?;
-            let statement = Statement::sign(
-                identity,
-                self.inner.mesh,
-                Content::Secret(SecretStatement {
-                    number,
-                    secret: secret.clone(),
-                }),
-            );
-            let signed = Signed {
-                key: identity.public().clone(),
-                statement,
+            let signed = changing.sign(Content::Secret(SecretStatement {
+                number,
+                secret: secret.clone(),
+            }));
+            let held = HeldSecret {
+                number,
+                secret,
+                signed: Some(signed),
             };
-            changing
-                .book
-                .hold_secret(number, secret, Some(signed), None)?;
+            changing.book.hold_secret(held, None, Some(asked_by))?;
         }
         self.inner.secrets_changed();
         Ok(id)
     }
 
+    /// End every former stealth secret, whoever still needs one, and say how
+    /// many that was.
+    // spec: MCON#rotation
+    pub fn end_former_secrets(&self, asked_by: &Asker) -> Result<usize, NodeError> {
+        let count = {
+            let mut changing = self.inner.changing.lock().unwrap();
+            ensure!(changing.is_host_signer(), NotHostSignerSnafu);
+            let secrets: Vec<_> = changing
+                .book
+                .secrets()
+                .iter()
+                .skip(1)
+                .map(|held| held.secret.id())
+                .collect();
+            if secrets.is_empty() {
+                return Ok(0);
+            }
+            let count = secrets.len();
+            let signed = changing.sign(Content::SecretEnding(SecretEnding { secrets }));
+            changing
+                .book
+                .hold_ending(signed, None, Some((count, asked_by)))?;
+            count
+        };
+        self.inner.changed();
+        self.inner.retire_ended();
+        Ok(count)
+    }
+
     /// The trusted nodes that are not known to hold the current stealth secret.
     // spec: MCON#rotation
-    pub fn nodes_behind(&self) -> Result<Vec<NodeId>, NodeError> {
-        let others = self.inner.trusted_others()?;
+    pub fn nodes_behind(&self) -> Vec<NodeId> {
         let changing = self.inner.changing.lock().unwrap();
-        Ok(others
-            .into_iter()
+        changing
+            .book
+            .others()
+            .map(|(node, _)| node)
             .filter(|node| !changing.book.is_up_to_date(*node))
-            .collect())
+            .collect()
     }
 
     /// The stealth secrets of the mesh that the node accepts, the current one
@@ -335,19 +373,18 @@ impl Node {
         secrets.iter().map(|held| held.secret.id()).collect()
     }
 
-    /// Say where the node can be reached, in place of anywhere said before.
-    /// Addresses that mean nothing to another node are left out.
+    /// Announce this in place of anything before.
     // spec: MCON#finding-peers
-    pub fn set_addresses(&self, addresses: Vec<SocketAddr>) -> Result<(), NodeError> {
-        let addresses = announceable(addresses);
+    pub fn announce(&self, announces: Announces) -> Result<(), NodeError> {
+        let announces = announces.kept();
         {
             let mut changing = self.inner.changing.lock().unwrap();
-            if changing.addresses == addresses {
+            if changing.announces == announces {
                 return Ok(());
             }
-            let before = std::mem::replace(&mut changing.addresses, addresses);
+            let before = std::mem::replace(&mut changing.announces, announces);
             if let Err(error) = self.inner.announce(&mut changing) {
-                changing.addresses = before;
+                changing.announces = before;
                 return Err(error);
             }
         }
@@ -355,69 +392,76 @@ impl Node {
         Ok(())
     }
 
-    /// Where a node last said it can be reached.
-    pub fn announced_addresses(&self, node: NodeId) -> Vec<SocketAddr> {
+    /// What a node last said of itself.
+    pub fn announced(&self, node: NodeId) -> Option<Announcement> {
         let changing = self.inner.changing.lock().unwrap();
-        let announced = changing.book.announced(node);
-        match announced.and_then(|signed| signed.statement.understood()) {
-            Some(Content::Announcement(said)) => said.addresses.clone(),
-            _ => Vec::new(),
-        }
+        changing.book.announced(node).cloned()
     }
 
-    /// Look again at who is trusted: close the connections with nodes that no
-    /// longer are, and retire the secrets that only they were waited for over.
-    ///
-    /// Where it could not be told whether some node is trusted, its connections
-    /// are left as they are and this returns the error, to be called again.
-    // spec: MTRU#distrust-entries
-    pub fn trust_changed(&self) -> Result<(), CannotTell> {
-        let connections: Vec<_> = {
-            let changing = self.inner.changing.lock().unwrap();
-            changing.connections.values().cloned().collect()
-        };
-        let mut told = Ok(());
-        for connection in connections {
-            match self.inner.trust.standing(connection.peer()) {
-                Ok(Standing::Trusted(_)) => {}
-                Ok(Standing::NotTrusted) => connection.close(),
-                Err(CannotTell) => told = Err(CannotTell),
-            }
-        }
-        self.inner.retire_outdated();
-        told
-    }
-
-    /// Every connection now open.
+    /// Every connection now open with a node that is trusted.
     pub fn connections(&self) -> Vec<Connection> {
         let changing = self.inner.changing.lock().unwrap();
-        changing.connections.values().cloned().collect()
+        let connections = changing.connections.values();
+        connections
+            .filter(|connection| connection.is_trusted() && !connection.is_closed())
+            .cloned()
+            .collect()
     }
 
     /// Close every connection, and wait for the other ends to hear of it.
     pub async fn close(&self) {
-        self.running.inner.transport.close();
+        self.inner.transport.close(Closing::Again);
         self.inner.transport.wait_idle().await;
     }
 }
 
-impl Inner {
-    fn primary(&self) -> &IdentityKey {
+impl Announces {
+    /// What other nodes would take of this.
+    // spec: MWIR#announcements
+    fn kept(mut self) -> Self {
+        self.addresses = announceable(self.addresses);
+        self
+    }
+}
+
+impl Changing {
+    fn primary(&self) -> &Arc<IdentityKey> {
         &self.identities[0]
     }
 
-    fn identity(&self, node: NodeId) -> Option<&IdentityKey> {
+    fn identity(&self, node: NodeId) -> Option<&Arc<IdentityKey>> {
         self.identities
             .iter()
             .find(|identity| identity.node_id() == node)
     }
 
-    fn trusted_others(&self) -> Result<Vec<NodeId>, CannotTell> {
-        let mut trusted = self.trust.trusted()?;
-        trusted.retain(|node| self.identity(*node).is_none());
-        Ok(trusted)
+    /// What this node may do, which its primary identity decides.
+    // spec: MIDN#several-identities
+    fn own_type(&self) -> Option<NodeType> {
+        self.book.standing(self.primary().node_id()).trusted()
     }
 
+    fn is_host_signer(&self) -> bool {
+        self.own_type() == Some(NodeType::HOST_SIGNER)
+    }
+
+    /// Whether any identity of the node is a signer, for which it keeps the
+    /// whole trust list.
+    // spec: MTRU#passing-on-the-lists
+    fn has_signer(&self) -> bool {
+        self.identities.iter().any(|identity| {
+            let standing = self.book.standing(identity.node_id());
+            standing.trusted().is_some_and(|own| own.signer)
+        })
+    }
+
+    // spec: MWIR#signed-statements
+    fn sign(&self, content: Content) -> Signed {
+        Signed::by(self.primary(), self.book.mesh(), content)
+    }
+}
+
+impl Inner {
     /// Bring the rest of the node in line with a change to the book.
     fn changed(&self) {
         let changing = self.changing.lock().unwrap();
@@ -427,12 +471,7 @@ impl Inner {
                 .secrets()
                 .iter()
                 .map(|held| held.secret.clone())
-                .chain(
-                    changing
-                        .besides
-                        .iter()
-                        .map(|besides| besides.secret.clone()),
-                )
+                .chain(changing.former.iter().map(|former| former.secret.clone()))
                 .collect(),
         );
         self.revision.send_replace(changing.book.revision());
@@ -448,6 +487,7 @@ impl Inner {
             error!("could not announce the stealth secret now held: {error}");
         }
         self.changed();
+        self.retire_ended();
         self.retire_outdated();
     }
 
@@ -455,45 +495,37 @@ impl Inner {
     /// if this node is one to decide it.
     // spec: MCON#rotation
     fn retire_outdated(&self) {
-        let nodes = match (self.is_signer(), self.trusted_others()) {
-            (Ok(true), Ok(nodes)) => nodes,
-            (Ok(false), _) => return,
-            (Err(error), _) | (_, Err(error)) => {
-                warn!("kept every former stealth secret: {error}");
+        let outdated = {
+            let changing = self.changing.lock().unwrap();
+            if !changing.own_type().is_some_and(|own| own.signer) {
                 return;
             }
+            changing.book.outdated()
         };
-        let outdated = self.changing.lock().unwrap().book.outdated(&nodes);
         self.retire(&outdated);
     }
 
-    fn retire(&self, secrets: &[SecretId]) {
-        let mut any = false;
-        for id in secrets {
-            match self.changing.lock().unwrap().book.retire(*id) {
-                Ok(retired) => any |= retired,
-                Err(error) => error!("kept a former stealth secret: {error}"),
-            }
-        }
-        if any {
-            self.changed();
-        }
+    /// Retire the former stealth secrets that a host signer has ended.
+    // spec: MCON#rotation
+    fn retire_ended(&self) {
+        let ended = self.changing.lock().unwrap().book.ended();
+        self.retire(&ended);
     }
 
-    /// Whether the node may decide that a secret is out of use.
-    fn is_signer(&self) -> Result<bool, CannotTell> {
-        let standing = self.trust.standing(self.primary().node_id())?;
-        Ok(matches!(
-            standing,
-            Standing::Trusted(NodeType { signer: true, .. })
-        ))
+    fn retire(&self, secrets: &[SecretId]) {
+        let retired = self.changing.lock().unwrap().book.retire(secrets);
+        match retired {
+            Ok(0) => {}
+            Ok(_) => self.changed(),
+            Err(error) => error!("kept a former stealth secret: {error}"),
+        }
     }
 
     /// Give every identity new mesh keys.
     fn renew_mesh_keys(&self) -> Result<(), NodeError> {
         let mut changing = self.changing.lock().unwrap();
-        for identity in &self.identities {
-            self.renew(&mut changing, identity, None)?;
+        for identity in changing.identities.clone() {
+            self.renew(&mut changing, &identity, None)?;
         }
         self.announce(&mut changing)
     }
@@ -511,8 +543,8 @@ impl Inner {
         let counter = changing
             .book
             .raise_counter(identity.node_id(), overtaken_by)?;
-        let left = changing.besides.iter().filter_map(|besides| besides.left);
-        let meshes: BTreeSet<_> = left.chain([self.mesh]).collect();
+        let former = changing.former.iter().map(|former| former.mesh);
+        let meshes: BTreeSet<_> = former.chain([self.mesh]).collect();
         for mesh in meshes {
             let credentials = self
                 .accepted
@@ -567,16 +599,16 @@ impl Inner {
     /// for having a higher counter than the one it was shown.
     // spec: MIDN#counters
     async fn overtaken(&self, node: NodeId, counter: u64) -> Result<(), NodeError> {
-        let Some(identity) = self.identity(node) else {
-            return Ok(());
-        };
         let times = {
             let mut changing = self.changing.lock().unwrap();
+            let Some(identity) = changing.identity(node).cloned() else {
+                return Ok(());
+            };
             if counter <= changing.book.counter(node) {
                 // Already overtaken by another peer's, and past it since.
                 return Ok(());
             }
-            self.renew(&mut changing, identity, Some(counter))?;
+            self.renew(&mut changing, &identity, Some(counter))?;
             self.announce(&mut changing)?;
             let times = changing.overtaken.entry(node).or_default();
             *times += 1;
@@ -596,6 +628,40 @@ impl Inner {
         }
     }
 
+    /// Do what time alone calls for, once an hour.
+    async fn tick(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(TICK).await;
+            let looked = {
+                let book = &mut self.changing.lock().unwrap().book;
+                // spec: MTRU#nodes-not-heard-from
+                book.note_running().and_then(|()| book.look_for_dormant())
+            };
+            if let Err(error) = looked {
+                error!("could not save how long the node has been running: {error}");
+            }
+            self.announce_if_old();
+            // Whatever could not be saved before is tried again here.
+            self.judged();
+        }
+    }
+
+    // spec: MCON#finding-peers
+    fn announce_if_old(&self) {
+        let announced = {
+            let mut changing = self.changing.lock().unwrap();
+            let connected = changing.connections.values().any(Connection::is_trusted);
+            if !connected || changing.announced_at.elapsed() < ANNOUNCE_AFTER {
+                return;
+            }
+            self.announce(&mut changing)
+        };
+        match announced {
+            Ok(()) => self.changed(),
+            Err(error) => error!("could not announce that the node is still here: {error}"),
+        }
+    }
+
     /// Sign what each identity has to say of itself: where it is, and how far it
     /// has kept up with rotations.
     // spec: MCON#rotation
@@ -605,129 +671,194 @@ impl Inner {
         let Some(latest_secret) = changing.book.current_secret().map(HeldSecret::latest) else {
             return Ok(());
         };
-        for identity in &self.identities {
-            let node = identity.node_id();
-            let counter = changing.book.counter(node);
-            let last = changing.book.announced(node);
-            let sequence = match last.and_then(|signed| signed.statement.understood()) {
-                Some(Content::Announcement(said)) if said.number.counter == counter => {
-                    said.number.sequence + 1
-                }
-                _ => 0,
-            };
-            let statement = Statement::sign(
-                identity,
-                self.mesh,
-                Content::Announcement(Announcement {
-                    number: AnnouncementNumber { counter, sequence },
-                    addresses: changing.addresses.clone(),
-                    latest_secret,
-                }),
-            );
-            let signed = Signed {
-                key: identity.public().clone(),
-                statement,
-            };
-            changing.book.hold_announcement(signed, None)?;
-        }
+        let Announces {
+            addresses,
+            names,
+            description,
+        } = changing.announces.clone();
+        let learned: Vec<_> = changing
+            .book
+            .learned()
+            .iter()
+            .map(|held| held.address)
+            .filter(|address| !addresses.contains(address))
+            .collect();
+        let signed = changing
+            .identities
+            .iter()
+            .map(|identity| {
+                let node = identity.node_id();
+                let counter = changing.book.counter(node);
+                let last = changing.book.announced(node).map(|said| said.number);
+                let sequence = match last {
+                    Some(last) if last.counter == counter => last.sequence + 1,
+                    _ => 0,
+                };
+                Signed::by(
+                    identity,
+                    self.mesh,
+                    Content::Announcement(Announcement {
+                        number: AnnouncementNumber { counter, sequence },
+                        addresses: addresses.clone(),
+                        learned: learned.clone(),
+                        names: names.clone(),
+                        description: description.clone(),
+                        latest_secret,
+                    }),
+                )
+            })
+            .collect();
+        changing.book.hold_announcements(signed, None)?;
+        changing.announced_at = Instant::now();
         Ok(())
     }
 
-    /// Take in a statement that a peer passed on.
+    /// Take in statements that a peer passed on, in the order they came.
     // spec: MWIR#signed-statements
-    fn hear(&self, signed: Signed, from: ConnectionNumber) {
-        let statement = &signed.statement;
-        if statement.mesh() != self.mesh {
+    fn hear(&self, heard: Vec<Signed>, connection: &Connection) {
+        // spec: MCON#open-connections
+        if connection.was_closed_here() {
             return;
         }
-        let signer = match self.trust.standing(statement.signer()) {
-            Ok(Standing::Trusted(signer)) => signer,
-            Ok(Standing::NotTrusted) => return,
-            Err(error) => {
-                warn!(
-                    signer = %statement.signer(),
-                    "disregarded a statement: {error}"
-                );
-                return;
+        let from = Some(connection.number());
+        let (trust, others): (Vec<_>, Vec<_>) = heard
+            .into_iter()
+            .filter(|signed| signed.statement.mesh() == self.mesh)
+            .partition(|signed| {
+                let said = signed.statement.unlimited();
+                said.is_about_trust() || *said == Content::Unknown
+            });
+        self.hear_of_trust(trust, connection);
+        // spec: MWIR#untrusted-nodes
+        if !connection.is_trusted() {
+            return;
+        }
+
+        let mut announcements = Vec::new();
+        for signed in others {
+            let signer = signed.statement.signer();
+            match signed.statement.unlimited().clone() {
+                // spec: MCON#rotation
+                Content::Secret(said) => {
+                    if self.standing(signer) == Standing::Trusted(NodeType::HOST_SIGNER) {
+                        self.hear_secret(signed, said, from);
+                    }
+                }
+                Content::SecretEnding(_) => {
+                    if self.standing(signer) == Standing::Trusted(NodeType::HOST_SIGNER) {
+                        self.hear_ending(signed, from);
+                    }
+                }
+                Content::Announcement(_) => announcements.push(signed),
+                // It travels in certificates.
+                Content::MeshKey(_)
+                | Content::Approval(_)
+                | Content::Distrust(_)
+                | Content::Departure(_)
+                | Content::Confirmation(_)
+                | Content::Unknown => {}
+            }
+        }
+        if !announcements.is_empty() {
+            self.hear_announcements(announcements, from);
+        }
+    }
+
+    fn standing(&self, node: NodeId) -> Standing {
+        self.changing.lock().unwrap().book.standing(node)
+    }
+
+    fn hear_of_trust(&self, mut heard: Vec<Signed>, connection: &Connection) {
+        // spec: MWIR#untrusted-nodes
+        if !connection.is_trusted() {
+            heard.retain(|signed| matches!(signed.statement.unlimited(), Content::Approval(_)));
+        }
+        if heard.is_empty() {
+            return;
+        }
+        let held = {
+            let book = &mut self.changing.lock().unwrap().book;
+            book.hear(heard, Some(connection.number()))
+        };
+        match held {
+            Ok(true) => self.judged(),
+            Ok(false) => {}
+            Err(error) => error!("could not take in what a peer passed on: {error}"),
+        }
+    }
+
+    fn hear_secret(&self, signed: Signed, said: SecretStatement, from: Option<ConnectionNumber>) {
+        let understood = signed.statement.understood().is_some();
+        let held = {
+            let book = &mut self.changing.lock().unwrap().book;
+            if understood {
+                let held = HeldSecret {
+                    number: said.number,
+                    secret: said.secret,
+                    signed: Some(signed),
+                };
+                book.hold_secret(held, from, None)
+            } else {
+                book.hold_limited_secret(signed, from)
             }
         };
-        match statement.unlimited().clone() {
-            // It travels in certificates.
-            Content::MeshKey(_) => {}
-            // spec: MCON#rotation
-            Content::Secret(said) => {
-                if !(signer.host && signer.signer) {
-                    return;
-                }
-                let understood = statement.understood().is_some();
-                let held = {
-                    let book = &mut self.changing.lock().unwrap().book;
-                    if understood {
-                        book.hold_secret(said.number, said.secret, Some(signed), Some(from))
-                    } else {
-                        book.hold_limited_secret(signed, Some(from))
-                    }
-                };
-                match held {
-                    Ok(true) if understood => self.secrets_changed(),
-                    Ok(true) => self.changed(),
-                    Ok(false) => {}
-                    Err(error) => error!("could not take in a stealth secret: {error}"),
-                }
+        match held {
+            Ok(true) if understood => self.secrets_changed(),
+            Ok(true) => self.changed(),
+            Ok(false) => {}
+            Err(error) => error!("could not take in a stealth secret: {error}"),
+        }
+    }
+
+    // spec: MWIR#secret-endings
+    fn hear_ending(&self, signed: Signed, from: Option<ConnectionNumber>) {
+        let held = {
+            let book = &mut self.changing.lock().unwrap().book;
+            book.hold_ending(signed, from, None)
+        };
+        match held {
+            Ok(true) => {
+                self.changed();
+                self.retire_ended();
             }
-            Content::Announcement(_) => {
+            Ok(false) => {}
+            Err(error) => error!("could not take in the end of a stealth secret: {error}"),
+        }
+    }
+
+    fn hear_announcements(&self, mut heard: Vec<Signed>, from: Option<ConnectionNumber>) {
+        let held = {
+            let mut changing = self.changing.lock().unwrap();
+            heard.retain(|signed| {
+                let signer = signed.statement.signer();
                 // This node knows better where it is than any other does.
-                if self.identity(statement.signer()).is_some() {
-                    return;
-                }
-                let held = {
-                    let book = &mut self.changing.lock().unwrap().book;
-                    book.hold_announcement(signed, Some(from))
-                };
-                match held {
-                    Ok(true) => {
-                        self.changed();
-                        self.retire_outdated();
-                    }
-                    Ok(false) => {}
-                    Err(error) => error!("could not take in an announcement: {error}"),
-                }
-            }
+                changing.identity(signer).is_none() && changing.book.may_announce(signer)
+            });
+            changing.book.hold_announcements(heard, from)
+        };
+        match held {
+            Ok(true) => self.judged(),
+            Ok(false) => {}
+            Err(error) => error!("could not take in an announcement: {error}"),
         }
     }
 
     /// Stop accepting the former secrets that a signer says are out of use.
     // spec: MWIR#retired-secrets
     fn hear_retired(&self, from: NodeId, listed: &[SecretId]) {
-        let signer = matches!(
-            self.trust.standing(from),
-            Ok(Standing::Trusted(NodeType { signer: true, .. }))
-        );
-        // A signer decides for itself.
-        if signer && matches!(self.is_signer(), Ok(false)) {
+        let heeded = {
+            let changing = self.changing.lock().unwrap();
+            let from = changing.book.standing(from).trusted();
+            // A signer decides for itself.
+            from.is_some_and(|from| from.signer)
+                && changing.own_type().is_some_and(|own| !own.signer)
+        };
+        if heeded {
             self.retire(listed);
         }
     }
-}
 
-/// The addresses that mean the same to another node as to this one.
-// spec: MWIR#announcements
-fn announceable(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
-    let mut kept = Vec::new();
-    for address in addresses {
-        let address = SocketAddr::new(address.ip().to_canonical(), address.port());
-        let local = match address.ip() {
-            IpAddr::V4(ip) => ip.is_loopback() || ip.is_link_local() || ip.is_unspecified(),
-            IpAddr::V6(ip) => {
-                // spec: MADR#mesh-addresses
-                let mesh =
-                    matches!(ip.segments(), [0xfd6d, 0x6573, third, ..] if third >> 8 == 0x68);
-                ip.is_loopback() || ip.is_unicast_link_local() || ip.is_unspecified() || mesh
-            }
-        };
-        if !local && !kept.contains(&address) {
-            kept.push(address);
-        }
+    fn next_connection(&self) -> ConnectionNumber {
+        self.connections_so_far.fetch_add(1, Ordering::Relaxed)
     }
-    kept
 }
