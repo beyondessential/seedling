@@ -53,9 +53,6 @@ fn sync(db: &Db, kind: &str, current: BTreeMap<String, String>) -> rusqlite::Res
             error!(kind, subject = key.subject, "{description}");
         }
     }
-    for (key, (_, description)) in &current {
-        faults::update_description(db, key, description)?;
-    }
     Ok(())
 }
 

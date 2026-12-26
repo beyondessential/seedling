@@ -279,6 +279,14 @@ async fn the_faults_are_as_the_mesh_process_says_and_stay_while_it_cannot() {
     );
     says(4, "only as a new node");
 
+    // One that comes to hold differently says what it now is.
+    process.change(|so| so.conditions.blocked[0].address = "192.0.2.8:6374".into());
+    until("the fault says so", || {
+        held(&db)[2].2.contains("192.0.2.8:6374")
+    })
+    .await;
+    assert_eq!(held(&db).len(), 5);
+
     // One that is gone, and stays gone, has not said that anything is over.
     process.change(|so| {
         so.running = None;
