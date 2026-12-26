@@ -569,7 +569,7 @@ export interface InfraInstance {
 export interface InfraComponent {
   state: "running" | "upgrading" | "stopped" | "inactive" | "disconnected" | null;
   software: string;
-  version: string;
+  version: string | null;
   image: string | null;
   instances: InfraInstance[] | null;
 }

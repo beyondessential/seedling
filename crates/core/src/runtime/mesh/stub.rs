@@ -35,7 +35,7 @@ use super::{
 use crate::system::{BoxError, BoxFuture};
 
 /// What this stub's tickets begin with.
-const TICKET: &str = "seedling-stub-ticket";
+pub(crate) const TICKET: &str = "seedling-stub-ticket";
 
 type Answer = Result<Value, OiError>;
 
@@ -50,6 +50,8 @@ pub struct Pretence {
     pub conditions: Conditions,
     pub series: u64,
     pub reports: Vec<Report>,
+    /// The number of the last report made, which none after it is given again.
+    last: u64,
     pub told: Option<Told>,
     mesh_id: String,
     identities: Vec<Identity>,
@@ -75,6 +77,7 @@ impl Default for StubMesh {
             conditions: Conditions::default(),
             series: 1,
             reports: Vec::new(),
+            last: 0,
             told: None,
             mesh_id: String::new(),
             identities: Vec::new(),
@@ -182,9 +185,9 @@ impl Pretence {
     }
 
     pub fn report(&mut self, actor: Option<Actor>, what: Happened) {
-        let number = self.reports.last().map_or(0, |last| last.number) + 1;
+        self.last += 1;
         self.reports.push(Report {
-            number,
+            number: self.last,
             at: Timestamp::now(),
             actor,
             what,

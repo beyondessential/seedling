@@ -17,7 +17,7 @@ pub(super) enum InfraCommand {
     Status,
     /// Stream an infrastructure component's logs
     Logs {
-        /// The component: proxy, resolver, nat64, daemon or web
+        /// The component: proxy, resolver, nat64, daemon, web or mesh
         component: String,
         #[arg(short, long)]
         follow: bool,

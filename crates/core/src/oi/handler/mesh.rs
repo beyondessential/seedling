@@ -46,3 +46,6 @@ pub(super) async fn answer(
         other => Err(OiError::not_found(format!("unknown method: {other}"))),
     }
 }
+
+#[cfg(test)]
+mod tests;

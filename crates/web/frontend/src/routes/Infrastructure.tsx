@@ -119,7 +119,7 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
           {several ? (
             <>
               {component.software} {from && `${from} → `}
-              {component.version}
+              {component.version ?? "of an unknown version"}
             </>
           ) : (
             <InstanceSoftware component={component} instance={only} />

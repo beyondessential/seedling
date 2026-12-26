@@ -5,7 +5,7 @@ use seedling_protocol::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::oi::test_support::TestOi;
+use crate::{oi::test_support::TestOi, runtime::mesh::MeshProcess};
 
 fn read(oi: &TestOi) -> InfraStatus {
     serde_json::from_value(oi.block_on(status(&oi.state)).unwrap()).unwrap()
@@ -233,4 +233,38 @@ fn a_version_is_read_only_from_an_image_that_says_one() {
     ] {
         assert_eq!(PROXY.version_in(&image).as_deref(), version, "{image}");
     }
+}
+
+// spec: STS#infrastructure-status
+// spec: MPRC#versions
+#[test]
+fn the_mesh_process_is_given_as_it_runs_and_as_it_is_installed() {
+    let oi = TestOi::new();
+    let stopped = read(&oi).mesh;
+    assert_eq!(stopped.state, Some(ComponentState::Stopped));
+    assert_eq!(stopped.instances, Some(vec![]));
+
+    let oi = TestOi::with_mesh();
+    oi.mesh_process.change(|so| so.installed.0 = "9.9.9".into());
+    let mesh = read(&oi).mesh;
+    assert_eq!(mesh.state, Some(ComponentState::Running));
+    assert_eq!(mesh.version.as_deref(), Some("9.9.9"));
+    let [instance] = &mesh.instances.unwrap()[..] else {
+        panic!("one instance runs");
+    };
+    let running = oi.state.mesh.running().unwrap();
+    assert_eq!(instance.version.as_ref(), Some(&running.version));
+    assert_eq!(instance.started_at, Some(running.started_at));
+}
+
+// spec: STS#infrastructure-status
+#[test]
+fn a_mesh_process_that_runs_and_cannot_be_reached_is_not_stopped() {
+    let oi = TestOi::new();
+    oi.block_on(oi.mesh_process.start()).unwrap();
+    let mesh = read(&oi).mesh;
+    assert_eq!(mesh.state, Some(ComponentState::Running));
+    let instances = mesh.instances.unwrap();
+    assert_eq!(instances.len(), 1);
+    assert_eq!((&instances[0].version, instances[0].serving), (&None, None));
 }

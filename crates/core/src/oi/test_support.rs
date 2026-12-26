@@ -13,7 +13,7 @@ use seedling_protocol::events::{EventSenderWithActor, new_event_channel};
 use serde_json::{Value, json};
 
 use crate::ScriptLimits;
-use crate::oi::handler::{RequestCtx, dispatch};
+use crate::oi::handler::{RequestCtx, dispatch, dispatch_mesh};
 use crate::oi::state::OiState;
 use crate::runtime::apps::AppRegistry;
 use crate::runtime::backups::{Backups, Paths, runner::testing::FakeRunner};
@@ -89,6 +89,22 @@ pub(crate) struct TestOi {
 impl TestOi {
     pub fn new() -> Self {
         Self::build(None, None, None, ScriptLimits::default(), None, None)
+    }
+
+    /// A harness whose mesh process has been started and answers.
+    pub fn with_mesh() -> Self {
+        let oi = Self::new();
+        oi.rt.spawn(Arc::clone(&oi.state.mesh).keep_running());
+        oi.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                while oi.state.mesh.running().is_err() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the mesh process answers");
+        });
+        oi
     }
 
     /// A harness whose evaluations run under `script_limits`.
@@ -464,6 +480,10 @@ impl TestOi {
     /// Dispatch `method` with `params` and return the parsed `result` value,
     /// or the error `(code, message)` pair.
     pub fn call(&self, method: &str, params: Value) -> Result<Value, (String, String)> {
+        if method.starts_with("/mesh/") {
+            let answered = dispatch_mesh(&self.state, method, params, &self.ctx);
+            return Self::answered(&self.block_on(answered));
+        }
         let request = serde_json::to_vec(&json!({ "method": method, "params": params }))
             .expect("request serialisation never fails");
         self.call_raw(&request)
@@ -494,9 +514,11 @@ impl TestOi {
 
     fn call_raw_with(&self, request: &[u8], ctx: &RequestCtx) -> Result<Value, (String, String)> {
         let _guard = self.rt.enter();
-        let response = dispatch(&self.state, request, ctx);
-        let mut response: Value =
-            serde_json::from_slice(&response).expect("response is valid JSON");
+        Self::answered(&dispatch(&self.state, request, ctx))
+    }
+
+    fn answered(response: &[u8]) -> Result<Value, (String, String)> {
+        let mut response: Value = serde_json::from_slice(response).expect("response is valid JSON");
         if let Some(error) = response.get("error") {
             Err((
                 error["code"].as_str().unwrap_or_default().to_owned(),

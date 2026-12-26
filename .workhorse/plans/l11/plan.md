@@ -2,6 +2,14 @@
 
 R10's mesh specs hold the behaviour. This card adds what they left open: the formats in Mesh wire formats (MWIR), how the runtime directs the mesh process (MPRC), and the operator's side in Mesh management (MSHM). The notes come first, then how it's to be built and the checklist.
 
+## Paused while R10 checks the trust rules
+
+R10's Steer of 26 December (2cd77848) stops the build here until it sends another. A model of MTRU's rules showed that which entries apply doesn't always have one answer, so that rule is expected to change, and perhaps what an entry lists. The checklist is done up to and including the operator interface, and nothing after it is begun.
+
+- **Not taken in from R10:** its rule about signers made up with a removed signer's key (bb65648ef), and the joining host applying its admitter's removals (334aafd7e). Both wait for the Steer.
+- **What is built follows the older rule,** in `in_force` and `would_be_in_force` in `crates/grove/src/trust/list.rs`. It is a pure function of the statements held and the operator's confirmations. Where the entries of signers that distrust each other in a ring never settle, it applies every entry that is in force at some point of the ring, so two nodes holding the same statements still agree. MTRU doesn't say that, so it is the first thing to hold against the model.
+- **What is likely to change with the rule:** `trust/list.rs`, `trust/review.rs` and their tests, and what a distrust entry carries in MWIR. The runtime and the operator interface only pass on what a review shows.
+
 ## Notes from drafting the specs
 
 - **Dormancy came back as the answer to departures nobody heard.** R10 settled it for quiet nodes in general, which brought with it the weekly announcement, ages measured in the node's own running time, ending former secrets by hand, and keeping a distrusted signer's approvals. This card builds all of those; signing the year-long entry against a forgotten device is the phones and laptops card's, and this card only has to read one.
@@ -193,26 +201,26 @@ Grove comes first, since everything else stands on it and its simulated network 
 
 ### The runtime's side
 
-- [ ] `ProcessManager` in `system.rs` gains enabling and disabling a unit file, with `backends.rs`, `systemd.rs` and the fakes to match. Nothing enables a unit today
-- [ ] The unit file for `seedling-mesh.service`: in `seedling-infra.slice`, shed last, restarted always, and not bound to the daemon's unit
-- [ ] New `crates/core/src/runtime/mesh.rs` and its modules: a supervising loop that writes and starts the unit, connects, checks the revision, tells the mesh process everything, and takes reports. It uses `RetryGate`, and reports its own exit
-- [ ] A migration for the record that a mesh of one was begun, the host's description, the DNS names it announces, and each peer's further addresses
-- [ ] Add the description, the announced names and the further addresses to the `seedling-config` snapshot, and test that nothing secret goes in
-- [ ] A mesh process of a revision the daemon can't direct is replaced without asking, and any other left alone. Test with a fake of an older revision and of a newer one
-- [ ] Recording a report and taking it: faults and events written in one transaction, then the report taken. Test a crash between the two
-- [ ] The six faults, each with its subject and when it clears, and each logged as well. While the mesh process is out of reach, only `mesh_unavailable` changes
-- [ ] Port 6374 reserved on UDP and TCP in the proxy's claims (`system/caddy/config.rs`), holding `ingress_conflict` against an ingress that wants it
-- [ ] With `--stub-backends`, no mesh process is started, and the methods answer from a fake
+- [x] `ProcessManager` in `system.rs` gains enabling and restarting a unit, and writing one says whether that changed it. Disabling is left out, since only the package's removal would do it
+- [x] The unit file for `seedling-mesh.service`: in `seedling-infra.slice`, shed last, restarted always with no limit on how often, sandboxed so that it writes only to its own directory, and not bound to the daemon's unit
+- [x] New `crates/core/src/runtime/mesh.rs` and its modules: a supervising loop that writes and starts the unit, connects, checks the revision, tells the mesh process everything, and takes reports. It backs off from 1 to 60 seconds with `Backoff`, catches panics and never exits
+- [x] A migration for the record that a mesh of one was begun, the host's description, the DNS names it announces, and each peer's further addresses
+- [x] Add the description, the announced names and the further addresses to the `seedling-config` snapshot, and test that nothing secret goes in
+- [x] A mesh process of a revision the daemon can't direct is replaced without asking, and any other left alone. Test with a fake of an older revision and of a newer one
+- [x] Recording a report and taking it: the event and the number of the report written in one transaction, then the event published and the report taken. Test a crash between the two
+- [x] The six faults, each with its subject and when it clears, and each logged as well. While the mesh process is out of reach, only `mesh_unavailable` changes
+- [x] Port 6374 reserved on UDP and TCP in the proxy's claims (`system/caddy/config.rs`), holding `ingress_conflict` against an ingress that wants it
+- [x] With `--stub-backends`, no mesh process is started, and the methods answer from a fake
 
 ### Operator interface
 
-- [ ] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the eighteen mesh events
-- [ ] New `crates/protocol/src/mesh.rs` with the types of MSHM, tickets kept out of `Debug`
-- [ ] New `oi/handler/mesh.rs`: status, the lists with `idle` told apart from `none`, describe, the announced names, peers' addresses, and the invites with their 1 to 30 days
-- [ ] Join, review, distrust, confirm, dismiss, leave, rotate, ending the former secrets, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
-- [ ] Joining as a runtime function that the handler calls, with the actor optional, so that a ticket can be redeemed with no operator's request, its `MeshJoined` then carrying no actor as an event the runtime causes on its own
-- [ ] Every refusal in MSHM, with a test for each, and one that no ticket reaches the audit log, an event, a log line or an error
-- [ ] `/infra/status` with the mesh component, its running and installed versions, and `infra: "mesh"` in the logs methods
+- [x] `ErrorCode` gains `mesh_unavailable`, `mesh_refused` and `mesh_unreachable`, and `OiEvent` the eighteen mesh events
+- [x] New `crates/protocol/src/mesh.rs` with the types of MSHM, tickets kept out of `Debug`
+- [x] New `oi/handler/mesh.rs`: status, the lists with `idle` told apart from `none`, describe, the announced names, peers' addresses, and the invites with their 1 to 30 days
+- [x] Join, review, distrust, confirm, dismiss, leave, rotate, ending the former secrets, the identity methods, discard and replace. These wait on the mesh process, so they go with the async methods in `oi/server.rs`
+- [x] Joining as a runtime function that the handler calls, with the actor optional, so that a ticket can be redeemed with no operator's request, its `MeshJoined` then carrying no actor as an event the runtime causes on its own
+- [x] Every refusal in MSHM, tested in the mesh crate where each is made and in core where it is passed on, and one that no ticket reaches the audit log, an event, a log line or an error
+- [x] `/infra/status` with the mesh component, its running and installed versions, and `infra: "mesh"` in the logs methods
 
 ### Command line
 
