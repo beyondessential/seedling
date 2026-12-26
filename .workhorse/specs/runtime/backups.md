@@ -190,7 +190,7 @@ A `bestool-sql-audit-logs` snapshot MUST hold the [database shell audit](../inte
 
 ## App backups
 
-The runtime's app backups are the [backups](../language/backup.md#app-backup) declared by the current generation of each app that is installed, other than one being uninstalled.
+The runtime's app backups are the [backups](../language/backup.md#app-backup) declared by the current generation of each app in the `Installed` [install phase](../overview.md#install-phase).
 
 > [!NOTE]
 > An app backup's instance is its app's name, which is also the key of the application an app [relying on Canopy](canopy-reporting.md#relying-on-canopy) is reported as, so Canopy names such an app's backups by its application.
@@ -217,6 +217,9 @@ A run MUST fail, naming the external volume, where one the backup covers is unma
 
 Where every volume an app backup covers, external volumes resolved, is stored as a [snapshottable volume](actuation.md#volume-storage), a run MUST freeze them by taking a read-only snapshot of each, and MUST read the backup's contents from those snapshots alone.
 The run's snapshot moment is the moment it began taking them.
+
+> [!NOTE]
+> The volumes are frozen one after another, each consistent within itself, rather than together at one instant.
 The runtime MUST remove a run's read-only snapshots when the run ends, and MUST remove any it finds left behind when it starts.
 
 Where a volume the backup covers is not stored as a snapshottable volume, the run MUST read every volume the backup covers as it stands during the upload.

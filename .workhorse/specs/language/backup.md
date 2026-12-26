@@ -2,7 +2,7 @@
 id: BKD
 ---
 
-# Backups
+# App backups
 
 Applies to the BSL `Backup` type, through which a script declares the backups of its app's volumes that the runtime runs through Canopy.
 
