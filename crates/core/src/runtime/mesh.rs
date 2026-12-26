@@ -270,14 +270,18 @@ impl Mesh {
         params: &impl Serialize,
         within: Duration,
     ) -> Result<T, AskError> {
-        let request = request(method, params, None)
-            .map_err(|e| AskError::Unreadable { reason: e.message })?;
+        let unreadable = |e: serde_json::Error| AskError::Unreadable {
+            reason: e.to_string(),
+        };
+        let request = Request {
+            method: method.into(),
+            actor: None,
+            params: serde_json::to_value(params).map_err(unreadable)?,
+        };
         let answer = timeout(within, self.process.ask(&request))
             .await
             .map_err(std::io::Error::from)??;
-        serde_json::from_value(answer).map_err(|e| AskError::Unreadable {
-            reason: e.to_string(),
-        })
+        serde_json::from_value(answer).map_err(unreadable)
     }
 
     async fn converse(&self, hello: Hello, reached: &mut bool) -> Result<Infallible, String> {
@@ -582,16 +586,4 @@ impl Mesh {
 
 fn unavailable(why: impl Into<String>) -> OiError {
     OiError::new(ErrorCode::MeshUnavailable, why)
-}
-
-fn request(
-    method: &str,
-    params: &impl Serialize,
-    actor: Option<&Actor>,
-) -> Result<Request, OiError> {
-    Ok(Request {
-        method: method.into(),
-        actor: actor.cloned(),
-        params: to_answer(params)?,
-    })
 }
