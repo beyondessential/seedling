@@ -39,7 +39,10 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 ### Certificates
 
-- Canopy certificates stay as [TCAN](../../specs/runtime/tls/canopy.md) specifies, requested over Seedling's own connection.
+- Canopy certificates are requested over Seedling's own connection, as [TCAN](../../specs/runtime/tls/canopy.md) specifies, and card X8 folds them into one chain of certificate strategies that app and site ingresses share, in order: tailnet, internal CA, Canopy, DNS-01, HTTP-01. Each strategy admits the hostnames its own rule allows.
+- A policy, or a site ingress's TLS mode, pins a hostname to one strategy. Every strategy can be pinned, HTTP-01 and the internal CA included, and the Canopy-only and DNS-01 policies are pins like the others.
+- Adding a DNS provider creates no policy of its own. DNS-01 joins the chain after Canopy for names in the provider's zones, so on an enrolled host a new name of a site ingress, or of an app with a Canopy type, waits for Canopy even where DNS-01 could issue.
+- A hostname with no certificate does not fall back from the strategy that admitted it to a later one, as J5 settled for Canopy.
 
 ### Backups
 
@@ -101,6 +104,8 @@ Seedling keeps its own metrics in place of Munin, graphs them in the console, an
 
 - The operator sets the host's public address or addresses once. Registration is off until the operator turns it on.
 - With registration on, every ingress hostname that Canopy allows the app to publish (`may_manage_dns`) is registered with those addresses.
+- With registration on, the hostname of every site ingress with an attachment is put to Canopy as well, other than internal and tailnet names. A request made only for a site ingress carries no application type: Canopy resolves the application, or an administrator assigns the name.
+- A published name is withdrawn for a change of application type only when both the old and the new registration carry one.
 - A "detect public IP" helper suggests an address for the operator to confirm. It never sets one on its own.
 
 ### Identity tokens
@@ -160,7 +165,7 @@ Each has an entry in the card's breakdown.
 - [x] How does Seedling reach Canopy for these calls? With its own enrolment and connection, reusing bestool's crates. (Earlier answer, the relay, superseded by the greenfield direction.)
 - [x] How does a Seedling app map to a Canopy application? Type declared in BSL, keyed by app name.
 - [x] Which component performs a backup of a Seedling app's data, and with what? Seedling, with kopia.
-- [x] How is the Canopy certificate path chosen for a hostname? Automatic, as TCAN specifies.
+- [x] How is the Canopy certificate path chosen for a hostname? By its place in the one strategy chain app and site ingresses share, unless a policy or TLS mode pins the hostname to a strategy. (Earlier answer, automatic as TCAN specified for app ingresses alone, widened on X8.)
 - [x] Which addresses does Seedling register for a hostname, and when? Operator-set per host, when the operator enables it and Canopy allows it.
 - [x] How does a workload ask Seedling for an identity token? An endpoint on the app network.
 - [x] Which audiences may an app request tokens for? Anything Canopy grants, narrowed per pod where its `pod.canopy_oidc()` declaration lists audiences. Only pods that declare it get tokens. (Earlier answer, Canopy's grants alone, refined on W8.)
