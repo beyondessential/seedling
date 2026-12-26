@@ -207,6 +207,9 @@ fn hosts_to_agree_to_are_listed_with_how_to_agree() {
         removed: vec![],
     };
     let shown = written(|out| show::joined(&joined, out));
+    // A server coming back to its own mesh is asked too, so nothing is said of
+    // two meshes becoming one.
+    assert!(!shown.contains("one mesh"), "{shown}");
     for said in ["would come to trust", "far.mesh.internal", "other mesh: 3"] {
         assert!(shown.contains(said), "{shown}");
     }

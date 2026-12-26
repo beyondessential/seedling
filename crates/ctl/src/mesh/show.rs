@@ -198,8 +198,8 @@ pub(super) fn joined(joined: &JoinResult, out: &mut impl Write) -> io::Result<()
         )?,
         JoinOutcome::Unconfirmed => writeln!(
             out,
-            "{node} already trusts other servers, and joining it makes one mesh of theirs and \
-             this server's."
+            "{node} already trusts servers that this server does not. Joining it would have \
+             this server, and those it is with, trust them too."
         )?,
     }
     let trusted = match joined.outcome {

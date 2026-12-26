@@ -153,8 +153,9 @@ seedling-ctl mesh join < ticket
   address translation does not know its public address until another server has
   connected to it, so for the first ticket give the public address or DNS name
   with `--address`.
-- Where the other server is already with others, you are shown them and asked
-  before anything changes. Agreeing makes one mesh of the two.
+- Where both servers are already with others, you are shown any that yours does
+  not trust yet, and asked before anything changes. Agreeing has all of them trust
+  each other.
 - `seedling-ctl mesh invite --member` makes a ticket for a server that cannot let
   others in.
 
