@@ -259,7 +259,17 @@ look:
 - **Connection refused or timed out**: the traffic is not reaching the proxy.
   Look for `http_service_unserved`, `proxy_failed` and
   `packet_filter_failed` faults, and for "holding the previous rules" in the
-  log, which means the proxy has not taken the listener the rules need.
+  log, which means the proxy has not taken the listener the rules need, or
+  what it took could not be recorded. Two other causes:
+  - The proxy has not come up: a `caddy_failed` fault on `_system`. Neither
+    its configuration nor the rules are applied, and if it has not been up
+    since the daemon started while an HTTP service is declared, the routes to
+    service addresses are withheld too, raw services' included, with nothing
+    further filed or logged for them.
+  - An ingress is held back, waiting for the rules to stop sending an HTTP
+    service's traffic to the port it claims. No fault is filed; the log says
+    "leaving the ingress out of the proxy" and names the ports. If it
+    persists, find why the rules are not being applied.
 
 To ask a service directly from the host, whatever its ingresses, use
 `seedling-ctl apps forward <app> <service>`. Each service has a listener in
