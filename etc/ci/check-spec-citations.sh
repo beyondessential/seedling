@@ -6,6 +6,10 @@
 # and, optionally, the anchor of the section holding the requirement. Anchors
 # come from headings, so rewording a heading silently orphans every citation
 # of it; this check turns that into a failure in the same change.
+#
+# The formal models in crates/grove/models cite the rules they stand for the
+# same way, so that reworking those rules brings up the model that was written
+# against them.
 
 set -euo pipefail
 
@@ -25,6 +29,7 @@ while IFS= read -r hit; do
     done < <(grep -oE 'spec: [A-Z][A-Z0-9]+(#[a-z0-9_-]+)?(, [A-Z][A-Z0-9]+(#[a-z0-9_-]+)?)*' <<<"$text" |
         sed -E 's/^spec: //' | tr ',' '\n' | sed -E 's/^ +//')
 done < <(grep -rnE --include='*.rs' --include='*.ts' --include='*.tsx' --include='*.sh' \
+    --include='*.als' --include='*.tla' \
     --exclude-dir=target --exclude-dir=node_modules --exclude-dir=dist --exclude=check-spec-citations.sh \
     'spec: [A-Z][A-Z0-9]+' crates/ etc/ || true)
 

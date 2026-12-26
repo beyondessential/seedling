@@ -13,7 +13,9 @@
 
    Nobody can remove what they could not admit, so no layer depends on itself.
 
-   Left out: the year limit, dormancy, and which servers a phone trusts (Phone.tla). */
+   Left out: the year limit, dormancy, and which servers a phone trusts (Phone.tla).
+
+   spec: MTRU#trusted-nodes, MTRU#removing-a-node */
 abstract sig Bool {}
 one sig True, False extends Bool {}
 

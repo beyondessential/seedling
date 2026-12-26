@@ -395,7 +395,7 @@ What it costs, both agreed: someone with only a signer's phone can't remove anot
 
 ### What the models checked
 
-They are in [models](models/), and found no fault in the final rules:
+They are in `crates/grove/models`, run by `just models` and by the Specs workflow on every pull request, and found no fault in the final rules:
 
 | model | what holds | size |
 | --- | --- | --- |

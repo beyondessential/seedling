@@ -9,7 +9,9 @@
 
    Run with TLC: java -cp tla2tools.jar tlc2.TLC -config Phone-honest.cfg Phone.tla
    Phone-careless.cfg is meant to fail: it is a phone that follows any server
-   it trusts, disputed or not. *)
+   it trusts, disputed or not.
+
+   spec: MTRU#hosts-a-device-trusts, MTRU#removing-a-host-node *)
 EXTENDS Naturals, FiniteSets
 CONSTANTS Hosts,        \* host signers
           Start,        \* those in the mesh when the phone joins

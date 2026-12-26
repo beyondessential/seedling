@@ -2,7 +2,9 @@
    passed, for every set of statements up to the size it names. The same checks
    also pass with one more node and one or two more statements.
 
-   Run with Alloy 6: java -jar alloy.jar exec -f -c '*' checks.als */
+   Run with Alloy 6: java -jar alloy.jar exec -f -c '*' checks.als
+
+   spec: MTRU#trusted-nodes, MTRU#taking-over, MTRU#removing-a-host-node, MJN#joining-two-hosts */
 open layers
 
 // Whoever holds the key of a server this host removed changes nothing here,
