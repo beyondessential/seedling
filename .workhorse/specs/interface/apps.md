@@ -40,6 +40,18 @@ The app MUST NOT appear in listings, MUST NOT reappear after the daemon restarts
 The runtime MUST store every registered app, with each of its definitions and their [definition provenance](definitions.md#provenance-reporting), durably, and MUST load them again when the daemon starts.
 If a stored definition fails to evaluate when it is loaded, other than by awaiting a parameter while the app is `NotInstalled`, the runtime MUST file a `script_error` fault against the app, or an [`evaluation_runaway`](../runtime/faults.md#app-faults) fault where the evaluation fails at the [evaluation time limit](../runtime/engine-limits.md#measuring-evaluation-time).
 
+### Unreadable records
+
+An app has an unreadable record when a record it needs in order to be evaluated cannot be read as it is loaded: its definition, the [provenance](definitions.md#provenance-reporting) of that definition, its stored [parameter values](params.md#parameter-storage), its [seed](../runtime/secrets.md#app-seeds), or the [ports assigned](services.md#assigned-ports) to its services.
+
+The runtime MUST keep such an app registered, and MUST report it as failing to evaluate, with what could not be read as the failure.
+The runtime MUST NOT evaluate its definition, and MUST NOT evaluate anything in place of a definition it could not read.
+What such an app declares is unknown: the runtime MUST NOT report, or act on, an app with an unreadable record as declaring nothing.
+The runtime MUST try to read the records again when it next loads the app, and MUST take an app whose records it then reads as it takes any other.
+
+> [!NOTE]
+> Leaving the app out of the registry instead would make it read as deleted everywhere the runtime compares what is declared against what is running.
+
 ## Generations
 
 Every registered app has a current generation.
@@ -162,6 +174,7 @@ The server MUST refuse it with `not_found` if the app is not registered.
 | `current_operation` | object | present only while an operation runs for the app, as [current operation](#current-operation) specifies |
 
 If the server cannot read the state a member reports, it MUST refuse the request with `internal`, rather than report the member empty, absent or `null`, except where a member's description gives it a value for that case.
+Where the app has an [unreadable record](#unreadable-records), what it declares is unknown, and the server MUST report every member drawn from its declarations, `params` and `unknown_params` among them, as empty or `null`, the `definition` member saying what could not be read.
 
 ### Resources
 

@@ -70,6 +70,7 @@ The result is `{ "generation": <integer> }`, the app's current [generation](../o
 
 The server MUST refuse the request with `requirements_invalid` if `params` has no members, names a parameter more than once, has a member whose name breaks the [naming rules](../language/overview.md#names), or has a member whose value is not a string, a boolean, a JSON integer or `null`.
 It MUST refuse it with `not_found` if the app is not registered.
+It MUST refuse it with `internal` if the app has an [unreadable record](apps.md#unreadable-records), the parameters it declares and whether each is [secret](../language/parameter.md#secret-parameters) being unknown then, and the `message` MUST say what could not be read.
 It MUST refuse it with `operation_in_progress` if another change to the app is being applied.
 
 A member that gives a parameter's stored value, or `null` or an empty string for a parameter with no stored value, changes nothing.

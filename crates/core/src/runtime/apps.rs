@@ -352,6 +352,35 @@ pub enum AppKind {
     PostgresCluster(PostgresClusterName),
 }
 
+/// A record the app needs could not be read, so its definition was never
+/// evaluated.
+///
+/// The app stays registered, where leaving it out would make it read as
+/// deleted, but nothing of it was evaluated: what it declares is unknown
+/// rather than nothing, and so is the installed definition itself where the
+/// definition is among what could not be read.
+// spec: APPS#unreadable-records
+#[derive(Debug, Clone)]
+pub struct Unreadable {
+    why: ScriptError,
+    definition: bool,
+}
+
+impl Unreadable {
+    /// What could not be read, as the app's evaluation failure.
+    pub fn why(&self) -> &ScriptError {
+        &self.why
+    }
+
+    /// Why the app's definition could not be read, where it is itself among
+    /// what could not be read: the entry's bundle and source then stand in
+    /// for a definition the runtime never had, and say nothing about it.
+    // spec: APPS#unreadable-records
+    pub fn definition(&self) -> Option<&ScriptError> {
+        self.definition.then_some(&self.why)
+    }
+}
+
 pub struct AppEntry {
     pub name: AppName,
     /// Whether this is an operator's app or a cluster's, as recorded.
@@ -395,9 +424,30 @@ pub struct AppEntry {
     /// The seed the app's static and validator contexts derive from.
     // spec: SEC#app-seeds
     pub seed: crate::runtime::seeds::AppSeed,
+    /// Set where a record the app needs could not be read as it was loaded,
+    /// so `app` holds no evaluation at all and what the app declares is
+    /// unknown.
+    // spec: APPS#unreadable-records
+    pub unreadable: Option<Unreadable>,
 }
 
 impl AppEntry {
+    /// Why what the app declares is unknown, where a record it needs could
+    /// not be read: neither its parameters, nor its resources, nor anything
+    /// else it would declare can be told apart from what it does not declare.
+    // spec: APPS#unreadable-records
+    pub fn declarations_unknown(&self) -> Option<&ScriptError> {
+        self.unreadable.as_ref().map(Unreadable::why)
+    }
+
+    /// Why the app's definition could not be read, where it could not be:
+    /// the error to report in its place, rather than one from evaluating
+    /// what stands in for it.
+    // spec: APPS#unreadable-records
+    pub fn definition_unread(&self) -> Option<&ScriptError> {
+        self.unreadable.as_ref().and_then(Unreadable::definition)
+    }
+
     /// Whether the app's desired state is its whole resource graph, which
     /// nothing in flight can change: it is installed, and no operation or shell
     /// session is placing resources of its own.
@@ -517,6 +567,8 @@ impl AppRegistry {
                 current_generation: generation,
                 install_seq: None,
                 seed,
+                // The definition was evaluated to register the app.
+                unreadable: None,
             })
             .into_mut()
     }
@@ -616,6 +668,9 @@ impl AppRegistry {
                 entry.app = app;
                 entry.provisional = false;
                 entry.script_error = None;
+                // spec: APPS#unreadable-records
+                // What it declares was read, so it is no longer unknown.
+                entry.unreadable = None;
                 ReloadOutcome::Applied
             }
             // spec: APPS#update — `app` here is a partial evaluation: the
@@ -628,6 +683,10 @@ impl AppRegistry {
                 // declarations stand in for one.
                 if entry.provisional {
                     entry.app = app;
+                    // spec: APPS#unreadable-records
+                    // An evaluation ran on the app's own definition, so what
+                    // it declared before it threw is known, if partial.
+                    entry.unreadable = None;
                 }
                 entry.script_error = Some((e.clone(), Timestamp::now()));
                 ReloadOutcome::KeptPrevious(e)
@@ -680,6 +739,10 @@ impl AppRegistry {
         entry.bundle = bundle;
         entry.source = source;
         entry.app = app;
+        // spec: APPS#unreadable-records
+        // The app runs a definition the request supplied and the runtime
+        // evaluated, so nothing of it is left unread.
+        entry.unreadable = None;
         // spec: PARAM#provisional-declarations
         entry.provisional = script_error.is_some();
         entry.script_error = script_error.map(|e| (e, Timestamp::now()));
@@ -768,10 +831,11 @@ impl AppRegistry {
             let mut current_generation = current_gen as generations::Generation;
 
             // spec: RCN#applying-absolute-state
+            // spec: APPS#unreadable-records
             // A record that cannot be read fails the evaluation: left out of
             // the registry, the app would read as deleted. An empty bundle
             // stands in for a definition that cannot be loaded; it declares
-            // nothing and does not evaluate.
+            // nothing and is never evaluated.
             let (mut source, loaded) =
                 match generations::definition_at(db, &name, current_generation) {
                     Ok((hash, source)) => (source, generations::load_bundle(db, &hash)),
@@ -799,10 +863,18 @@ impl AppRegistry {
             };
             let ports = service_ports::recorded(db, &name)
                 .map_err(|e| format!("the ports assigned to its services could not be read: {e}"));
+            let definition_unread = unloaded.is_some();
             let inputs = match (unloaded.or(unseeded), stored, ports) {
                 (None, Ok(stored), Ok(ports)) => Ok((stored, ports)),
                 (Some(why), _, _) | (None, Err(why), _) | (None, _, Err(why)) => Err(why),
             };
+            // spec: APPS#unreadable-records
+            // Carried on the entry so that what the app declares reads as
+            // unknown, rather than as nothing, for as long as it stands.
+            let unreadable = inputs.as_ref().err().map(|why| Unreadable {
+                why: ScriptError::failed(why.clone()),
+                definition: definition_unread,
+            });
             // spec: APPS#persistence — reload runs no validators: the stored
             // combination was validated when it was written.
             let load = |bundle: &Arc<Bundle>, generation| {
@@ -893,6 +965,7 @@ impl AppRegistry {
                     current_generation,
                     install_seq,
                     seed,
+                    unreadable,
                 },
             );
         }

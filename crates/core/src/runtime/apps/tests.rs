@@ -85,6 +85,7 @@ fn make_entry(name: &str, script_error: Option<&str>) -> AppEntry {
         current_generation: 0,
         install_seq: None,
         seed: crate::runtime::seeds::AppSeed::for_tests(),
+        unreadable: None,
     }
 }
 
