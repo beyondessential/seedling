@@ -211,6 +211,23 @@ fn hosts_to_agree_to_are_listed_with_how_to_agree() {
     let how = show::how_to_confirm(&joined);
     assert!(how.contains("Nothing has changed"));
     assert!(how.contains("mesh join <ticket> --confirm c --confirm far"));
+    let joined = JoinResult {
+        outcome: JoinOutcome::Joined,
+        hosts: vec![node("far", None)],
+        devices: 0,
+        removed: vec![node("old", Some("Old"))],
+        ..joined
+    };
+    assert_eq!(
+        written(|out| show::joined(&joined, out)),
+        "\
+This server and Central (c.mesh.internal) have let each other in.
+This server now trusts:
+    far.mesh.internal  far
+This server has removed these, since Central (c.mesh.internal) had:
+    Old (old.mesh.internal)  old
+"
+    );
 }
 
 // spec: CLI#mesh

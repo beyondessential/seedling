@@ -264,6 +264,17 @@ pub(super) fn review(
         )?,
         None => {}
     }
+    // Who let a node in, or removed it, is said where that isn't the node being
+    // removed.
+    let entry = |result, node: &NodeSummary, did, who: &NodeSummary| {
+        let by = match who.node_id == of.node_id {
+            true => String::new(),
+            false => format!(", {did} by {}", name(who)),
+        };
+        let (called, of_type) = (name(node), node_type(node.node_type));
+        let id = one_line(&node.node_id);
+        format!("    {result}: {called}  {of_type}{by}  {id}")
+    };
     if !review.admitted.is_empty() {
         writeln!(out, "Nodes it let in:")?;
     }
@@ -272,17 +283,8 @@ pub(super) fn review(
             true => "stays",
             false => "removed",
         };
-        let by = match let_in.admitted_by.node_id == of.node_id {
-            true => String::new(),
-            false => format!(", let in by {}", name(&let_in.admitted_by)),
-        };
-        writeln!(
-            out,
-            "    {result}: {}  {}{by}  {}",
-            name(&let_in.node),
-            node_type(let_in.node.node_type),
-            one_line(&let_in.node.node_id)
-        )?;
+        let line = entry(result, &let_in.node, "let in", &let_in.admitted_by);
+        writeln!(out, "{line}")?;
     }
     if !review.removed.is_empty() {
         writeln!(
@@ -296,17 +298,8 @@ pub(super) fn review(
             (true, false) => "stays removed, by another node as well",
             (false, _) => "stays removed",
         };
-        let by = match removed.removed_by.node_id == of.node_id {
-            true => String::new(),
-            false => format!(", removed by {}", name(&removed.removed_by)),
-        };
-        writeln!(
-            out,
-            "    {result}: {}  {}{by}  {}",
-            name(&removed.node),
-            node_type(removed.node.node_type),
-            one_line(&removed.node.node_id)
-        )?;
+        let line = entry(result, &removed.node, "removed", &removed.removed_by);
+        writeln!(out, "{line}")?;
     }
     Ok(())
 }
