@@ -1207,6 +1207,74 @@ fn a_listed_cluster_gives_its_connections_and_nothing_awaiting_a_restart() {
     );
 }
 
+/// A cluster that answers awaits a restart while the container running it has
+/// another shared memory limit than its part gives it.
+// spec: PGCL#applying-settings
+// spec: PGM#listing-clusters
+#[cfg(unix)]
+#[test]
+fn a_running_cluster_awaits_a_restart_while_its_shared_memory_limit_is_another() {
+    let Some(server) = crate::runtime::postgres::testing::Server::start() else {
+        eprintln!("no PostgreSQL server is installed; skipping");
+        return;
+    };
+    let (oi, containers) = with_containers();
+    created(&oi);
+    let name = PostgresClusterName::new("main").unwrap();
+    let sockets = oi.state.driver.volume_store.postgres_socket_dir(&name);
+    std::fs::remove_dir_all(&sockets).unwrap();
+    std::os::unix::fs::symlink(server.sockets(), &sockets).unwrap();
+    let waits = || {
+        let main = listed(&oi).remove(0);
+        assert_eq!(main["state"], "running");
+        (
+            main["awaiting_restart"].clone(),
+            main["awaiting_restart_known"].clone(),
+        )
+    };
+    let limit = || {
+        let inputs = oi
+            .state
+            .db
+            .call(crate::runtime::postgres::tuner::Inputs::read)
+            .unwrap();
+        super::tuning::tuned(&inputs).unwrap()[&name]
+            .shared_memory
+            .get()
+    };
+    let unknown = (Value::Null, json!(false));
+    let nothing = (Value::Null, json!(true));
+    let shared_memory = (
+        json!({ "settings": [], "extensions": [], "shared_memory": true }),
+        json!(true),
+    );
+
+    // It answers, yet no container is found to be running it.
+    assert_eq!(waits(), unknown);
+
+    // Started before it had a limit of its own.
+    let instance = deployment_instance(&oi);
+    running(&containers, &instance, None);
+    assert_eq!(waits(), shared_memory);
+    // spec: PGM#overriding-settings
+    let answer = settings(&oi, json!({ "name": "main", "unset": ["work_mem"] })).unwrap();
+    assert_eq!(answer["awaiting_restart"], shared_memory.0);
+    assert_eq!(answer["awaiting_restart_known"], true);
+
+    containers.set_shm_size(&instance.display_name, Some(limit()));
+    assert_eq!(waits(), nothing);
+
+    // Another cluster takes from its part.
+    let before = limit();
+    create(&oi, json!({ "name": "other", "base_image": IMAGE })).unwrap();
+    assert!(limit() < before);
+    assert_eq!(waits(), shared_memory);
+
+    // A size that cannot be read is not a size that matches.
+    containers.set_shm_size(&instance.display_name, None);
+    assert_eq!(waits(), unknown);
+}
+
 // spec: PGM#overriding-settings
 // spec: PGCL#overrides
 #[test]

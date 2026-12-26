@@ -787,6 +787,8 @@ Seedling tunes each cluster itself.
 It sets aside headroom for the host and its apps (4 GiB of memory and up to 4 processors, or half the memory on a host with less than 8 GiB), and splits the rest, the Postgres budget, between the clusters by their budget weights.
 Each cluster's settings (`shared_buffers`, `work_mem`, the parallel workers and the rest) are computed from its part, starting from the values bestool's tuning gives a server of that size.
 Its part of the memory is reserved for it against the apps' memory demands, and memory it uses beyond its part is reclaimed rather than its processes being stopped.
+The shared memory its parallel queries use is limited to what its part leaves once `shared_buffers`, as computed, is taken: three quarters of the part.
+A query that needs more fails with "could not resize shared memory segment"; give the cluster a larger part, with the budget or its weight, or have the query use less `work_mem` or fewer parallel workers.
 
 ```bash
 seedling-ctl postgres budget get
@@ -799,6 +801,7 @@ seedling-ctl postgres clusters settings main --set work_mem=64MB --unset jit
 An override replaces one computed setting, and is checked against the cluster's own PostgreSQL first, so the cluster must be running to set one; removing one works in any state.
 The settings Seedling manages (the listening address and port, the socket, file paths, TLS, archiving, the extension paths, logging destination, reserved connections, WAL level and senders, and `allow_alter_system`) cannot be overridden, and `ALTER SYSTEM` is turned off, so overrides are the only way to change a cluster's settings.
 A change that PostgreSQL takes only on a restart shows in `clusters list` under `awaiting_restart`, with the settings it names, until the cluster is restarted.
+A change to its shared memory limit waits the same way, as `awaiting_restart.shared_memory`.
 Creating or deleting a cluster changes every other cluster's part, so it can leave them awaiting a restart too.
 
 A cluster's connection count, run as `max_connections`, is the sum of the connection maximums of the databases mapped to it, within what its part can sustain, plus connections Seedling keeps for itself and for shells; `clusters list` gives each cluster's `connections` capacity, count and minimum.

@@ -97,7 +97,10 @@ export type AwaitingRestart =
 export function awaitingRestart(cluster: PostgresCluster): AwaitingRestart {
   if (!cluster.awaiting_restart_known) return { known: false };
   const what = cluster.awaiting_restart;
-  if (what === null || (what.settings.length === 0 && what.extensions.length === 0)) {
+  if (
+    what === null ||
+    (what.settings.length === 0 && what.extensions.length === 0 && !what.shared_memory)
+  ) {
     return { known: true, waiting: false };
   }
   return { known: true, waiting: true, what };

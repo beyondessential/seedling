@@ -430,7 +430,7 @@ impl Actuator {
         // Set up volumes and network concurrently with the socket directory
         // of the cluster this app keys, if it keys one: none depends on the
         // others, and all three stand before the container starts.
-        let ((), bridge_name, ()) = tokio::try_join!(
+        let ((), bridge_name, shared_memory) = tokio::try_join!(
             ensure_volumes(&self.driver, volumes),
             ensure_network(&self.driver, &net_name, net_prefix),
             // spec: PGCL#reaching-a-cluster
@@ -486,6 +486,8 @@ impl Actuator {
         spec.id_range = Some(self.ensure_id_range(crate::runtime::id_ranges::Holder::pod(
             instance.display_name.clone(),
         ))?);
+        // spec: PGCL#shared-memory
+        spec.shm_size = shared_memory;
         let argv = podman_args(&spec);
 
         let resource_kind_str = instance.kind.type_name();

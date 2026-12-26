@@ -234,6 +234,12 @@ impl PodmanRuntime {
             id_range: labels
                 .and_then(|l| l.get(ID_RANGE_LABEL))
                 .and_then(|v| v.parse().ok()),
+            // spec: PGCL#applying-settings
+            shm_size: data
+                .host_config
+                .as_ref()
+                .and_then(|h| h.shm_size)
+                .and_then(|size| u64::try_from(size).ok()),
         }))
     }
 

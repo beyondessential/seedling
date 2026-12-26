@@ -18,6 +18,7 @@ fn base_spec() -> ContainerSpec {
         hosts: vec![],
         dns_servers: vec![],
         memory: None,
+        shm_size: None,
         cpus: None,
         extra_caps: vec![],
         writable_rootfs: false,
@@ -1052,6 +1053,34 @@ fn podman_args_without_a_range_carry_no_id_maps() {
 }
 
 // spec: ACTU#user-namespaces
+// spec: PGCL#shared-memory
+#[test]
+fn podman_args_give_the_shared_memory_size_only_where_one_is_set() {
+    let sized = ContainerSpec {
+        shm_size: std::num::NonZeroU64::new(9 << 30),
+        ..base_spec()
+    };
+    assert!(podman_args(&sized).contains(&"--shm-size=9663676416".to_string()));
+    assert!(
+        !podman_args(&base_spec())
+            .iter()
+            .any(|arg| arg.starts_with("--shm-size"))
+    );
+}
+
+// The size follows a cluster's part, which another cluster's creation
+// changes, and a changed hash would replace the container.
+// spec: PGCL#applying-settings
+#[test]
+fn spec_hash_leaves_out_the_shared_memory_size() {
+    let sized = |bytes| ContainerSpec {
+        shm_size: std::num::NonZeroU64::new(bytes),
+        ..base_spec()
+    };
+    assert_eq!(spec_hash(&sized(0)), spec_hash(&sized(1 << 30)));
+    assert_eq!(spec_hash(&sized(1 << 30)), spec_hash(&sized(2 << 30)));
+}
+
 // The range is compared on its own, so a container keeps its spec hash
 // whichever range it is started on, or none, ID-mapped mounts included.
 #[test]
