@@ -5,16 +5,16 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 
 ## Identity and connections
 
-#F11 covers the protocol side of all of these in grove. The three left open need the runtime to file and clear faults, which comes with the membership card.
+#F11 covers the protocol side of these in grove, and #L11 the runtime's side.
 
 - [x] A node whose peers have rotated their mesh keys several times while it was away reconnects to them with no operator involved (verifies spec: MIDN)
 - [x] A node that missed a stealth secret rotation returns under the former secret, and is given the new one (verifies spec: MCON)
 - [x] A former stealth secret stops being accepted by itself once every trusted node holds the new one, and not while one is still away (verifies spec: MCON)
 - [x] Two rotations made on either side of a partition settle on the same secret everywhere once it heals (verifies spec: MCON)
-- [ ] A former stealth secret stops being accepted once only dormant nodes lack the new one (verifies spec: MCON)
-- [ ] Ending a former secret stops every node that holds a later one accepting it, and a node that missed the new one returns with an invite as the same node (verifies spec: MCON)
-- [ ] A node connected to a peer announces itself afresh at least every 7 days (verifies spec: MCON)
-- [ ] A node restored from an old snapshot rejoins, and files no fault (verifies spec: MIDN)
+- [x] A former stealth secret stops being accepted once only dormant nodes lack the new one (verifies spec: MCON)
+- [x] Ending a former secret stops every node that holds a later one accepting it, and a node that missed the new one returns with an invite as the same node (verifies spec: MCON)
+- [x] A node connected to a peer announces itself afresh at least every 7 days (verifies spec: MCON)
+- [x] A node restored from an old snapshot rejoins, and files no fault (verifies spec: MIDN)
 - [ ] Two machines cloned with the same identity each file a fault, which clears once one of them has a new identity (verifies spec: MIDN)
 - [x] A sender without the stealth secret gets no answer to any packet, including one with an unknown QUIC version and one with a short connection ID (verifies spec: MCON)
 - [x] Packets recorded from two connections in the same mesh share nothing that two ordinary QUIC connections would not (verifies spec: MCON)
@@ -22,14 +22,14 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [x] A peer that claims a higher counter without a statement signed by the node's own key is disregarded (verifies spec: MIDN)
 - [x] A connection offering no post-quantum key exchange is refused (verifies spec: MCON)
 - [ ] A peer whose address answers while its mesh port does not gives a fault naming the port to allow (verifies spec: MCON)
-- [ ] A central server that announces a DNS name and then changes address is found again by facilities that knew only the old one (verifies spec: MCON)
-- [ ] With DNS down, a peer known by both a name and an address is reached at the address (verifies spec: MCON)
+- [x] A central server that announces a DNS name and then changes address is found again by facilities that knew only the old one (verifies spec: MCON)
+- [x] With DNS down, a peer known by both a name and an address is reached at the address (verifies spec: MCON)
 - [ ] A learned address that answers while its mesh port does not gives no fault (verifies spec: MCON)
 - [ ] Hosts on a private network with no internet, DNS or Canopy join by ticket, find each other again after a restart, and relay for one another (verifies spec: MESH)
 - [ ] A host behind address translation announces the address a peer sees it at, and a host that joined through another reaches it there (verifies spec: MCON)
-- [ ] A learned address that nothing has seen for 24 hours is no longer announced (verifies spec: MCON)
-- [ ] A ticket carries every address its host announces, and any its operator adds (verifies spec: MJN)
-- [ ] Installing or upgrading the package adds a ufw rule for UDP 6374 on every interface, leaves an operator's deny of the same traffic alone, and removing the package deletes only its own rule (verifies spec: DEB)
+- [x] A learned address that nothing has seen for 24 hours is no longer announced (verifies spec: MCON)
+- [x] A ticket carries every address its host announces, and any its operator adds (verifies spec: MJN)
+- [x] Installing or upgrading the package adds a ufw rule for UDP 6374 on every interface, leaves an operator's deny of the same traffic alone, and removing the package deletes only its own rule (verifies spec: DEB)
 
 ## Joining
 
@@ -49,8 +49,8 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] A lone host's joining asks nothing, and nor does a host redeeming a ticket from its own mesh, or from a host whose mesh is only itself (verifies spec: MJN)
 - [ ] A host that was away while two meshes joined still finds its peers under the former secret, and takes the current one (verifies spec: MJN, MCON)
 - [ ] Two operators who rotate at once leave every node holding the same secret, and no node drops a former one that another still depends on (verifies spec: MCON)
-- [ ] A join cut off after the admission was signed finishes when the node tries again (verifies spec: MJN)
-- [ ] A host that leaves its mesh is back in a mesh of one under a new identity, and its departure means nothing in another mesh (verifies spec: MJN)
+- [x] A join cut off after the admission was signed finishes when the node tries again (verifies spec: MJN)
+- [x] A host that leaves its mesh is back in a mesh of one under a new identity, and its departure means nothing in another mesh (verifies spec: MJN)
 - [ ] A host in a mesh of one joins the Canopy node's mesh with no operator (verifies spec: MJN)
 - [ ] A host that already has a mesh of several nodes brings all of it into the Canopy node's (verifies spec: MJN)
 - [ ] A ticket from Canopy is refused to any node ID but the one its host reported (verifies spec: MJN)
@@ -65,30 +65,30 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 - [ ] An enrolled host away for a rotation gets the new secret through a ticket from Canopy with no operator (verifies spec: MJN)
 - [ ] A device connected to no host reaches a new server at a former one's address and trusts it through its admission (verifies spec: MCON)
 
-- [ ] A ticket made to last 30 days is redeemed after a week, and one made with no choice is refused after a day (verifies spec: MJN)
+- [x] A ticket made to last 30 days is redeemed after a week, and one made with no choice is refused after a day (verifies spec: MJN)
 - [ ] Several people are enrolled in person one after another, each confirmed, with no code admitting two (verifies spec: MJN)
 - [ ] A device in two meshes uses services in both, and neither mesh's nodes learn of the other (verifies spec: MIDN)
 
 ## Trust
 
-- [ ] For random small sets of statements, grove trusts the same nodes as the model does, in whatever order they arrive (verifies spec: MTRU)
-- [ ] A retired phone's holder cuts nobody off, and statements made with its key afterwards count for nothing (verifies spec: MTRU)
+- [x] For random small sets of statements, grove trusts the same nodes as the model does, in whatever order they arrive (verifies spec: MTRU)
+- [x] A retired phone's holder cuts nobody off, and statements made with its key afterwards count for nothing (verifies spec: MTRU)
 - [ ] Every host takes over from a retired signer, or one that has left, including what the host removing it had not heard of (verifies spec: MTRU)
 - [ ] Taking over leaves out what the signer had no right to do, and nodes that are not trusted (verifies spec: MTRU)
 - [ ] A phone that a retired signer had removed stays removed (verifies spec: MTRU)
-- [ ] When a signer is revoked, only what the operator kept counts, and a signer they did not keep is revoked with it (verifies spec: MTRU)
+- [x] When a signer is revoked, only what the operator kept counts, and a signer they did not keep is revoked with it (verifies spec: MTRU)
 - [ ] The review lists every node a revoked signer let in, however deep, and one that joined by its invite link, and later marks any it first hears of afterwards (verifies spec: MTRU, UI)
-- [ ] Undoing a removal by a revoked signer has the device trusted again without joining again (verifies spec: MTRU)
-- [ ] A device signer's removal of another device signer or of a server is ignored by every node, whatever type it gives them (verifies spec: MTRU, MESH)
-- [ ] Two nodes that only admit each other are not trusted (verifies spec: MTRU)
+- [x] Undoing a removal by a revoked signer has the device trusted again without joining again (verifies spec: MTRU)
+- [x] A device signer's removal of another device signer or of a server is ignored by every node, whatever type it gives them (verifies spec: MTRU, MESH)
+- [x] Two nodes that only admit each other are not trusted (verifies spec: MTRU)
 - [ ] A phone admitted by another phone reaches a server it has never met (verifies spec: MTRU)
 - [ ] A device signer with no server in reach removes a device member, shows that no server knows of it yet, and the removal spreads once it next meets one (verifies spec: MTRU)
-- [ ] A removal of a device applies at once, and closes its open connections (verifies spec: MTRU)
-- [ ] A removal of a host node waits on each host for an operator, so one compromised server cannot cut the others off (verifies spec: MTRU)
+- [x] A removal of a device applies at once, and closes its open connections (verifies spec: MTRU)
+- [x] A removal of a host node waits on each host for an operator, so one compromised server cannot cut the others off (verifies spec: MTRU)
 - [ ] A lone host that joins removes the servers its admitting host had removed, and asks about those that host had not (verifies spec: MJN)
-- [ ] A server that leaves takes down no server or device it had let in (verifies spec: MTRU)
+- [x] A server that leaves takes down no server or device it had let in (verifies spec: MTRU)
 - [ ] A server restored from a snapshot trusts nobody it had removed once a peer has told it so, and loses nobody else (verifies spec: MTRU)
-- [ ] A host that changes its primary identity trusts the same nodes as before (verifies spec: MIDN)
+- [x] A host that changes its primary identity trusts the same nodes as before (verifies spec: MIDN)
 - [ ] A phone trusts a replacement server that any of its servers admits, while the server it follows is gone (verifies spec: MTRU)
 - [ ] A phone whose followed server leaves, or goes dormant, follows another that no other server has removed, and loses no server by it (verifies spec: MTRU)
 - [ ] A node unheard for 30 days goes dormant and is still trusted, and stops being dormant when a peer passes on a later announcement by it (verifies spec: MTRU)
@@ -116,10 +116,10 @@ Scenarios that need a real firewall, site or phone are manual test cases on R10.
 ## Connections on demand
 
 - [ ] A device with nothing to send closes its connection after 5 minutes, and opens one again as soon as an app uses a service (verifies spec: MCON)
-- [ ] Hosts do not go on trying to reach devices that are not connected (verifies spec: MCON)
-- [ ] A connection closed for being out of use is not opened again until it is needed, files no fault, and does not show the peer as out of reach (verifies spec: MCON, UI)
+- [x] Hosts do not go on trying to reach devices that are not connected (verifies spec: MCON)
+- [x] A connection closed for being out of use is not opened again until it is needed, files no fault, and does not show the peer as out of reach (verifies spec: MCON, UI)
 - [ ] A host does not close its last path to another host, and a host behind address translation stays reachable through a relay that has let other connections go (verifies spec: MCON)
-- [ ] A node that is stopping says so, and its peers connect again without waiting for a time-out (verifies spec: MCON)
+- [x] A node that is stopping says so, and its peers connect again without waiting for a time-out (verifies spec: MCON)
 - [ ] An app connection begun just as the other end closes an idle connection is begun again on a new one (verifies spec: MCON)
 - [ ] Two nodes that already hold the same statements send about as much on connecting in a mesh of 1,000 nodes as in one of ten (verifies spec: MCON)
 

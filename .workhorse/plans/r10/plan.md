@@ -16,7 +16,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
-- [ ] Membership, and joining by ticket (#L11)
+- [x] Membership, and joining by ticket (#L11)
 - [ ] Services linked between hosts, with the connection log
 - [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then Canopy's own node in each environment's mesh
 - [ ] Joining through Canopy
