@@ -55,6 +55,7 @@ it, and the socket the daemon directs it through.
 |---|---|
 | `mesh_unavailable` | `systemctl status seedling-mesh` and its logs. The daemon keeps trying, and the fault says what it last met |
 | `mesh_identity_unreadable` | The file it names. The process runs but is out of its mesh until the file can be read, or an operator discards it |
+| `mesh_state_unusable` | The version it names, or the cause of the change that failed. Installing the right version loses nothing. The last resort, which costs the node its identity, is in [deploying.md](../deploying.md#the-mesh) |
 | `mesh_port_blocked` | The firewalls between the two hosts, for UDP 6374. A listing with `tcpdump -n udp port 6374` on each host shows which way the packets are lost |
 | A peer that is `unreachable` with no fault | Whether any address of the peer answers at all. A ticket that has expired and a node that has been removed get no answer either |
 
