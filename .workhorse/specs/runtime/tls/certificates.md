@@ -155,9 +155,12 @@ The runtime MUST store provider credentials encrypted at rest with the [secret k
 Several policies MAY name the same provider.
 The runtime MUST refuse to delete a provider that any policy names.
 
-The runtime MUST read the zones each provider holds when the provider is added or changed and before each issuance through it, and SHOULD read them every hour.
+The runtime MUST read the zones each provider holds when the provider is added or changed, when the runtime starts, before each issuance through the provider, and when an operator [retries](#retry-blocks-and-retries) a hostname waiting to learn whether the provider covers it.
+It SHOULD also read them every hour.
+The runtime MUST store the zones it read durably.
 A provider holds a zone covering a hostname when the hostname equals the zone's name or ends in `.` followed by it.
-When a read fails, the runtime MUST go on using the zones it last read under the provider's current credentials.
+When a read fails, the runtime MUST read again within five minutes, and MUST go on doing so until a read succeeds.
+Meanwhile it MUST go on using the zones it last read under the provider's current credentials.
 While it has read none under those credentials, whether the provider covers a hostname is undetermined, and so is the [admission](chains.md#strategy-admission) of `acme` for a hostname no other provider covers.
 While the runtime cannot read a provider's zones, it MUST hold a [`dns_provider_unreadable`](../faults.md#certificate-faults) fault for the provider.
 
