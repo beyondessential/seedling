@@ -47,20 +47,12 @@ fn names(directory: &Directory) -> Vec<String> {
     names
 }
 
-fn node(found: Found) -> Kept {
-    match found {
-        Found::Node(kept) => *kept,
-        Found::Nothing => panic!("found nothing"),
-        Found::Unreadable(fault) => panic!("{fault:?}"),
-    }
+fn node(found: Result<Option<Kept>, Fault>) -> Kept {
+    found.unwrap().expect("found nothing")
 }
 
-fn fault(found: Found) -> Fault {
-    match found {
-        Found::Unreadable(fault) => fault,
-        Found::Nothing => panic!("found nothing"),
-        Found::Node(_) => panic!("found a node"),
-    }
+fn fault(found: Result<Option<Kept>, Fault>) -> Fault {
+    found.err().expect("found nothing, or a node")
 }
 
 // spec: MPRC#mesh-directory-contents
@@ -69,7 +61,7 @@ fn a_node_is_kept_in_files_closed_to_others() {
     use std::os::unix::fs::PermissionsExt;
     let at = tempfile::tempdir().unwrap();
     let directory = directory(at.path(), None);
-    assert!(matches!(directory.open(None), Found::Nothing));
+    assert!(directory.open(None).unwrap().is_none());
     let begun = directory.begin(true).unwrap();
     let id = begun.keys[0].node_id();
     drop(begun);
@@ -174,7 +166,7 @@ fn a_beginning_cut_short_is_begun_again() {
     directory.new_identity(&store, true).unwrap();
     drop(store);
     assert_eq!(names(&directory).len(), 2);
-    assert!(matches!(directory.open(None), Found::Nothing));
+    assert!(directory.open(None).unwrap().is_none());
     assert_eq!(names(&directory), ["mesh.db"]);
     directory.begin(true).unwrap();
     node(directory.open(None));

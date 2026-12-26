@@ -36,14 +36,6 @@ pub struct Directory {
     provider: Box<dyn KeyStoreProvider + Send + Sync>,
 }
 
-/// What the directory was found to hold.
-pub enum Found {
-    /// Neither an identity key nor any state.
-    Nothing,
-    Node(Box<Kept>),
-    Unreadable(Fault),
-}
-
 /// A node's keys and state.
 pub struct Kept {
     pub store: Unlocked,
@@ -124,16 +116,10 @@ impl Directory {
     }
 
     /// See what is here, keeping keys sealed or not as `sealed` has it, or as
-    /// the runtime last said where that is nothing.
+    /// the runtime last said where that is nothing. Gives nothing where there is
+    /// neither an identity key nor any state.
     // spec: MPRC#unreadable-state
-    pub fn open(&self, sealed: Option<bool>) -> Found {
-        match self.look(sealed) {
-            Ok(found) => found,
-            Err(fault) => Found::Unreadable(fault),
-        }
-    }
-
-    fn look(&self, sealed: Option<bool>) -> Result<Found, Fault> {
+    pub fn open(&self, sealed: Option<bool>) -> Result<Option<Kept>, Fault> {
         let of_state = |problem: String| Fault::of_state(problem);
         let identities = self
             .identities()
@@ -141,7 +127,7 @@ impl Directory {
         // There may be some without its being possible to tell what's in it.
         if !private_files::exists(&self.state()).map_err(|error| of_state(error.to_string()))? {
             return match identities.is_empty() {
-                true => Ok(Found::Nothing),
+                true => Ok(None),
                 false => Err(of_state("it is missing".into())),
             };
         }
@@ -156,7 +142,7 @@ impl Directory {
                 .identities()
                 .map_err(|error| of_state(error.to_string()))?;
             return match left.is_empty() {
-                true => Ok(Found::Nothing),
+                true => Ok(None),
                 false => Err(of_state("it holds no identity".into())),
             };
         }
@@ -168,7 +154,7 @@ impl Directory {
         let key = self.load(&self.state_key(), sealed)?;
         let store = Unlocked::new(store, &key).map_err(read)?;
         let keys = self.keys(&store, sealed)?;
-        Ok(Found::Node(Box::new(Kept { store, keys })))
+        Ok(Some(Kept { store, keys }))
     }
 
     /// The key of every identity in use.

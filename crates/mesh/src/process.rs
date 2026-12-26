@@ -22,7 +22,7 @@ use tokio::sync::{RwLock, watch};
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    files::{Directory, Fault, Found, Kept},
+    files::{Directory, Fault, Kept},
     forms,
     networks::Held,
     port::Port,
@@ -198,14 +198,13 @@ impl Process {
     async fn take_up(self: &Arc<Self>) -> Result<bool, Fault> {
         let told = self.told();
         let sealed = told.as_ref().map(|told| told.sealed);
-        let found = self.blocking(move |own| own.directory.open(sealed)).await;
+        let found = self.blocking(move |own| own.directory.open(sealed)).await?;
         let kept = match (found, &told) {
-            (Found::Unreadable(fault), _) => return Err(fault),
-            (Found::Node(kept), _) => *kept,
-            (Found::Nothing, None) => return Ok(false),
-            (Found::Nothing, Some(told)) if told.begun => return Err(Fault::missing_state()),
+            (Some(kept), _) => kept,
+            (None, None) => return Ok(false),
+            (None, Some(told)) if told.begun => return Err(Fault::missing_state()),
             // spec: MJN#meshes-of-one
-            (Found::Nothing, Some(told)) => {
+            (None, Some(told)) => {
                 let sealed = told.sealed;
                 let begun = self.blocking(move |own| own.directory.begin(sealed));
                 begun
