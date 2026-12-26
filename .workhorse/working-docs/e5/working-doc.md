@@ -10,7 +10,7 @@ Broad strokes of how Seedling adopts Canopy for its identity, status reporting, 
 
 What each side has today, as read from Seedling main, Canopy main and bestool main.
 
-- **Seedling reaches Canopy through the relay.** A connected client (bestool) offers to carry requests under its own identity ([RLY](../../specs/interface/canopy-relay.md)). Seedling core already depends on `bestool-canopy` for the typed client and wire types, with a transport of its own that sends each request over the relay.
+- **Seedling reaches Canopy through the relay.** A connected client (bestool) offers to carry requests under its own identity (RLY, since removed by E8). Seedling core already depends on `bestool-canopy` for the typed client and wire types, with a transport of its own that sends each request over the relay.
 - **Landed from this card's breakdown, all over the relay:** apps declare a Canopy application type and are reported as applications keyed by app name, with health graded from the app's status and a fault when no offer has been live for a while ([CNR](../../specs/runtime/canopy-reporting.md), H5); Canopy certificates with a Canopy-only policy ([TCAN](../../specs/runtime/tls/canopy.md), J5); the backup-app framework is gone (G5).
 - **bestool's Canopy library crates.** `bestool-canopy` holds enrolment (an operator-issued ticket and passphrase, claiming a pre-created server record), a machine-bound encrypted registration store with export and import, a transport that picks Canopy's tailscale or mTLS auth path and renews the device certificate, and helpers for entitlements, certificates and backup targets. `bestool-kopia` drives the kopia CLI, including a loopback re-signing proxy that refreshes short-lived credentials. `bestool-alertd` is the health daemon: it reports as the `alertd` source, with host checks (disk, btrfs, certificates, trust roots) alongside Tamanu-specific ones.
 - **Canopy identities belong to the box.** One identity per machine. Which application a request concerns comes from the request body (name, `application_type`), never the credential.
@@ -53,7 +53,7 @@ What each side has today, as read from Seedling main, Canopy main and bestool ma
 
 Card R9 (working doc on the `workhorse/r9` branch) has Seedling run Postgres clusters itself, each its own Canopy application of type `postgres`, and takes over WAL archiving, point-in-time restore and cluster graphs for them. Postgres an app runs in a container of its own is an opaque workload, backed up as volumes like any other. This card's design carries over to managed clusters, with Seedling setting each cluster's archive and restore commands itself, as:
 
-- A base backup is a snapshot of the cluster's data volume, so its data and WAL are frozen together. Its snapshot tags record the timeline it was taken on, the WAL position at the snapshot and the cluster's WAL segment size.
+- Base backups are as the [Postgres clusters](../../specs/runtime/postgres/clusters.md#backups) spec has them: taken as bestool's `postgresql` method takes one, with tags recording the timeline, the WAL position at the backup and the cluster's WAL segment size.
 - Seedling's status push lists each cluster as M7 specifies: system identifier, base backup type, major version, archiving state, and while archiving or waiting on a restart, the timeline, how far WAL is written and the last segment archived with when.
 - Seedling answers a segment only once it is uploaded, so Postgres keeps its WAL until then and its own archiver statistics stay truthful. While Canopy does not name the cluster to archive, segments are accepted without upload.
 - Seedling uploads under `archive` credentials to the destination Canopy hands down, in barman's layout, and never overwrites a segment. A segment whose key already holds different content is a conflict, and the cluster holds a fault until a segment archives again; so does a segment that cannot be uploaded.
@@ -61,10 +61,10 @@ Card R9 (working doc on the `workhorse/r9` branch) has Seedling run Postgres clu
 
 ### Seedling's own backups
 
-- Seedling backs up two types of its own, which no app declares:
+- Seedling backs up types of its own, which no app declares, as [BKP](../../specs/runtime/backups.md#own-backup-type) specifies:
   - **Configuration:** what the operator asked for and would find annoying to recreate. App definitions with their provenance, parameter values including secrets, each app's [seed](../../specs/runtime/secrets.md#app-seeds), operator settings, and certificates an operator supplied. Backed up whenever it changes.
-  - **Audit log:** the audit log's directory, rotated files included. Backed up frequently.
-- The logs Seedling and its apps write to the host's journal are backed up as well, exported by the journal fields Seedling attaches to its units, on the backup path the state backups build.
+  - **Logs:** the audit log, and the entries Seedling and its apps write to the host's journal.
+  - **Database shell audit**, under bestool's type for it.
 - Runtime state is not backed up: instance and container identities, network state, operations and their journal, observations, and certificates the runtime obtained itself. A rebuilt host derives it again from configuration.
 - Secret values and app seeds travel in the configuration backup decrypted, protected by the repository's own encryption. The host's secret key never leaves the host; a restoring host encrypts the values under its own key.
 - The Canopy registration is not backed up.
@@ -164,7 +164,7 @@ Each has an entry in the card's breakdown.
 - [x] Which of bestool's other functions Seedling takes on? Host facts, host-level checks, and registration export and import.
 - [x] How the conflict with bestool's daemon is enforced? In Seedling's deb and its systemd units, on the packaging card; Seedling itself does not look for the daemon.
 - [x] What Canopy needs for backups now that Seedling is the only source on the host? Nothing: Seedling's host report is the `alertd` source, which Canopy sends `backup_now`, backup credentials, and M7's archive naming and `archive` credentials to. (Earlier answer, per-type source ownership on Canopy card Q5, cancelled once the host report card made Seedling the `alertd` source.)
-- [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as two types of its own: configuration, and the audit log. Journal logs, Seedling's and its apps', are backed up on a card of their own. Runtime state is not backed up.
+- [x] Who backs up Seedling's own state directory, which bestool covered? Seedling, as types of its own: configuration, and logs (the audit log with Seedling's and its apps' journal logs), beside the database shell audit. Runtime state is not backed up.
 - [x] Where Seedling keeps its registration? In its database, the device key under the secret key, as for its other secrets. It is not backed up.
 - [x] What fault a host relying on Canopy gets when it is not enrolled or cannot reach Canopy, in place of the missing-offer fault? Not enrolled: a fault on each relying app at once. Unreachable: one host fault after 15 minutes, touching no app status and left out of `health/faults`.
 - [x] Can an operator re-issue enrolment for an existing Canopy server record, so a recovered host keeps its application grants? Yes: Canopy mints a fresh ticket for any machine that is not archived, and enrolling a new box replaces the machine's device and deactivates the old keys. Applications and their grants belong to the machine, so they carry over.
