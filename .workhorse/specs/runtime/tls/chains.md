@@ -127,6 +127,7 @@ The last strategy in a chain has no fall-through point.
 
 Each strategy MUST become responsible at the moment its predecessor's fall-through point passed, not at the moment the runtime notices.
 
+The runtime MUST discard an order open with a strategy that leaves the hostname's chain.
 When the responsible strategy stops being in the hostname's chain during a cycle, the first strategy still in the chain that comes after it MUST become responsible at once, or, where none does, the first strategy in the chain.
 For a hostname that has a certificate to replace, a strategy that joins the chain ahead of the responsible one MUST NOT become responsible until the next cycle.
 
@@ -150,7 +151,7 @@ For a hostname with no certificate to replace:
 
 - a strategy that is available for it and refuses or fails MUST be asked again no sooner than the [after-failure interval](certificates.md#after-failure-interval), and the hostname MUST NOT pass to the next strategy;
 - a strategy that is not available for it MUST be skipped at once, and the next strategy made responsible;
-- a hostname with an order open with a strategy MUST stay with that strategy until the order resolves or is [discarded](canopy.md#registration-changes), even if the strategy stops being available meanwhile.
+- a hostname with an order open with a strategy MUST stay with that strategy until the order resolves or is [discarded](canopy.md#registration-changes), even if the strategy stops being available meanwhile, for as long as the strategy is in its chain.
 
 A strategy other than Canopy is available for every hostname it admits.
 A strategy whose [admission](#strategy-admission) is undetermined is not one that is not available, so the hostname MUST wait at it without a request being made until the admission is determined.

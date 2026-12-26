@@ -83,9 +83,11 @@ Canopy answers a first request as pending, and delivers the certificate when ask
 While an order is open for a hostname, the runtime MUST ask again on every report tick, whichever strategy is responsible.
 Once a Canopy certificate serving a hostname reaches its [renewal point](certificates.md#renewal-point), the runtime MUST ask again on every report tick until it has stored a certificate expiring later than the one it holds.
 The runtime MUST NOT ask Canopy about a hostname except to open an order while Canopy is the hostname's responsible strategy, to collect as this section specifies, or to request a certificate for a new key as [revocation](#revocation) or [key replacement](#key-replacement) specifies.
+The runtime MUST NOT ask Canopy, for any of these, about a hostname whose [strategy chain](chains.md#strategy-chain) does not hold `canopy`.
 
 > [!NOTE]
 > Asking from the renewal point is how the runtime collects a renewal Canopy has carried out.
+> A hostname pinned to another strategy is not asked about, since a renewal collected from Canopy would be served ahead of the certificate the operator chose.
 
 After a refusal in the current [cycle](chains.md#cycle), the runtime MUST NOT ask to collect a renewal until the next cycle.
 After a refusal, a failed order or a rejected CSR, the runtime MUST NOT ask again for that hostname until the [after-failure interval](certificates.md#after-failure-interval) has passed, unless an operator retries it.
@@ -204,8 +206,8 @@ An open Canopy order MUST count as an acquisition in progress for the hostname's
 
 ## Attempt log entries
 
-Each Canopy order MUST be one entry in the [attempt log](certificates.md#attempt-log), opened by the request that creates it and closed when the certificate is stored, the order fails, Canopy refuses, or the order is [discarded](#registration-changes).
-An entry whose order is discarded MUST close as `failure`, with an error saying the registration was discarded.
+Each Canopy order MUST be one entry in the [attempt log](certificates.md#attempt-log), opened by the request that creates it and closed when the certificate is stored, the order fails, Canopy refuses, or the order is discarded, on a [deregistration](#registration-changes) or because Canopy [left the hostname's chain](chains.md#fall-through).
+An entry whose order is discarded MUST close as `failure`, with an error saying which.
 Asking again about an open order MUST NOT add an entry.
 
 ## Faults
