@@ -126,7 +126,7 @@ impl<'a> Host<'a> {
             .arg(self.directory.path());
         self.running = Some(command.spawn().unwrap());
         self.until("it is up", async |host| {
-            host.try_to(WATCH, Value::Null).await.is_ok()
+            host.try_to(WATCH, json!({})).await.is_ok()
         })
         .await;
     }
@@ -172,7 +172,7 @@ impl<'a> Host<'a> {
     }
 
     async fn happened(&self) -> Vec<MeshChange> {
-        let watched: Watched = self.ask(WATCH, Value::Null).await;
+        let watched: Watched = self.ask(WATCH, json!({})).await;
         watched
             .reports
             .into_iter()
@@ -230,7 +230,7 @@ fn request(method: &str, params: Value) -> Request {
 async fn joined(link: &Link) -> (Host<'_>, Host<'_>) {
     let (a, b) = tokio::join!(Host::new(link, "a"), Host::new(link, "b"));
     // Its own addresses are in the ticket without being given.
-    let issued: mesh::IssuedInvite = a.ask("/mesh/invites/issue", Value::Null).await;
+    let issued: mesh::IssuedInvite = a.ask("/mesh/invites/issue", json!({})).await;
     let join = json!({"ticket": issued.ticket});
     let joined: mesh::JoinResult = b.ask("/mesh/join", join).await;
     assert_eq!(joined.outcome, mesh::JoinOutcome::Joined);
@@ -328,7 +328,7 @@ async fn a_departure_cut_off_is_seen_through() {
     let (a, mut b) = tokio::join!(Host::new(&link, "a"), Host::new(&link, "b"));
     let mut left = 0;
     for after in [0, 1, 2, 4, 6, 8, 12, 20] {
-        let issued: mesh::IssuedInvite = a.ask("/mesh/invites/issue", Value::Null).await;
+        let issued: mesh::IssuedInvite = a.ask("/mesh/invites/issue", json!({})).await;
         let join = json!({"ticket": issued.ticket});
         b.ask::<Value>("/mesh/join", join).await;
         b.until_connected().await;

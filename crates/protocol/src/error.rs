@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 // spec: WIRE#error-codes
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,12 +131,9 @@ impl From<HandlerResult> for Response {
     }
 }
 
-/// Read the params of a request, where none at all are an empty object.
+/// Read the params of a request to a method that defines some.
+// spec: WIRE#control-requests
 pub fn read_params<T: DeserializeOwned>(params: Value) -> Result<T, OiError> {
-    let params = match params {
-        Value::Null => json!({}),
-        given => given,
-    };
     serde_json::from_value(params).map_err(|error| OiError::invalid(error.to_string()))
 }
 
@@ -147,6 +144,8 @@ pub fn to_answer(result: impl Serialize) -> HandlerResult {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     // spec: WIRE#control-requests

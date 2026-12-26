@@ -130,7 +130,7 @@ impl Host {
     }
 
     async fn watched(&self) -> Watched {
-        self.ask(WATCH, Value::Null).await
+        self.ask(WATCH, json!({})).await
     }
 
     async fn happened(&self) -> Vec<MeshChange> {
@@ -677,7 +677,7 @@ async fn canopy_nodes_of_two_environments_are_told_of() {
 async fn a_host_changes_its_identities_and_secret() {
     let host = Host::new().await;
     let first = host.id().await;
-    let added: mesh::IdentityRef = host.ask("/mesh/identities/add", Value::Null).await;
+    let added: mesh::IdentityRef = host.ask("/mesh/identities/add", json!({})).await;
     let second = json!({"node_id": added.node_id});
     host.ask::<Value>("/mesh/identities/make-primary", second.clone())
         .await;
