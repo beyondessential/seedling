@@ -47,13 +47,13 @@ Nothing that named the old node ID applies to the new one until someone changes 
 
 Where the host has a [hardware key store](../runtime/secrets.md#hardware-key-store) and the daemon was started without the opt-out from sealing, the mesh process MUST keep the identity key sealed under the rules for [sealing](../runtime/secrets.md#sealing) the secret key.
 A mesh process that cannot read or unseal its identity key MUST NOT connect to any peer, and MUST NOT generate another in its place until an operator asks it to.
-A mesh process that cannot read the [lists](trust.md) or stealth secrets it keeps MUST NOT connect to any peer either.
+A mesh process that cannot read the [membership statements](trust.md#membership-statement) or stealth secrets it keeps MUST NOT connect to any peer either.
 An operator MAY discard an identity that cannot be read, and the host then begins a new [mesh of one](joining.md#mesh-of-one) with a new identity key.
-While an identity key, its lists or its stealth secrets cannot be read, the runtime MUST hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault.
+While an identity key, its membership statements or its stealth secrets cannot be read, the runtime MUST hold a [`mesh_identity_unreadable`](../runtime/faults.md#mesh-faults) fault.
 The daemon MUST have the mesh process [change the form](../runtime/secrets.md#changing-form) of its identity key whenever it changes that of its secret key.
 
 > [!NOTE]
-> Without its distrust list, a node would trust nodes that had been removed.
+> Without its membership statements, a node would trust nodes that had been removed.
 > A host rebuilt on new hardware therefore joins its mesh as a new node, unless its keys were [unsealed](../runtime/secrets.md#changing-form) beforehand, and links that name the old node are changed by an operator.
 
 ## Mesh keys
@@ -108,8 +108,10 @@ It MUST hold a separate identity in each, and MUST NOT relay from one to another
 A host MUST be in one mesh at a time, and MAY hold several identities in it.
 Exactly one of a host's identities MUST be marked primary, and every connection the host opens MUST use it, other than one that redeems an invite for another identity.
 The first identity a host holds in its mesh is primary until an operator marks another.
-A host MUST sign its [approvals](trust.md#approval), [distrust entries](trust.md#distrust-entry), confirmations of distrust entries, new [stealth secrets](connections.md#stealth-secrets) and statements that [end former ones](connections.md#rotation) with its primary identity, and what it may sign is that identity's [node type](overview.md#node-type).
+A host MUST sign its [membership statements](trust.md#membership-statement), its new [stealth secrets](connections.md#stealth-secrets) and statements that [end former ones](connections.md#rotation) with its primary identity, and what it may sign is that identity's [node type](overview.md#node-type).
 Each identity MUST sign its own mesh key statements, [announcements](connections.md#finding-peers) and [departure](trust.md#departure).
+A host MUST judge [which nodes it trusts](trust.md#trusted-nodes) as its primary identity.
+Before an operator's change of primary identity takes effect, the new one MUST admit each host node that the host trusts, where it may, and MUST remove each that the host has removed.
 A host signer MAY admit a further identity of its own, and a host member has one admitted by [redeeming a ticket](joining.md#joining-two-hosts) with it.
 A host MUST answer connections to each of its identities.
 An operator MAY give up any identity but the primary one, and the host MUST then announce its [departure](trust.md#departure) and discard its key.

@@ -32,18 +32,18 @@ A mesh address MUST be made of these parts:
 
 | bits | value |
 | --- | --- |
-| 0 to 39 | the prefix `fd6d:6573:6800::/40`, the same for every mesh |
-| 40 to 63 | the first 24 bits of the [mesh ID](joining.md#mesh-id) |
+| 0 to 63 | the prefix `fd6d:6573:6800::/64`, the same for every mesh |
 | 64 to 127 | the first 64 bits of the [node ID](identity.md#node-id) |
 
 A signer MUST refuse to admit a node whose mesh address another node of the mesh has.
 
 > [!NOTE]
 > The bytes `6d 65 73 68` are "mesh" in ASCII.
+> A node has a separate [identity](identity.md#several-identities), and so a separate address, in each mesh it is in, and its address stays the same when its mesh [joins another](joining.md#joining-two-hosts).
 > The addresses are only seen inside a node, in its packet rules and in what its apps are told.
 > Between nodes, traffic is UDP between the machines' ordinary addresses, so a firewall on the network never sees a mesh address.
 
-A node MUST drop a packet from or to an address in `fd6d:6573:6800::/40` that did not arrive through its mesh connections and is not on its way to them.
+A node MUST drop a packet from or to an address in `fd6d:6573:6800::/64` that did not arrive through its mesh connections and is not on its way to them.
 
 ## Mesh names
 
@@ -58,6 +58,7 @@ Traffic addressed to a mesh name MUST go over the mesh to that node, and MUST NO
 
 A node MAY have a description, which the operator of its host or the holder of its device sets.
 A device node's description MUST default to the device's model.
+A [Canopy node](joining.md#canopy-nodes)'s description MUST name its environment as Canopy shows it.
 A node MUST show a peer's description as that peer's own words, beside its mesh name wherever an operator is deciding something about it.
 A node MUST NOT use a description to choose which node to connect to or whether to trust it.
 

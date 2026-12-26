@@ -280,15 +280,17 @@ The runtime MUST file and clear the faults below against `_system`.
 | kind | subject | filed when | clears when | shape |
 | --- | --- | --- | --- | --- |
 | `mesh_unavailable` | none | the runtime cannot start or reach the [mesh process](../mesh/overview.md#mesh-process-lifetime) | the runtime next reaches it | condition |
-| `mesh_identity_unreadable` | the name of the file | the mesh process cannot read or unseal an [identity key](../mesh/identity.md#identity-keys), or the key, lists or stealth secrets it keeps beside one | the file is read, or an operator discards the identity | condition |
+| `mesh_identity_unreadable` | the name of the file | the mesh process cannot read or unseal an [identity key](../mesh/identity.md#identity-keys), or the membership statements or stealth secrets it keeps beside one | the file is read, or an operator discards the identity | condition |
 | `mesh_identity_shared` | the node ID of the host's identity | another machine [shares the identity](../mesh/identity.md#shared-identities) | the host gives the identity up, or no other machine has used it for 24 hours | condition |
-| `mesh_confirmation_pending` | the statement awaiting an operator | a [distrust entry against a host node](../mesh/trust.md#distrust-entries) or a [restructuring statement](../mesh/restructuring.md#moving) awaits confirmation by an operator of this host | an operator confirms or dismisses it, or the host is no longer in the mesh it concerns | condition |
-| `mesh_distrusted` | the node ID of the host's identity | the host holds a [distrust entry](../mesh/trust.md#distrust-entries) against the identity | the host gives the identity up, or the entry is [no longer in force](../mesh/trust.md#entries-by-a-distrusted-signer) | condition |
+| `mesh_removal_pending` | the node ID of the host node to be removed | another host's [removal of a host node](../mesh/trust.md#removing-a-host-node) awaits confirmation by an operator of this host | an operator confirms or dismisses it, or the host stops trusting that node or the signer of its removal | condition |
+| `mesh_removed` | the node ID of the host's identity | a host that this one trusts has [removed](../mesh/trust.md#removing-a-host-node) the identity | the host gives the identity up, or stops trusting every host that removed it | condition |
+| `mesh_environments_mixed` | none | the host trusts [Canopy nodes](../mesh/joining.md#canopy-nodes) of more than one environment, or its mesh is of another environment than the one Canopy [gives it a ticket for](../mesh/joining.md#bringing-hosts-together) | neither holds, or the host is no longer enrolled and trusts Canopy nodes of one environment at most | condition |
 | `mesh_port_blocked` | the node ID of the peer | the peer's address, or for a [Canopy node](../mesh/joining.md#canopy-nodes) Canopy's API address, can be reached and the peer's [mesh port](../mesh/connections.md#blocked-port) cannot | the peer answers at the mesh port, that address cannot be reached either, the host neither trusts it as a host node nor holds a ticket from it, it is [dormant](../mesh/trust.md#dormant-node) and not a Canopy node, or it is a Canopy node and the host is no longer enrolled | condition |
 
 A `mesh_identity_shared` fault MUST tell the operator to give one of the machines a new identity.
-A `mesh_confirmation_pending` fault MUST name the node or meshes concerned, what confirming does, and the node that signed the statement.
-A `mesh_distrusted` fault MUST name the signer of the entry, and say that the host can return only as a new node.
+A `mesh_removal_pending` fault MUST name the node to be removed, what confirming does, and the node that signed the removal.
+A `mesh_removed` fault MUST name the signer of the removal, and say that the host can return only as a new node.
+A `mesh_environments_mixed` fault MUST name the environments' Canopy nodes that the host knows of, and MUST say either to move the host in Canopy or to have it [leave](../mesh/joining.md#leaving) its mesh.
 A `mesh_port_blocked` fault MUST name the peer, the address, and the port and protocol a firewall has to allow.
 Each fault about a peer MUST give its [description](../mesh/addresses.md#descriptions) as well as its mesh name.
 

@@ -4,163 +4,166 @@ id: MTRU
 
 # Mesh trust
 
-Applies to how each [mesh node](overview.md#node) decides which other nodes it trusts, and to the lists it decides from.
+Applies to how each [mesh node](overview.md#node) decides which other nodes it trusts, and to the statements it decides from.
 
 ## Terminology
 
-### Approval
+### Membership statement
 
-A statement, signed by a [signer](overview.md#signer-and-member)'s identity key, that a node belongs to a mesh and is of a given [node type](overview.md#node-type).
+A statement, signed by a node's identity key, that [admits](#admission) nodes, [removes](#removal) nodes, or does both.
 
-### Trust list
+### Admission
 
-The approvals a node holds.
+What a membership statement says of a node that belongs to the mesh, with its [node type](overview.md#node-type).
 
-### Distrust entry
+### Removal
 
-A statement, signed by a signer's identity key, that a node is not to be trusted.
-
-### Distrust list
-
-The distrust entries a node holds.
-
-### Trust root
-
-A node from which another node's trust starts, with no approval of it needed.
+What a membership statement says of a node that is not to be trusted.
 
 ### Departed node
 
-A node that has announced that it has left the mesh.
+A node that has signed its own removal.
 
 ### Dormant node
 
 A trusted node that has not been [heard from](#nodes-not-heard-from) for 30 days.
 
+### Followed host
+
+The [host signer](overview.md#node-type) whose removals of host nodes a [device node](overview.md#host-node-and-device-node) goes by.
+
 ## Trusted nodes
 
-A node MUST trust its [trust roots](#trust-roots).
-A node MUST trust any other node when it applies no distrust entry against that node, and holds an approval of it from a signer it also trusts.
-Trust MUST lead back, through such approvals, to one of the node's trust roots.
-Approvals that lead back only to one another give no trust.
-An approval that its signer's [departure](#departure), or a distrust entry against its signer, [keeps](#approvals-by-a-distrusted-signer) MUST count as it would if that signer were still trusted.
+A node MUST trust itself.
+It MUST work out which other nodes it trusts from the membership statements it holds, in these steps:
 
-A node MUST disregard an approval whose signer may not admit a node of the type it gives, as [node types](overview.md#node-types) sets out.
-A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to give and receive approvals, to tell it a [counter](identity.md#counters), to hand it a [split or merge statement](restructuring.md#stragglers), or to hand it a distrust entry against it.
+| step | nodes it trusts | admitted by any of | and removed by none of |
+| --- | --- | --- | --- |
+| 1 | host nodes | itself, or a host signer already trusted in this step | itself, or the node being removed |
+| 2 | device signers | itself, or a host signer trusted in step 1 | those same nodes, or the node being removed |
+| 3 | device members | itself, or a signer trusted in step 1 or 2 | those same nodes, or the node being removed |
 
-> [!NOTE]
-> Judging an approval by whether its signer is trusted, and not only by whether that signer has a distrust entry, means that removing a stolen signer also removes whatever it let in, however many approvals deep, unless the person removing it chooses to keep some of that.
+A device node MUST take the host nodes on [its own list](#hosts-a-device-trusts) in place of step 1.
+A node trusted in one step MUST NOT be taken for a node of a later one, whatever an admission of it says.
 
-### Trust roots
+A membership statement counts, for the node judging it, where that node goes by it in one of these steps.
+A node MUST disregard any other, whether or not its signer was once trusted, except as this spec sets out.
+What a node trusts MUST depend only on which statements it holds, and not on the order they arrived in or on any clock, except as [devices not heard from for a year](#devices-not-heard-from-for-a-year) and [hosts a device trusts](#hosts-a-device-trusts) set out.
+A removal MUST prevail over every admission of the same node, whenever either was made.
 
-A node's trust roots MUST start out as itself, the signer that admitted it, the signer that admitted that one, and so on up to the node that began the mesh.
-A signer admitting a node MUST give it the approvals that show this line, and the node MUST keep them.
-
-When a node applies a [distrust entry](#distrust-entries) against one of its trust roots, that node MUST stop being a trust root.
-The signer of the entry MUST become one in its place, where the node trusted that signer until then.
-
-> [!NOTE]
-> A phone that another phone admitted can reach servers this way, since a device signer cannot approve a server itself.
-> Without a new root, removing a stolen central server would leave every phone it had admitted trusting nobody.
-
-## Approvals
-
-A signer MUST sign an approval of each node it admits.
-A signer MUST also sign an approval of each node it trusts and connects with, where it may admit a node of that type and has not yet approved it.
+A node MUST NOT exchange anything with a node it does not trust, other than to admit it, to give and receive membership statements, to tell it a [counter](identity.md#counters), or to hand it a statement that removes it.
+When a node stops trusting a peer, it MUST close every connection it has with that peer.
 
 > [!NOTE]
-> A device signer can be lost or replaced without everyone it had admitted losing access: each has been approved by every server they connected to since.
+> Nobody can remove what they could not admit, so each step depends only on the ones before it, and every set of statements has exactly one answer.
+> Two nodes that hold the same statements, and whose operators have removed the same hosts, trust the same nodes.
+> A signer's word goes with it: once it is removed, whoever holds its key can change nothing, whatever they sign and whenever it arrives.
+> What a [host member](overview.md#node-type) signs counts for that host alone.
 
-An approval MUST name the mesh, the node, its node type and its signer.
-An approval MUST also name the signer that admitted the node.
-Where the node joined by an [invite link](joining.md#invite-links) that another signer had issued, that is the issuer.
-A node MUST disregard an approval that names another mesh.
+## Removing a node
 
-## Distrust entries
-
-An operator of a host signer, or the holder of a device signer, asks for a distrust entry, which that node signs.
-The one entry that nobody asks for is against a [device not heard from for a year](#devices-not-heard-from-for-a-year).
-A node MUST disregard a distrust entry whose signer may not distrust a node of that type, as [node types](overview.md#node-types) sets out, or whose signer the node would not trust even if there were no distrust entries.
-
-A node that hears of a distrust entry against a device node MUST apply it at once.
-
-A host node that hears of a distrust entry against a host node MUST pass it on, and MUST NOT apply it until an operator of its own host confirms it.
-Until then, the runtime MUST hold a [`mesh_confirmation_pending`](../runtime/faults.md#mesh-faults) fault.
-An operator who asks for a distrust entry has confirmed it for their own host.
-A host that already applies a distrust entry against the same node MUST apply another without asking its operator, unless applying it would bring into force an [entry made by that node](#entries-by-a-distrusted-signer) that the host does not already apply, or would stop an [approval made by that node](#approvals-by-a-distrusted-signer) from counting.
-An operator MAY instead dismiss an entry, which MUST NOT withdraw it from other hosts, and MAY confirm it later.
-A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
-A device that hears of one against itself MUST tell its holder.
-When a host applies a distrust entry against a host node, it MUST sign a statement that it has, and MUST pass it on.
-A device node MUST apply such an entry once it holds that statement from a host node among its [trust roots](#trust-roots), other than the one the entry is against and any that are [dormant](#dormant-node).
-A device node with no such host node among its trust roots MUST apply it once it holds the statement from any other host node it trusts.
+An operator of a host, or the holder of a device signer, asks for a node to be removed, and their own node signs the removal.
+A removal is for good.
+A person whose device was removed by mistake joins again with a new identity.
 
 > [!NOTE]
-> Losing a phone is common and urgent, and a device removed by mistake can be admitted again.
+> Losing a phone is common and urgent, so any signer can remove a device member, and every node that hears of it goes by it at once.
+> A device signer can be removed only by a host signer, so two phones cannot remove each other and leave the others to guess which one was stolen.
+
+### Retired and revoked signers
+
+The person removing a signer MUST choose whether the signer is retired or revoked, and the removal MUST say which.
+
+- A signer is retired when nobody else can have had its key, and what it did goes on counting.
+- A signer is revoked when somebody else may have had its key, or when the person who held it is no longer trusted.
+
+The removal of a [member](overview.md#signer-and-member) carries no such choice.
+
+> [!NOTE]
+> A replaced phone or a rebuilt server is retired, and nobody it let in notices.
+> A stolen one is revoked.
+
+### Taking over
+
+A host takes over from a signer by signing a membership statement that:
+
+- admits each node that the signer admitted, with the same type;
+- removes each device node that the signer removed.
+
+It MUST leave out each admission and each removal that did not count for it, and the admission of each node that it does not trust.
+
+A host that removes a signer as retired MUST take over from it in the same statement.
+Every other host MUST take over from a signer, without anyone asking, when a statement naming that signer has it stop trusting the signer, and that statement either retires the signer or is the signer's own [departure](#departure).
+It MUST do so before it goes by that statement.
+
+> [!NOTE]
+> Each host takes over what it knew of, so what one had not yet heard is kept by another that had.
+> A host that lost its latest statements to a restored snapshot takes over again once they come back to it from a peer.
+> A signer that is not itself named by any removal, and only lost whoever had admitted it, is taken over with the rest of what that one did.
+
+### Revoking a signer
+
+Before an operator revokes a signer, or confirms doing so, the runtime MUST show them:
+
+- each node that the signer admitted, or that was admitted by one it had admitted, however many admissions deep;
+- each device node that the signer removed.
+
+It MUST let them choose, all at once or one by one, which of those nodes to keep and which of those removals to undo.
+The statement that revokes the signer MUST admit each node they keep that would otherwise stop being trusted, remove each that they do not, and remove each device node whose removal they do not undo.
+Where a node they do not keep is itself a signer, it MUST be revoked in the same way and in the same statement.
+
+A node MUST go on showing which of the nodes it trusts were admitted by a signer it has revoked, including those it first hears of later.
+
+> [!NOTE]
+> Whatever the revoked signer did that the operator had no way of knowing about stops counting.
+> A stolen phone can remove device members until it is itself removed, and what it did can then be undone.
+
+### Removing a host node
+
+Where a host holds a statement by a host signer it trusts that removes another host node it trusts, it MUST NOT remove that node until an operator of its own host confirms it, and MUST pass the statement on.
+Until then, the runtime MUST hold a [`mesh_removal_pending`](../runtime/faults.md#mesh-faults) fault.
+An operator who confirms it removes the node from their own host, by a statement that their own node signs, with the choices of the first statement as those they start from.
+An operator MAY instead dismiss it, and MAY confirm it later.
+
+A host that hears of its own removal by another MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_removed`](../runtime/faults.md#mesh-faults) fault instead.
+A device that hears of its own removal MUST tell its holder.
+
+> [!NOTE]
 > Removing a server is rare, and waiting for each host's operator means that one compromised server cannot cut the other servers off from each other.
-> It can cut the devices admitted through it off from other servers, and they then have to join again.
-> A root that is gone for good would otherwise keep a device trusting a removed server for ever.
-> A second entry against a server the host already distrusts changes nothing for the host, except where it would put back in force something that server did and the operator chose to undo, or cut off a node that the operator chose to keep.
-
-A distrust entry overrides every approval of the node.
-It is permanent, including after the signer that made it departs, except as [entries by a distrusted signer](#entries-by-a-distrusted-signer) and [devices not heard from for a year](#devices-not-heard-from-for-a-year) set out.
-A person whose device was distrusted by mistake joins again with a new identity.
-
-When a node stops trusting a peer, whether by an entry against that peer or against a signer above it, it MUST close every connection it has with that peer.
-
-### Entries by a distrusted signer
-
-A distrust entry against a signer MUST list the distrust entries made by that signer that are to stay in force.
-Before signing it, the node MUST show the person asking for it every distrust entry it holds from that signer, and MUST list all of them except those the person leaves out.
-
-While a node applies distrust entries against a signer, it MUST apply an entry made by that signer only where one of these holds, whenever that entry was made:
-
-- one of the entries against the signer lists it;
-- it is against the signer of each of the entries against the signer.
-
-A signer MUST show its operator or holder each entry it disregards under this rule, and they MAY make the same entry themselves.
-
-> [!NOTE]
-> A stolen phone can remove other devices until it is itself removed, and what it did can then be undone.
-> If every entry lapsed along with its signer, a stolen phone would be let back in by the removal of the phone that had removed it.
-> Two signers that distrust each other are both distrusted, until a third settles it.
-
-### Approvals by a distrusted signer
-
-A distrust entry against a signer MUST list the approvals made by that signer that are to go on counting, which the person asking for the entry chooses.
-While a node applies distrust entries against a signer, it MUST count an approval made by that signer only where every one of those entries lists it.
-
-> [!NOTE]
-> When someone leaves, their phone is distrusted and the approvals it made are kept, so nobody they let in notices.
-> When a phone is stolen, none are kept unless the person removing it knows them to be good.
-> An approval is listed by what it says, so whoever holds the removed phone can admit nobody else with it.
-
-### Nodes let in by a distrusted signer
-
-Before an operator or the holder of a device signer distrusts a signer, or confirms doing so, the node MUST show them each node that the signer admitted, or that was admitted by one it had admitted, however many admissions deep.
-For each, it MUST show whether the node will stop being trusted or stays trusted through another signer's approval.
-It MUST let the person asking for the entry keep the approvals the signer made, all at once or one by one.
-It MUST let any of them approve again a node that would stop being trusted, where the node they are using may admit it, and distrust one that would not.
-
-A signer MUST go on showing which of the nodes it trusts were admitted by a signer it distrusts, including those it first hears of later.
-
-> [!NOTE]
-> A device let in by a thief gains the approval of each signer it later connects with, so those that stay trusted need looking at as well.
+> Until a host's operator confirms, that host goes on by whatever the server being removed signs.
+> A mesh is divided in two by removing, at each host on one side, the hosts on the other.
 
 ## Departure
 
-A node that is leaving its mesh for good MUST announce its departure to its peers, in a statement signed by its identity key.
+A node that is leaving its mesh for good MUST sign its own removal, and MUST pass it on to its peers.
+Every node MUST go by it, whoever admitted the departing node.
 A node MUST NOT connect to a departed node, nor accept a connection from one.
 
-A departing signer MUST list in its departure the approvals it has made.
-Those MUST go on counting, and a node MUST disregard any other approval by a departed signer.
+> [!NOTE]
+> Whoever finds the disk of a server that has left can do nothing with its key, since the other hosts have [taken over](#taking-over) from it.
+
+## Hosts a device trusts
+
+A device node MUST keep a list of the host nodes it trusts, and MUST follow one of the host signers on it.
+The list MUST start out as the host nodes that the signer admitting it trusts.
+The followed host MUST start out as the signer that admitted the device or, where that is a device signer, the one that signer follows.
+
+The device MUST add each host node that a host signer on its list admits.
+It MUST drop a host node when the followed host has removed it, or when it has [departed](#departure), and MUST NOT add it again.
+It MUST NOT drop one because another host has removed it.
+
+When the followed host has departed, or is [dormant](#dormant-node), the device MUST follow another host signer on its list, one that no other host signer on the list has removed.
+Where there is none, it MUST go on as it is.
 
 > [!NOTE]
-> Whoever finds the disk of a server that has left can therefore admit nobody with its key.
+> A device has nobody to ask whether a server should be removed, so it goes by one host whose operator has been asked.
+> Whichever server replaces a lost one is trusted at once, as soon as any host the device trusts has admitted it.
+> Whoever holds a stolen server's key can cut a device off from other servers only where the device follows that server, and the device then has to join again.
 
 ## Nodes not heard from
 
 A node hears from another when it receives an [announcement](connections.md#finding-peers) by that node later than any it already held, whether from that node or from a peer passing it on.
-Where it has received none, it MUST count from when it first held an approval of that node.
+Where it has received none, it MUST count from when it first held an admission of that node.
 A node MUST measure how long it has not heard from another by the time it has itself been running since, and MUST NOT let a change to its clock alter that.
 
 > [!NOTE]
@@ -178,24 +181,27 @@ A node MAY try to reach a dormant host node less often than others, and MUST sti
 
 ### Devices not heard from for a year
 
-A host signer that has not heard from a trusted device node for 365 days MUST sign a [distrust entry](#distrust-entries) against it, without anyone asking, unless it already holds one it applies.
-The entry MUST list every approval and every distrust entry made by the device that the host signer holds, and MUST name the latest announcement by the device that it has heard.
-The runtime MUST emit an [event](../interface/events.md) when its node signs one.
-
-A node MUST disregard such an entry while it holds a later announcement by the device than the entry names.
-A node that applies one MUST go on accepting the device's announcements from the peers it trusts.
+A node MUST NOT trust a device node that it has not heard from for 365 days.
+It MUST trust the device again once a peer that it trusts passes on a later announcement by the device.
+It MUST NOT count an announcement that the device itself brings as having been heard from.
+The runtime MUST emit an [event](../interface/events.md) when its node stops trusting a device in this way.
 
 > [!NOTE]
 > A forgotten phone would otherwise be a way into the mesh for whoever finds it.
 > Someone who comes back after more than a year joins again.
-> A facility cut off for that long has gone on hearing from its own devices, and once it is back in reach their announcements undo the entries made without it.
+> A facility cut off for that long has gone on hearing from its own devices, and the other sites trust them again once it is back in reach.
+> Nobody signs anything for this: each node judges it for itself.
 
-## Passing on the lists
+## Passing on statements
 
-Nodes MUST pass approvals, distrust entries and departures on to the peers they connect with, so that each reaches every node there is any route to, whichever node made it and whether or not that node can still be reached.
+Nodes MUST pass membership statements on to the peers they connect with, so that each reaches every node there is any route to, whichever node made it and whether or not that node can still be reached.
 A node MUST accept a statement by its signature, whichever peer passes it on and however long ago it was made.
 
-A signer MUST keep the whole trust list and the whole distrust list.
-A member MUST keep the whole distrust list and the approvals of every signer.
-It MAY discard its record of other members, except those it links to or gives access to a service by name.
-A node MUST keep the approvals of itself and of each signer in the line above it, and MUST present them to a peer that does not hold them.
+A host node MUST keep every membership statement it holds.
+A device node MUST keep each one that admits or removes a host node or a signer, and each that removes any node it keeps a record of, and MAY discard the others.
+A node MUST keep the admission of itself and of each signer that its own admission depends on, and MUST present them to a peer that does not hold them.
+
+A device signer MUST show its holder which of the statements it has signed no host node is yet known to hold.
+
+> [!NOTE]
+> A removal that no server had heard of by the time the phone that signed it was itself removed is lost.
