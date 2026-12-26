@@ -153,40 +153,23 @@ impl Statements {
             }
         }
 
-        let refused = removed_by(&hosts);
         let mut signers = hosts.clone();
-        for signer in &hosts {
-            for (_, said) in self.admissions_by(*signer) {
-                if said.node_type != NodeType::DEVICE_SIGNER
-                    || view.types.get(&said.node).is_some_and(|known| known.host)
-                {
-                    continue;
-                }
-                view.note_type(said);
-                if refused.contains(&said.node) || view.departed.contains(&said.node) {
-                    continue;
-                }
-                view.trust(said, *signer);
-                if !signers.contains(&said.node) {
-                    signers.push(said.node);
-                }
-            }
-        }
-
-        let refused = removed_by(&signers);
-        for signer in &signers {
-            for (_, said) in self.admissions_by(*signer) {
-                if said.node_type != NodeType::DEVICE_MEMBER
-                    || view
-                        .types
-                        .get(&said.node)
-                        .is_some_and(|known| *known != NodeType::DEVICE_MEMBER)
-                {
-                    continue;
-                }
-                view.note_type(said);
-                if !refused.contains(&said.node) && !view.departed.contains(&said.node) {
-                    view.trust(said, *signer);
+        for step in [NodeType::DEVICE_SIGNER, NodeType::DEVICE_MEMBER] {
+            let refused = removed_by(&signers);
+            for signer in signers.clone() {
+                for (_, said) in self.admissions_by(signer) {
+                    let known = view.types.get(&said.node);
+                    if said.node_type != step || known.is_some_and(|known| *known != step) {
+                        continue;
+                    }
+                    view.note_type(said);
+                    if refused.contains(&said.node) || view.departed.contains(&said.node) {
+                        continue;
+                    }
+                    view.trust(said, signer);
+                    if step.signer && !signers.contains(&said.node) {
+                        signers.push(said.node);
+                    }
                 }
             }
         }
