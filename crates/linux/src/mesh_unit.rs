@@ -3,16 +3,18 @@
 
 use std::{
     io,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use futures_util::FutureExt;
 use seedling_core::{
-    runtime::mesh::{
-        MeshProcess,
-        control::{AskError, DIRECTORY, Request, SOCKET},
+    runtime::{
+        mesh::{
+            MeshProcess,
+            control::{AskError, DIRECTORY, Request, SOCKET},
+        },
+        private_files,
     },
     system::{BoxError, BoxFuture, ProcessManager, types::ActiveState},
 };
@@ -63,11 +65,7 @@ impl MeshUnit {
             return Err(format!("{} is not installed", self.program.display()).into());
         }
         // The unit is let write nowhere else, so this has to be there first.
-        let mut directory = std::fs::DirBuilder::new();
-        directory
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.directory)?;
+        private_files::create_private_dir_all(&self.directory)?;
         let written = self.units.write_unit(UNIT, &self.content()?).await?;
         let enabled = self.units.enable_unit(UNIT).await?;
         if written || enabled {

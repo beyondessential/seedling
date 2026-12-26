@@ -1,8 +1,7 @@
 //! The mesh directory: what is in it, and what to make of it on starting.
 
 use std::{
-    fs,
-    io::{self, ErrorKind},
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -85,8 +84,7 @@ impl Directory {
     ) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         private_files::create_private_dir_all(&path)?;
-        let mode = fs::metadata(&path)?.permissions().mode();
-        if mode & 0o077 != 0 {
+        if let Some(mode) = private_files::exposed_mode(&path)? {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o700))?;
         }
         Ok(Self { path, provider })
@@ -125,16 +123,6 @@ impl Directory {
         Ok(found)
     }
 
-    /// Whether there is any state at all, which there may be without its being
-    /// possible to tell what's in it.
-    fn has_state(&self) -> io::Result<bool> {
-        match fs::symlink_metadata(self.state()) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     /// See what is here, keeping keys sealed or not as `sealed` has it, or as
     /// the runtime last said where that is nothing.
     // spec: MPRC#unreadable-state
@@ -150,10 +138,8 @@ impl Directory {
         let identities = self
             .identities()
             .map_err(|error| of_state(format!("the mesh directory cannot be read: {error}")))?;
-        if !self
-            .has_state()
-            .map_err(|error| of_state(error.to_string()))?
-        {
+        // There may be some without its being possible to tell what's in it.
+        if !private_files::exists(&self.state()).map_err(|error| of_state(error.to_string()))? {
             return match identities.is_empty() {
                 true => Ok(Found::Nothing),
                 false => Err(of_state("it is missing".into())),
@@ -234,9 +220,9 @@ impl Directory {
             self.identity_key(node).remove()?;
         }
         for beside in BESIDE_STATE {
-            remove(&self.path.join(format!("{STATE}{beside}")))?;
+            private_files::remove_if_present(&self.path.join(format!("{STATE}{beside}")))?;
         }
-        remove(&self.state())?;
+        private_files::remove_if_present(&self.state())?;
         self.state_key().remove()?;
         warn!("discarded the keys and state of a node that could not be read");
         self.make(sealed, |store, node| begin_again(store, node, asked_by))
@@ -315,13 +301,6 @@ fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
 }
 
 impl Fault {

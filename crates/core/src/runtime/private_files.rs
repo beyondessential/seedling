@@ -14,14 +14,14 @@ use std::{
 /// private file must not give them; `None` when it is private.
 // spec: INFRA#file-permissions
 #[cfg(unix)]
-pub(crate) fn exposed_mode(path: &Path) -> io::Result<Option<u32>> {
+pub fn exposed_mode(path: &Path) -> io::Result<Option<u32>> {
     use std::os::unix::fs::PermissionsExt;
     let mode = path.metadata()?.permissions().mode() & 0o777;
     Ok((mode & 0o077 != 0).then_some(mode))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn exposed_mode(_path: &Path) -> io::Result<Option<u32>> {
+pub fn exposed_mode(_path: &Path) -> io::Result<Option<u32>> {
     todo!("private file modes on a platform without Unix permissions")
 }
 
@@ -123,6 +123,16 @@ pub(crate) fn file_identity(_meta: &Metadata) -> u64 {
     todo!("file identity on a platform without inodes")
 }
 
+/// Whether anything is at `path`, a link included, so that a link planted where
+/// a private file belongs is never written through.
+pub fn exists(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Write `contents` to `path` readable and writable by its owner alone, such
 /// that once this returns the file survives a crash, and before then `path`
 /// holds either nothing or what it held before.
@@ -166,7 +176,8 @@ pub(crate) fn temporary_path(path: &Path) -> std::path::PathBuf {
     name.into()
 }
 
-fn remove_if_present(path: &Path) -> io::Result<()> {
+/// Remove `path`, if anything is there.
+pub fn remove_if_present(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,

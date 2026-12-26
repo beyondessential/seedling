@@ -83,6 +83,11 @@ fn a_node_is_kept_in_files_closed_to_others() {
         assert_eq!(mode(&directory.path.join(&name)), 0o600, "{name}");
     }
     assert_eq!(node(directory.open(None)).keys[0].node_id(), id);
+
+    // One that others can read is closed to them.
+    fs::set_permissions(&directory.path, fs::Permissions::from_mode(0o755)).unwrap();
+    Directory::new(directory.path.clone(), Box::new(Fake(None))).unwrap();
+    assert_eq!(mode(&directory.path), 0o700);
 }
 
 // spec: MIDN#identity-keys

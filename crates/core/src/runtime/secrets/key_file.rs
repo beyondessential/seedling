@@ -278,17 +278,11 @@ fn key_from(bytes: &[u8]) -> Option<Key> {
     (bytes.len() == 32).then(|| Key::init_with_mut(|key: &mut [u8; 32]| key.copy_from_slice(bytes)))
 }
 
-/// Whether anything is at `path`, a link included, so that a link planted
-/// where a key file belongs is never written through.
 fn exists(path: &Path) -> Result<bool, Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(Error::KeyFile {
-            path: path.to_owned(),
-            source,
-        }),
-    }
+    private_files::exists(path).map_err(|source| Error::KeyFile {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// The bytes of a key file, refusing one others may read.
