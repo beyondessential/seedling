@@ -62,7 +62,7 @@ It MUST also hold, for the host:
 - its authorised and revoked [keys](../interface/keys.md);
 - its [crash-loop settings](../interface/faults.md#crash-loop-settings);
 - its [Canopy DNS settings](canopy-dns.md#settings);
-- its [exposed services](../mesh/services.md#exposed-services) with their access, its mesh [description](../mesh/addresses.md#descriptions), its [relaying](../mesh/relaying.md#relaying) and [built-in service](../mesh/services.md#built-in-services) settings, and the further addresses an operator gave for its peers;
+- its [exposed services](../mesh/services.md#exposed-services) with their access, its mesh [description](../mesh/addresses.md#descriptions), the DNS names an operator gave it to [announce](../mesh/connections.md#finding-peers), its [relaying](../mesh/relaying.md#relaying) and [built-in service](../mesh/services.md#built-in-services) settings, and the further addresses an operator gave for its peers;
 - its [Postgres clusters](postgres/clusters.md#clusters), each with its major version, base image, budget weight and setting overrides, and the entries an operator added to its [host catalog](postgres/clusters.md#host-catalog).
 
 For each registered app, it MUST also hold each of its [Postgres databases](../language/postgres.md#postgres-database)' recorded names, its roles' passwords and its mapping.

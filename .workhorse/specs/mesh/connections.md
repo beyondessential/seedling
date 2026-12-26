@@ -67,13 +67,13 @@ A node MUST accept these stealth secrets, and no others:
 | secret | accepted |
 | --- | --- |
 | the mesh's own | always |
-| one the mesh used before a [rotation](#rotation) | until every node has a later one |
+| one the mesh used before a [rotation](#rotation) | until every node that is not [dormant](trust.md#dormant-node) has a later one, or a host signer ends it |
 | one an [invite](joining.md#invites) carries | by the signer the invite names, until it is used, cancelled or expires |
 | one of a mesh that has been [split or merged](restructuring.md#stragglers) | to hand stragglers the statement, until none is left |
 
 A stealth secret MUST NOT be taken as proof that a node is trusted, nor be used to protect traffic.
 A node MUST keep a stealth secret as securely as it keeps its [identity key](identity.md#identity-keys).
-A node that has lost its mesh's stealth secret is given it again when it redeems an [invite](joining.md#invites).
+A node that has lost its mesh's stealth secret, or holds only one that is no longer accepted, is given the current one when it redeems an [invite](joining.md#invites), and stays the node it was.
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.
@@ -91,45 +91,117 @@ The current secret is the one with the highest number, and of two with the same 
 
 A node MUST connect under the current secret, and MUST also try each former secret it accepts where a peer does not answer.
 A node MUST tell its peers the number of the latest secret it holds, and nodes MUST pass this on with its [addresses](#finding-peers).
-A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts is known to hold a later one.
+A signer MUST stop accepting a former secret, without an operator asking, once every node it trusts, other than those that are [dormant](trust.md#dormant-node), is known to hold a later one.
 The signer MUST then tell the members it connects to, and they MUST stop accepting it too.
 The runtime MUST show the operator which nodes are not known to hold the current secret.
+
+An operator of a host signer MAY end the former secrets before then.
+Before they do, the runtime MUST show them each node not known to hold the current secret, and say that one which has not received it by then can return only with a new invite.
+That host signer MUST sign a statement naming the secrets it ends, and nodes MUST pass it on as they do the [lists](trust.md#passing-on-the-lists).
+A node MUST stop accepting each secret named as soon as it holds a later one.
 
 > [!NOTE]
 > Rotation is for a secret that has leaked.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
 > A connection that is already open no longer depends on the secret, so a rotation interrupts nothing.
-> A lost phone keeps a former secret in use until someone distrusts the phone, at little cost, since whoever holds the phone holds the current secret too and the former one gives them nothing more.
+> A phone that is switched off keeps a former secret in use for at most 30 days, unless someone distrusts it sooner.
+> A server cut off for longer than that while the secret was rotated needs a new invite to return, which [Canopy](joining.md#bringing-hosts-together) gives it where it is enrolled and an operator otherwise, and that is one reason to rotate only a secret that has leaked.
 
 ## Finding peers
 
 A node MUST remember the addresses at which it has reached each peer it keeps a record of.
 A node MUST announce its own addresses to its peers, in a statement signed by its identity key, and nodes MUST pass these on as they do the [lists](trust.md#passing-on-the-lists).
 Each announcement MUST carry a number higher than the node's last, and MUST replace every earlier one.
+A node MUST make a new announcement when what it announces changes, and whenever it is connected to a peer and its last is more than 7 days old.
 An operator MAY give a host further addresses for a peer.
+Wherever an operator gives an address, whether for a peer or for their own host to announce, they MAY give a DNS name instead.
+A node MUST look a DNS name up afresh each time it tries the peer, and MUST treat what it finds as any other address.
+
+> [!NOTE]
+> A central server whose public address changes would otherwise be lost to every facility that knew only the old one, since none could reach it to be told the new.
+> The names are given ahead of time and announced, so nothing has to be done at each facility when the address changes.
+> The weekly announcement is how nodes that never connect to one another know that each is [still there](trust.md#nodes-not-heard-from).
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
+A node that is trying to reach host nodes and is connected to none MUST also try the addresses and DNS names it holds for host nodes, those it distrusts and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
 
-Finding peers MUST work without DNS and without DHCP, over link-local addresses where a node has no others.
+> [!NOTE]
+> A server that replaces another is a new node, and often has the old one's address or name.
+> A phone that was away while that happened finds it this way, and trusts it through the approvals it presents.
+
+Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
+
+### Learned addresses
+
+A host behind address translation does not know the address that others reach it at, and learns it from those who see it.
+
+A host MUST tell each trusted host node it has a direct connection with the address it sees that node at.
+
+A host MUST announce each address it learns in these ways that is not already its own, with the [mesh port](#mesh-port), and MUST mark it in the announcement as learned.
+It MUST stop announcing a learned address once 24 hours have passed in which no node it was connected to saw it there.
+It MUST hold at most 8 learned addresses, and MUST discard first those it was told of longest ago.
+
+> [!NOTE]
+> A learned address is of use only where the site forwards the mesh port to the host, as it might for a central server, and is otherwise one more hint that leads nowhere.
+> The port a peer sees is not announced, because address translation can give each connection a different one.
+> A [Canopy node](joining.md#canopy-nodes) tells a host its public address as any other peer does.
+> A host that has no peers yet cannot learn its address, so its operator adds it to the first [ticket](joining.md#invites).
 
 ### Beacons
 
 A node MUST listen for beacons on its local networks, and MUST answer one from its own mesh.
 A node MUST send beacons when it starts, when its network changes, and while it cannot reach a peer it expects to reach, and MUST NOT send them otherwise.
+The peers a node expects to reach are the trusted host nodes that are not [dormant](trust.md#dormant-node) and that it last reached at an address on one of its local networks, or every trusted host node while it is connected to none of them.
+A device node MUST expect to reach a peer only while it is trying to [open a connection](#open-connections).
+A node in a [mesh of one](joining.md#mesh-of-one) MUST NOT send beacons or answer them.
 A beacon and its answer MUST be encrypted and authenticated under a key [derived from the stealth secret](wire.md#keys-derived-from-a-stealth-secret).
 A beacon and its answer MUST carry nothing that identifies the node or the mesh, which the nodes tell each other over the connection that follows.
 
 > [!NOTE]
 > A broadcast at regular intervals would show that a mesh is there whatever it contained.
+> A beacon can only find a node on the same local network, so a device, or a host elsewhere that is switched off, is no reason to send one.
 > A beacon travels under the stealth secret alone rather than inside a connection, so whoever holds that secret reads whatever is in it by listening, and a node it named could not know they had.
 > A node that follows an answer to its own beacon has not chosen whom it is calling, so it shows who it is to whoever answered.
 > That gives away no more than [stealth secrets](#stealth-secrets) already concedes, since whoever holds the secret could learn as much by connecting to the node themselves.
 
+## Open connections
+
+A connection is in use while it carries an app's connection to a [service](services.md), while it is part of a [path](relaying.md#path) that two other nodes are using or holding as a backup, or while either end has statements still to send on it.
+
+A host node MUST keep a path open to every trusted host node that is not [dormant](trust.md#dormant-node), whether direct or through relays, and MUST go on trying to reach each one it has no path to.
+A device node MUST open a connection when it has a use for one, and MUST close it once it has been out of use for 5 minutes.
+A device node SHOULD also connect to a host node at least once a day.
+A node MUST NOT open a connection to a device node unless it has a use for one, or has no path to any host node.
+
+Either end MAY close a connection that is not in use, except that a host node MUST NOT close one with another host node unless the two have another path to each other.
+A node that closes a connection for being out of use MUST tell the other end that this is why.
+The other end MUST go on taking that node to be within reach, and MUST NOT open another connection to it until it has a use for one.
+A node MUST NOT act on anything that reaches it on a connection after it has closed that connection for being out of use.
+An end that had begun something there MUST begin it again on a new connection.
+
+A node that closes a connection so that the other end opens it again, as when it is about to stop or is moving load, MUST tell the other end so.
+The other end MUST then connect again without waiting for the old connection to time out, where it still has a use for one.
+
+What two nodes send each other on connecting MUST depend on how far the statements they hold differ, and MUST NOT grow with the size of the mesh where they hold the same ones.
+
+> [!NOTE]
+> Holding a connection open means sending something every few seconds, which runs down a phone's battery, and a mesh can have many more devices than hosts.
+> A node with a great many peers, such as a [Canopy node](joining.md#canopy-nodes), can let go of those it is doing nothing for, and is not taken to have failed.
+> A host behind address translation can be reached only over a connection it opened itself, so a relay that let go of its last one would cut it off.
+> The daily connection is how a device that nobody is using hears of distrust entries and a new [stealth secret](#rotation), and does not become dormant.
+> It is not a requirement because a phone's system decides when an app that is not on screen may run.
+
 ## Blocked port
 
-When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) currently [announces](#finding-peers), and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
+When a host can reach an address that a trusted [host node](overview.md#host-node-and-device-node) that is not [dormant](trust.md#dormant-node) currently [announces](#finding-peers) as its own, and that node does not answer there at the mesh port for 15 minutes, the runtime MUST hold a [`mesh_port_blocked`](../runtime/faults.md#mesh-faults) fault.
+While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST hold the same fault when the host can reach Canopy's API address, and for 15 minutes nothing has answered at the mesh port at any address or DNS name of a [Canopy node](joining.md#canopy-nodes) that the host trusts or holds a [ticket](joining.md#bringing-hosts-together) from.
+The runtime MUST count only attempts that the host made in that time, and MUST NOT count a peer as failing to answer because the two have [no connection open](#open-connections).
 The fault MUST say that a firewall between the two may be blocking the port, and that the peer may instead have stopped its mesh, distrusted this host or stopped accepting the [stealth secret](#rotation) this host uses.
 
 > [!NOTE]
 > A node says nothing to those it does not answer, so the host cannot tell these apart.
+> Between hosts, an address found from a DNS name does not count, since the name can be out of date.
+> For Canopy it does, and so does a ticket not yet redeemed, since a site that blocks the port keeps a newly enrolled host from ever joining.
+> A host that is not enrolled has no need to reach Canopy, and may have no internet, so it holds no fault about a Canopy node its mesh has.
+> A [learned address](#learned-addresses) does not count either, since what answers there can be the site's router, with no mesh port forwarded and none needed.

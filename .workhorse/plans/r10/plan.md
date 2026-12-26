@@ -16,27 +16,50 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [x] Link to the wire formats spec from the identity and connections specs, once #F11 has merged and the file is on this branch
 - [x] The crypto provider back in the protocol crate, before R10's first pull request (#K11)
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
-- [ ] Membership, and joining by ticket
+- [ ] Membership, and joining by ticket (#L11)
 - [ ] Services linked between hosts, with the connection log
-- [ ] Joining through Canopy, which needs Canopy to refuse a second node ID from a host until one of its administrators allows it
+- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then Canopy's own node in each environment's mesh
+- [ ] Joining through Canopy
 - [ ] Relaying and several paths
-- [ ] Canopy calls through a peer, and journal copies
+- [ ] In Canopy: relaying, and serving its API over the mesh
+- [ ] Canopy calls over the mesh, and journal copies
+- [ ] Draining the mesh process onto a newer version on upgrade
 - [ ] Service discovery
+- [ ] Splitting and merging, before phones and laptops make a lone server's mesh one of several nodes
+- [ ] In Canopy: the join page, with the mesh app to install
 - [ ] Phones and laptops
-- [ ] Follow-ups: splitting and merging, then taking over hostnames and IP addresses
+- [ ] Follow-ups: taking over hostnames and IP addresses, and research into replacing the mesh process with no connection dropped
 - [ ] Optional: try the finished mesh through a FortiGate, if we get one
 
-Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository.
+Work in other repositories, such as Canopy and the Tamanu apps, can't merge into R10's branch and lands in its own repository. Each Canopy card has to be in service before the Seedling card after it is used.
+
+### Canopy's side
+
+Canopy is a full node of each environment's mesh. Félix's intent is that a mesh is functional locally with no Canopy, and that with Canopy it is a first-class experience: joining with no steps, a relay that every site can reach, invite links that work from anywhere, and a page that installs the app.
+
+- **Cards, created in the Canopy workspace:** node IDs, the Canopy node, relaying and serving its API over the mesh, and the join page. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
+- **Joining reuses tickets.** Canopy gives each enrolled host a ticket for its node over its API, and the host redeems it as it would any other. The table for two hosts already settles which mesh results, including the Canopy node moving into a mesh that a site had before. The host always connects outwards, so nothing has to reach into a site.
+- **Tickets get an endpoint of their own.** Canopy keeps every status push in full as history, so a ticket sent in one would leave a secret there.
+- **Canopy relays,** at a relay cost of 10, so servers nearby come first and phones last. It can't read what it carries. How much it carries is Canopy's to limit, since it pays for the traffic.
+- **Calls to Canopy go to its node over the mesh** when a host has no route of its own. The peers in between only relay, and Canopy sees which node called and by which path, so nothing has to mark a relayed call.
+- **Its node tells hosts their public addresses,** as any peer does, so Canopy needs no endpoint for that.
+- **Its administrators can't start a distrust, rotation, split or merge from Canopy** in this version. They confirm statements about hosts as any host's operator does.
+- **It keeps a mesh recoverable.** With every other host signer gone, Canopy can still admit a replacement server to the same mesh.
+- **What it costs.** Canopy holds an identity key and the current stealth secret for each mesh. It could already have a host admitted with no operator asking, but a stolen key goes on working after a breach is closed, until the hosts distrust that Canopy node. To the other nodes the key is a host signer's, so the limits above hold only while Canopy itself holds it.
+- **Sites have to allow UDP 6374 out to Canopy** for all this. An enrolled host holds `mesh_port_blocked` where they don't, including one that has not managed to join yet. A host that isn't enrolled holds nothing about Canopy. Enrolment, monitoring and backups go on over HTTPS regardless.
+- **Many meshes behind one port,** served by one process or several, as [Connections on demand](#connections-on-demand) sets out.
+- **One mesh for each environment.** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
+- **Hosts join as host signers.** If they joined as members, nothing could join while Canopy was out of reach, and a type can't be changed later.
 
 ## Structure
 
 - **Protocol crate.** The protocol goes in a standalone crate (grove), because it has to run without Seedling in phone apps and on users' computers, Windows included. It holds no Seedling types and does no supervision, storage layout or container networking of its own. It keeps no keys either: the program around it hands it an identity's 32-byte seed, and takes its state back through a trait.
 - **Crates.** The operator interface's crypto provider is in `seedling-protocol`. Grove shares nothing with it, since the key exchange groups are all that provider changes and grove replaces them. Grove takes `aws-lc-rs`'s default provider directly, and doesn't depend on `seedling-protocol`, so a phone app doesn't pull in the operator interface's client. Grove isn't published. The name `grove` is taken on crates.io, so publishing it needs another name, which the phones and laptops card chooses. CI already builds grove for Android and iOS, and runs its tests on Linux, macOS and Windows.
-- **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself.
+- **Mesh process.** The mesh runs as its own process from the start, supervised by Seedling. The daemon and the mesh process are upgraded separately, so the interface between them has to be versioned, and the daemon has to be able to direct a mesh process one release older than itself. Félix decided on #L11 that an upgrade drains the running mesh process onto the new one by itself: the new one takes new connections and the old one finishes its own up to a time limit, with the operator's Replace as the override. #L11 doesn't build it, and until its card lands the operator replaces the process. Connection IDs need no change for it, since only the node that issued an ID reads it.
 - **Keep the way open** for running the mesh on a server that has no Seedling, and for taking over hostnames and IP addresses. A link must not assume that its destination was a hostname.
 - **Operator Interface and CLI.** Each child adds the methods and commands for what it builds, and specifies them in `interface/` as it does. Everything in the console's Mesh page needs a command as well. Events for the mesh go in `interface/events.md`, and the console's Events page sorts every type of event into a kind, so new ones need a place in that table.
 - **The threat model.** #F11 started its mesh sections, with what the mesh defends against, what a stranger holding the stealth secret can still do, and the mitigations for identity and connections. Each says that trust, relaying and services aren't covered yet, and the cards that build those add them.
-- **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to say that rebuilt hardware joins as a new node.
+- **Documents each child keeps current.** `docs/threat-model.md` and the guides change with the card that changes what they describe. The recovery guide has to give one set of steps for replacing a server, whether or not the old one is still up: the new one joins as a new node, links and access lists are repointed to it, and the old one leaves or is distrusted.
 
 ## Invites before there is a mesh app
 
@@ -203,6 +226,84 @@ A host with a different firewall needs the port opened by hand. The VM rigs in `
 - **Services:** how long the connection log is kept, and its size limit. If it later records HTTP paths, it leaves out query strings, which can hold patient identifiers.
 - **Phones and laptops:** whether to split by platform, and the fallback for networks that block UDP.
 
+### Quiet nodes
+
+Asked by #L11 as what to do about a host that left with nobody in reach to hear it. Félix pointed out that whatever handles it has to work for phones, which go quiet far more often and in far greater numbers, so it is no longer about departures.
+
+- **Dormant after 30 days, for hosts and devices.** The node is still trusted, but no longer holds up the end of a former stealth secret. A host that left unheard simply stays dormant, and nobody has to clear it away.
+- **A device's trust ends after a year.** Host signers do this by themselves with an ordinary distrust entry, so nothing new has to spread or be undone. Hosts never lose trust this way.
+- **Offboarding is a distrust entry that keeps the approvals its subject made.** Signers can end a device's trust at any time, and what differs from a stolen phone is only whether the people it let in stay. The console offers it as "Keep all" in the review it already shows.
+- **A host signer can end a former secret at once,** for a secret known to be in the wrong hands.
+
+What this costs: a server cut off for over 30 days while the secret was rotated has to be sent a new invite. It stays the same node, so its links and approvals are kept.
+
+Weekly announcements are the evidence that a node is there. Each is about 3.5 KB, nearly all of it the signature, so a thousand devices come to about 3.5 MB a week for each node that keeps them all.
+
+#L11 builds dormancy, the change to when a former secret ends, ending one at once, and the fields a distrust entry needs. The year limit and offboarding matter once devices exist, and belong to the phones and laptops card. The fields come first, because a node too old to know them would cut off the people an entry keeps.
+
+### Common workflows
+
+Félix asked for the design to be checked against what people do every week, and not only against ideal cryptographic properties. Each of these was walked through the specs.
+
+| what happens | how it is handled |
+| --- | --- |
+| a central server's public address changes | servers can be found by DNS name |
+| a server is prepared in an office and connected days later | a ticket can last up to 30 days |
+| forty people are enrolled on one day | the next in-person code shows by itself, and each person is still confirmed |
+| one laptop is needed in test and in production | a device can be in several meshes |
+| a server is rebuilt or replaced | the new one joins as a new node, and an operator repoints links and access lists to it |
+| someone replaces their phone | the new one is a new node with its own invite, and the old one is removed, or its trust ends after a year |
+| a server and the phones that joined it are to be part of a larger mesh | the two meshes are merged |
+| someone leaves, and their phone has to be found in the list | it is listed by its model, unless they gave it a description |
+
+Félix settled the last four on 26 December 2026:
+
+- **No node takes another's place.** Nothing hands over an identity, links or access, and there is no recovery key in a backup. Replacing a failing server while it is still up is far more common than replacing a dead one, and the same steps do both: set up the new node beside the old, repoint, then have the old one leave or distrust it.
+- **One model for joining and merging.** Any node with the mesh software is a mesh of one, whether server or phone. A mesh of one joins by invite, and two meshes of several nodes merge, whatever kinds of node they hold. Merging is therefore built before phones and laptops, since those make a lone server's mesh one of several nodes.
+- **No notes on whose device is whose,** to keep it simple for now. It could come later.
+- **No assumption that a site has an IT department.** The specs speak of signers, members, hosts, devices and operators.
+
+If every host signer of a mesh is lost, the nodes that are left go on trusting each other. Where Canopy takes part, the replacement server is enrolled in Canopy, which admits it to the same mesh, and no device has to join again. Without Canopy, nobody is left who can admit a server or sign a merge, so the replacement starts a mesh of its own and each device joins that one with a new invite. A second host signer avoids this.
+
+A phone that was away while a server was replaced knows only the old one's addresses. It tries them without expecting a particular node, and so finds the new server where that has taken over the address or DNS name.
+
+### Connections on demand
+
+Félix raised on 26 December 2026 that Canopy won't want a process for each mesh. All its connections should arrive in one place and be spread out from there, while it still looks like an ordinary node. Phones shouldn't hold a connection to it when they have no use for one, and a busy server might want to let some go too.
+
+**What had to change now.** Nothing said when a node may let a connection go, and #L11 planned to keep one open to every trusted peer, devices included. Meshes in use would have made that hard to change, since an older node would take a closed connection for a failure and connect again at once.
+
+- **Devices connect when they have a use for it,** and about once a day besides. Hosts keep a path to each other and don't go looking for devices.
+- **Either end can close a connection that isn't in use,** and says so, which is different from refusing and from stopping. Two hosts keep their last path to each other, because one behind address translation can be reached only over a connection it opened.
+- **A node that is stopping, or moving load, says that instead,** and the peer connects again at once. Canopy uses this to deploy and to move connections between processes. Without it, a peer notices only when the old connection times out, which is 30 seconds in grove.
+- **Connecting again has to be cheap.** The wire formats have each end list every trust statement it holds, at 16 bytes each, and send every announcement it holds, at about 3.5 KB each. With 20 servers and 1,000 devices, that is up to 320 KB and 3.5 MB to a phone each time it connects. #L11 settles how the two ends compare what they hold.
+
+**What needs no change to the wire formats:**
+
+- **One port for every mesh.** The first packet is tried against each mesh's stealth secret. Where it is for a given node, which it nearly always is, that is one short hash for each mesh, and a packet that matches none is dropped.
+- **Several processes behind it.** Only the node that issued a connection ID reads it, so each Canopy process can put an encrypted mark of its own in those it issues, and a packet that reaches the wrong process is passed to the right one. First packets can go to any process, as long as the packets of one opening go to the same one.
+- **Several processes as one node.** They share the node's identity, its mesh key statement and its lists in Canopy's database, and only one of them at a time renews the statement or makes an announcement. Two that did so separately would look like a cloned server to the other nodes.
+- **Relaying between two nodes connected to different processes** is passed along inside Canopy.
+
+One DNS name serves every mesh. A name for each would let whoever watches DNS lookups tell meshes apart.
+
+Grove has one node to a socket today, and keeps the node's whole state in memory. A work card of its own lets many nodes share one port, and Canopy's node depends on it. Spreading them over several processes can come later, since none of it shows from outside.
+
+### Learning a public address
+
+- Peers tell each other the address they see, which `noq` has as QUIC's address discovery extension (`send_observed_address_reports` and `receive_observed_address_reports`, both off by default). Turning it on for host nodes is the membership card's.
+- A Canopy node is a peer that every enrolled host reaches, so it tells them their addresses the same way.
+- An operator can also add addresses to a ticket, which is the only way for the first host of a mesh that isn't enrolled.
+- Learned addresses are marked in the announcement, so that they don't raise `mesh_port_blocked`. A facility's router answers at its public address while forwarding nothing, and two such facilities would otherwise hold a fault about each other for good.
+
+### Public STUN servers and relays
+
+Félix asked on 26 December 2026 whether we can use public ones, or have to host our own beside Canopy. The Canopy node is both.
+
+- **Finding a public address:** peers tell each other the address they see, the Canopy node included. A public STUN server would come with no promise of service, and a third party would learn which hosts ask.
+- **Relaying:** a relay here is a node of the mesh, so a public relay can't be one. The Canopy node relays for every mesh it takes part in, and without Canopy, any host the others can reach does.
+- **Deployments entirely on LANs:** Félix says there are several. They have no public address and need none, since their hosts reach each other at private ones. Everything has to work there with no internet: joining by ticket, finding peers and relaying.
+
 ### The beacon's format
 
 Beacons belong to the membership card, not to connections: they find a peer whose address isn't known, and two nodes that already have each other's addresses never send one. #F11 leaves room for them by the QUIC bit without defining them, and these constrain whoever writes it:
@@ -216,11 +317,11 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 
 - [ ] Where are the hard-coded IPs? The Tamanu server config holds none. Takeover can't help devices on a LAN, whose traffic never reaches Seedling
 - [ ] What fallback do users' devices need on networks we don't control?
-- [ ] Which web address do invite links use, and who runs the page? It has to be settled before the mesh app is first released, since the app has the address built in and old links go on using it
+- [x] Which web address do invite links use, and who runs the page? `https://canopy.bes.au/mesh/join`, run by Canopy, which also hosts the app. The app has the address built in, so it can't change after the first release
+- [ ] How does a phone get the app on a LAN with no internet, where it can't load the page?
 - [ ] Should the mesh use BBR3 everywhere, or only on links that lose packets?
 - [ ] Why did one nested transfer stall completely in testing?
 - [ ] What happens on a link too small for nested QUIC, such as Tailscale over IPv6?
-- [ ] How does Canopy mark a call relayed through a peer, so that the topology isn't misread? Waits for #canopy/A9
 
 ## Trade-offs
 
@@ -230,12 +331,12 @@ Beacons belong to the membership card, not to connections: they find a peer whos
 - **Two keys, and not one.** A single key would have to rotate, which means proving that a new key follows from an old one. TLS never signs with the identity key, which frees its algorithm from what TLS libraries support: the certificate carries only the mesh key and the identity key's signature over it.
 - **No separate host ID.** A stable ID apart from the key would let a new key inherit old rules without anyone confirming it.
 - **No founding record.** It gave trust a starting point, which each node can take from itself and the signer that admitted it.
-- **Servers go on approving whoever they meet.** Some devices let in by a stolen phone therefore stay trusted after it is removed, and a person has to pick them out of the list. The alternative is that everyone an IT phone had admitted loses access to Tamanu when that phone is replaced, which is far more common.
-- **No operator action for algorithms or old secrets.** Each node uses the strongest algorithm it shares with its peer, and drops old secrets once every node has the new one. A mesh-wide setting would let one server shut out all the others.
+- **Servers go on approving whoever they meet.** Some devices let in by a stolen phone therefore stay trusted after it is removed, and a person has to pick them out of the list. The alternative is that everyone a device signer had admitted loses access to Tamanu when that device is replaced, which is far more common.
+- **No operator action for algorithms or old secrets.** Each node uses the strongest algorithm it shares with its peer, and drops old secrets once every node heard from in the last 30 days has the new one. A mesh-wide setting would let one server shut out all the others.
 - **A node's type is fixed.** Promoting a member to a signer in place may come later. Until then it joins again with a new identity.
 - **One mesh for each host.** Being in several would touch joining, leaving, Canopy, services and the console, with no need for it yet.
 - **No operator signatures anywhere in the mesh.** Other nodes could check them only where servers share operators, which can't be assumed.
-- **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and local IT can act without waiting for anyone.
+- **Any signer can remove a device, and not only host signers.** A stolen administrator's phone could remove other devices until it is itself removed. They would have to join again, but no server would be affected, and whoever is at the site can act without waiting for anyone.
 - **No administrator nodes, and no two-signer removal.** A control is worth adding only if the compromise needed to get past it doesn't already grant the same power.
 - **Two lists, and not one signed member list.** A single list needs a leader or a way to agree, and neither works in a partition.
 - **No names chosen by whoever approves a node.** They go stale when a facility becomes central, and someone has to maintain them.

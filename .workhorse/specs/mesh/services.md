@@ -119,9 +119,10 @@ Seedling's built-in services are:
 | service | what it is for |
 | --- | --- |
 | [journal copies](#journal-copies) | hosts keeping copies of one another's diagnostic journals |
-| [Canopy calls](../runtime/canopy.md#canopy-through-the-mesh) | a host with no route to Canopy reaching it through one that has |
+| [Canopy calls](../runtime/canopy.md#canopy-through-the-mesh) | a host with no route to Canopy of its own reaching it through its peers |
 
-A host node in a mesh MUST expose each built-in service and use those of its peers without an operator linking them.
+A host node in a mesh MUST expose journal copies, and a [Canopy node](joining.md#canopy-nodes) MUST instead expose Canopy calls and no other service.
+A host node MUST use those of its peers without an operator linking them.
 A host node MUST refuse a built-in service to every device node.
 Built-in services MUST be recorded in the [connection log](#connection-log) as every other service is.
 An operator MAY turn each one off on their own host, which stops the host both exposing it and using its peers'.

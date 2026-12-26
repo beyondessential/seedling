@@ -34,7 +34,7 @@ The package MUST recommend `bestool`, and MUST conflict with `bestool-alertd`.
 
 ## Contents
 
-The package MUST install the daemon, the [web interface](../web/serving.md) and the [CLI](../interface/client.md) as `/usr/bin/seedling`, `/usr/bin/seedling-web` and `/usr/bin/seedling-ctl`.
+The package MUST install the daemon, the [web interface](../web/serving.md), the [CLI](../interface/client.md) and the [mesh process](../mesh/overview.md#mesh-process) as `/usr/bin/seedling`, `/usr/bin/seedling-web`, `/usr/bin/seedling-ctl` and `/usr/bin/seedling-mesh`.
 
 The package MUST install these units:
 
@@ -120,6 +120,7 @@ In either case the package MUST print a warning naming the rule.
 ## Upgrade
 
 On upgrade, the package MUST restart `seedling.service` and `seedling-web.service` where they are running, and MUST leave whether each is enabled as the operator set it.
+The package MUST NOT restart or stop the unit of the [mesh process](linux.md#mesh-process) on upgrade, since the runtime [replaces it](../mesh/overview.md#mesh-process-lifetime) only when an operator asks or when it cannot direct it.
 
 > [!NOTE]
 > Workloads keep running while the daemon restarts, so an upgrade does not interrupt the host's apps.
