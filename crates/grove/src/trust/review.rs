@@ -182,11 +182,7 @@ impl Position<'_> {
             .extend(stay_removed.map(|(_, (_, removal))| *removal));
 
         let without = self.after(&said);
-        let admit = |node: &NodeId, node_type| Admission {
-            node: *node,
-            node_type,
-            invited_by: None,
-        };
+        let admit = |node: &NodeId, node_type| Admission::new(*node, node_type);
         let lost = |node: &&NodeId| without.standing(**node).trusted().is_none();
         for node in choices.keep.iter().filter(lost) {
             said.admits.push(admit(node, self.view.trusted()[node]));

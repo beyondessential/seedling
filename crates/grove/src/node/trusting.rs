@@ -317,11 +317,7 @@ impl Changing {
         }
         Membership {
             admits: hosts
-                .map(|(host, node_type)| Admission {
-                    node: *host,
-                    node_type: *node_type,
-                    invited_by: None,
-                })
+                .map(|(host, node_type)| Admission::new(*host, *node_type))
                 .collect(),
             removes: removes.into_values().collect(),
             ..Membership::default()

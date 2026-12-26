@@ -174,6 +174,16 @@ pub struct Admission {
     pub invited_by: Option<NodeId>,
 }
 
+impl Admission {
+    pub fn new(node: NodeId, node_type: NodeType) -> Self {
+        Self {
+            node,
+            node_type,
+            invited_by: None,
+        }
+    }
+}
+
 /// That a node is not to be trusted.
 // spec: MTRU#removal
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

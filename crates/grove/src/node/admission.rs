@@ -260,11 +260,7 @@ impl Node {
             let judging = Judging {
                 changes: changing.with_identity(node, node_type, asked_by),
                 says: Some(Membership {
-                    admits: vec![Admission {
-                        node,
-                        node_type,
-                        invited_by: None,
-                    }],
+                    admits: vec![Admission::new(node, node_type)],
                     ..Membership::default()
                 }),
                 asked_by,
@@ -347,11 +343,8 @@ impl Changing {
             .admissions_by(own)
             .any(|(_, said)| said.node == peer);
         if !is_admitted {
-            says.admits.push(Admission {
-                node: peer,
-                node_type: self.book.standing(peer).trusted().unwrap_or(admit_as),
-                invited_by: None,
-            });
+            let node_type = self.book.standing(peer).trusted().unwrap_or(admit_as);
+            says.admits.push(Admission::new(peer, node_type));
         }
         if was_alone {
             says.removes = self.book.adopted(&grant.statements, &says, peer);
