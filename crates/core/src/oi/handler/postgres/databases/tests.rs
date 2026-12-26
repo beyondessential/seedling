@@ -138,7 +138,7 @@ fn a_mapping_names_what_exists() {
 
 // spec: PGM#mapping-a-database
 #[test]
-fn adopting_and_restoring_together_is_refused_and_restoring_names_holding() {
+fn adopting_and_restoring_together_is_refused_and_a_restore_names_what_exists() {
     let oi = TestOi::new();
     app_with(&oi, r#"app.postgres("orders");"#);
     cluster(&oi, "main");
@@ -163,8 +163,8 @@ fn adopting_and_restoring_together_is_refused_and_restoring_names_holding() {
             params(json!({ "held_database_id": "6f0d8e4a-1c2b-4f6e-9a3d-0123456789ab" })),
         )
         .unwrap_err();
-    assert_eq!(restore.0, "requirements_invalid");
-    assert!(restore.1.contains("holding"), "{}", restore.1);
+    assert_eq!(restore.0, "not_found");
+    assert_eq!(listed(&oi)[0]["cluster"], Value::Null);
 }
 
 // spec: PGDA#mappings
@@ -224,9 +224,8 @@ fn an_update_that_raises_the_minimum_past_what_the_cluster_sustains_is_refused()
 }
 
 // spec: PGCL#cluster-deletion
-// spec: TRD#deregistration
 #[test]
-fn a_cluster_and_an_app_with_a_mapping_cannot_be_removed() {
+fn a_cluster_a_database_is_mapped_to_is_not_deleted() {
     let oi = TestOi::new();
     registered(&oi, r#"app.postgres("orders");"#);
     cluster(&oi, "main");
@@ -237,16 +236,22 @@ fn a_cluster_and_an_app_with_a_mapping_cannot_be_removed() {
         .unwrap_err();
     assert_eq!(delete.0, "requirements_invalid");
     assert!(delete.1.contains("shop/orders"), "{}", delete.1);
+}
 
-    let deregister = oi
-        .call("/apps/remove", json!({ "app": "shop" }))
-        .unwrap_err();
-    assert!(
-        deregister.1.contains("holding"),
-        "{} {}",
-        deregister.0,
-        deregister.1
-    );
+// spec: TRD#deregistration
+#[test]
+fn removing_an_app_removes_a_mapping_nothing_was_made_for() {
+    let oi = TestOi::new();
+    registered(&oi, r#"app.postgres("orders");"#);
+    cluster(&oi, "main");
+    map(&oi, "main").unwrap();
+
+    // The cluster does not run, and has nothing to hold.
+    oi.call("/apps/remove", json!({ "app": "shop" })).unwrap();
+
+    let clusters = oi.call("/postgres/clusters/list", json!({})).unwrap();
+    assert_eq!(clusters[0]["databases"], 0);
+    assert_eq!(clusters[0]["held_databases"], 0);
 }
 
 // spec: PGDA#removing-a-mapping
@@ -256,6 +261,16 @@ fn a_mapping_cannot_be_removed_while_whether_the_cluster_holds_the_database_is_u
     app_with(&oi, r#"app.postgres("orders");"#);
     cluster(&oi, "main");
     map(&oi, "main").unwrap();
+    // The database was made, as far as the runtime has recorded.
+    oi.state.db.call(|db| {
+        crate::runtime::postgres::mappings::record_objects(
+            db,
+            &seedling_protocol::names::AppName::new("shop").unwrap(),
+            "orders",
+            &[None],
+        )
+        .unwrap();
+    });
 
     let refused = oi
         .call(
@@ -271,7 +286,6 @@ fn a_mapping_cannot_be_removed_while_whether_the_cluster_holds_the_database_is_u
         "{}",
         refused.1
     );
-    assert!(refused.1.contains("holding"), "{}", refused.1);
     assert_eq!(listed(&oi)[0]["cluster"], "main");
 }
 
@@ -369,110 +383,6 @@ fn a_database_is_not_unmapped_or_remapped_while_a_pod_that_mounts_it_runs() {
             refused.1
         );
     }
-    assert_eq!(listed(&oi)[0]["cluster"], "main");
-}
-
-// spec: PGDA#removing-a-mapping
-// spec: PGDA#remapping
-#[cfg(unix)]
-#[test]
-fn a_database_the_cluster_holds_cannot_be_unmapped_or_remapped_until_holding_exists() {
-    let Some(server) = Server::start() else {
-        eprintln!("no PostgreSQL server is installed; skipping");
-        return;
-    };
-    let oi = TestOi::new();
-    app_with(&oi, r#"app.postgres("orders");"#);
-    cluster(&oi, "main");
-    cluster(&oi, "other");
-    serve(&oi, "main", &server);
-    serve(&oi, "other", &server);
-    map(&oi, "main").unwrap();
-    let dbname = listed(&oi)[0]["dbname"].as_str().unwrap().to_owned();
-    oi.block_on(async {
-        crate::runtime::postgres::admin::Session::connect(&server.sockets(), "postgres")
-            .await
-            .unwrap()
-            .create_role(
-                &dbname,
-                crate::runtime::postgres::admin::RoleAttributes::APP,
-                "x",
-            )
-            .await
-            .unwrap();
-        crate::runtime::postgres::admin::Session::connect(&server.sockets(), "postgres")
-            .await
-            .unwrap()
-            .create_database(&dbname, &dbname)
-            .await
-            .unwrap();
-    });
-
-    let unmap = oi
-        .call(
-            "/postgres/databases/unmap",
-            json!({ "app": "shop", "database": "orders" }),
-        )
-        .unwrap_err();
-    let remap = oi
-        .call(
-            "/postgres/databases/remap",
-            json!({ "app": "shop", "database": "orders", "cluster": "other" }),
-        )
-        .unwrap_err();
-
-    for refused in [&unmap, &remap] {
-        assert_eq!(refused.0, "requirements_invalid");
-        assert!(refused.1.contains("holding"), "{}", refused.1);
-    }
-    assert_eq!(listed(&oi)[0]["cluster"], "main");
-}
-
-// spec: PGDA#removing-a-mapping
-// spec: PGDA#held-databases
-#[cfg(unix)]
-#[test]
-fn a_role_the_cluster_holds_without_the_database_is_not_unmapped_from_under_it() {
-    let Some(server) = Server::start() else {
-        eprintln!("no PostgreSQL server is installed; skipping");
-        return;
-    };
-    let oi = TestOi::new();
-    app_with(&oi, r#"app.postgres("orders");"#);
-    cluster(&oi, "main");
-    serve(&oi, "main", &server);
-    map(&oi, "main").unwrap();
-    // A pass records and creates the roles before the database, so this is
-    // where one that stopped between the two leaves the cluster.
-    let owner = listed(&oi)[0]["dbname"].as_str().unwrap().to_owned();
-    oi.block_on(async {
-        crate::runtime::postgres::admin::Session::connect(&server.sockets(), "postgres")
-            .await
-            .unwrap()
-            .create_role(
-                &owner,
-                crate::runtime::postgres::admin::RoleAttributes::APP,
-                "x",
-            )
-            .await
-            .unwrap();
-    });
-
-    let refused = oi
-        .call(
-            "/postgres/databases/unmap",
-            json!({ "app": "shop", "database": "orders" }),
-        )
-        .unwrap_err();
-
-    assert_eq!(refused.0, "requirements_invalid");
-    assert!(
-        refused.1.contains(&owner) && refused.1.contains("holding"),
-        "{}",
-        refused.1
-    );
-    // The mapping stands, so the pass can finish what it started rather than
-    // the roles being left with nothing claiming them.
     assert_eq!(listed(&oi)[0]["cluster"], "main");
 }
 

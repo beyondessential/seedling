@@ -1825,36 +1825,13 @@ pub(crate) fn deregister_app(
     }
 
     // spec: TRD#deregistration
-    // spec: PGDA#removing-a-mapping
     // Every piece of the app's state goes, or none does: a removal that left
     // some behind would hand it to the next app registered under this name.
-    // A mapping places a database on a cluster, and deregistering the app
-    // would have to hold it, which holding being unavailable leaves refused.
-    // The mappings are read in the removal's own transaction, since mapping
-    // does not take the app's hold.
+    // What its Postgres databases left on their clusters is held first.
     let name_owned = params.app.clone();
-    let mapped = state
-        .db
-        .call(move |db| {
-            db.atomically(|db| {
-                let mapped = crate::runtime::postgres::mappings::of_app(db, &name_owned)?;
-                if !mapped.is_empty() {
-                    return Ok(mapped);
-                }
-                discard_app_state(db, &name_owned)?;
-                Ok(Vec::new())
-            })
-        })
-        .map_err(|e| OiError::internal(format!("removing the app's state: {e}")))?;
-    if !mapped.is_empty() {
-        return Err(OiError::new(
-            ErrorCode::RequirementsInvalid,
-            format!(
-                "app {name} has Postgres databases mapped to clusters ({}), which deregistering would have to hold, and holding a database is not available yet; unmap them first",
-                crate::runtime::postgres::mappings::describe(&mapped)
-            ),
-        ));
-    }
+    super::postgres::held::hold_all_and(state, &params.app, ctx, move |db| {
+        discard_app_state(db, &name_owned)
+    })?;
 
     // Remove from in-memory registry.
     state.registry.write().deregister(name);
@@ -1898,6 +1875,8 @@ pub(crate) fn discard_app_state(
     // mounting data an operator granted to a different one.
     crate::runtime::external_volume_mappings::delete_for_app(db, name_owned)?;
     crate::runtime::external_service_mappings::delete_for_app(db, name_owned)?;
+    // spec: TRD#deregistration
+    crate::runtime::postgres::mappings::delete_app(db, name_owned)?;
     // spec: PGDA#allocation
     // Left behind, an app registered later under this name would connect
     // with the names and passwords this one held.

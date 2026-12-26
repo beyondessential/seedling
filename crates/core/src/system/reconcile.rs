@@ -51,8 +51,12 @@ use crate::{
 
 pub use restarts::gc as gc_restart_records;
 
+#[cfg(all(test, unix))]
+pub(crate) use held::rig;
+
 mod databases;
 mod faults;
+mod held;
 mod images;
 mod phases;
 mod restarts;
@@ -264,6 +268,10 @@ const OBS_KINDS: &[&str] = &[
     "unit_start_limit_hit",
     "volume_backend_mismatch",
     "image_pull_started",
+    // Recorded when the host accepts a start rather than observed, and
+    // interned so the seed reads what a start recorded before this run means
+    // for the facts recorded before it.
+    "start_issued",
     "stop_sent",
     "unit_failed",
     "unit_inactive",
@@ -333,6 +341,12 @@ fn seed_written_obs(db: &DbHandle) -> HashSet<(InstanceId, &'static str)> {
                 continue;
             };
             let id = InstanceId(uuid::Uuid::from_u128(n));
+            // As recording a start does, and by the same rule: nothing
+            // recorded before it is still on record, itself included.
+            if kind == "start_issued" {
+                set.retain(|(other, _)| *other != id);
+                continue;
+            }
             for other in Reconciler::contradicting_kinds(kind) {
                 set.remove(&(id, *other));
             }
@@ -666,6 +680,10 @@ pub struct Reconciler {
     /// than clearing it and filing it again.
     // spec: TRD#uninstall-scope
     teardown_identities_read: HashSet<AppName>,
+    /// When the work on held databases that failed is tried again. In memory:
+    /// what is left to do is recorded, and a restart tries it at once.
+    // spec: PGDA#held-databases
+    paces: held::Paces,
 }
 
 /// Workload units that could belong to `app`, as candidates only: judged by
@@ -978,6 +996,7 @@ impl Reconciler {
             observe_failure_streaks: HashMap::new(),
             unidentifiable_units_filed: HashSet::new(),
             teardown_identities_read: HashSet::new(),
+            paces: Default::default(),
         }
     }
 
@@ -1820,6 +1839,10 @@ impl Reconciler {
         let app_coverage = Coverage::of(dropped_apps);
 
         self.reconcile_groups(&apps, dropped_apps).await;
+        // spec: PGDA#held-databases
+        // Before the readiness pass, which makes nothing under a database's
+        // recorded names while a hold or a restore of it is unfinished.
+        self.settle_held_databases().await;
         // spec: PGDA#readiness
         // Before any pod is actuated, so a database that becomes ready starts
         // the pods that wait on it in this iteration.
@@ -2313,30 +2336,7 @@ impl Reconciler {
                         // resource granularity so each affected app sees
                         // the degradation in `DescribeApp` / `GetStatus`,
                         // not just `ListFaults` for `_system`.
-                        let app_ingresses: Vec<(AppName, String)> = apps
-                            .iter()
-                            .filter(|a| a.is_served())
-                            .flat_map(|a| {
-                                a.app_def.resources.values().filter_map(|r| match r {
-                                    crate::defs::resource::Resource::Ingress(ing) => {
-                                        // spec: ING#stopped-ingresses
-                                        // The configuration that failed left
-                                        // a stopped ingress out.
-                                        let stopped = self
-                                            .registry
-                                            .get_or_create_singleton(
-                                                &a.name,
-                                                crate::defs::resource::ResourceKind::Ingress,
-                                                Some(ing.name.as_str()),
-                                            )
-                                            .is_ok_and(|instance| a.desired.stops(&instance));
-                                        (!stopped)
-                                            .then(|| (a.name.clone(), ing.name.as_str().to_owned()))
-                                    }
-                                    _ => None,
-                                })
-                            })
-                            .collect();
+                        let app_ingresses = served_app_ingresses(&apps, self.registry.as_ref());
                         // The proxy config is applied only with the site
                         // ingresses read, so the snapshot is here.
                         let site_ingress_names: Vec<String> = site_ingress_snapshot
@@ -3653,6 +3653,12 @@ impl Reconciler {
                     if !gate_state_deleted {
                         continue;
                     }
+                    // spec: TRD#teardown
+                    // Every instance is `Unscheduled` by now, so none is
+                    // connected to a database as it is held.
+                    if !self.hold_databases_of(&app.name).await {
+                        continue;
+                    }
                     let app_name_owned = app.name.clone();
                     let phase_handle = Arc::clone(&app.phase_handle);
                     // spec: PARAM#awaiting-a-parameter
@@ -3697,13 +3703,28 @@ impl Reconciler {
                             );
                             return false;
                         }
-                        // spec: TRD#teardown
-                        if let Err(e) =
-                            crate::runtime::postgres::holding::on_uninstall(db, &app_name_owned)
-                        {
+                        // spec: FLT#faults-at-the-end-of-an-uninstall
+                        // Cleared ahead of the transition, as nothing comes
+                        // back to an app that is not installed: a failure
+                        // here, or a crash after it, is tried again.
+                        let cleared = crate::runtime::faults::clear_faults_ended_by_uninstall(
+                            db,
+                            &app_name_owned,
+                        )
+                        .and_then(|()| {
+                            if awaiting {
+                                crate::runtime::faults::clear_faults_by_kind(
+                                    db,
+                                    &app_name_owned,
+                                    "script_error",
+                                )?;
+                            }
+                            Ok(())
+                        });
+                        if let Err(e) = cleared {
                             error!(
                                 app = %app_name_owned,
-                                "uninstall: could not deal with the app's Postgres databases; trying again next tick: {e}"
+                                "uninstall: could not clear the app's faults; trying again next tick: {e}"
                             );
                             return false;
                         }
@@ -3718,28 +3739,6 @@ impl Reconciler {
                                 "uninstall: could not record that teardown finished; trying again next tick: {e}"
                             );
                             return false;
-                        }
-                        // The other half of `uninstall_unidentifiable_units`:
-                        // teardown finishing is the only thing that resolves
-                        // it, and it must not outlive the app it describes.
-                        for kind in [
-                            "uninstall_unidentifiable_units",
-                            "teardown_identities_unreadable",
-                        ] {
-                            let _ = crate::runtime::faults::clear_faults_by_kind(
-                                db,
-                                &app_name_owned,
-                                kind,
-                            );
-                        }
-                        if awaiting
-                            && let Err(e) = crate::runtime::faults::clear_faults_by_kind(
-                                db,
-                                &app_name_owned,
-                                "script_error",
-                            )
-                        {
-                            error!(app = %app_name_owned, "uninstall: could not clear the script error of an app awaiting a parameter: {e}");
                         }
                         true
                     });
@@ -3857,6 +3856,36 @@ fn deployment_standing(
         ) && instance_health.contains(&false)
             && healthy < usize::from(target),
     }
+}
+
+/// The ingresses declared by the apps whose ingresses are in the proxy
+/// configuration, each with its app. An app being uninstalled, or one that
+/// finished being so this tick, contributes none, and nor does a stopped
+/// ingress, which the configuration leaves out.
+// spec: FLT#ingress-and-service-faults
+// spec: ING#stopped-ingresses
+fn served_app_ingresses(
+    apps: &[AppSnapshot],
+    registry: &dyn InstanceRegistry,
+) -> Vec<(AppName, String)> {
+    apps.iter()
+        .filter(|app| app.is_served())
+        .flat_map(|app| {
+            app.app_def.resources.values().filter_map(|r| match r {
+                crate::defs::resource::Resource::Ingress(ing) => {
+                    let stopped = registry
+                        .get_or_create_singleton(
+                            &app.name,
+                            crate::defs::resource::ResourceKind::Ingress,
+                            Some(ing.name.as_str()),
+                        )
+                        .is_ok_and(|instance| app.desired.stops(&instance));
+                    (!stopped).then(|| (app.name.clone(), ing.name.as_str().to_owned()))
+                }
+                _ => None,
+            })
+        })
+        .collect()
 }
 
 /// Apply this tick's proxy config, or `None` when the build did not cover
@@ -4533,19 +4562,7 @@ mod tests {
         .unwrap();
         let mut reconciler = test_reconciler(&oi);
         let apps = keep_volumes(&oi, &mut reconciler);
-        let pods = oi.block_on(phases::run_pods_phase(
-            &reconciler.observer,
-            &reconciler.actuator,
-            &reconciler.driver,
-            &reconciler.db,
-            &apps,
-            &reconciler.written_obs,
-            &reconciler.started_jobs,
-            &reconciler.completed_jobs,
-            &reconciler.crash_looped,
-            true,
-        ));
-        reconciler.ingest_pod_results(&apps, pods);
+        start_pods(&oi, &mut reconciler, &apps);
         let units = oi
             .block_on(oi.state.driver.process.list_units("seedling-demo"))
             .unwrap();
@@ -4571,6 +4588,101 @@ mod tests {
         apps
     }
 
+    /// Start what the pods phase finds to start.
+    fn start_pods(
+        oi: &crate::oi::test_support::TestOi,
+        reconciler: &mut Reconciler,
+        apps: &[AppSnapshot],
+    ) {
+        let pods = oi.block_on(phases::run_pods_phase(
+            &reconciler.observer,
+            &reconciler.actuator,
+            &reconciler.driver,
+            &reconciler.db,
+            apps,
+            &reconciler.written_obs,
+            &reconciler.started_jobs,
+            &reconciler.completed_jobs,
+            &reconciler.crash_looped,
+            true,
+        ));
+        reconciler.ingest_pod_results(apps, pods);
+    }
+
+    // spec: PGCL#shared-memory
+    // spec: PGCL#applying-settings
+    #[test]
+    fn a_cluster_starts_with_its_shared_memory_limit_and_runs_on_when_it_changes() {
+        const IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.1-minimal-trixie";
+        let oi = crate::oi::test_support::TestOi::new();
+        let create = |name: &str| {
+            oi.call(
+                "/postgres/clusters/create",
+                serde_json::json!({ "name": name, "base_image": IMAGE }),
+            )
+            .unwrap();
+        };
+        let main = seedling_protocol::names::PostgresClusterName::new("main").unwrap();
+        let limit = || {
+            let inputs = oi
+                .state
+                .db
+                .call(crate::runtime::postgres::tuner::Inputs::read)
+                .unwrap();
+            let host = crate::runtime::postgres::tuner::host_resources().unwrap();
+            crate::runtime::postgres::tuner::tune(host, &inputs)[&main]
+                .shared_memory
+                .get()
+        };
+        create("main");
+        oi.block_on(oi.state.driver.container.pull_image(IMAGE))
+            .unwrap();
+        let mut reconciler = test_reconciler(&oi);
+        let mut pass = || {
+            let apps = keep_volumes(&oi, &mut reconciler);
+            start_pods(&oi, &mut reconciler, &apps);
+            let app = apps.iter().find(|a| a.name == main.key()).unwrap();
+            let postgres = app
+                .desired
+                .resources
+                .iter()
+                .find(|r| matches!(r.definition, Resource::Deployment(_)))
+                .unwrap();
+            let wanted = reconciler
+                .actuator
+                .desired_spec_hash(
+                    &postgres.instance,
+                    &postgres.definition,
+                    app.gate_keys.current(),
+                )
+                .unwrap();
+            let container = oi
+                .block_on(
+                    oi.state
+                        .driver
+                        .container
+                        .inspect(&postgres.instance.display_name),
+                )
+                .unwrap()
+                .expect("the cluster's container is started");
+            assert!(wanted.is_some());
+            assert_eq!(container.spec_hash, wanted, "the container is not stale");
+            container
+        };
+
+        let first = pass();
+        let started_with = limit();
+        assert_eq!(first.shm_size, Some(started_with));
+
+        // The new cluster takes from the first one's part, and so changes its
+        // limit, which waits for an operator's restart.
+        create("other");
+        assert!(limit() < started_with);
+        let second = pass();
+        assert_eq!(second.pid, first.pid);
+        assert_eq!(second.shm_size, Some(started_with));
+    }
+
     /// The web deployment's instance and the spec hash it is to run with,
     /// which a restart for drift would be called for by.
     fn web_spec(reconciler: &Reconciler) -> (String, Option<String>) {
@@ -4587,6 +4699,17 @@ mod tests {
             .desired_spec_hash(&web.instance, &web.definition, app.gate_keys.current())
             .unwrap();
         (web.instance.display_name.clone(), hash)
+    }
+
+    #[test]
+    fn an_apps_container_starts_with_the_container_runtimes_shared_memory_size() {
+        let (oi, reconciler) = started_with_tmpfs_writes();
+        let (web, _) = web_spec(&reconciler);
+        let container = oi
+            .block_on(oi.state.driver.container.inspect(&web))
+            .unwrap()
+            .unwrap();
+        assert_eq!(container.shm_size, Some(64 * 1024 * 1024));
     }
 
     fn keys_file(oi: &crate::oi::test_support::TestOi, path: &str) -> Option<String> {
@@ -6437,6 +6560,134 @@ mod tests {
             .call(move |db| crate::runtime::history::instances_for_app(db, &app))
             .unwrap();
         assert!(remaining.is_empty(), "the recorded instances are forgotten");
+    }
+
+    fn file(oi: &crate::oi::test_support::TestOi, app: &str, kind: &'static str, subject: &str) {
+        let key = crate::runtime::faults::FaultKey::new(&AppName::new(app).unwrap(), kind, subject);
+        oi.state.db.call(move |db| {
+            crate::runtime::faults::file_once(
+                db,
+                &key,
+                &crate::runtime::faults::FaultMeta::default(),
+                "test",
+            )
+            .unwrap();
+        });
+    }
+
+    // spec: FLT#faults-at-the-end-of-an-uninstall
+    // spec: TRD#teardown
+    // The clearing conditions of these can no longer come about once the app
+    // is uninstalled, so they stayed active against it for good.
+    #[test]
+    fn a_completed_uninstall_leaves_only_the_faults_that_outlast_it() {
+        use crate::defs::resource::ResourceKind::Deployment;
+
+        let oi = crate::oi::test_support::TestOi::new();
+        let recorded = uninstalling(
+            &oi,
+            "app",
+            crate::oi::test_support::MINIMAL_SCRIPT,
+            &[(Deployment, "web")],
+        );
+        oi.call(
+            "/apps/create",
+            serde_json::json!({
+                "app": "app-db",
+                "script": crate::oi::test_support::MINIMAL_SCRIPT,
+            }),
+        )
+        .unwrap();
+        let web = recorded[0].id.to_hex();
+        for (kind, subject) in [
+            ("crash_loop", web.as_str()),
+            ("container_start_failed", web.as_str()),
+            ("image_pull_failed", "docker.io/library/nginx:1.29"),
+            ("health_check_replace_failed", "web"),
+            ("gate_check_unavailable", "migrated"),
+            ("gate_failed", "migrated"),
+            ("operation_failed", ""),
+            ("schedule_params_invalid", "nightly"),
+            ("proxy_apply_failed", "clinic.example.com:443"),
+        ] {
+            file(&oi, "app", kind, subject);
+        }
+        for kind in crate::runtime::faults::OUTLASTING_UNINSTALL_KINDS {
+            file(&oi, "app", kind, "");
+        }
+        file(&oi, "app-db", "crash_loop", "other");
+        let mut reconciler = test_reconciler(&oi);
+
+        tear_down(&oi, &mut reconciler, "app");
+
+        assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
+        let mut left: Vec<String> = active_kinds(&oi, "app")
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        left.sort();
+        let mut outlasting = crate::runtime::faults::OUTLASTING_UNINSTALL_KINDS.to_vec();
+        outlasting.sort();
+        assert_eq!(left, outlasting);
+        assert_eq!(
+            active_kinds(&oi, "app-db"),
+            [("crash_loop".to_owned(), "other".to_owned())],
+            "another app's faults are left alone"
+        );
+    }
+
+    // spec: TRD#teardown
+    #[test]
+    fn an_uninstall_that_cannot_clear_the_apps_faults_does_not_complete_until_it_can() {
+        let oi = crate::oi::test_support::TestOi::new();
+        uninstalling(&oi, "app", crate::oi::test_support::MINIMAL_SCRIPT, &[]);
+        file(&oi, "app", "crash_loop", "web");
+        let run = |sql: &'static str| {
+            oi.state
+                .db
+                .call(move |db| db.conn.execute_batch(sql).unwrap());
+        };
+        run("CREATE TRIGGER refuse BEFORE UPDATE OF cleared_at ON faults
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+        let mut reconciler = test_reconciler(&oi);
+
+        uninstall_phase(&oi, &mut reconciler);
+        assert_eq!(phase_of(&oi, "app"), AppPhase::Uninstalling);
+
+        run("DROP TRIGGER refuse;");
+        uninstall_phase(&oi, &mut reconciler);
+        assert_eq!(phase_of(&oi, "app"), AppPhase::NotInstalled);
+        assert!(active_kinds(&oi, "app").is_empty());
+    }
+
+    // spec: FLT#ingress-and-service-faults
+    // The apps of the tick that completes an uninstall still hold the app, so
+    // a failed proxy apply filed against its ingresses after its faults were
+    // cleared.
+    #[test]
+    fn a_failed_proxy_apply_is_not_filed_against_an_app_being_uninstalled() {
+        let script = |host: &str| {
+            format!(
+                r#"app.service("web").http(80).ingress("{host}", 443)
+                       .tls(Terminate.Https, Output.Http1);"#
+            )
+        };
+        let oi = crate::oi::test_support::TestOi::new();
+        uninstalling(&oi, "gone", &script("gone.example.com"), &[]);
+        uninstalling(&oi, "kept", &script("kept.example.com"), &[]);
+        *oi.state.registry.read().get("kept").unwrap().phase.lock() = AppPhase::Installed;
+        let reconciler = test_reconciler(&oi);
+
+        let (apps, _) = reconciler.snapshot_all_apps();
+
+        assert_eq!(apps.len(), 2);
+        assert_eq!(
+            served_app_ingresses(&apps, reconciler.registry.as_ref()),
+            [(
+                AppName::new("kept").unwrap(),
+                "kept.example.com:443".to_owned()
+            )]
+        );
     }
 
     // spec: TRD#teardown
@@ -10106,6 +10357,92 @@ mod tests {
             count("health_check_pass"),
             2,
             "it flipped back, so it is news again"
+        );
+    }
+
+    // spec: OBS#recording
+    // spec: LCY#runs
+    #[test]
+    fn every_start_is_recorded_and_so_is_what_is_observed_after_it() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let mut reconciler = test_reconciler(&oi);
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            AppName::new("demo").unwrap(),
+            crate::defs::resource::ResourceKind::Job,
+            "migrate",
+        );
+        let kinds = || {
+            let instance = instance.clone();
+            oi.state.db.call(move |db| {
+                crate::runtime::history::query_observations(db, &instance)
+                    .unwrap()
+                    .iter()
+                    .map(|o| o.obs_kind.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mut observe = |kind: &'static str| {
+            reconciler.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
+        };
+
+        for kind in ["container_removed", "unit_inactive", "start_issued"] {
+            observe(kind);
+        }
+        for kind in ["container_removed", "unit_inactive", "start_issued"] {
+            observe(kind);
+        }
+
+        assert_eq!(
+            kinds(),
+            [
+                "container_removed",
+                "unit_inactive",
+                "start_issued",
+                "container_removed",
+                "unit_inactive",
+                "start_issued",
+            ],
+            "the second start, and the absence it answered, are news again"
+        );
+    }
+
+    // spec: OBS#recording
+    // spec: LCY#runs
+    #[test]
+    fn facts_from_before_a_start_are_recorded_again_after_a_restart() {
+        let oi = crate::oi::test_support::TestOi::with_app("demo");
+        let instance = crate::runtime::identity::ResourceInstance::new_singleton(
+            AppName::new("demo").unwrap(),
+            crate::defs::resource::ResourceKind::Job,
+            "migrate",
+        );
+        let mut first = test_reconciler(&oi);
+        for kind in ["container_running", "container_removed", "start_issued"] {
+            first.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
+        }
+
+        let mut restarted = test_reconciler(&oi);
+        for kind in ["container_running", "start_issued"] {
+            restarted.persist_obs(vec![(instance.clone(), kind, serde_json::json!({}))]);
+        }
+
+        let kinds = oi.state.db.call(move |db| {
+            crate::runtime::history::query_observations(db, &instance)
+                .unwrap()
+                .iter()
+                .map(|o| o.obs_kind.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            kinds,
+            [
+                "container_running",
+                "container_removed",
+                "start_issued",
+                "container_running",
+                "start_issued",
+            ],
+            "nothing recorded before the start is still on record, nor is the start"
         );
     }
 

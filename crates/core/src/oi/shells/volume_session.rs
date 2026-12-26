@@ -426,6 +426,7 @@ pub(crate) async fn open_volume_shell_session(
         hosts: vec![metadata_host(&net_prefix)],
         dns_servers: state.dns_servers.clone(),
         memory: None,
+        shm_size: None,
         cpus: None,
         // The operator opens a volume shell to inspect or fix files on the
         // mounted volume(s). With seedling's default `--cap-drop=ALL`,

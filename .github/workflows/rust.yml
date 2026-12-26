@@ -53,6 +53,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # A pull request's checkout merges it into its base, the first parent.
+          fetch-depth: 2
       - name: Configure toolchain
         run: |
           rustup toolchain install --profile minimal --no-self-update stable
@@ -69,6 +72,15 @@ jobs:
       # build) and asserts Cargo.lock is in sync.
       - name: cargo test
         run: cargo test --workspace --all-targets --locked
+      - name: Database migrations leave one schema in either order
+        if: github.event_name != 'push'
+        env:
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if [ -n "$QUEUE_BASE" ]; then
+            git fetch --depth=1 origin "$QUEUE_BASE"
+          fi
+          etc/ci/check-migration-order.sh "${QUEUE_BASE:-HEAD^1}"
       # The volume ownership tests give files IDs the runner does not hold.
       # A user namespace of its own maps the runner's subordinate IDs, so it
       # has CAP_CHOWN over them there.

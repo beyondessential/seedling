@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
+    num::NonZeroU64,
     path::PathBuf,
     time::{Duration, SystemTime},
 };
@@ -25,6 +26,26 @@ pub const SPEC_HASH_LABEL: &str = "seedling.spec-hash";
 /// whether it is still on its range holder's recorded range.
 // spec: ACTU#user-namespaces
 pub const ID_RANGE_LABEL: &str = "seedling.id-range";
+
+/// Label carrying the version of the software an infrastructure container was
+/// started for, as the [infrastructure credits](seedling_licences::INFRASTRUCTURE)
+/// give it. Written by the runtime as it starts the container and read back off
+/// it, so an instance left running from an earlier image still names its own.
+// spec: STS#infrastructure-status
+pub const VERSION_LABEL: &str = "seedling.version";
+
+/// The `--label` value recording that a container runs the version of
+/// `software` the infrastructure credits give.
+///
+/// # Panics
+///
+/// Where the credits give `software` no version, which they do for all the
+/// software the runtime runs in containers of its own.
+pub fn version_label(software: &str) -> String {
+    let version = seedling_licences::infrastructure_version(software)
+        .expect("the runtime's own software is credited with its version");
+    format!("{VERSION_LABEL}={version}")
+}
 
 /// Label naming the app a workload container belongs to. Written by the
 /// translation that builds a container's spec and read by the startup sweep,
@@ -84,10 +105,15 @@ pub struct ContainerState {
     /// The [`SPEC_HASH_LABEL`] value from the running container, if present.
     /// Used to detect config drift without re-running the spec computation.
     pub spec_hash: Option<String>,
+    /// The [`VERSION_LABEL`] value from the container, if present.
+    pub version: Option<String>,
     /// The [`ID_RANGE_LABEL`] value from the container, if present and a
     /// number: the first host ID of the range it was started on.
     // spec: ACTU#user-namespaces
     pub id_range: Option<u32>,
+    /// The most the container can hold in shared memory segments, in bytes,
+    /// if known.
+    pub shm_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +288,12 @@ pub struct ContainerSpec {
     pub dns_servers: Vec<Ipv6Addr>,
     /// The memory limit, in bytes.
     pub memory: Option<i64>,
+    /// The most the container can hold in shared memory segments, in bytes,
+    /// or none for the container runtime's default. Never zero, which the
+    /// container runtime takes as no limit.
+    ///
+    /// Translation leaves it unset for the actuator to fill in.
+    pub shm_size: Option<NonZeroU64>,
     pub cpus: Option<f64>,
     pub extra_caps: Vec<String>,
     pub writable_rootfs: bool,

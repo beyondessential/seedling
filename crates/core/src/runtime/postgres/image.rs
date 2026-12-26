@@ -44,6 +44,7 @@ pub fn probe_spec(image: &str) -> ContainerSpec {
         hosts: Vec::new(),
         dns_servers: Vec::new(),
         memory: None,
+        shm_size: None,
         cpus: None,
         extra_caps: Vec::new(),
         writable_rootfs: false,

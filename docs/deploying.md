@@ -70,6 +70,30 @@ On first install the daemon starts immediately with sensible defaults
 (`--data-dir /var/lib/seedling`). Workloads keep running while the daemon is
 restarted, so upgrades (`apt-get upgrade`) are non-disruptive.
 
+### Going back to an earlier version
+
+`apt-get install seedling=<version>` installs an earlier version. Every release
+stays in the repository, and `apt-cache madison seedling` lists them.
+
+The daemon keeps its state in a database, and some versions change that
+database's structure the first time they start. An earlier version refuses to
+start on a database a later one has changed. Its log
+(`journalctl -u seedling`) names the change and the version that made it:
+
+    cannot open database /var/lib/seedling/seedling.db: the database has
+    received migrations that Seedling 0.28.0 does not have:
+    20270103160212-cert-owners (applied by Seedling 0.29.0)
+
+Install that version again, or a later one. Apps keep running meanwhile, and
+nothing in the database is lost.
+
+If a change fails while upgrading, the daemon undoes it and does not start. The
+version you upgraded from still works on that database, so go back to it and
+report the error in the log.
+
+Versions that predate this check fail to start with a less helpful error, such
+as `duplicate column name`. The answer is the same.
+
 ### Host firewall
 
 Seedling's own containers connect to the daemon on the host, so a firewall that
@@ -779,6 +803,7 @@ It does not appear among the apps.
 A cluster's data is a volume in Seedling's volume store, a BTRFS subvolume where the data directory is on BTRFS.
 Its socket is in `/run/seedling/postgres/<name>`, which only Seedling and the cluster can reach: Seedling connects as the `postgres` superuser over it, and every other connection is refused.
 Deleting a cluster stops it and holds its data as a held volume under its key, named `data`, to delete or restore like any other held volume.
+A cluster with databases mapped to it, or [held on it](#held-databases), is a case of its own.
 
 ### Tuning
 
@@ -786,6 +811,8 @@ Seedling tunes each cluster itself.
 It sets aside headroom for the host and its apps (4 GiB of memory and up to 4 processors, or half the memory on a host with less than 8 GiB), and splits the rest, the Postgres budget, between the clusters by their budget weights.
 Each cluster's settings (`shared_buffers`, `work_mem`, the parallel workers and the rest) are computed from its part, starting from the values bestool's tuning gives a server of that size.
 Its part of the memory is reserved for it against the apps' memory demands, and memory it uses beyond its part is reclaimed rather than its processes being stopped.
+The shared memory its parallel queries use is limited to what its part leaves once `shared_buffers`, as computed, is taken: three quarters of the part.
+A query that needs more fails with "could not resize shared memory segment"; give the cluster a larger part, with the budget or its weight, or have the query use less `work_mem` or fewer parallel workers.
 
 ```bash
 seedling-ctl postgres budget get
@@ -798,6 +825,7 @@ seedling-ctl postgres clusters settings main --set work_mem=64MB --unset jit
 An override replaces one computed setting, and is checked against the cluster's own PostgreSQL first, so the cluster must be running to set one; removing one works in any state.
 The settings Seedling manages (the listening address and port, the socket, file paths, TLS, archiving, the extension paths, logging destination, reserved connections, WAL level and senders, and `allow_alter_system`) cannot be overridden, and `ALTER SYSTEM` is turned off, so overrides are the only way to change a cluster's settings.
 A change that PostgreSQL takes only on a restart shows in `clusters list` under `awaiting_restart`, with the settings it names, until the cluster is restarted.
+A change to its shared memory limit waits the same way, as `awaiting_restart.shared_memory`.
 Creating or deleting a cluster changes every other cluster's part, so it can leave them awaiting a restart too.
 
 A cluster's connection count, run as `max_connections`, is the sum of the connection maximums of the databases mapped to it, within what its part can sustain, plus connections Seedling keeps for itself and for shells; `clusters list` gives each cluster's `connections` capacity, count and minimum.
@@ -952,10 +980,35 @@ A database or role that the cluster already holds under a recorded name, which S
 
 `--adopt` takes over a database an operator placed on the cluster under the recorded database name, as a restored backup would be: its roles are brought in line (no superuser, no database or role creation, no memberships), its objects are given to the owner role, and each role gets its recorded password.
 `remap` changes the mapping to a cluster that holds the database placed there by adoption, and `unmap` removes the mapping; each is refused while an instance of a pod that mounts the database is running.
-Holding the database on the cluster afterwards is not available yet, so a mapping change is refused where the cluster still holds the database, and so is deregistering an app that has a mapping.
-Uninstalling an app leaves its databases on their clusters under their recorded names, and a reinstall carries on with them.
+A declared extension the cluster does not run yet stops neither: the database is mapped and stays not ready until the cluster runs it.
 
-A cluster cannot be deleted while a database is mapped to it.
+#### Held databases
+
+Seedling never drops a database because its app stopped using it.
+Uninstalling the app, unmapping or remapping the database, and removing the app each hold it instead: it stays on its cluster under a name of its own, such as `shop_orders_held_1`, with its data, and its roles cannot log in.
+A definition that merely stops declaring a database does not hold it.
+
+```bash
+seedling-ctl postgres held list
+seedling-ctl postgres databases map shop orders main --held-database-id <id>
+seedling-ctl postgres held drop <id> --yes
+```
+
+`held list` says why and when each was held.
+Mapping the database again without `--held-database-id` creates a new, empty one beside it.
+With it, the held database comes back under the recorded names with its roles' recorded passwords; it restores only into an unmapped database of the same app and name, on the cluster that holds it, and an app removed and registered again counts as the same.
+`held drop` removes the database and its roles permanently, and is refused while one of the roles owns something elsewhere on the cluster.
+
+Holding needs the cluster running.
+An unmapping, a remapping or a removal of the app is refused where it cannot hold the database.
+An uninstall waits instead, with a `postgres_hold_failed` fault for the database: it tries again after a minute, then two, doubling to an hour, and at once when the cluster comes back.
+Where a restart or a lost connection interrupts a hold, a restore or a drop, Seedling finishes it once the cluster accepts connections, and makes nothing under the database's recorded names before then.
+It tries again after a minute, then two, doubling to an hour, and after five failures in a row holds the `postgres_held_database_stalled` fault against the cluster's key, naming the held database and the last failure, until the work finishes.
+That fault is on the cluster rather than the app, so it outlasts the uninstall or removal that most often leaves work to finish: `seedling-ctl faults --app _postgres/main` shows it.
+
+A cluster cannot be deleted while a database is mapped to it, except where it is known not to be running, with `postgres clusters delete <name> --unmap --yes`.
+That is the way out for a cluster that will not run again: its data is held whole, and its databases are unmapped without being held one by one.
+Held databases go with their cluster's data when it is deleted, and can no longer be restored one by one; the held volume's reason names them.
 
 #### Extensions
 

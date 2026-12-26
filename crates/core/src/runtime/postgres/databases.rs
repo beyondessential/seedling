@@ -13,6 +13,7 @@ use seedling_protocol::names::AppName;
 
 use crate::runtime::db::Db;
 use crate::runtime::postgres::declarations::{self, Declarations};
+use crate::runtime::postgres::held;
 use crate::runtime::postgres::names::{Allocation, Key, Names};
 use crate::runtime::secrets::Cipher;
 
@@ -95,22 +96,24 @@ pub fn recorded(
     Ok(out)
 }
 
-/// Every database name recorded on the host.
+/// Every database name recorded on the host, held databases' included.
 // spec: PGDA#allocation
 pub fn taken_databases(db: &Db) -> rusqlite::Result<BTreeSet<String>> {
-    let mut stmt = db
-        .conn
-        .prepare("SELECT DISTINCT dbname FROM postgres_database_names")?;
+    let mut stmt = db.conn.prepare(
+        "SELECT dbname FROM postgres_database_names \
+         UNION SELECT dbname FROM postgres_held_databases",
+    )?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     rows.collect()
 }
 
-/// Every role name recorded on the host.
+/// Every role name recorded on the host, held databases' roles' included.
 // spec: PGDA#allocation
 pub fn taken_roles(db: &Db) -> rusqlite::Result<BTreeSet<String>> {
-    let mut stmt = db
-        .conn
-        .prepare("SELECT role_name FROM postgres_database_names")?;
+    let mut stmt = db.conn.prepare(
+        "SELECT role_name FROM postgres_database_names \
+         UNION SELECT role_name FROM postgres_held_database_roles",
+    )?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     rows.collect()
 }
@@ -132,8 +135,9 @@ pub fn names(db: &Db, cipher: &Cipher, app: &AppName) -> rusqlite::Result<Names>
 /// The caller holds the transaction that commits the generation or other
 /// change this evaluation belongs to, so the check that each proposed name is
 /// free and the taking of it are one step: the unique indexes refuse a name
-/// another writer took since it was proposed, and the whole commit is rolled
-/// back rather than leaving half the names taken.
+/// another writer took since it was proposed, a name a held database took is
+/// looked for here, and the whole commit is rolled back rather than leaving
+/// half the names taken.
 // spec: PGDA#allocation
 pub fn record(
     db: &Db,
@@ -142,6 +146,10 @@ pub fn record(
     proposals: &BTreeMap<Key, Allocation>,
 ) -> Result<(), RecordError> {
     for (key, allocation) in proposals {
+        // spec: PGDA#allocation
+        if let Some(name) = held::name_held(db, &allocation.dbname, &allocation.role_name)? {
+            return Err(RecordError::NameTaken { name });
+        }
         let ciphertext = cipher
             .encrypt(&SecretString::new(allocation.password.clone().into()))
             .map_err(|e| {
@@ -281,6 +289,22 @@ fn same_declarations(declared: &Declarations, recorded: &Declarations) -> bool {
         .map(|(k, d)| (k.clone(), d.clone()))
         .collect();
     *declared == declared_now
+}
+
+/// Discard the allocations of `keys` recorded for `app`, in the caller's
+/// transaction.
+pub fn forget<'a>(
+    db: &Db,
+    app: &AppName,
+    keys: impl IntoIterator<Item = &'a Key>,
+) -> rusqlite::Result<()> {
+    for key in keys {
+        db.conn.execute(
+            "DELETE FROM postgres_database_names WHERE app = ?1 AND database = ?2 AND role = ?3",
+            rusqlite::params![app, key.database, role_column(key)],
+        )?;
+    }
+    Ok(())
 }
 
 /// Discard every allocation recorded for `app`.

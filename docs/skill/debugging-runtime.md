@@ -65,6 +65,7 @@ sudo sqlite3 -header -column /opt/seedling/seedling.db
 | `current_operation` | Singleton row for the in-flight operation (empty when idle) |
 | `autonomous_operations` | History of autonomous ops (health checks, restarts) |
 | `app_versions` | Script version history per app |
+| `postgres_held_databases` | Databases set aside on their clusters; a `state` other than `held` is unfinished work, which the reconciler finishes once the cluster accepts connections, holding `postgres_held_database_stalled` against the cluster's key after five failures |
 
 #### Useful queries
 
@@ -149,9 +150,12 @@ The lifecycle state is *derived* from the observation history (see
 instance ID shown in `apps show` output. The observation sequence tells you
 exactly what happened:
 
-- **Deployments**: `container_created` → `container_running` →
-  `health_check_pass` → (ready). Teardown: `stop_sent` →
-  `container_exited` → `container_removed` → (unscheduled).
+- **Deployments** and **Jobs**: `start_issued` → `container_created` →
+  `container_running` → `health_check_pass` → (ready). Teardown:
+  `stop_sent` → `container_exited` → `container_removed` → (unscheduled).
+  A `container_removed` before the first `start_issued` is the instance not
+  having been started yet, and one straight after it is the container still
+  being set up. Neither is the end of a run.
 - **Services**: `network_created` → `backend_healthy` → (ready). Teardown:
   `stop_sent` → `network_removed` → `network_cleaned_up`.
 - **Ingress**: `ingress_configured` → `ingress_ready` → (ready). Teardown:
@@ -204,6 +208,15 @@ it. The logic lives in `src/runtime/desired.rs`:
   under the app's name prefix that exactly matches no other app's recorded
   identity holds it with `uninstall_unidentifiable_units`, which an operator
   clears to complete the teardown and leave those units untouched.
+  Once every instance is `Unscheduled`, each Postgres database the runtime
+  recorded on a cluster (table `postgres_database_objects`) is held there,
+  and the uninstall waits for all of them. One that cannot be held keeps a
+  `postgres_hold_failed` fault, tried again with a back-off and as soon as
+  its cluster accepts connections. An iteration that finds the cluster locked
+  by a request, such as its deletion, passes over it.
+  Completing the uninstall clears the app's faults, other than those about
+  what it leaves in place, such as the definition
+  (`OUTLASTING_UNINSTALL_KINDS` in `runtime/faults.rs`).
 
 If an instance's actual lifecycle matches its desired state, the reconciler
 considers it converged and does nothing. This is the most common reason for

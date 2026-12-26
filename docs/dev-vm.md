@@ -56,6 +56,17 @@ mkdir -p crates/web/frontend/dist
 SKIP_FRONTEND_BUILD=1 cargo build -p seedling -p seedling-web -p seedling-ctl
 ```
 
+### Switching between branches
+
+Every checkout's daemon uses the same database, so one branch may start on a
+database that has received another branch's migrations. A development build logs
+which ones and starts anyway. If the branch then trips over a table the other
+one changed, rebase it, or start with an empty database: stop the daemon and
+move `seedling.db*` in its data directory aside. Its apps have to be installed again.
+
+A migration runs once per database, so do the same after editing one your
+database has already received.
+
 ## Installing the build as the package
 
 Tooling that detects a Seedling host (e.g. `bestool tamanu <cmd>`) keys off

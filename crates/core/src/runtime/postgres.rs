@@ -14,6 +14,7 @@ pub mod declarations;
 pub mod definition;
 pub mod extensions;
 pub mod hba;
+pub mod held;
 pub mod holding;
 pub mod image;
 pub mod mappings;

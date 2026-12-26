@@ -531,6 +531,43 @@ fn held_volume_events_wire_shape() {
     );
 }
 
+// spec: EVT#postgres-events
+#[test]
+fn held_database_events_wire_shape() {
+    let app = app();
+    let held = HeldDatabaseId::generate();
+    let cluster = PostgresClusterName::new("main").unwrap();
+
+    assert_eq!(
+        shape(|tx| tx.postgres_database_held(held, &app, "orders", &cluster, "Unmapped", None)),
+        json!({
+            "type": "PostgresDatabaseHeld",
+            "held_database_id": held.to_string(),
+            "app": "web",
+            "database": "orders",
+            "cluster": "main",
+            "description": "Unmapped",
+        })
+    );
+    assert_eq!(
+        shape(|tx| tx.postgres_held_database_dropped(held, None)),
+        json!({
+            "type": "PostgresHeldDatabaseDropped",
+            "held_database_id": held.to_string(),
+        })
+    );
+    assert_eq!(
+        shape(|tx| tx.postgres_database_unmapped(&app, "orders", &cluster, Some(held), None)),
+        json!({
+            "type": "PostgresDatabaseUnmapped",
+            "app": "web",
+            "database": "orders",
+            "cluster": "main",
+            "held_database_id": held.to_string(),
+        })
+    );
+}
+
 // spec: SITE#site-volumes
 #[test]
 fn site_volume_lifecycle_events_wire_shape() {
