@@ -152,6 +152,18 @@ pub trait VolumeStorage: Send + Sync + 'static {
         writable: bool,
     ) -> BoxFuture<'a, std::io::Result<()>>;
 
+    /// Mount the directory at `source` over the empty directory at `dest`,
+    /// read-only.
+    fn mount_read_only<'a>(
+        &'a self,
+        source: &'a Path,
+        dest: &'a Path,
+    ) -> BoxFuture<'a, std::io::Result<()>>;
+
+    /// Take away every mount over `path`. An `Err` is a mount that may still
+    /// be there; nothing being mounted is not one.
+    fn unmount<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
+
     /// Whether the storage at `path` is on a filesystem that can be mounted
     /// into a container through an ID mapping. An `Err` is a probe that could
     /// not be made, never a "no".
@@ -1053,6 +1065,40 @@ impl VolumeStore {
     /// Whether the storage at `path` is a snapshottable volume.
     pub async fn is_snapshottable(&self, path: &Path) -> bool {
         self.storage.is_snapshottable(path).await
+    }
+
+    /// Take a read-only snapshot of the snapshottable volume at `source` to
+    /// `dest`.
+    // spec: BKP#freezing-app-volumes
+    pub async fn snapshot_view(&self, source: &Path, dest: &Path) -> std::io::Result<()> {
+        self.storage.snapshot(source, dest, false).await
+    }
+
+    /// Make the volume at `source` readable at `dest` as it stands, without
+    /// letting anything be written to it there.
+    // spec: BKP#freezing-app-volumes
+    pub async fn live_view(&self, source: &Path, dest: &Path) -> std::io::Result<()> {
+        tokio::fs::create_dir(dest).await?;
+        self.storage.mount_read_only(source, dest).await
+    }
+
+    /// Take away what [`snapshot_view`](Self::snapshot_view) or
+    /// [`live_view`](Self::live_view) made at `path`.
+    ///
+    /// Nothing is ever deleted by descending into `path`. It may be a live
+    /// view whose mount could not be taken away, through which that would
+    /// delete the volume itself, so a view that is not a snapshot has only its
+    /// emptied directory removed, which fails where anything is left in it.
+    // spec: BKP#freezing-app-volumes
+    pub async fn remove_view(&self, path: &Path) -> std::io::Result<()> {
+        // First, since the volume beneath a live view may itself be a
+        // snapshottable volume.
+        self.storage.unmount(path).await?;
+        if self.storage.is_snapshottable(path).await {
+            self.storage.remove(path).await
+        } else {
+            tokio::fs::remove_dir(path).await
+        }
     }
 
     /// Write `contents` to `rel_path` beneath `root`, a volume's storage,

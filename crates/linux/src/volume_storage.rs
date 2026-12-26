@@ -1,7 +1,11 @@
 //! Volume storage on Linux: BTRFS subvolumes when the data directory is on
 //! BTRFS, the snapshotting volume store, and plain directories otherwise.
 
-use std::{collections::HashMap, path::Path, sync::Mutex};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use futures_util::FutureExt;
 use seedling_core::system::{
@@ -198,6 +202,21 @@ impl VolumeStorage for HostVolumeStorage {
         .boxed()
     }
 
+    fn mount_read_only<'a>(
+        &'a self,
+        source: &'a Path,
+        dest: &'a Path,
+    ) -> BoxFuture<'a, std::io::Result<()>> {
+        blocking([source, dest], |[source, dest]| {
+            mount_read_only(&source, &dest)
+        })
+        .boxed()
+    }
+
+    fn unmount<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>> {
+        blocking([path], |[path]| unmount_all(&path)).boxed()
+    }
+
     // spec: ACTU#storage-confinement
     fn write_confined<'a>(
         &'a self,
@@ -317,6 +336,80 @@ async fn is_btrfs_subvolume(path: &Path) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+async fn blocking<const N: usize>(
+    paths: [&Path; N],
+    work: impl FnOnce([PathBuf; N]) -> std::io::Result<()> + Send + 'static,
+) -> std::io::Result<()> {
+    let paths = paths.map(Path::to_path_buf);
+    tokio::task::spawn_blocking(move || work(paths))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// Bind the directory at `source` over the one at `dest`, read-only and seen
+/// by no other mount namespace. Nothing is left mounted where it fails.
+fn mount_read_only(source: &Path, dest: &Path) -> std::io::Result<()> {
+    use rustix::mount::{
+        MountFlags, MountPropagationFlags, mount_bind, mount_change, mount_remount,
+    };
+
+    mount_bind(source, dest)?;
+    // A bind mount takes its flags from the mount it is of, and only a remount
+    // gives it others.
+    let made = mount_change(dest, MountPropagationFlags::PRIVATE).and_then(|()| {
+        mount_remount(
+            dest,
+            MountFlags::BIND
+                | MountFlags::RDONLY
+                | MountFlags::NOSUID
+                | MountFlags::NODEV
+                | MountFlags::NOEXEC,
+            "",
+        )
+    });
+    if let Err(e) = made {
+        unmount_all(dest)?;
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Whether something is mounted at `path`, or `None` where the kernel does not
+/// say.
+fn is_mount_point(path: &Path) -> std::io::Result<Option<bool>> {
+    use rustix::fs::{AtFlags, CWD, StatxAttributes, StatxFlags, statx};
+
+    let stat = statx(
+        CWD,
+        path,
+        AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+        StatxFlags::empty(),
+    )?;
+    Ok(stat
+        .stx_attributes_mask
+        .contains(StatxAttributes::MOUNT_ROOT)
+        .then(|| stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT)))
+}
+
+/// Take away every mount over `path`, one over another included. Each leaves
+/// the path at once, even while a process still has files open in it.
+fn unmount_all(path: &Path) -> std::io::Result<()> {
+    use rustix::{
+        io::Errno,
+        mount::{UnmountFlags, unmount},
+    };
+
+    while is_mount_point(path)? != Some(false) {
+        match unmount(path, UnmountFlags::DETACH | UnmountFlags::NOFOLLOW) {
+            Ok(()) => {}
+            // Nothing is mounted there.
+            Err(Errno::INVAL) => break,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 async fn btrfs_create_subvolume(path: &Path) -> std::io::Result<()> {
     let output = tokio::process::Command::new("btrfs")
         .args(["subvolume", "create"])
@@ -367,6 +460,86 @@ mod tests {
         assert!(store.create(&name).await.unwrap());
         assert!(!store.create(&name).await.unwrap());
         assert!(store.is_backend_match(&name).await);
+    }
+
+    /// Whether this is the run of `test` that is root of a mount namespace of
+    /// its own, which this starts, and passes on the failure of, where it is
+    /// not. A process with threads cannot give itself one.
+    fn in_a_mount_namespace(test: &str) -> bool {
+        const INSIDE: &str = "SEEDLING_TEST_MOUNT_NAMESPACE";
+        if std::env::var_os(INSIDE).is_some() {
+            return true;
+        }
+        let unshare = |program: &std::ffi::OsStr| {
+            let mut command = std::process::Command::new("unshare");
+            command
+                .args(["--user", "--map-root-user", "--mount"])
+                .arg(program);
+            command
+        };
+        if !unshare("true".as_ref())
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            eprintln!("skipped: this user cannot have a mount namespace of its own");
+            return false;
+        }
+        let status = unshare(std::env::current_exe().unwrap().as_os_str())
+            .args(["--exact", test, "--nocapture"])
+            .env(INSIDE, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the test failed in its mount namespace");
+        false
+    }
+
+    // spec: BKP#freezing-app-volumes
+    #[test]
+    fn a_live_view_can_be_read_but_not_written_and_removing_it_leaves_the_volume() {
+        if !in_a_mount_namespace(
+            "volume_storage::tests::a_live_view_can_be_read_but_not_written_and_removing_it_leaves_the_volume",
+        ) {
+            return;
+        }
+        let data = tempfile::tempdir().unwrap();
+        let (volume, view) = (data.path().join("volume"), data.path().join("view"));
+        std::fs::create_dir_all(&volume).unwrap();
+        std::fs::create_dir_all(&view).unwrap();
+        std::fs::write(volume.join("kept"), "live").unwrap();
+
+        mount_read_only(&volume, &view).unwrap();
+        assert_eq!(std::fs::read_to_string(view.join("kept")).unwrap(), "live");
+        std::fs::write(view.join("new"), "x").expect_err("the view is read-only");
+        std::fs::write(volume.join("later"), "x").expect("the volume is not");
+        assert_eq!(is_mount_point(&view).unwrap(), Some(true));
+        std::fs::remove_dir(&view).expect_err("a mount point is not removed");
+
+        // One mount over another, as an interrupted run could leave.
+        mount_read_only(&volume, &view).unwrap();
+        unmount_all(&view).unwrap();
+        assert_eq!(is_mount_point(&view).unwrap(), Some(false));
+        std::fs::remove_dir(&view).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(volume.join("kept")).unwrap(),
+            "live"
+        );
+    }
+
+    // spec: BKP#freezing-app-volumes
+    #[tokio::test]
+    async fn removing_a_view_never_deletes_what_is_in_it() {
+        let data = tempfile::tempdir().unwrap();
+        let store = store(data.path());
+        let view = data.path().join("view");
+        std::fs::create_dir(&view).unwrap();
+        std::fs::write(view.join("kept"), "live").unwrap();
+
+        store.remove_view(&view).await.expect_err("it is not empty");
+        assert_eq!(std::fs::read_to_string(view.join("kept")).unwrap(), "live");
+
+        std::fs::remove_file(view.join("kept")).unwrap();
+        store.remove_view(&view).await.unwrap();
+        assert!(!view.exists());
     }
 
     // spec: ACTU#storage-confinement
