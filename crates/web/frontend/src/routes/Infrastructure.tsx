@@ -1,4 +1,5 @@
 import ArticleIcon from "@mui/icons-material/Article";
+import PublishIcon from "@mui/icons-material/Publish";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import {
   Box,
@@ -16,10 +17,12 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { IconActionButton } from "../components/ActionButton";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MetricGraph } from "../components/MetricGraph";
 import { MetricGroup, MetricsSection } from "../components/MetricsSection";
 import { OiErrorAlert } from "../components/OiErrorAlert";
 import { useOiQuery } from "../hooks/useOi";
+import { useOiAction } from "../hooks/useOiAction";
 import { PROXY_GRAPHS, RESOLVER_GRAPHS } from "../lib/metricGraphs";
 import { formatRelative } from "../lib/relative";
 import type { InfraComponent, InfraComponentKey, InfraInstance, InfraStatus } from "../lib/types";
@@ -32,6 +35,7 @@ const COMPONENTS: [InfraComponentKey, string][] = [
   ["nat64", "NAT64"],
   ["daemon", "Daemon"],
   ["web", "Web"],
+  ["mesh", "Mesh"],
 ];
 
 const STATE_COLORS: Record<
@@ -100,7 +104,19 @@ function Started({ instance }: { instance: InfraInstance }) {
 }
 
 // spec: UI#infrastructure
-function ComponentRows({ id, label, component }: { id: InfraComponentKey; label: string; component: InfraComponent }) {
+function ComponentRows({
+  id,
+  label,
+  component,
+  outdated,
+  onReplace,
+}: {
+  id: InfraComponentKey;
+  label: string;
+  component: InfraComponent;
+  outdated: boolean;
+  onReplace: () => void;
+}) {
   const navigate = useNavigate();
   const { instances } = component;
   const several = instances !== null && instances.length > 1;
@@ -124,10 +140,24 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
           ) : (
             <InstanceSoftware component={component} instance={only} />
           )}
+          {outdated && (
+            <Typography variant="caption" sx={{ ...secondary, display: "block" }}>
+              {component.version} installed
+            </Typography>
+          )}
         </TableCell>
         <TableCell sx={only?.name ? mono : secondary}>{only ? (only.name ?? "—") : absent}</TableCell>
         <TableCell sx={startedCell}>{only ? <Started instance={only} /> : absent}</TableCell>
-        <TableCell align="right">
+        <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
+          {outdated && (
+            <IconActionButton
+              safety="dangerous"
+              tooltip="Replace the mesh process"
+              onClick={onReplace}
+            >
+              <PublishIcon fontSize="small" />
+            </IconActionButton>
+          )}
           <IconActionButton
             safety="read"
             tooltip={`View ${label} logs`}
@@ -158,10 +188,21 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
   );
 }
 
+/** The version of the running mesh process, where another is installed. */
+// spec: UI#infrastructure
+function outdatedMesh(status: InfraStatus | null): string | null {
+  const running = status?.mesh.instances?.[0]?.version;
+  const installed = status?.mesh.version;
+  return running && installed && running !== installed ? running : null;
+}
+
 // spec: UI#infrastructure
 export default function Infrastructure() {
   const { data, loading, error, refetch } = useOiQuery<InfraStatus>("/infra/status", {});
   const [metricsRefresh, setMetricsRefresh] = useState(0);
+  const replace = useOiAction();
+  const [replacing, setReplacing] = useState(false);
+  const outdated = outdatedMesh(data);
 
   const refresh = useCallback(() => {
     refetch();
@@ -172,6 +213,12 @@ export default function Infrastructure() {
     const id = setInterval(refresh, REFRESH_MS);
     return () => clearInterval(id);
   }, [refresh]);
+
+  const submitReplace = async () => {
+    if ((await replace.execute("/mesh/process/replace", {})) === null) return;
+    setReplacing(false);
+    refetch();
+  };
 
   return (
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
@@ -204,11 +251,37 @@ export default function Infrastructure() {
             </TableHead>
             <TableBody>
               {COMPONENTS.map(([id, label]) => (
-                <ComponentRows key={id} id={id} label={label} component={data[id]} />
+                <ComponentRows
+                  key={id}
+                  id={id}
+                  label={label}
+                  component={data[id]}
+                  outdated={id === "mesh" && outdated !== null}
+                  onReplace={() => {
+                    replace.clearError();
+                    setReplacing(true);
+                  }}
+                />
               ))}
             </TableBody>
           </Table>
         </TableContainer>
+      )}
+      {replacing && data && (
+        <ConfirmDialog
+          title="Replace the mesh process?"
+          consequence={
+            outdated
+              ? `Version ${data.mesh.version} takes over from ${outdated}. Connections over the mesh can drop.`
+              : "The installed version is running already. Connections over the mesh can drop."
+          }
+          confirmLabel="Replace"
+          safety="dangerous"
+          loading={replace.loading}
+          error={replace.error}
+          onConfirm={() => void submitReplace()}
+          onClose={() => setReplacing(false)}
+        />
       )}
       <MetricsSection refreshKey={metricsRefresh} variant="subtitle1" sx={{ mt: 4 }}>
         <MetricGroup heading="Proxy">

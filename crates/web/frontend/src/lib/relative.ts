@@ -12,6 +12,17 @@ export function formatRelative(ts: string): string {
   return `${days}d ago`;
 }
 
+/** How long until `ts` (RFC 3339), as coarsely as `formatRelative`: "in 21h". */
+export function formatUntil(ts: string): string {
+  const mins = Math.floor((new Date(ts).getTime() - Date.now()) / 60_000);
+  if (mins < 0) return "expired";
+  if (mins < 1) return "in under a minute";
+  if (mins < 60) return `in ${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return `in ${hours}h`;
+  return `in ${Math.floor(hours / 24)}d`;
+}
+
 /** A time in seconds since the Unix epoch, as the TLS methods give them. */
 export function formatUnixTime(unix: number | null): string {
   if (!unix) return "—";
