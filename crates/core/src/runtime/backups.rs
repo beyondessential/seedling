@@ -141,6 +141,8 @@ enum Turn {
 /// A run in progress.
 struct LiveRun {
     run_id: String,
+    // spec: BKPM#status
+    /// When the run's turn came, or until it does, when the run was started.
     started_at: Timestamp,
     trigger: Trigger,
     turn: Turn,

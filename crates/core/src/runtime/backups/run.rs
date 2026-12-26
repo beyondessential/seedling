@@ -105,7 +105,7 @@ impl Drop for TurnTaken<'_> {
     /// Before the permit goes, so that no two runs are ever said to have the
     /// turn.
     fn drop(&mut self) {
-        self.backups.note_turn(self.source, Turn::Over);
+        self.backups.turn_over(self.source);
     }
 }
 
@@ -132,7 +132,6 @@ struct Run {
     source: BackupSource,
     claim: Claim,
     run_id: Uuid,
-    started_at: Timestamp,
     trigger: Trigger,
 }
 
@@ -242,7 +241,6 @@ impl Backups {
             source,
             claim,
             run_id,
-            started_at,
             trigger,
         };
         tokio::spawn(async move { this.execute(run, place, session, upload).await });
@@ -260,7 +258,6 @@ impl Backups {
             source,
             claim,
             run_id,
-            started_at,
             trigger,
         } = run;
         let slot = Slot {
@@ -278,12 +275,14 @@ impl Backups {
         };
         let finished = match permit {
             Some(permit) => {
-                self.carry_out(permit, &source, &claim, &session, run_id, upload)
+                let (turn, started_at) = self.take_turn(&source, permit);
+                self.carry_out(turn, &source, &claim, &session, run_id, upload)
                     .await
+                    .map(|finished| (started_at, finished))
             }
             None => {
                 // The place can already hold the turn, so as in `TurnTaken`.
-                self.note_turn(&source, Turn::Over);
+                self.turn_over(&source);
                 None
             }
         };
@@ -293,7 +292,7 @@ impl Backups {
         // spec: BKP#outcome
         // A run under a registration that was discarded is not recorded, nor
         // reported, nor faulted: everything held for it went with it.
-        let Some(finished) = finished else {
+        let Some((started_at, finished)) = finished else {
             tracing::info!(backup_type = source.backup_type(), instance = source.instance(), run_id = %run, "the backup was cancelled as the Canopy registration was discarded");
             drop(slot);
             self.events.backup_ended(
@@ -417,10 +416,33 @@ impl Backups {
         self.wake.notify_one();
     }
 
-    /// Note where the run in progress of `source` stands with the host's turn.
-    fn note_turn(&self, source: &BackupSource, turn: Turn) {
+    /// Have the run in progress of `source` take the host's turn, which has
+    /// come at the moment returned.
+    fn take_turn<'a>(
+        &'a self,
+        source: &'a BackupSource,
+        permit: Permit,
+    ) -> (TurnTaken<'a>, Timestamp) {
+        // spec: BKPM#status
+        // The wait is no part of how long the run took.
+        let started_at = self.now();
         if let Some(run) = self.live.lock().runs.get_mut(source) {
-            run.turn = turn;
+            run.turn = Turn::Taken;
+            run.started_at = started_at;
+        }
+        let turn = TurnTaken {
+            backups: self,
+            source,
+            _permit: permit,
+        };
+        (turn, started_at)
+    }
+
+    /// Note that the run in progress of `source` has given the turn back, or
+    /// its place in the queue for it up.
+    fn turn_over(&self, source: &BackupSource) {
+        if let Some(run) = self.live.lock().runs.get_mut(source) {
+            run.turn = Turn::Over;
         }
     }
 
@@ -430,19 +452,13 @@ impl Backups {
     /// is slow holds up no other run. `None` for a run that was cancelled.
     async fn carry_out(
         &self,
-        permit: Permit,
+        _turn: TurnTaken<'_>,
         source: &BackupSource,
         claim: &Claim,
         session: &Session,
         run_id: Uuid,
         upload: Arc<Upload>,
     ) -> Option<Finished> {
-        self.note_turn(source, Turn::Taken);
-        let _turn = TurnTaken {
-            backups: self,
-            source,
-            _permit: permit,
-        };
         self.views_settled(source).await;
         let stage = Stage::new(&self.paths.staging, source);
         let token = session.active().token().clone();

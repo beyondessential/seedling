@@ -480,6 +480,36 @@ async fn a_type_has_one_run_at_a_time_and_another_types_waits_its_turn() {
     assert!(h.status(OwnType::Logs).running.is_none());
 }
 
+// spec: BKPM#status
+// spec: MTR#seedling-metrics
+#[tokio::test(start_paused = true)]
+async fn a_run_that_waited_is_timed_from_when_its_turn_came() {
+    let h = Harness::enrolled().await;
+    let started_at = || h.status(OwnType::Config).running.unwrap().started_at;
+    h.runner.holding();
+    h.backups.run_now("seedling-logs", None, None).unwrap();
+    h.runner.held().await;
+    let asked = *h.now.lock();
+    h.backups.run_now("seedling-config", None, None).unwrap();
+    h.advance(20 * MINUTE).await;
+    settled().await;
+    assert_eq!(started_at(), asked, "it is waiting still");
+
+    h.runner.release();
+    h.runner.held().await;
+    let turn = *h.now.lock();
+    assert_eq!(started_at(), turn);
+    h.advance(3 * MINUTE).await;
+    assert_eq!(started_at(), turn);
+    h.runner.release();
+    h.idle().await;
+
+    assert_eq!(h.status(OwnType::Config).last_run.unwrap().started_at, turn);
+    let figures = h.backups.figures();
+    let config = figures.iter().find(|f| f.source == OwnType::Config.into());
+    assert_eq!(config.unwrap().last_duration, Some(180.0));
+}
+
 /// A progress line of kopia's that has hashed `hashed`.
 fn line(hashed: &str) -> String {
     format!(" / 1 hashing, 0 hashed ({hashed}), 0 cached (0 B), uploaded 0 B, estimating...")

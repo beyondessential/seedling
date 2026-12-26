@@ -60,6 +60,7 @@ Scenarios an automated test covers. What needs a real Canopy, a btrfs host or a 
 - [x] The status lists app backups by app and then type (verifies spec: BKPM)
 - [x] The status says whether a run in progress is waiting its turn, and the Backups page shows it as waiting for another backup (verifies spec: BKPM, UI)
 - [x] A waiting run names the backup being carried out, also once its app is uninstalled, and never one that has ended and is only sending its report (verifies spec: BKPM)
+- [x] A run that waited its turn is timed from when the turn came, in the status, in what is recorded and in its duration metric (verifies spec: BKPM, MTR)
 - [x] Run events and metrics carry the app as their instance, and figures go with the app backup (verifies spec: EVT, MTR)
 - [x] `backups run --app` takes an app name (verifies spec: CLI)
 - [x] The Backups page shows a panel for each app backup, runs the one picked, and follows the upload of one in progress (verifies spec: UI)
