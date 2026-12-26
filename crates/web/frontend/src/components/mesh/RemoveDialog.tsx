@@ -45,6 +45,11 @@ interface Asked {
   review: MeshReview;
 }
 
+/** The nodes chosen, without `id` where it was among them and with it if not. */
+function toggled(chosen: string[], id: string, was: boolean): string[] {
+  return was ? chosen.filter((other) => other !== id) : [...chosen, id];
+}
+
 /** What follows for the node. A host member removes nodes for itself alone. */
 // spec: UI#mesh
 function Consequence({ node, by }: { node: MeshNodeSummary; by: MeshNodeType | null }) {
@@ -250,23 +255,14 @@ export function RemoveDialog({
                     ? null
                     : `let in by ${nameOf(n.admitted_by)}`,
                 result: n.kept ? "stays" : "removed",
-                action: n.kept ? (
+                action: (
                   <ChoiceButton
-                    safe={false}
+                    safe={!n.kept}
                     disabled={loading}
-                    label={`Remove ${nameOf(n)}`}
-                    onClick={() => keep(choices.keep.filter((id) => id !== n.node_id))}
+                    label={`${n.kept ? "Remove" : "Keep"} ${nameOf(n)}`}
+                    onClick={() => keep(toggled(choices.keep, n.node_id, n.kept))}
                   >
-                    Remove
-                  </ChoiceButton>
-                ) : (
-                  <ChoiceButton
-                    safe
-                    disabled={loading}
-                    label={`Keep ${nameOf(n)}`}
-                    onClick={() => keep([...choices.keep, n.node_id])}
-                  >
-                    Keep
+                    {n.kept ? "Remove" : "Keep"}
                   </ChoiceButton>
                 ),
               }))}
@@ -294,23 +290,16 @@ export function RemoveDialog({
                   node: n,
                   by: stillRemoved ? "another node removed it too" : by,
                   result: n.undone && n.trusted_after ? "comes back" : "stays removed",
-                  action: n.undone ? (
+                  action: (
                     <ChoiceButton
-                      safe={false}
+                      safe={!n.undone}
                       disabled={loading}
-                      label={`Leave ${nameOf(n)} removed`}
-                      onClick={() => undo(choices.undo.filter((id) => id !== n.node_id))}
+                      label={
+                        n.undone ? `Leave ${nameOf(n)} removed` : `Undo the removal of ${nameOf(n)}`
+                      }
+                      onClick={() => undo(toggled(choices.undo, n.node_id, n.undone))}
                     >
-                      Leave removed
-                    </ChoiceButton>
-                  ) : (
-                    <ChoiceButton
-                      safe
-                      disabled={loading}
-                      label={`Undo the removal of ${nameOf(n)}`}
-                      onClick={() => undo([...choices.undo, n.node_id])}
-                    >
-                      Undo
+                      {n.undone ? "Leave removed" : "Undo"}
                     </ChoiceButton>
                   ),
                 };
