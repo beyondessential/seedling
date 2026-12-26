@@ -386,6 +386,59 @@ The first comes from the rule about signers that a distrusted signer let in, add
 
 So the rule for which entries apply has to be redesigned, not patched. It has to give exactly one answer for any set of statements, in whatever order they arrived. One lead is to work it out in rounds from entries that nothing disputes, and then to say outright what becomes of the ones still in dispute, in place of asking for a set that agrees with itself. What becomes of those is the hard part, since a thief can dispute anything.
 
+### Proposed redesign
+
+Not agreed yet, and the specs don't have it. Félix asked to use the chance to revise the mesh design in general, including whether dropping merges and splits would simplify it. The models are in [models/proposed](models/proposed/).
+
+A node signs one kind of statement. It admits nodes, removes nodes, or does both, and counts for as long as its signer is trusted. A node that removes itself has left.
+
+Each node works out whom it trusts in three layers, starting from itself:
+
+| layer | let in by | removed by |
+| --- | --- | --- |
+| servers | a host signer that the node already trusts | the node's own operator, or the server itself on leaving |
+| device signers | a trusted host signer | any trusted host signer |
+| device members | any trusted signer | any trusted signer |
+
+Nobody can remove what they could not admit, so no layer depends on itself. That is what gives exactly one answer.
+
+- **Removing a server elsewhere is a request.** Each server's operator confirms it by removing that server themselves, so there is no separate confirmation statement.
+- **Removing a signer is either retiring it or reporting it stolen.** When one is retired or leaves, every server that trusted it signs for itself whatever it had admitted and removed. When one is stolen, only what the operator keeps goes on counting.
+- **Servers stop approving every node they meet.** Taking over from a retired signer does what that was for. With 1,000 devices and 20 servers, there would be about 3 MB of statements in place of about 68 MB.
+- **A merge is a join.** One server on each side admits the other, and everyone else follows by the rules above. There is no table of which mesh wins, and no stragglers.
+- **There is no mesh ID.** A mesh is whoever trusts one another. Addresses come from the node ID alone. A node needs a separate identity for each mesh, as devices have already.
+- **There are no splits.** Dividing a mesh means removing the other side's servers at each server.
+- **A phone follows one server for removals of servers,** the one that let it in, or that let in the signer that did. It takes another when that one leaves or goes 30 days unheard.
+- **The year limit needs no statement.** A server stops counting a device that neither it nor any server it trusts has heard from in a year.
+- **The four node types stay.** Dropping one would not have made any rule simpler.
+
+What it would cost:
+
+- Someone with only a signer's phone couldn't remove another signer's phone. It would take any server's console.
+- A ticket used on the wrong server would connect two whole meshes, which is slow to undo by hand. The console would have to show what is on the other side before going ahead.
+- A phone let in through a stolen server has to join again if that server cuts it off, as now.
+- A removal that a retired signer made, and that no server had heard of by then, is lost. A phone would have to show that its removal hasn't reached a server yet.
+
+What the models checked, all without finding a fault in the final rules:
+
+| model | what holds | size |
+| --- | --- | --- |
+| `checks.als` | whoever holds a removed signer's key changes nothing | 6 nodes, 5 or 6 statements |
+| `checks.als` | a stolen phone can't affect servers or signers, and a stolen server can't cut servers off from each other | the same |
+| `checks.als` | retiring a signer changes nobody else's trust, on any server | the same |
+| `checks.als` | servers holding the same statements, and having removed the same servers, agree. Two meshes that join become one | the same |
+| `Spreading.tla` | the same in any order of arrival, with nobody lost by accident and nobody removed coming back, including after a snapshot is restored | 2 or 3 servers and 2 or 3 devices, 3 or 4 statements |
+| `Secret.tla` | nobody is stranded by the stealth secret while meshes merge, nodes join and operators rotate it | 3 or 4 nodes, 1 or 2 rotations |
+
+They corrected the proposal along the way:
+
+- A signer's work has to be taken over whole. Taking over only what would otherwise stop being trusted loses people.
+- A server that signs that it is leaving must not take down the servers it let in, so theirs is taken over too.
+- A server restored from a snapshot has to take over again when its own forgotten removal comes back to it.
+- Nodes have to tell each other which secret they hold, and not only its number. Two operators who rotate at the same time make two secrets with one number, and a node can then be shut out. The connections spec has this fault today, whatever is decided here (`Secret-number-only.cfg` shows it).
+
+Not modelled: which server a phone follows, the year limit and dormancy, a Canopy node, and a signer's word on a node's type.
+
 ### Which tool for what
 
 | part of the design | tool | why |
@@ -399,8 +452,8 @@ None of this proves the design for a mesh of any size. Alloy and TLC try everyth
 
 ### Order
 
-1. Redesign the rule for which entries apply, here on R10, with the model as the test. Add what the model leaves out.
-2. Model joining, rotation and passing statements on, since #L11 builds those. Splitting and merging can wait for their card.
+1. Agree the [redesign](#proposed-redesign), or what to change in it.
+2. Model what it leaves out: which server a phone follows, and the year limit.
 3. Change the specs, and send #L11 on.
 
 A spec change to any modelled rule changes its model in the same commit. The models would move out of this plan's folder before R10 merges, since the folder is emptied then.
