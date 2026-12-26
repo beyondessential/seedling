@@ -61,6 +61,8 @@ fn a_backup_type_outside_the_rules_throws() {
         let err = run_test_script_err(&format!(r#"app.backup("{ty}");"#)).to_string();
         assert!(err.contains("reserved"), "for {ty:?}, got: {err}");
     }
+    let err = run_test_script_err(r#"app.backup("bestool-sql-audit-logs");"#).to_string();
+    assert!(err.contains("reserved"), "{err}");
     let err = run_test_script_err("app.backup(5);").to_string();
     assert!(err.contains("must be a string"), "{err}");
 }

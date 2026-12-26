@@ -12,7 +12,7 @@ use super::{
     take::take_string,
     volume::{ExternalVolume, Volume},
 };
-use crate::runtime::backups::{OwnType, POSTGRES_TYPE};
+use crate::reserved;
 
 /// What a backup covers, by the names the script declared.
 // spec: BKD#builder-methods
@@ -48,18 +48,7 @@ pub(super) fn take_backup_type(value: Dynamic) -> Result<String, Box<EvalAltResu
         )
         .into());
     }
-    if OwnType::parse(&backup_type).is_some() {
-        return Err(format!(
-            "backup type {backup_type:?} is reserved for the runtime's backups of its own state"
-        )
-        .into());
-    }
-    if backup_type == POSTGRES_TYPE {
-        return Err(format!(
-            "backup type {backup_type:?} is reserved for the backups of Postgres clusters"
-        )
-        .into());
-    }
+    reserved::check_backup_type(&backup_type).map_err(|err| format!("backup type {err}"))?;
     Ok(backup_type)
 }
 
