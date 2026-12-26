@@ -310,6 +310,20 @@ fn a_report_is_kept_with_its_change_until_it_is_taken() {
     assert_eq!(store.store.report_series().unwrap(), series);
 }
 
+// spec: MJN#leaving
+#[test]
+fn who_asked_to_leave_is_kept_until_it_is_seen_through() {
+    let store = Files::new().open().store;
+    let asked_by = Asker(Some("somebody".into()));
+    store.note_departing(id(1), &Asker::NOBODY).unwrap();
+    store.note_departing(id(2), &asked_by).unwrap();
+    let mut departing = store.departing().unwrap();
+    departing.sort_by_key(|(node, _)| *node != id(1));
+    assert_eq!(departing, [(id(1), Asker::NOBODY), (id(2), asked_by)]);
+    store.stay(id(1)).unwrap();
+    assert_eq!(store.departing().unwrap().len(), 1);
+}
+
 // spec: MPRC#direction
 #[test]
 fn what_the_runtime_said_is_kept() {

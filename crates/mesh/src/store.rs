@@ -24,7 +24,8 @@ use grove::{
     trust::NodeType,
 };
 use rusqlite::{
-    Connection, OptionalExtension, Params, Transaction, TransactionBehavior, named_params, params,
+    Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, named_params,
+    params,
 };
 use seedling_core::runtime::{
     mesh::control::{Report, Taken, Told, read_change},
@@ -149,9 +150,10 @@ impl Store {
     /// The identities whose key files are of no more use.
     pub fn keys_to_discard(&self) -> Result<Vec<NodeId>> {
         let connection = self.connection.lock().unwrap();
-        let mut statement = connection.prepare("SELECT node FROM key_to_discard")?;
-        let nodes = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
-        nodes.map(|node| node_id(&node?)).collect()
+        let query = "SELECT node FROM key_to_discard";
+        rows(&connection, query, [], |row| {
+            node_id(&row.get::<_, Vec<u8>>(0)?)
+        })
     }
 
     pub fn key_discarded(&self, node: NodeId) -> Result<()> {
@@ -170,18 +172,9 @@ impl Store {
     // spec: MPRC#reports
     pub fn reports(&self, most: usize) -> Result<Vec<Report>> {
         let connection = self.connection.lock().unwrap();
-        let mut statement = connection
-            .prepare("SELECT number, at_ms, what, actor FROM report ORDER BY number LIMIT ?1")?;
-        let rows = statement.query_map([number(most as u64)?], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (number, at, what, actor) = row?;
+        let query = "SELECT number, at_ms, what, actor FROM report ORDER BY number LIMIT ?1";
+        rows(&connection, query, [number(most as u64)?], |row| {
+            let (number, at, what, actor): (_, _, String, Option<String>) = row.try_into()?;
             Ok(Report {
                 number: unsigned(number)?,
                 at: forms::timestamp(time(at)?),
@@ -196,7 +189,6 @@ impl Store {
                 }),
             })
         })
-        .collect()
     }
 
     pub fn report_series(&self) -> Result<u64> {
@@ -240,15 +232,11 @@ impl Store {
 
     pub fn departing(&self) -> Result<Vec<(NodeId, Asker)>> {
         let connection = self.connection.lock().unwrap();
-        let mut statement = connection.prepare("SELECT node, actor FROM departing")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<String>>(1)?))
-        })?;
-        rows.map(|row| {
-            let (node, actor) = row?;
+        let query = "SELECT node, actor FROM departing";
+        rows(&connection, query, [], |row| {
+            let (node, actor): (Vec<u8>, Option<String>) = row.try_into()?;
             Ok((node_id(&node)?, Asker(actor.map(Into::into))))
         })
-        .collect()
     }
 
     /// When this node came to hold a stealth secret that it still accepts.
@@ -278,16 +266,23 @@ impl Store {
     /// When another machine last showed itself under each identity.
     pub fn shared(&self) -> Result<BTreeMap<NodeId, SystemTime>> {
         let connection = self.connection.lock().unwrap();
-        let mut statement = connection.prepare("SELECT node, last_ms FROM shared_identity")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
-        })?;
-        rows.map(|row| {
-            let (node, last) = row?;
+        let query = "SELECT node, last_ms FROM shared_identity";
+        rows(&connection, query, [], |row| {
+            let (node, last): (Vec<u8>, _) = row.try_into()?;
             Ok((node_id(&node)?, time(last)?))
         })
-        .collect()
     }
+}
+
+/// Everything that a query finds, as `read` makes it of each row.
+fn rows<T, C: FromIterator<T>>(
+    connection: &Connection,
+    query: &str,
+    params: impl Params,
+    read: impl FnMut(&Row) -> Result<T>,
+) -> Result<C> {
+    let mut statement = connection.prepare(query)?;
+    statement.query_and_then(params, read)?.collect()
 }
 
 fn migrate(connection: &mut Connection) -> Result<()> {
@@ -553,93 +548,71 @@ impl Unlocked {
         let ran = connection.query_row("SELECT ran_ms FROM node", [], |row| row.get(0))?;
         found.push(Change::Ran(duration(ran)?));
 
-        let mut each = |query: &str,
-                        read: &mut dyn FnMut(&rusqlite::Row) -> Result<Vec<Change>>|
-         -> Result<()> {
-            let mut statement = connection.prepare(query)?;
-            let mut rows = statement.query([])?;
-            while let Some(row) = rows.next()? {
-                found.extend(read(row)?);
-            }
+        let mut each = |query: &str, read: &dyn Fn(&Row) -> Result<Change>| -> Result<()> {
+            found.extend(rows::<_, Vec<_>>(&connection, query, [], read)?);
             Ok(())
         };
 
-        let mut identities = Vec::new();
-        let mut counters = Vec::new();
-        each(
-            "SELECT node, counter FROM identity ORDER BY position",
-            &mut |row| {
-                let node = node_id(&row.get::<_, Vec<u8>>(0)?)?;
-                identities.push(node);
-                if let Some(counter) = row.get::<_, Option<i64>>(1)? {
-                    counters.push(Change::Counter {
-                        identity: node,
-                        counter: counter.cast_unsigned(),
-                    });
-                }
-                Ok(vec![])
-            },
-        )?;
-        each("SELECT signed FROM seen", &mut |row| {
-            Ok(vec![Change::Seen(read_signed(&row.get::<_, Vec<u8>>(0)?)?)])
+        let query = "SELECT node, counter FROM identity ORDER BY position";
+        let identities: Vec<(NodeId, Option<i64>)> = rows(&connection, query, [], |row| {
+            Ok((node_id(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?))
+        })?;
+        each("SELECT signed FROM seen", &|row| {
+            Ok(Change::Seen(read_signed(&row.get::<_, Vec<u8>>(0)?)?))
         })?;
         each(
             "SELECT number, secret_ciphertext, signed_ciphertext FROM stealth_secret",
-            &mut |row| {
+            &|row| {
                 let signed: Option<Vec<u8>> = row.get(2)?;
-                Ok(vec![Change::Secret(HeldSecret {
+                Ok(Change::Secret(HeldSecret {
                     number: row.get::<_, i64>(0)?.cast_unsigned(),
                     secret: self.open_secret(&row.get::<_, Vec<u8>>(1)?)?,
                     signed: signed.map(|sealed| self.open_signed(&sealed)).transpose()?,
-                })])
+                }))
             },
         )?;
-        each("SELECT id FROM retired_secret", &mut |row| {
+        each("SELECT id FROM retired_secret", &|row| {
             let id = bytes(&row.get::<_, Vec<u8>>(0)?, "retired secrets")?;
-            Ok(vec![Change::Retired(SecretId::from_bytes(id))])
+            Ok(Change::Retired(SecretId::from_bytes(id)))
         })?;
-        let mut limited = Vec::new();
-        each(
-            "SELECT signed_ciphertext FROM limited_secret ORDER BY position",
-            &mut |row| {
-                limited.push(self.open_signed(&row.get::<_, Vec<u8>>(0)?)?);
-                Ok(vec![])
-            },
-        )?;
-        each("SELECT newest, understood FROM announcement", &mut |row| {
+        let query = "SELECT signed_ciphertext FROM limited_secret ORDER BY position";
+        let limited = rows(&connection, query, [], |row| {
+            self.open_signed(&row.get::<_, Vec<u8>>(0)?)
+        })?;
+        each("SELECT newest, understood FROM announcement", &|row| {
             let understood: Option<Vec<u8>> = row.get(1)?;
-            Ok(vec![Change::Announcement(Box::new(HeldAnnouncement {
+            Ok(Change::Announcement(Box::new(HeldAnnouncement {
                 newest: read_signed(&row.get::<_, Vec<u8>>(0)?)?,
                 understood: understood.map(|signed| read_signed(&signed)).transpose()?,
-            }))])
+            })))
         })?;
         each(
             "SELECT signed_ciphertext FROM statement ORDER BY number",
-            &mut |row| {
+            &|row| {
                 let signed = self.open_signed(&row.get::<_, Vec<u8>>(0)?)?;
-                Ok(vec![Change::Statement(signed)])
+                Ok(Change::Statement(signed))
             },
         )?;
-        each("SELECT node FROM dismissed", &mut |row| {
+        each("SELECT node FROM dismissed", &|row| {
             let node = node_id(&row.get::<_, Vec<u8>>(0)?)?;
-            Ok(vec![Change::Dismissed(node)])
+            Ok(Change::Dismissed(node))
         })?;
-        each("SELECT node, at_ms, clock_ms FROM heard", &mut |row| {
-            Ok(vec![Change::Heard {
+        each("SELECT node, at_ms, clock_ms FROM heard", &|row| {
+            Ok(Change::Heard {
                 node: node_id(&row.get::<_, Vec<u8>>(0)?)?,
                 heard: Heard {
                     at: duration(row.get(1)?)?,
                     clock: row.get::<_, Option<i64>>(2)?.map(time).transpose()?,
                 },
-            }])
+            })
         })?;
         each(
             "SELECT node, addresses, last_connected_ms, idle FROM contact",
-            &mut |row| {
+            &|row| {
                 let addresses: Vec<(SocketAddr, bool)> =
                     serde_json::from_str(&row.get::<_, String>(1)?)
                         .map_err(garbled("addresses"))?;
-                Ok(vec![Change::Contact {
+                Ok(Change::Contact {
                     node: node_id(&row.get::<_, Vec<u8>>(0)?)?,
                     contact: Contact {
                         addresses: addresses
@@ -649,32 +622,26 @@ impl Unlocked {
                         last_connected: row.get::<_, Option<i64>>(2)?.map(time).transpose()?,
                         idle: row.get(3)?,
                     },
-                }])
+                })
             },
         )?;
-        let mut learned = Vec::new();
-        each(
-            "SELECT address, at_ms, clock_ms FROM learned_address ORDER BY position",
-            &mut |row| {
-                learned.push(LearnedAddress {
-                    address: row
-                        .get::<_, String>(0)?
-                        .parse()
-                        .map_err(garbled("addresses"))?,
-                    at: duration(row.get(1)?)?,
-                    clock: time(row.get(2)?)?,
-                });
-                Ok(vec![])
-            },
-        )?;
+        let query = "SELECT address, at_ms, clock_ms FROM learned_address ORDER BY position";
+        let learned = rows(&connection, query, [], |row| {
+            let address: String = row.get(0)?;
+            Ok(LearnedAddress {
+                address: address.parse().map_err(garbled("addresses"))?,
+                at: duration(row.get(1)?)?,
+                clock: time(row.get(2)?)?,
+            })
+        })?;
         each(
             "SELECT id, token_ciphertext, secret_ciphertext, host, signer,
                  issued_ms, expires_ms, held_for
              FROM invite",
-            &mut |row| {
+            &|row| {
                 let held_for: Option<Vec<u8>> = row.get(7)?;
                 let token = self.open(&row.get::<_, Vec<u8>>(1)?)?;
-                Ok(vec![Change::Invite(Invite {
+                Ok(Change::Invite(Invite {
                     id: InviteId::from_bytes(bytes(&row.get::<_, Vec<u8>>(0)?, "invites")?),
                     token: Token::from_bytes(bytes(&token, "invites")?),
                     secret: self.open_secret(&row.get::<_, Vec<u8>>(2)?)?,
@@ -685,12 +652,18 @@ impl Unlocked {
                     issued_at: time(row.get(5)?)?,
                     expires_at: time(row.get(6)?)?,
                     held_for: held_for.map(|node| node_id(&node)).transpose()?,
-                })])
+                }))
             },
         )?;
 
-        found.push(Change::Identities(identities));
-        found.extend(counters);
+        let nodes = identities.iter().map(|(node, _)| *node).collect();
+        found.push(Change::Identities(nodes));
+        found.extend(identities.iter().filter_map(|(identity, counter)| {
+            Some(Change::Counter {
+                identity: *identity,
+                counter: (*counter)?.cast_unsigned(),
+            })
+        }));
         found.push(Change::LimitedSecrets(limited));
         found.push(Change::Learned(learned));
         Ok(found)
