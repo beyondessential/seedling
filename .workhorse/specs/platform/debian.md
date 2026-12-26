@@ -99,11 +99,13 @@ The package MUST add the rules whether or not ufw is enabled, and MUST NOT enabl
 On a first install, the package MUST add the rules before it starts the daemon.
 Each rule the package adds MUST carry a comment that names Seedling and what the rule is for.
 
+On upgrade, the package MUST delete a rule that an earlier release of it added for traffic no runtime endpoint receives.
+
 The package MUST NOT change, remove or take precedence over a rule it did not add.
 Where ufw already has a rule for exactly the same traffic, whether it allows or denies it, the package MUST leave that rule as it is.
 
-A failure to add a rule MUST NOT fail the install or upgrade, and a failure to delete one MUST NOT fail the removal.
-In either case the package MUST print a warning naming the rule.
+A failure to add or delete a rule MUST NOT fail the install, upgrade or removal.
+On such a failure, the package MUST print a warning naming the rule.
 
 > [!NOTE]
 > A firewall that denies incoming traffic otherwise drops these connections.
@@ -124,7 +126,7 @@ On upgrade, the package MUST restart `seedling.service` and `seedling-web.servic
 
 On removal, the package MUST stop and disable each of its units.
 Before disabling them, the package MUST record in the data directory which of its units are enabled.
-On removal, the package MUST also delete the [firewall rules](#host-firewall) it added, and no others.
+On removal, the package MUST also delete the [firewall rules](#host-firewall) it or an earlier release of it added, and no others.
 
 On purge, the package MUST also delete `/var/lib/seedling`, `/var/log/seedling`, `/etc/seedling`, `/etc/apparmor.d/seedling-container` and `/etc/bestool/seedling.key`.
 
