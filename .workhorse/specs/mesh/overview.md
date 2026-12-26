@@ -59,6 +59,7 @@ A node's approval of itself MUST count only where no other node admitted it and 
 > A stolen phone cannot have a server removed by calling it a device, since the server's own approval as a host node still counts.
 
 A host that joins a mesh MUST join it as a host signer unless the operator admitting it chooses host member.
+Canopy takes part in a mesh as a host signer too, by a [Canopy node](joining.md#canopy-nodes).
 
 What each node type can do is:
 

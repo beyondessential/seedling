@@ -18,7 +18,7 @@ The work cards are in this order. The first two land on `main` by themselves, si
 - [ ] BES's own private enterprise number, as soon as Félix has registered it, out of order if need be
 - [ ] Membership, and joining by ticket (#L11)
 - [ ] Services linked between hosts, with the connection log
-- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then invites passed between the hosts of an environment, and telling a host the address its request came from
+- [ ] In Canopy: each machine's node ID, with a second one refused until an administrator allows it, then Canopy admitting the hosts of an environment to their mesh, and telling a host the address its request came from
 - [ ] Joining through Canopy
 - [ ] Relaying and several paths
 - [ ] In Canopy: marking the calls that come through a peer
@@ -34,10 +34,14 @@ Work in other repositories, such as Canopy and the Tamanu apps, can't merge into
 
 ### Canopy's side
 
-- **Four cards, created in the Canopy workspace:** node IDs, invites, the address a caller came from, and marking relayed calls. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
-- **Invites get an endpoint of their own.** Canopy keeps every status push in full as history, so an invite sent in one would leave a secret there.
+- **Four cards, created in the Canopy workspace:** node IDs, Canopy nodes, the address a caller came from, and marking relayed calls. Taking in journal records that a peer uploads is already in #canopy/A9, so it has no card here.
+- **Canopy takes part in the mesh, as a host signer.** Félix asked for this early on, and an earlier version of this plan had lost it: Canopy only named the hosts that belonged together and passed invites between them. With every host signer gone, nobody was left who could make an invite. Canopy now holds an identity in each environment's mesh and admits hosts itself, so a mesh survives losing all its servers, and no host has to be up for another to join.
+- **It speaks through Canopy's API, and not over the mesh.** Hosts exchange signed statements with it in ordinary requests, so Canopy opens no UDP port and works for hosts that can only reach out. It announces itself with no addresses, marked as taking no connections. It could take connections later by dropping the mark.
+- **It only admits.** It never distrusts, rotates or restructures, and its administrators confirm statements about hosts as any host's operator does.
+- **What it costs.** Canopy holds an identity key and the current stealth secret for each mesh. It could already have a host admitted with no operator asking, but a stolen key goes on working after a breach is closed, until the hosts distrust that Canopy node. To the other nodes the key is a host signer's, so the limits above hold only while Canopy itself holds it.
+- **The exchange gets an endpoint of its own.** Canopy keeps every status push in full as history, so a stealth secret sent in one would stay there.
 - **One mesh for each environment.** Canopy has no record called a deployment. Its groups hold environments, such as production and test, and the note in its Groups spec says that others call an environment a deployment. One mesh for a whole group would let test servers reach production's services.
-- **Hosts join as host signers.** If they joined as members, nothing could join while the first host was down, and a type can't be changed later.
+- **Hosts join as host signers.** If they joined as members, nothing could join while Canopy was out of reach, and a type can't be changed later.
 - **Canopy tells a host the address it came from,** so that a host behind address translation can learn its public address with no peer to tell it.
 - **The calling host marks a relayed call.** The host passing it on can't add to it, since the session is end to end.
 
@@ -253,7 +257,9 @@ Félix settled the last four on 26 December 2026:
 - **No notes on whose device is whose,** to keep it simple for now. It could come later.
 - **No assumption that a site has an IT department.** The specs speak of signers, members, hosts, devices and operators.
 
-If a mesh's only host signer dies for good, nobody is left who can admit a server or sign a merge. The replacement starts a mesh of its own, and each device joins that one with a new invite. A second host signer avoids this.
+If every host signer of a mesh is lost, the nodes that are left go on trusting each other. Where Canopy takes part, the replacement server is enrolled in Canopy, which admits it to the same mesh, and no device has to join again. Without Canopy, nobody is left who can admit a server or sign a merge, so the replacement starts a mesh of its own and each device joins that one with a new invite. A second host signer avoids this.
+
+A phone that was away while a server was replaced knows only the old one's addresses. It tries them without expecting a particular node, and so finds the new server where that has taken over the address or DNS name.
 
 ### Learning a public address
 

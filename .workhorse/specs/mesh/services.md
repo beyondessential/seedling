@@ -106,7 +106,7 @@ A node MUST answer only with services that the asking node can use.
 Nodes MUST NOT pass on what services other nodes offer.
 
 A node MUST ask signers before it asks members.
-A node reporting what it found MUST also name the nodes that it could not ask, and MUST NOT present them as having no such service.
+A node reporting what it found MUST also name the nodes that it could not ask, other than those that [take no connections](connections.md#finding-peers), and MUST NOT present them as having no such service.
 
 > [!NOTE]
 > Asking signers first avoids waking every phone in the mesh for a search.

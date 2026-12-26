@@ -14,7 +14,11 @@ The identifier of a mesh, drawn at random.
 
 ### Mesh of one
 
-A mesh that has a single node.
+A mesh that has a single node, leaving aside any [Canopy node](#canopy-node).
+
+### Canopy node
+
+The node by which Canopy takes part in a mesh.
 
 ### Invite
 
@@ -46,7 +50,7 @@ An invite that a signer shows for a device beside it to scan.
 
 A node MUST begin in a mesh of one, with a mesh ID it draws from a cryptographically secure random number generator, and MUST name that mesh in the statements it signs.
 A host MUST also draw a [stealth secret](connections.md#stealth-secret) in the same way, and a device MUST NOT.
-A host in a mesh of one MUST NOT listen on the [mesh port](connections.md#mesh-port) until it issues or redeems an invite.
+A host in a mesh of one MUST NOT listen on the [mesh port](connections.md#mesh-port) until it issues or redeems an invite, or another node joins its mesh.
 A device MUST NOT listen on the mesh port, nor issue an invite, until a signer has admitted it.
 A node MUST discard the mesh ID it drew once it is admitted.
 
@@ -135,7 +139,7 @@ A node that is already trusted in the mesh MUST be given the same, and MUST keep
 
 ## Joining two hosts
 
-When one host redeems a ticket that another issued, the two hosts MUST settle between themselves which mesh results, from the number of nodes each knows of in its own mesh:
+When one host redeems a ticket that another issued, the two hosts MUST settle between themselves which mesh results, from the number of nodes each knows of in its own mesh, leaving aside any [Canopy node](#canopy-node):
 
 | issuing host's mesh | redeeming host's mesh | result |
 | --- | --- | --- |
@@ -157,23 +161,63 @@ A host MUST NOT issue or redeem an invite while it is changing mesh.
 
 ## Joining through Canopy
 
-While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST report its node ID, node type and mesh ID to Canopy, in the [Seedling detail](../runtime/canopy-reporting.md#seedling-detail).
-Canopy names the hosts that belong to one [environment](#borrowed-terms), and the mesh they are to join.
+While a host is [enrolled](../runtime/canopy.md#enrolled) in Canopy, the runtime MUST report its node ID, node type and mesh ID to Canopy, and whether it is in a mesh of one, in the [Seedling detail](../runtime/canopy-reporting.md#seedling-detail).
+Canopy takes part in at most one mesh for each [environment](#borrowed-terms), and brings the hosts of that environment into it.
 
-When Canopy tells a host signer of that mesh that a node ID belongs to its environment, the host signer MUST issue an invite for that node alone and pass it to Canopy, without an operator asking.
-The invite MUST admit the node as a [host signer](overview.md#node-types).
-When Canopy gives the runtime an invite, the runtime MUST redeem it, without an operator asking, if the host is in a mesh of one.
-It MUST NOT leave a mesh of several nodes on Canopy's word.
+> [!NOTE]
+> Canopy works by environment and not by the whole group, so that it never puts a test server in a mesh with production.
 
+### Canopy nodes
+
+A [Canopy node](#canopy-node) is a [host signer](overview.md#node-types), and its operator is an administrator of Canopy.
+What is required of a host signer is required of it too, except as this section sets out.
+Canopy MUST generate an [identity key](identity.md#identity-keys) for each mesh that it takes part in.
+
+A Canopy node MUST NOT relay or expose a service, and MUST say in its [announcement](connections.md#finding-peers) that it takes no connections.
+An enrolled host MUST instead exchange with it, in requests to [Canopy](../runtime/canopy.md#connection), what two connected nodes tell each other of [approvals, distrust entries and departures](trust.md#passing-on-the-lists), [announcements](connections.md#finding-peers), [stealth secrets](connections.md#rotation) and [splits and merges](restructuring.md).
+A host MUST do so only with the Canopy node of the mesh it is in, and MUST treat what it receives as it would the same from any other node.
+Making this exchange counts as connecting where a signer is to [approve](trust.md#approvals) the nodes it connects with, except that a Canopy node MUST NOT approve a node it has not itself admitted.
+
+A Canopy node MUST NOT sign a [distrust entry](trust.md#distrust-entries) or a [split or merge](restructuring.md), nor [rotate or end](connections.md#rotation) a stealth secret.
+
+> [!NOTE]
+> Canopy is trusted to say which hosts belong together, and can only add to a mesh.
+> To the mesh it is one more signer, so the mesh goes on working while Canopy cannot be reached, and its hosts can distrust the Canopy node as they can any other.
+> An enrolled host that was away while the stealth secret changed is given the new one by Canopy, and needs no invite.
+
+### Admitting the Canopy node
+
+While Canopy takes part in no mesh for an environment, it MUST ask one enrolled host signer of that environment to admit a Canopy node.
+It MUST ask one that is not in a mesh of one before one that is, and MUST ask another where the first does not answer.
+The host signer MUST admit it as a host signer, without an operator asking, and MUST give it what [any joining node](#admission) is given.
+It MUST refuse where it holds a distrust entry against an earlier Canopy node of its mesh, until its operator allows it.
+
+### Admitting hosts
+
+The Canopy node MUST admit each enrolled host of its environment that is in a mesh of one, as a host signer, without an operator asking and without an invite.
+Canopy MUST give what [any joining node](#admission) is given to that host alone.
+The host MUST then change to that mesh, without an operator asking, if it is still in a mesh of one.
+It MUST NOT leave any other mesh on Canopy's word, and Canopy shows its administrators each host of an environment that is in a mesh other than the environment's.
+
+The Canopy node MUST NOT admit a node that it holds a distrust entry against, whether or not the entry has been confirmed.
 Canopy refuses a node ID from a host that has reported another, until an administrator of Canopy allows it.
 
 > [!NOTE]
-> Canopy is trusted to say which hosts belong together.
-> Approvals given this way are ordinary ones, so the mesh goes on working if Canopy cannot be reached or the host is unenrolled.
 > A server that has been distrusted therefore cannot make a new identity and have itself admitted again.
-> Canopy naming the mesh keeps several new hosts from pairing off into separate ones.
-> Canopy works by environment and not by the whole group, so that it never puts a test server in a mesh with production.
-> Every host joins as a host signer so that any of them can admit the next, since a mesh with one signer could admit nobody while that host was down.
+> Every host joins as a host signer so that any of them can admit another while Canopy cannot be reached.
+> Two meshes of several nodes in one environment have to be [merged](restructuring.md).
+
+### Meshes that lose their hosts
+
+A Canopy node MUST stay in its mesh while no host of that mesh can be reached, and after every host of that mesh has been unenrolled.
+It MUST leave once every other host node of the mesh has [departed](trust.md#departure) or is distrusted, or when an administrator of Canopy asks.
+
+A host that changes to another mesh by [ticket](#joining-two-hosts) MUST announce its departure from its former one to the Canopy node, where there is one.
+
+> [!NOTE]
+> A mesh whose host signers are all lost goes on working for the nodes that are left.
+> Once a replacement server is enrolled, Canopy admits it to that same mesh, and the devices trust it through the approval of the Canopy node without joining again.
+> A mesh that has no Canopy node, and no host signer left, can take in no more servers.
 
 ## Leaving
 
@@ -181,7 +225,7 @@ An operator MAY make a host leave its mesh.
 The host MUST announce its [departure](trust.md#departure), and MUST then begin a new mesh of one with a new identity key, mesh ID and stealth secret.
 It MUST discard the identity keys, lists, addresses and stealth secrets of the mesh it left.
 It MUST stop exposing the services an operator had exposed, until an operator exposes them again.
-It MUST NOT redeem an invite from Canopy again until an operator asks it to.
+It MUST NOT join a mesh [through Canopy](#joining-through-canopy) again, nor admit a Canopy node, until an operator asks it to.
 
 > [!NOTE]
 > A departure is for good, so a host that comes back is a new node.

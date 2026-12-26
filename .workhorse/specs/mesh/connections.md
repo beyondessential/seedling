@@ -73,7 +73,7 @@ A node MUST accept these stealth secrets, and no others:
 
 A stealth secret MUST NOT be taken as proof that a node is trusted, nor be used to protect traffic.
 A node MUST keep a stealth secret as securely as it keeps its [identity key](identity.md#identity-keys).
-A node that has lost its mesh's stealth secret, or holds only one that is no longer accepted, is given the current one when it redeems an [invite](joining.md#invites), and stays the node it was.
+A node that has lost its mesh's stealth secret, or holds only one that is no longer accepted, is given the current one when it redeems an [invite](joining.md#invites), or by the mesh's [Canopy node](joining.md#canopy-nodes) where it is an enrolled host, and stays the node it was.
 
 > [!NOTE]
 > Every device in a mesh holds the secret, so it can be expected to leak in time.
@@ -105,7 +105,7 @@ A node MUST stop accepting each secret named as soon as it holds a later one.
 > It does not remove a node, which is what a [distrust entry](trust.md#distrust-entries) does, and on a schedule it would only add to the secrets that nodes have to accept.
 > A connection that is already open no longer depends on the secret, so a rotation interrupts nothing.
 > A phone that is switched off keeps a former secret in use for at most 30 days, unless someone distrusts it sooner.
-> A server cut off for longer than that while the secret was rotated needs a new invite to return, which is one reason to rotate only a secret that has leaked.
+> A server cut off for longer than that while the secret was rotated needs a new invite to return unless it is enrolled in Canopy, which is one reason to rotate only a secret that has leaked.
 
 ## Finding peers
 
@@ -124,6 +124,12 @@ A node MUST look a DNS name up afresh each time it tries the peer, and MUST trea
 
 To reach a peer, a node MUST try, at the same time, every address it holds for that peer from any of these, together with any [beacon](#beacons) answered on its local network.
 An address is only a hint: a node MUST NOT take having reached an address as evidence of which node is there.
+A node that is connected to no host node MUST also try the addresses and DNS names it holds for host nodes, those it distrusts and those that have departed included, with [no given node in mind](wire.md#first-packets), and MUST then judge the node that answers as it would any other.
+A node MAY announce that it takes no connections, and other nodes MUST NOT try to connect to it.
+
+> [!NOTE]
+> A server that replaces another is a new node, and often has the old one's address or name.
+> A phone that was away while that happened finds it this way, and trusts it through the approvals it presents.
 
 Finding peers MUST go on working without DNS and without DHCP, over link-local addresses where a node has no others.
 

@@ -384,6 +384,7 @@ The console MUST keep the DNS status current from `CanopyDnsChanged` events, and
 The Mesh page MUST show the host's own [node](../mesh/overview.md#node): its description, its [mesh name](../mesh/addresses.md#mesh-names), its [node type](../mesh/overview.md#node-type), and each other [identity](../mesh/identity.md#several-identities) the host holds, with which is primary.
 It MUST show the rate at which the host is relaying against its limit, and MUST list the [pairs of nodes it is relaying for](../mesh/relaying.md#relay-activity) while there are any, keeping both current while the page is open.
 It MUST list every other node the host knows of in its mesh, host nodes apart from device nodes, each with its description, mesh name, node type, whether it is reached directly, through which relays, or not at all, and which node admitted it.
+It MUST show a [Canopy node](../mesh/joining.md#canopy-nodes) among the host nodes, as one that takes no connections.
 It MUST list [dormant](../mesh/trust.md#dormant-node) nodes apart from the others, each with when it was last heard from and, for a device node, when it [stops being trusted](../mesh/trust.md#devices-not-heard-from-for-a-year).
 While a former stealth secret is still accepted, it MUST say so, with the nodes not known to hold the current one.
 It MUST mark each node that was admitted by a node the host distrusts.

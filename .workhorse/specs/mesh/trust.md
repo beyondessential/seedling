@@ -91,13 +91,14 @@ An operator MAY instead dismiss an entry, which MUST NOT withdraw it from other 
 A host that hears of a distrust entry against itself MUST NOT ask its operator to confirm it, and the runtime MUST hold a [`mesh_distrusted`](../runtime/faults.md#mesh-faults) fault instead.
 A device that hears of one against itself MUST tell its holder.
 When a host applies a distrust entry against a host node, it MUST sign a statement that it has, and MUST pass it on.
-A device node MUST apply such an entry once it holds that statement from a host node among its [trust roots](#trust-roots), other than the one the entry is against.
-A device node with no other host node among its trust roots MUST apply it once it holds the statement from any other host node it trusts.
+A device node MUST apply such an entry once it holds that statement from a host node among its [trust roots](#trust-roots), other than the one the entry is against and any that are [dormant](#dormant-node).
+A device node with no such host node among its trust roots MUST apply it once it holds the statement from any other host node it trusts.
 
 > [!NOTE]
 > Losing a phone is common and urgent, and a device removed by mistake can be admitted again.
 > Removing a server is rare, and waiting for each host's operator means that one compromised server cannot cut the other servers off from each other.
 > It can cut the devices admitted through it off from other servers, and they then have to join again.
+> A root that is gone for good would otherwise keep a device trusting a removed server for ever.
 > A second entry against a server the host already distrusts changes nothing for the host, except where it would put back in force something that server did and the operator chose to undo, or cut off a node that the operator chose to keep.
 
 A distrust entry overrides every approval of the node.
