@@ -4,7 +4,7 @@
 //! The runtime makes every Canopy request itself, under the registration these
 //! commands give it.
 
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, Write};
 
 use algae_cli::passphrases::{ExposeSecret, PassphraseArgs};
 use bes_errors::one_line;
@@ -18,7 +18,7 @@ use seedling_protocol::{
 };
 use serde_json::json;
 
-use super::print_result;
+use super::{input::given_or_stdin, print_result, refuse};
 
 #[derive(Subcommand)]
 pub(super) enum CanopyCommand {
@@ -160,11 +160,6 @@ async fn fetch<T: serde::de::DeserializeOwned>(
 
 async fn dns_status(client: &OiClient) -> Result<DnsStatus, String> {
     fetch(client, "/canopy/dns/status", "DNS status").await
-}
-
-fn refuse(notice: &str) -> ! {
-    eprintln!("{notice}");
-    std::process::exit(1);
 }
 
 pub(super) async fn dispatch(client: &OiClient, cmd: CanopyCommand) {
@@ -487,38 +482,6 @@ fn replacement_notice(status: &StatusResult, doing: &str) -> Option<String> {
         "The host is enrolled as {current}. {doing} replaces that registration. \
          Run again with --yes to replace it."
     ))
-}
-
-/// The argument given, or else everything on standard input, trimmed.
-async fn given_or_stdin(given: Option<String>, what: &'static str) -> Result<String, String> {
-    let text = match given {
-        Some(text) => text,
-        None => tokio::task::spawn_blocking(move || {
-            let mut stdin = std::io::stdin();
-            if stdin.is_terminal() {
-                eprintln!("Paste the {what}, then end the input (Ctrl-D):");
-            }
-            let mut buf = String::new();
-            stdin
-                .read_to_string(&mut buf)
-                .map(|_| buf)
-                .map_err(|e| format!("reading the {what} from standard input: {e}"))
-        })
-        .await
-        .map_err(|e| format!("reading the {what} from standard input: {e}"))??,
-    };
-    nonempty(&text, what)
-}
-
-fn nonempty(text: &str, what: &str) -> Result<String, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        Err(format!(
-            "no {what} given, either as an argument or on standard input"
-        ))
-    } else {
-        Ok(text.to_owned())
-    }
 }
 
 /// The passphrase from whichever option gave it, or else asked for with
@@ -846,11 +809,5 @@ mod tests {
         assert!(text.contains("203.0.113.7"), "{text}");
         assert!(text.contains("canopy dns addresses --public"), "{text}");
         assert!(text.contains("Local: none known"), "{text}");
-    }
-
-    #[test]
-    fn input_is_trimmed_and_must_not_be_empty() {
-        assert_eq!(nonempty("  abc\n", "ticket").as_deref(), Ok("abc"));
-        assert!(nonempty(" \n", "ticket").is_err());
     }
 }
