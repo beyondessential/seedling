@@ -237,7 +237,7 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [x] The binary in `release.yml`'s two Linux targets, `docs/dev-vm.md` and the VM rigs. The licence listing reads the release matrix, and the stacks in `dast.yml`, `frontend.yml` and the app rig stub the mesh process, so none of them needs a change
 - [x] A VM from the rig, with a second node in a network namespace: join by ticket over the ufw rule, upgrade the package with a connection open and see that it stays, replace, block the port and see the fault, restore a snapshot, and remove the package
 - [x] `needrestart` left the mesh process out of what it restarts after an upgrade, which the VM showed it doing (`etc/needrestart/seedling.conf`)
-- [ ] Libraries replaced beneath the mesh process shown where a newer version is: `replaced_libraries` in `/infra/status`, the CLI and the Infrastructure page
+- [x] Libraries replaced beneath the mesh process shown where a newer version is: `replaced_libraries` in `/infra/status`, the CLI and the Infrastructure page
 
 ### Documents and finishing
 
@@ -246,4 +246,4 @@ Grove comes first, since everything else stands on it and its simulated network 
 - [x] `docs/networking.md` and `docs/skill/debugging-runtime.md`: the mesh process, its unit, its files and its logs
 - [x] Manual test cases on the card for what needs real hosts: two sites with address translation between them, and restoring or cloning a sealed host with a TPM
 - [x] Check that MWIR, MPRC, MSHM, MTRU and MJN are each cited in the code, section by section, apart from what other cards build
-- [ ] The final run of clippy, fmt, the tests of what changed and both spec checks, with the full suites left to CI
+- [x] The final run of clippy, fmt, the tests of what changed and both spec checks, with the full suites left to CI
