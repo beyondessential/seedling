@@ -160,7 +160,7 @@ impl VolumeStorage for HostVolumeStorage {
             // whatever this storage creates. A volume created on BTRFS must be
             // removed by deleting the subvolume even if seedling was restarted
             // with --without-btrfs.
-            if is_btrfs_subvolume(path).await {
+            if is_btrfs_subvolume(path).await? {
                 btrfs_delete_subvolume(path).await
             } else {
                 tokio::fs::remove_dir_all(path).await
@@ -169,7 +169,7 @@ impl VolumeStorage for HostVolumeStorage {
         .boxed()
     }
 
-    fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, bool> {
+    fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>> {
         is_btrfs_subvolume(path).boxed()
     }
 
@@ -334,22 +334,28 @@ pub fn is_btrfs(path: &Path) -> std::io::Result<bool> {
     Ok(stat.f_type as u64 == BTRFS_SUPER_MAGIC)
 }
 
-async fn is_btrfs_subvolume(path: &Path) -> bool {
-    // `btrfs subvolume show` exits 0 only for subvolumes.
-    tokio::process::Command::new("btrfs")
-        .args(["subvolume", "show"])
-        .arg(path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|s| s.success())
+/// Whether a subvolume stands at `path`, which a symlink to one is not. An
+/// `Err` is an answer that could not be had, never a "no".
+///
+/// The `btrfs` command is not asked: it exits the same way for a path that is
+/// not a subvolume as for one it was not permitted to look at.
+async fn is_btrfs_subvolume(path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    /// The inode number of every subvolume's root directory, and of nothing
+    /// else on the filesystem (`BTRFS_FIRST_FREE_OBJECTID`).
+    const SUBVOLUME_ROOT_INODE: u64 = 256;
+    blocking([path], |[path]| {
+        let found = std::fs::symlink_metadata(&path)?;
+        Ok(found.is_dir() && found.ino() == SUBVOLUME_ROOT_INODE && is_btrfs(&path)?)
+    })
+    .await
 }
 
-async fn blocking<const N: usize>(
+async fn blocking<const N: usize, T: Send + 'static>(
     paths: [&Path; N],
-    work: impl FnOnce([PathBuf; N]) -> std::io::Result<()> + Send + 'static,
-) -> std::io::Result<()> {
+    work: impl FnOnce([PathBuf; N]) -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
     let paths = paths.map(Path::to_path_buf);
     tokio::task::spawn_blocking(move || work(paths))
         .await
@@ -482,7 +488,38 @@ mod tests {
 
         assert!(store.create(&name).await.unwrap());
         assert!(!store.create(&name).await.unwrap());
-        assert!(store.is_backend_match(&name).await);
+        assert!(store.is_backend_match(&name).await.unwrap());
+    }
+
+    // spec: LINUX#volume-storage
+    #[tokio::test]
+    async fn only_a_subvolume_is_snapshottable_and_a_missing_path_is_no_answer() {
+        let data = tempfile::tempdir().unwrap();
+        let storage = HostVolumeStorage::new(true);
+        let plain = data.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(!storage.is_snapshottable(&plain).await.unwrap());
+
+        let missing = data.path().join("missing");
+        for error in [
+            storage.is_snapshottable(&missing).await.unwrap_err(),
+            storage.remove(&missing).await.unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
+
+        let subvolume = data.path().join("subvolume");
+        if !is_btrfs(data.path()).unwrap() || storage.create(&subvolume).await.is_err() {
+            eprintln!("skipped: no subvolume can be made in the temporary directory");
+            return;
+        }
+        assert!(storage.is_snapshottable(&subvolume).await.unwrap());
+        let within = subvolume.join("within");
+        std::fs::create_dir(&within).unwrap();
+        assert!(!storage.is_snapshottable(&within).await.unwrap());
+        let link = data.path().join("link");
+        std::os::unix::fs::symlink(&subvolume, &link).unwrap();
+        assert!(!storage.is_snapshottable(&link).await.unwrap());
     }
 
     /// Whether this is the run of `test` that is root of a mount namespace of

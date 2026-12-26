@@ -1616,6 +1616,8 @@ impl super::resolver::ResolverHealth for StubResolverHealth {
 /// as one step, and does not look for mount crossings. Storage at a path with a
 /// component named [`UNMAPPABLE_COMPONENT`] is on a filesystem that cannot be
 /// ID-mapped, and at one named [`UNPROBEABLE_COMPONENT`] cannot be probed.
+/// Whether storage at a path with one named [`UNKNOWN_STORAGE_COMPONENT`] is
+/// snapshottable cannot be told.
 ///
 /// Ownership is recorded rather than given, so a test not run as root can
 /// see who the runtime meant a path to belong to.
@@ -1680,6 +1682,10 @@ fn marked(path: &std::path::Path, marker: &str) -> bool {
 /// A path component marking stub storage as one whose mappability cannot be
 /// probed.
 pub const UNPROBEABLE_COMPONENT: &str = "stub-unprobeable";
+
+/// A path component marking stub storage as one that cannot be asked whether
+/// it is snapshottable.
+pub const UNKNOWN_STORAGE_COMPONENT: &str = "stub-unknown-storage";
 
 impl super::volume_store::VolumeStorage for StubVolumeStorage {
     fn snapshotting(&self) -> bool {
@@ -1763,11 +1769,18 @@ impl super::volume_store::VolumeStorage for StubVolumeStorage {
         .boxed()
     }
 
-    fn is_snapshottable<'a>(&'a self, path: &'a std::path::Path) -> BoxFuture<'a, bool> {
+    fn is_snapshottable<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> BoxFuture<'a, std::io::Result<bool>> {
         async move {
-            self.snapshottable
+            if marked(path, UNKNOWN_STORAGE_COMPONENT) {
+                return Err(std::io::Error::other("the storage cannot be probed"));
+            }
+            Ok(self
+                .snapshottable
                 .as_ref()
-                .is_some_and(|held| held.lock().contains(path))
+                .is_some_and(|held| held.lock().contains(path)))
         }
         .boxed()
     }

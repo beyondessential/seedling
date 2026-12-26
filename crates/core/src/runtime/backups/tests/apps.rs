@@ -12,6 +12,7 @@ use crate::{
         identity::VolumeName,
         site_volumes::{self, SiteVolumeDef, SiteVolumeKind},
     },
+    system::stub::UNKNOWN_STORAGE_COMPONENT,
 };
 
 fn app(name: &str) -> AppName {
@@ -35,7 +36,7 @@ fn covering(volumes: &[&str], external: &[&str]) -> BackupDef {
 
 impl Harness {
     async fn snapshotting() -> Self {
-        let harness = Self::storing(StubVolumeStorage::snapshotting()).await;
+        let harness = Self::storing(StubVolumeStorage::snapshotting(), "").await;
         harness.enrol(SERVER).await;
         harness
     }
@@ -419,6 +420,22 @@ async fn volumes_that_cannot_be_snapshotted_are_read_live_with_no_snapshot_momen
         let report = &h.requests("/backup-report")[0];
         assert!(report.get("snapshot_taken_at").is_none_or(Value::is_null));
     }
+}
+
+// spec: BKP#freezing-app-volumes
+#[tokio::test(start_paused = true)]
+async fn a_volume_whose_storage_cannot_be_told_fails_the_run_rather_than_being_read_live() {
+    let h = Harness::storing(StubVolumeStorage::snapshotting(), UNKNOWN_STORAGE_COMPONENT).await;
+    h.enrol(SERVER).await;
+    let data = h.clinic().await;
+    h.run_app("clinic", "media").await;
+    let last = h.app_status("clinic", "media").last_run.unwrap();
+    assert_eq!(last.outcome, Outcome::Failure);
+    let error = last.error.unwrap();
+    assert!(error.contains("volume data"), "{error}");
+    assert!(h.runner.sources().is_empty(), "nothing was read");
+    assert!(!h.staged("clinic", "media").exists(), "no view was made");
+    assert!(data.join("photo").exists());
 }
 
 // spec: BKP#app-backup-contents

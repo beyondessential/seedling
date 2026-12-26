@@ -55,11 +55,11 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
-        Self::storing(StubVolumeStorage::default()).await
+        Self::storing(StubVolumeStorage::default(), "").await
     }
 
-    /// A host that keeps volumes in `storage`.
-    async fn storing(storage: StubVolumeStorage) -> Self {
+    /// A host that keeps volumes in `storage`, at `within` its data directory.
+    async fn storing(storage: StubVolumeStorage, within: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             staging: dir.path().join("staging"),
@@ -116,7 +116,8 @@ impl Harness {
                 Arc::new(move || *now.lock())
             },
         );
-        let volumes = Arc::new(VolumeStore::new(dir.path(), Arc::new(storage)).unwrap());
+        let volumes =
+            Arc::new(VolumeStore::new(&dir.path().join(within), Arc::new(storage)).unwrap());
         let backups = Self::backups_over(
             &db, &link, &cipher, &events, &paths, &journal, &volumes, &runner, &now,
         );

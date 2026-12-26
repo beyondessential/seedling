@@ -140,8 +140,9 @@ pub trait VolumeStorage: Send + Sync + 'static {
     /// Remove the storage at `path`, whichever way it was created.
     fn remove<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
 
-    /// Whether the storage at `path` is a snapshottable volume.
-    fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, bool>;
+    /// Whether the storage at `path` is a snapshottable volume. An `Err` is an
+    /// answer that could not be had, never a "no".
+    fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>>;
 
     /// Snapshot the snapshottable volume at `source` to `dest`, read-only or
     /// writable.
@@ -1050,14 +1051,16 @@ impl VolumeStore {
 
     /// Whether the volume's storage is of the kind the data directory's
     /// backend creates: a snapshottable volume on the snapshotting volume
-    /// store, and a plain directory otherwise.
+    /// store, and a plain directory otherwise. An `Err` is an answer that could
+    /// not be had, never a mismatch, which would have the volume replaced.
     // spec: OBS#volumes
-    pub async fn is_backend_match(&self, name: &VolumeName) -> bool {
+    // spec: OBS#failed-observation
+    pub async fn is_backend_match(&self, name: &VolumeName) -> std::io::Result<bool> {
         let path = self.path(name);
         if !path.exists() {
-            return true;
+            return Ok(true);
         }
-        self.storage.is_snapshottable(&path).await == self.storage.snapshotting()
+        Ok(self.storage.is_snapshottable(&path).await? == self.storage.snapshotting())
     }
 
     /// Whether the data directory is on the snapshotting volume store.
@@ -1066,8 +1069,8 @@ impl VolumeStore {
         self.storage.snapshotting()
     }
 
-    /// Whether the storage at `path` is a snapshottable volume.
-    pub async fn is_snapshottable(&self, path: &Path) -> bool {
+    /// See [`VolumeStorage::is_snapshottable`].
+    pub async fn is_snapshottable(&self, path: &Path) -> std::io::Result<bool> {
         self.storage.is_snapshottable(path).await
     }
 
@@ -1110,7 +1113,7 @@ impl VolumeStore {
                 path.display()
             )));
         }
-        if self.storage.is_snapshottable(path).await {
+        if self.storage.is_snapshottable(path).await? {
             self.storage.remove(path).await
         } else {
             tokio::fs::remove_dir(path).await
@@ -1358,6 +1361,32 @@ mod tests {
             std::fs::read(volume.join("kept")).unwrap(),
             b"the volume's contents"
         );
+    }
+
+    // spec: BKP#freezing-app-volumes
+    // spec: OBS#failed-observation
+    #[tokio::test]
+    async fn storage_that_cannot_be_probed_is_not_removed_or_taken_for_a_mismatch() {
+        let data = tempfile::tempdir().unwrap();
+        let store = VolumeStore::new(
+            &data
+                .path()
+                .join(crate::system::stub::UNKNOWN_STORAGE_COMPONENT),
+            Arc::new(crate::system::stub::StubVolumeStorage::default()),
+        )
+        .unwrap();
+        let name = VolumeName::for_app("app", "data");
+        store.create(&name).await.unwrap();
+
+        store
+            .is_backend_match(&name)
+            .await
+            .expect_err("how it is stored is not known");
+        store
+            .remove_view(&store.path(&name))
+            .await
+            .expect_err("how it is stored is not known");
+        assert!(store.exists(&name));
     }
 
     /// A volume directory that is really a symlink — storage an operator

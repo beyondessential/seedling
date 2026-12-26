@@ -122,7 +122,11 @@ async fn view(
             Ok(false) => return Err(format!("{} has nothing on disk", volume.named)),
             Err(e) => return Err(format!("cannot read {}: {e}", volume.named)),
         }
-        snapshottable = snapshottable && volumes.is_snapshottable(&volume.stored).await;
+        snapshottable = snapshottable
+            && volumes
+                .is_snapshottable(&volume.stored)
+                .await
+                .map_err(|e| format!("cannot tell how {} is stored: {e}", volume.named))?;
     }
 
     clear(volumes, dir).await?;
