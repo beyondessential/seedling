@@ -13,6 +13,7 @@ These were settled with Felix.
 2. **Forwarding fields sent by a mounting pod are kept.** See [Forwarding fields](#forwarding-fields).
 3. **An ingress on an HTTP service delivers to the service's HTTP port.** This is the rule, whatever the ingress's own port number, and not a fallback for when the numbers differ.
 4. **`pod.tcp` on an HTTP service port fails the definition.** There is no exception, including for a service no pod binds a route of.
+5. **A `Terminate.Https` ingress on a service with no HTTP view fails the definition.** It would hand HTTP to something that is not HTTP.
 
 ## The listener
 
@@ -57,7 +58,7 @@ The host's traffic otherwise fails at a blackhole route before translation when 
 - An app's ingress and a site `tcp` attachment follow the same rule. Site attachments currently take the first port a pod binds.
 - **Raw TCP ports of a service that also has an HTTP view cannot be reached by an ingress.** An ingress on 5432 of a service with `http(80)` and a raw 5432 reaches the raw port today, and would reach the HTTP port. The definition would put the raw port on a service of its own. This follows from decision 3, and goes in the docs.
 - DTLS ingresses and `udp` attachments carry UDP, so the rule does not affect them.
-- Ingresses on services with no HTTP view keep today's behaviour, which is out of scope. An app's ingress there does deliver to the service port with the ingress's own number, so a TLS ingress on 443 goes to service port 443. Changing that needs a way for a script to name the service port, and is filed as separate work.
+- Ingresses on services with no HTTP view keep today's behaviour, which is out of scope. An app's `Terminate.Tls`, `Terminate.Dtls` or plain ingress there does deliver to the service port with the ingress's own number, so a TLS ingress on 443 goes to service port 443. Changing that needs a way for a script to name the service port, and is filed as separate work.
 
 Dialling the listener over loopback, rather than the service address, avoids leaving the proxy and coming back.
 PROXY protocol carries the client's address, so pods behind a plain ingress on an HTTP service get correct forwarding fields.
@@ -102,7 +103,7 @@ The PRX notes saying the proxy trusts nothing in front of it, and that a pod lea
 - **Unclaimed requests get a 404.** The proxy currently answers an empty 200 for a path no route claims. This applies to HTTPS ingresses too, since the code is shared.
 - **A bound route with no running pods answers 503,** as PRX already says, and never falls to a shorter prefix.
 - **Prefer healthy pods per route.** HTTP routes currently take every running pod and ignore health, while service translation prefers healthy ones. Moving service traffic onto routes would lose that, so each route's pool applies LCY's rule: the healthy pods, or all of them if none is healthy. It applies to HTTPS ingresses too. `service_degraded` is filed when any route's pool falls back.
-- **The fallback route goes away for services with an HTTP view.** It exists for services whose pods bind with `pod.tcp`, which decision 4 forbids. It stays for a `Terminate.Https` ingress on a service with no HTTP view.
+- **The fallback route is removed.** It served services whose pods bind no route, which means pods bound with `pod.tcp`, or a service with no HTTP view. Decisions 4 and 5 rule out both. An HTTP service whose pods bind nothing answers its redirects, and 404 for the rest.
 
 ## Failing `pod.tcp` on an HTTP port
 
@@ -112,6 +113,18 @@ The PRX notes saying the proxy trusts nothing in front of it, and that a pod lea
 - `pod.udp` on that port number, and `pod.tcp` on the service's other ports, are still allowed.
 - A service becomes HTTP on port 80 by calling `http()` alone, even if nothing uses the view.
 - An installed app whose definition does this stops evaluating after the daemon is upgraded, so it needs a release note. In the repository only the fallback section of `demos/http-tour` does it. That section would be removed or rebuilt around `pod.http`.
+
+## Failing an HTTPS ingress on a non-HTTP service
+
+- Checked when the whole definition has been evaluated, so a script may call `service.http()` after declaring the ingress. ING already checks this way that an ingress with a redirect terminates HTTPS. The consequence is that a script cannot catch the error with `try`.
+- The error names the ingress and the service, and says to call `http()` on the service.
+- `Terminate.Tls` with `Output.Tcp` on an HTTP service is still allowed, since HTTP is carried over TCP.
+- Many tests in `crates/core` declare such an ingress on a bare `app.service("web")`, and need `.http()` added. No demo does. Installed definitions that do it stop evaluating after an upgrade, so this goes in the same release note.
+
+A site ingress's `http` or `http2` attachment to a service with no HTTP view is the same mistake, made by an operator.
+It cannot fail the definition, and an attachment is accepted even where its target does not exist yet.
+So it is accepted, not served, and raises `site_ingress_target_missing` until the service has an HTTP view.
+Today it is served through the fallback route.
 
 ## Applying changes
 
@@ -130,14 +143,14 @@ While the proxy refuses its configuration, pod changes do not reach mounts eithe
 | spec | change |
 | --- | --- |
 | SVC "Routing" | HTTP ports go by route for every way in; round-robin is for other ports. The note on external services says mounts have no HTTP proxy in the path |
-| HTTP "Declaration", "Routes" | what viewing a port as HTTP means; remove the fallback route |
+| HTTP "Declaration", "Routes" | what viewing a port as HTTP means; remove the fallback route and the settings it takes |
 | POD "Port bindings" | `pod.tcp` on an HTTP port fails the definition |
-| ING "Declaration" | delivery to the HTTP port |
-| PRX | scope, route emission, 404 for unclaimed requests, balancing note, rate-limit attribution, forwarding fields, connections surviving a configuration change |
+| ING "Declaration", "Termination" | delivery to the HTTP port; an HTTPS ingress on a service with no HTTP view fails the definition |
+| PRX | scope, route emission without the fallback route, 404 for unclaimed requests, balancing note, rate-limit attribution, forwarding fields, connections surviving a configuration change |
 | INFRA "Mount endpoint addressing", "Service translation" | HTTP ports translate to the proxy; source address of pod to proxy traffic |
 | LCY "Routing pool" | pool per route |
-| SITE "Attachments" | which service port a `tcp` attachment reaches |
-| FLT | listener ports exhausted; `service_degraded` per route |
+| SITE "Attachments" | which service port a `tcp` attachment reaches; `http` attachments need a service with an HTTP view |
+| FLT | listener ports exhausted; `service_degraded` per route; `site_ingress_target_missing` where the service has no HTTP view |
 
 Docs: `docs/networking.md`, `docs/bsl-scripting.md`, `docs/threat-model.md`.
 
@@ -149,6 +162,7 @@ Docs: `docs/networking.md`, `docs/bsl-scripting.md`, `docs/threat-model.md`.
 - Forwarding fields for each row of the ways in, including a client forging them through a plain ingress.
 - A WebSocket on a mount survives an unrelated app's install.
 - `pod.tcp` on an HTTP port in both declaration orders, and from an action.
+- An HTTPS ingress on a service with no HTTP view fails, and passes with `http()` called before or after it. A site `http` attachment to such a service raises its fault, which clears once the service gains the view.
 - The emitted configuration is accepted by the proxy image, whose required modules gain the PROXY protocol listener wrapper.
 
 ## What was tested
