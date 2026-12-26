@@ -21,8 +21,8 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MetricGraph } from "../components/MetricGraph";
 import { MetricGroup, MetricsSection } from "../components/MetricsSection";
 import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useDialogAction } from "../hooks/useDialogAction";
 import { useOiQuery } from "../hooks/useOi";
-import { useOiAction } from "../hooks/useOiAction";
 import { PROXY_GRAPHS, RESOLVER_GRAPHS } from "../lib/metricGraphs";
 import { formatRelative } from "../lib/relative";
 import type { InfraComponent, InfraComponentKey, InfraInstance, InfraStatus } from "../lib/types";
@@ -224,8 +224,7 @@ function unknownLibraries(status: InfraStatus): string | null {
 export default function Infrastructure() {
   const { data, loading, error, refetch } = useOiQuery<InfraStatus>("/infra/status", {});
   const [metricsRefresh, setMetricsRefresh] = useState(0);
-  const replace = useOiAction();
-  const [replacing, setReplacing] = useState(false);
+  const replace = useDialogAction<true>(refetch);
   const outdated = outdatedMesh(data);
 
   const refresh = useCallback(() => {
@@ -237,12 +236,6 @@ export default function Infrastructure() {
     const id = setInterval(refresh, REFRESH_MS);
     return () => clearInterval(id);
   }, [refresh]);
-
-  const submitReplace = async () => {
-    if ((await replace.execute("/mesh/process/replace", {})) === null) return;
-    setReplacing(false);
-    refetch();
-  };
 
   return (
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
@@ -282,17 +275,14 @@ export default function Infrastructure() {
                   component={data[id]}
                   note={id === "mesh" ? (outdated?.shown ?? unknownLibraries(data)) : null}
                   outdated={id === "mesh" && outdated !== null}
-                  onReplace={() => {
-                    replace.clearError();
-                    setReplacing(true);
-                  }}
+                  onReplace={() => replace.open(true)}
                 />
               ))}
             </TableBody>
           </Table>
         </TableContainer>
       )}
-      {replacing && data && (
+      {replace.on && data && (
         <ConfirmDialog
           title="Replace the mesh process?"
           consequence={
@@ -300,10 +290,8 @@ export default function Infrastructure() {
           }
           confirmLabel="Replace"
           safety="dangerous"
-          loading={replace.loading}
-          error={replace.error}
-          onConfirm={() => void submitReplace()}
-          onClose={() => setReplacing(false)}
+          onConfirm={() => void replace.run("/mesh/process/replace", {})}
+          {...replace.dialog}
         />
       )}
       <MetricsSection refreshKey={metricsRefresh} variant="subtitle1" sx={{ mt: 4 }}>

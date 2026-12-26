@@ -24,6 +24,7 @@ import { listOf, mono, nameOf } from "../components/mesh/nodes";
 import { InvitesTable, NodeTables } from "../components/mesh/NodeTables";
 import { RemoveDialog } from "../components/mesh/RemoveDialog";
 import { OiErrorAlert } from "../components/OiErrorAlert";
+import { useDialogAction } from "../hooks/useDialogAction";
 import { useEventRefresh } from "../hooks/useEventRefresh";
 import { useOiQuery } from "../hooks/useOi";
 import { useOiAction } from "../hooks/useOiAction";
@@ -111,14 +112,8 @@ function Page({
  *  show. */
 // spec: UI#mesh
 function NotRunning({ status, refetch }: { status: StoppedMesh; refetch: () => void }) {
-  const { execute, loading, error, clearError } = useOiAction();
-  const [discarding, setDiscarding] = useState(false);
+  const discard = useDialogAction<true>(refetch);
   const isUnreadable = status.state === "unreadable";
-  const discard = async () => {
-    if ((await execute("/mesh/discard", {})) === null) return;
-    setDiscarding(false);
-    refetch();
-  };
   return (
     <>
       <Alert
@@ -129,10 +124,7 @@ function NotRunning({ status, refetch }: { status: StoppedMesh; refetch: () => v
             <OutlinedActionButton
               safety="dangerous"
               size="small"
-              onClick={() => {
-                clearError();
-                setDiscarding(true);
-              }}
+              onClick={() => discard.open(true)}
             >
               Discard
             </OutlinedActionButton>
@@ -148,16 +140,14 @@ function NotRunning({ status, refetch }: { status: StoppedMesh; refetch: () => v
           {status.problem}
         </Box>
       </Alert>
-      {discarding && (
+      {discard.on && (
         <ConfirmDialog
           title="Discard this host’s mesh identity?"
           consequence="The host begins a new mesh of one, as a new node. It needs a ticket to join its old mesh again."
           confirmLabel="Discard"
           safety="dangerous"
-          loading={loading}
-          error={error}
-          onConfirm={() => void discard()}
-          onClose={() => setDiscarding(false)}
+          onConfirm={() => void discard.run("/mesh/discard", {})}
+          {...discard.dialog}
         />
       )}
     </>

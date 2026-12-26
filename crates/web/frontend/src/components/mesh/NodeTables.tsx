@@ -14,8 +14,8 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { useState, type ReactNode } from "react";
-import { useOiAction } from "../../hooks/useOiAction";
+import type { ReactNode } from "react";
+import { useDialogAction } from "../../hooks/useDialogAction";
 import { formatRelative, formatUntil } from "../../lib/relative";
 import type { MeshInvite, MeshNode, MeshNodeSummary } from "../../lib/types";
 import { IconActionButton } from "../ActionButton";
@@ -184,13 +184,7 @@ export function InvitesTable({
   invites: MeshInvite[];
   onChanged: () => void;
 }) {
-  const { execute, loading, error, clearError } = useOiAction();
-  const [cancelling, setCancelling] = useState<string | null>(null);
-  const cancel = async () => {
-    if ((await execute("/mesh/invites/cancel", { invite_id: cancelling })) === null) return;
-    setCancelling(null);
-    onChanged();
-  };
+  const cancel = useDialogAction<string>(onChanged);
   return (
     <>
       <TableSection title="Invites" columns={["Invite", "For", "Expires"]}>
@@ -207,10 +201,7 @@ export function InvitesTable({
               <IconActionButton
                 safety="dangerous"
                 tooltip="Cancel invite"
-                onClick={() => {
-                  clearError();
-                  setCancelling(invite.invite_id);
-                }}
+                onClick={() => cancel.open(invite.invite_id)}
               >
                 <CancelIcon fontSize="small" />
               </IconActionButton>
@@ -218,16 +209,14 @@ export function InvitesTable({
           </TableRow>
         ))}
       </TableSection>
-      {cancelling !== null && (
+      {cancel.on !== null && (
         <ConfirmDialog
           title="Cancel this invite?"
           consequence="Its ticket no longer lets anyone in."
           confirmLabel="Cancel invite"
           safety="dangerous"
-          loading={loading}
-          error={error}
-          onConfirm={() => void cancel()}
-          onClose={() => setCancelling(null)}
+          onConfirm={() => void cancel.run("/mesh/invites/cancel", { invite_id: cancel.on })}
+          {...cancel.dialog}
         />
       )}
     </>

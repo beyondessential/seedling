@@ -1,6 +1,7 @@
 import EditIcon from "@mui/icons-material/Edit";
 import { Box, Paper, TextField, Typography } from "@mui/material";
 import { useState, type ReactNode } from "react";
+import { useDialogAction } from "../../hooks/useDialogAction";
 import { useOiAction } from "../../hooks/useOiAction";
 import { formatRelative } from "../../lib/relative";
 import type { MeshIdentity, MeshLeaveResult, RunningMesh } from "../../lib/types";
@@ -110,27 +111,16 @@ export function HostPanel({
   onChanged: () => void;
   onDeparted: (departed: Departed) => void;
 }) {
-  const [open, setOpen] = useState<Open | null>(null);
   const [text, setText] = useState("");
-  const dialog = useOiAction();
+  const { on, open, run, dialog } = useDialogAction<Open>(onChanged);
   const direct = useOiAction();
 
   const show = (next: Open, initial = "") => {
-    dialog.clearError();
     setText(initial);
-    setOpen(next);
-  };
-  const close = () => setOpen(null);
-
-  const submit = async (method: string, params: unknown) => {
-    const result = await dialog.execute(method, params);
-    if (result === null) return null;
-    close();
-    onChanged();
-    return result;
+    open(next);
   };
   const depart = async (gone: string, method: string, params: unknown) => {
-    const left = await submit(method, params);
+    const left = await run(method, params);
     if (left !== null) onDeparted({ gone, told: (left as MeshLeaveResult).told });
   };
   const change = async (method: string, params: unknown) => {
@@ -140,8 +130,7 @@ export function HostPanel({
   const isSigner = status.node_type === "host_signer";
   const primary = status.identities.find((identity) => identity.primary);
   const others = status.identities.filter((identity) => !identity.primary);
-  const giveUp = typeof open === "object" ? open?.giveUp : undefined;
-  const request = { loading: dialog.loading, error: dialog.error, onClose: close };
+  const giveUp = typeof on === "object" ? on?.giveUp : undefined;
 
   return (
     <Box>
@@ -291,13 +280,13 @@ export function HostPanel({
         </Box>
       )}
 
-      {open === "description" && (
+      {on === "description" && (
         <ActionDialog
           title="Description"
           submitLabel="Save"
           safety="write"
-          onSubmit={() => void submit("/mesh/describe", { description: text.trim() || null })}
-          {...request}
+          onSubmit={() => void run("/mesh/describe", { description: text.trim() || null })}
+          {...dialog}
         >
           <TextField
             label="Description"
@@ -308,15 +297,15 @@ export function HostPanel({
           />
         </ActionDialog>
       )}
-      {open === "names" && (
+      {on === "names" && (
         <ActionDialog
           title="DNS names"
           submitLabel="Save"
           safety="write"
           onSubmit={() =>
-            void submit("/mesh/names", { names: text.split(/[\s,]+/).filter(Boolean) })
+            void run("/mesh/names", { names: text.split(/[\s,]+/).filter(Boolean) })
           }
-          {...request}
+          {...dialog}
         >
           <TextField
             label="DNS names"
@@ -331,14 +320,14 @@ export function HostPanel({
           />
         </ActionDialog>
       )}
-      {open === "add-identity" && (
+      {on === "add-identity" && (
         <ActionDialog
           title="Add an identity"
           submitLabel="Add"
           safety="write"
           canSubmit={text.trim() !== ""}
-          onSubmit={() => void submit("/mesh/identities/add", { ticket: text.trim() })}
-          {...request}
+          onSubmit={() => void run("/mesh/identities/add", { ticket: text.trim() })}
+          {...dialog}
         >
           <TextField
             label="Ticket"
@@ -352,7 +341,7 @@ export function HostPanel({
           />
         </ActionDialog>
       )}
-      {open === "drop-secret" && (
+      {on === "drop-secret" && (
         <ConfirmDialog
           title="Drop the old stealth secret?"
           confirmLabel="Drop"
@@ -363,18 +352,18 @@ export function HostPanel({
               ? `${listOf(status.secret_behind)} may not have the current one. A node that has not got it by then needs a new invite to come back.`
               : "Every node has the current one."
           }
-          onConfirm={() => void submit("/mesh/secret/end-former", {})}
-          {...request}
+          onConfirm={() => void run("/mesh/secret/end-former", {})}
+          {...dialog}
         />
       )}
-      {open === "leave" && (
+      {on === "leave" && (
         <ConfirmDialog
           title="Leave the mesh?"
           confirmLabel="Leave"
           safety="dangerous"
           consequence="This server is cut off from the whole mesh, and begins one of its own. It needs a new invite to come back."
           onConfirm={() => void depart("this server has left", "/mesh/leave", {})}
-          {...request}
+          {...dialog}
         />
       )}
       {giveUp && (
@@ -395,7 +384,7 @@ export function HostPanel({
               node_id: giveUp.node_id,
             })
           }
-          {...request}
+          {...dialog}
         />
       )}
     </Box>
