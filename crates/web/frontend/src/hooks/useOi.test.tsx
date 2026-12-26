@@ -188,6 +188,39 @@ describe("useOiQuery reading again", () => {
     expect(text("error")).toBe("");
   });
 
+  it("replaces a repeated error for a read asked for, and holds it for a background one", async () => {
+    const { client, request } = makeFakeClient({ "/probe": denied("no access") });
+    const held: unknown[] = [];
+    function Probe() {
+      const { error, refetch, refetchInBackground } = useOiQuery<unknown>("/probe", {});
+      if (error && held.at(-1) !== error) held.push(error);
+      return (
+        <>
+          <button onClick={refetch}>refetch</button>
+          <button onClick={refetchInBackground}>poll</button>
+        </>
+      );
+    }
+    const ctx = {
+      session: { client },
+      events: [],
+    } as unknown as React.ContextType<typeof SessionContext>;
+    render(
+      <SessionContext.Provider value={ctx}>
+        <Probe />
+      </SessionContext.Provider>,
+    );
+    await act(async () => undefined);
+    expect(held).toHaveLength(1);
+
+    await act(async () => fireEvent.click(screen.getByText("poll")));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(held).toHaveLength(1);
+
+    await act(async () => fireEvent.click(screen.getByText("refetch")));
+    expect(held).toHaveLength(2);
+  });
+
   it("does not raise loading for a background read", async () => {
     const { answers, text } = renderAnswers();
     await answers[0].answer({ ok: true, value: 1 });

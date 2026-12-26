@@ -1,9 +1,23 @@
 import { Alert, Box } from "@mui/material";
 import type { OiQueryError } from "../hooks/useOi";
 
+const alertKeys = new WeakMap<OiQueryError, number>();
+let nextKey = 0;
+
+/** A different error object gets an alert of its own, so that one repeating the
+ *  last one's message is still announced. */
+function alertKey(error: OiQueryError): number {
+  let key = alertKeys.get(error);
+  if (key === undefined) {
+    key = nextKey++;
+    alertKeys.set(error, key);
+  }
+  return key;
+}
+
 export function OiErrorAlert({ error }: { error: OiQueryError }) {
   return (
-    <Alert severity="error">
+    <Alert key={alertKey(error)} severity="error">
       <Box>
         [OI] {error.method}: {error.message}
       </Box>

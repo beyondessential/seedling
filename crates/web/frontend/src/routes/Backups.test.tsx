@@ -561,9 +561,99 @@ describe("Backups", () => {
     fireEvent.click(button);
 
     await screen.findByText("running");
-    expect(announced.textContent).toBe("seedling-logs backup started");
+    expect(announced.textContent).toBe("seedling-logs backup running");
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "seedling-logs" }));
   });
+
+  const running = (waiting: boolean, uploaded: number | null = null) => ({
+    run_id: RUN,
+    started_at: "2026-11-30T10:00:00Z",
+    trigger: "operator" as const,
+    waiting,
+    progress: { bytes_uploaded: uploaded, bytes_estimated: null },
+  });
+  const logsWith = (extra: Partial<BackupTypeStatus>): BackupsStatus => ({
+    types: [idle("seedling-config"), idle("seedling-logs", extra)],
+    apps: [],
+  });
+
+  // spec: UI#backups
+  it.each([
+    ["success", "succeeded"],
+    ["failure", "failed"],
+    ["skipped", "skipped"],
+  ] as const)(
+    "announces each change of a run started here, ending in %s",
+    async (outcome, said) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let status: BackupsStatus = quiet;
+      renderWithSession(<Backups />, {
+        safetyMode: "write",
+        fixtures: {
+          "/backups/status": () => status,
+          "/canopy/status": enrolled,
+          "/backups/run": () => {
+            status = logsWith({ running: running(true) });
+            return { run_id: RUN };
+          },
+        },
+      });
+      const button = await backUpNow("seedling-logs");
+      const announced = screen.getByRole("status");
+      const heard: string[] = [];
+      new MutationObserver(() => heard.push(announced.textContent!)).observe(announced, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      const poll = () => act(() => vi.advanceTimersByTimeAsync(5200));
+      fireEvent.click(button);
+      await waitFor(() => expect(announced.textContent).toBe("seedling-logs backup waiting"));
+      await poll();
+      status = logsWith({ running: running(false, 1_000_000) });
+      await poll();
+      status = logsWith({ running: running(false, 2_000_000) });
+      await poll();
+      status = logsWith({ last_run: { ...success, outcome } });
+      await poll();
+      expect(heard).toEqual(
+        ["waiting", "running", said].map((phase) => `seedling-logs backup ${phase}`),
+      );
+    },
+  );
+
+  // spec: UI#backups
+  it("does not announce a run started elsewhere", async () => {
+    renderWithSession(<Backups />, {
+      fixtures: {
+        "/backups/status": logsWith({ running: running(false) }),
+        "/canopy/status": enrolled,
+      },
+    });
+    await screen.findByText("running");
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  // spec: UI#backups
+  it.each([true, false])(
+    "moves focus to the heading only from a button a run elsewhere removes (focused: %s)",
+    async (focused) => {
+      let status: BackupsStatus = quiet;
+      renderWithSession(<Backups />, {
+        safetyMode: "write",
+        fixtures: { "/backups/status": () => status, "/canopy/status": enrolled },
+      });
+      const button = await backUpNow("seedling-logs");
+      const other = await backUpNow("seedling-config");
+      (focused ? button : other).focus();
+      status = logsWith({ running: running(false) });
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await screen.findByText("running");
+      expect(document.activeElement).toBe(
+        focused ? screen.getByRole("heading", { name: "seedling-logs" }) : other,
+      );
+    },
+  );
 
   // spec: UI#backups
   it("leaves Refresh usable and a lasting error in place while it polls", async () => {

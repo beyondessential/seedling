@@ -13,7 +13,7 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { IconActionButton, SolidActionButton } from "../components/ActionButton";
 import { OiErrorAlert } from "../components/OiErrorAlert";
@@ -96,6 +96,14 @@ function progressFraction({ bytes_uploaded, bytes_estimated }: BackupProgress): 
   return Math.min(100, (bytes_uploaded / bytes_estimated) * 100);
 }
 
+/** Where the run `runId` of a backup has got to, `null` where its status does
+ *  not say. */
+function runPhase(status: BackupTypeStatus | AppBackupStatus, runId: string): string | null {
+  if (status.running?.run_id === runId) return status.running.waiting ? "waiting" : "running";
+  if (status.last_run?.run_id === runId) return OUTCOME_CHIPS[status.last_run.outcome].label;
+  return null;
+}
+
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <TableRow>
@@ -162,6 +170,21 @@ function BackupPanel({
   const own = "app" in status ? null : status;
   const behind = daysOutOfDate(own?.staging ?? null, Date.now());
   const changePending = own?.change_pending ?? null;
+  const buttonHadFocus = useRef(false);
+  // The cleanup runs as the button is removed, while it can still say whether
+  // it holds focus.
+  const buttonHolder = useCallback((holder: HTMLSpanElement | null) => {
+    if (!holder) return;
+    return () => {
+      buttonHadFocus.current = holder.contains(document.activeElement);
+    };
+  }, []);
+  // A run started elsewhere removes the button, which would drop its focus to
+  // the document.
+  useLayoutEffect(() => {
+    if (buttonHadFocus.current && running) heading.current?.focus();
+    buttonHadFocus.current = false;
+  });
   return (
     <Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
@@ -184,20 +207,22 @@ function BackupPanel({
         )}
         <Box sx={{ flexGrow: 1 }} />
         {enrolled && !running && (
-          <SolidActionButton
-            safety="write"
-            size="small"
-            disabled={starting}
-            onClick={() => {
-              // The press disables this button and the run then removes it,
-              // either of which would drop keyboard focus to the document.
-              heading.current?.focus();
-              onRun();
-            }}
-            aria-label={`Back up now: ${title}`}
-          >
-            Back up now
-          </SolidActionButton>
+          <span ref={buttonHolder}>
+            <SolidActionButton
+              safety="write"
+              size="small"
+              disabled={starting}
+              onClick={() => {
+                // The press disables this button and the run then removes it,
+                // either of which would drop keyboard focus to the document.
+                heading.current?.focus();
+                onRun();
+              }}
+              aria-label={`Back up now: ${title}`}
+            >
+              Back up now
+            </SolidActionButton>
+          </span>
         )}
       </Box>
       <Paper variant="outlined" sx={{ p: 2 }}>
@@ -257,18 +282,38 @@ export default function Backups() {
     {},
   );
   const canopy = useOiQuery<CanopyStatus>("/canopy/status", {});
-  const refetchCanopy = canopy.refetch;
+  const { refetch: refetchCanopy, refetchInBackground: refetchCanopyInBackground } = canopy;
 
   const matchBackups = useCallback((ev: SeedlingEvent) => BACKUP_EVENTS.has(ev.type), []);
   const matchCanopy = useCallback((ev: SeedlingEvent) => CANOPY_EVENTS.has(ev.type), []);
-  useEventRefresh(refetch, matchBackups);
-  useEventRefresh(refetchCanopy, matchCanopy);
+  useEventRefresh(refetchInBackground, matchBackups);
+  useEventRefresh(refetchCanopyInBackground, matchCanopy);
 
   const run = useOiAction();
   const [starting, setStarting] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   // A daemon older than this console, mid-upgrade, answers without `apps`.
   const apps = data?.apps ?? [];
+
+  // The runs started from this page that have not been heard to end, by the
+  // title of their backup.
+  const started = useRef(new Map<string, { runId: string; said: string | null }>());
+  // spec: UI#backups
+  useEffect(() => {
+    if (!data) return;
+    const news: string[] = [];
+    for (const status of [...data.types, ...(data.apps ?? [])]) {
+      const title = panelTitle(status);
+      const mine = started.current.get(title);
+      if (!mine) continue;
+      const phase = runPhase(status, mine.runId);
+      if (phase === null || phase === mine.said) continue;
+      news.push(`${title} backup ${phase}`);
+      mine.said = phase;
+      if (status.running?.run_id !== mine.runId) started.current.delete(title);
+    }
+    if (news.length > 0) setAnnouncement(news.join(", "));
+  }, [data]);
 
   // Progress has no event of its own, so a run in flight is polled for.
   const inFlight = !!data && [...data.types, ...apps].some((b) => b.running);
@@ -283,9 +328,10 @@ export default function Backups() {
     // Emptied so that a second run of the same backup is announced again.
     setAnnouncement("");
     try {
-      if ((await run.execute("/backups/run", target)) !== null) {
-        setAnnouncement(`${panelTitle(target)} backup started`);
-        refetch();
+      const result = (await run.execute("/backups/run", target)) as { run_id: string } | null;
+      if (result !== null) {
+        started.current.set(panelTitle(target), { runId: result.run_id, said: null });
+        refetchInBackground();
       }
     } finally {
       setStarting(false);

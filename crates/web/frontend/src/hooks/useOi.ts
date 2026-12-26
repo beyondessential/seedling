@@ -175,11 +175,14 @@ export function useOiQuery<T>(
 
     let cancelled = false;
     if (!background) setLoading(true);
-    // A repeat of the same message keeps the error already up, so that its
-    // alert is not announced again.
+    // A background repeat of the same message keeps the error already up, so
+    // that its alert is not announced again. A read asked for replaces it.
     const fail = (error: OiQueryError) =>
       setFailure((held) =>
-        held && isSameQuery(held.query, query) && held.error.message === error.message
+        background &&
+        held &&
+        isSameQuery(held.query, query) &&
+        held.error.message === error.message
           ? held
           : { query, error },
       );
