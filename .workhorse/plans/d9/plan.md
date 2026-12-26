@@ -7,7 +7,7 @@ An app declares backups of its volumes with `app.backup(type)`. The runtime regi
 The specs are App backups (BKD), Backups (BKP), Backup management (BKPM), Faults (FLT), Canopy (CNPY), Metrics (MTR) and Events (EVT).
 
 - Raise `bestool-canopy` to 0.9.0, `bestool-kopia` to 0.10.0 and `bestool-alertd` to 37.0.0 together. Raising `bestool-canopy` or `bestool-kopia` alone does not give one version of `bestool-canopy`, and `bestool-alertd` 33.0.0 would bring in a second, older copy of it.
-- `bestool-alertd` 37.0.0 changes `host::disk_free::gather` to return a `Result`, whose error is a check to report as it stands. Load, memory and disks that cannot be read become broken checks.
+- `bestool-alertd` 37.0.0 changes `host::disk_free::gather` to return a `Result`, whose error is a check to report as it stands. Uptime, load, memory and disks that cannot be read become broken checks, and LAN addresses are left out when the interfaces cannot be listed. `MachineInfo` gains an optional `pm2_version`, which the literal in the tests of `crates/core/src/system/host_report.rs` has to be given.
 - `RunIdentity` in `bestool-kopia` takes an `instance`, so `KopiaRunner::start` in `crates/core/src/runtime/backups/runner.rs` does not compile until it is given one: the app's name for an app backup, `None` for the runtime's own types.
 - `crates/core/src/runtime/backups/schedule.rs` registers `types` alone. App backups go in `sources`, each with the app's name as its instance.
 - `crates/core/src/runtime/canopy.rs` hands `response.backup_now` to `host_reported`. Canopy names a source with an instance only in `backup_sources_now`, so reading the old member would never run an app backup and would report no error. This wants a test of its own.
