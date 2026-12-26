@@ -52,11 +52,17 @@ fn ingress_terminate_dtls_to_udp() {
 // spec: ING#termination
 // spec: ING#output
 #[test]
-fn ingress_terminate_https_to_http2() {
-    run_test_script_app(
+fn an_output_that_does_not_exist_throws_naming_the_valid_pairings() {
+    let err = run_test_script_err(
         r#"
-        let ing = app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http2);
+        app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Http2);
     "#,
+    );
+    let message = err.to_string();
+    assert!(message.contains("a member of Output"), "{message}");
+    assert!(
+        message.contains("Terminate.Https + Output.Http1"),
+        "{message}"
     );
 }
 
@@ -64,8 +70,7 @@ fn ingress_terminate_https_to_http2() {
 #[test]
 fn invalid_termination_combo_throws() {
     // Terminate.Https + Output.Tcp is nonsense — HTTPS termination
-    // implies the ingress understands HTTP, so the output must be one
-    // of the HTTP variants.
+    // implies the ingress understands HTTP, so the output must be HTTP.
     let err = run_test_script_err(
         r#"
         app.service("web").ingress("example.com", 443).tls(Terminate.Https, Output.Tcp);
@@ -84,7 +89,6 @@ fn invalid_termination_combo_throws() {
         "Terminate.Tls + Output.Tcp",
         "Terminate.Dtls + Output.Udp",
         "Terminate.Https + Output.Http1",
-        "Terminate.Https + Output.Http2",
     ] {
         assert!(message.contains(valid), "valid pairing {valid}: {message}");
     }

@@ -228,15 +228,15 @@ Only the tests for what changed are run locally. CI covers the rest.
 
 ### 2. Installed apps whose definition stops evaluating
 
-- [ ] Write a test that restarts the daemon with an installed app whose stored definition now fails part-way, and see what happens to the resources declared after the failure. `AppRegistry::load` (`runtime/apps.rs`) keeps the partial graph as provisional, and `snapshot_all_apps` (`system/reconcile.rs`) computes the desired state from it
-- [ ] If they are withdrawn, hold the app instead: count it as skipped, as for an unreadable priority, so its workloads, routes and rules stay as they were. State it in RCN first. `script_error` already tells the operator
+- [x] See what happens to an installed app whose stored definition fails part-way as the daemon starts. A resource the failure left undeclared keeps running, but its routes and rules are withdrawn. A deployment the failure left half-declared is replaced by pods without its mounts
+- [x] Hold the app instead: count it as skipped, as for an unreadable priority, so its workloads, routes and rules stay as they were. State it in RCN first. `script_error` already tells the operator. As for every app counted as skipped, routes and rules are withheld for the whole host until it evaluates or is uninstalled
 
 ### 3. Remove `Output.Http2`
 
-- [ ] `defs/enums.rs`, `defs/ingress.rs` and `defs/summary.rs`: drop the variants, and have `tls()` name the three valid pairings when given anything else, a missing `Output.Http2` included
-- [ ] `runtime/site_ingress_attachments.rs`, `oi/handler/ingresses.rs` and `system/reconcile/site_proxy.rs`: drop the `http2` protocol
-- [ ] `just migration http2-attachments`: turn `http2` rows of `site_ingress_attachments` into `http`, keeping the older where a port has both. Add its test beside the others in `runtime/db/tests.rs`
-- [ ] `crates/ctl/src/ingresses.rs` help, `lib/types.ts` and `routes/Ingresses.tsx` in the web frontend, and the `h2` ingress in `demos/protocol-tour`
+- [x] `defs/enums.rs`, `defs/ingress.rs` and `defs/summary.rs`: drop the variants, and have `tls()` name the three valid pairings when given anything else, a missing `Output.Http2` included
+- [x] `runtime/site_ingress_attachments.rs`, `oi/handler/ingresses.rs` and `system/reconcile/site_proxy.rs`: drop the `http2` protocol
+- [x] `just migration http2-attachments`: turn `http2` rows of `site_ingress_attachments` into `http`, keeping the older where a port has both. Add its test beside the others in `runtime/db/tests.rs`
+- [x] `crates/ctl/src/ingresses.rs` help, `lib/types.ts` and `routes/Ingresses.tsx` in the web frontend. The `h2` ingress in `demos/protocol-tour` goes with part 4's rewrite of the demos
 
 ### 4. One port per service
 

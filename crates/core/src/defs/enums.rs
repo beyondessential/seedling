@@ -132,8 +132,6 @@ pub enum Output {
     Udp,
     // spec: ING#output
     Http1,
-    // spec: ING#output
-    Http2,
 }
 
 impl Output {
@@ -142,7 +140,6 @@ impl Output {
         map.insert("Tcp".into(), Dynamic::from(Self::Tcp));
         map.insert("Udp".into(), Dynamic::from(Self::Udp));
         map.insert("Http1".into(), Dynamic::from(Self::Http1));
-        map.insert("Http2".into(), Dynamic::from(Self::Http2));
         map
     }
 }

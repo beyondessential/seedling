@@ -52,8 +52,8 @@ import type {
   SiteIngressTlsProvider,
 } from "../lib/types";
 
-const PROTOCOLS: AttachmentProtocol[] = ["tcp", "udp", "http", "http2"];
-const HTTP_PROTOCOLS: AttachmentProtocol[] = ["http", "http2"];
+const PROTOCOLS: AttachmentProtocol[] = ["tcp", "udp", "http"];
+const HTTP_PROTOCOLS: AttachmentProtocol[] = ["http"];
 const TLS_PROVIDERS: SiteIngressTlsProvider[] = ["acme", "internal", "none"];
 const REDIRECT_CODES = [301, 302, 307, 308] as const;
 

@@ -90,12 +90,12 @@ fn ingress_summary_captures_http_termination_string() {
         port: 443,
         tls: true,
         dtls: false,
-        http_terminate: Some("http2"),
+        http_terminate: Some("http1"),
         redirect: None,
         description: None,
     };
     let json = serde_json::to_value(&s).unwrap();
-    assert_eq!(json["http_terminate"], "http2");
+    assert_eq!(json["http_terminate"], "http1");
 }
 
 #[test]

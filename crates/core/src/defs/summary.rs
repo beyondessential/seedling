@@ -501,7 +501,6 @@ impl Ingress {
             dtls: def.dtls,
             http_terminate: def.http_terminate.as_ref().map(|t| match t {
                 HttpTermination::Http1 => "http1",
-                HttpTermination::Http2 => "http2",
             }),
             redirect: def.redirect.as_ref().map(RedirectDef::summary),
             description: def.description.clone(),

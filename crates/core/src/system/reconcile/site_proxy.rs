@@ -194,7 +194,7 @@ fn resolve_attachment(
                     port: att.port,
                     protocol: att.protocol,
                     reason: format!(
-                        "redirect targets are only valid on HTTP/HTTP2 attachments, not {}",
+                        "redirect targets are only valid on HTTP attachments, not {}",
                         att.protocol
                     ),
                 });
@@ -205,7 +205,6 @@ fn resolve_attachment(
 
     let term = match att.protocol {
         AttachmentProtocol::Http => HttpTermination::Http1,
-        AttachmentProtocol::Http2 => HttpTermination::Http2,
         AttachmentProtocol::Tcp | AttachmentProtocol::Udp => unreachable!("handled above"),
     };
 
@@ -353,7 +352,7 @@ fn resolve_forward_upstream(
     // its fallback route's upstream is where an app ingress's would be.
     let service_port = match att.protocol {
         AttachmentProtocol::Tcp | AttachmentProtocol::Udp => forwarded_port,
-        AttachmentProtocol::Http | AttachmentProtocol::Http2 => service_def.fallback_port(att.port),
+        AttachmentProtocol::Http => service_def.fallback_port(att.port),
     };
 
     Ok(ServiceUpstream {
@@ -421,9 +420,7 @@ fn pod_first_port(
 ) -> Option<u16> {
     let port_bindings = match protocol {
         AttachmentProtocol::Udp => &pod.udp_bindings,
-        AttachmentProtocol::Tcp | AttachmentProtocol::Http | AttachmentProtocol::Http2 => {
-            &pod.tcp_bindings
-        }
+        AttachmentProtocol::Tcp | AttachmentProtocol::Http => &pod.tcp_bindings,
     };
     if let Some(b) = port_bindings
         .iter()
@@ -677,17 +674,13 @@ impl SiteProxyData {
     /// Every attachment held: where it is held, its site ingress, port and
     /// protocol, and what it claims.
     fn entries(&self) -> Vec<SiteClaimant> {
-        let http_protocol = |def: &IngressDef| match def.http_terminate {
-            Some(HttpTermination::Http2) => AttachmentProtocol::Http2,
-            _ => AttachmentProtocol::Http,
-        };
         let mut out = Vec::new();
         for (i, (name, def, _)) in self.forwards.iter().enumerate() {
             out.push(SiteClaimant {
                 entry: SiteEntry::Forward(i),
                 site_ingress: name.clone(),
                 port: def.port.get(),
-                protocol: http_protocol(def),
+                protocol: AttachmentProtocol::Http,
                 claims: def.claims(),
             });
         }
@@ -696,7 +689,7 @@ impl SiteProxyData {
                 entry: SiteEntry::Redirect(i),
                 site_ingress: name.clone(),
                 port: def.port.get(),
-                protocol: http_protocol(def),
+                protocol: AttachmentProtocol::Http,
                 claims: def.claims(),
             });
         }

@@ -28,7 +28,6 @@ pub struct IngressDef {
 #[derive(Debug, Clone, Copy)]
 pub enum HttpTermination {
     Http1,
-    Http2,
 }
 
 #[derive(Debug, Clone)]
@@ -376,8 +375,26 @@ pub(crate) fn check_claim_conflicts(def: &super::app::AppDef) -> Result<(), Stri
     Ok(())
 }
 
+const VALID_TERMINATIONS: &str = "Valid combinations are Terminate.Tls + Output.Tcp, \
+     Terminate.Dtls + Output.Udp, and Terminate.Https + Output.Http1.";
+
+/// The member of the `name` enum `value` is. A member the enum does not have
+/// reads as `()`, so what is wrong is said here rather than left to an error
+/// about the argument's type.
+// spec: ING#termination
+fn take_termination<T: Clone + 'static>(
+    value: Dynamic,
+    name: &str,
+) -> Result<T, Box<EvalAltResult>> {
+    let given = value.type_name();
+    value.clone().try_cast::<T>().ok_or_else(|| {
+        format!("tls() takes a member of {name}, not a value of type {given}. {VALID_TERMINATIONS}")
+            .into()
+    })
+}
+
 /// Apply a `(Terminate, Output)` pair to the ingress's `IngressDef`.
-/// Only the four pairings that match a real protocol stack are
+/// Only the pairings that match a real protocol stack are
 /// accepted; everything else throws so a script that asks for, say,
 /// `Terminate.Https` with `Output.Tcp` doesn't silently produce a
 /// nonsensical ingress.
@@ -403,19 +420,10 @@ fn apply_termination(
             def.dtls = false;
             def.http_terminate = Some(HttpTermination::Http1);
         }
-        (Terminate::Https, Output::Http2) => {
-            def.tls = true;
-            def.dtls = false;
-            def.http_terminate = Some(HttpTermination::Http2);
-        }
         _ => {
             return Err(format!(
                 "invalid termination/output combination: \
-                 Terminate.{terminate:?} + Output.{output:?}. \
-                 Valid combinations are Terminate.Tls + Output.Tcp, \
-                 Terminate.Dtls + Output.Udp, \
-                 Terminate.Https + Output.Http1, and \
-                 Terminate.Https + Output.Http2."
+                 Terminate.{terminate:?} + Output.{output:?}. {VALID_TERMINATIONS}"
             )
             .into());
         }
@@ -431,9 +439,11 @@ impl CustomType for Ingress {
             .with_fn(
                 "tls",
                 |this: &mut Self,
-                 terminate: Terminate,
-                 output: Output|
+                 terminate: Dynamic,
+                 output: Dynamic|
                  -> Result<Ingress, Box<EvalAltResult>> {
+                    let terminate = take_termination::<Terminate>(terminate, "Terminate")?;
+                    let output = take_termination::<Output>(output, "Output")?;
                     this.ensure_unfrozen()?;
                     let mut def = this.def.lock();
                     apply_termination(&mut def, terminate, output)?;
