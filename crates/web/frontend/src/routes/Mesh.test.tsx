@@ -1,8 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type {
+  MeshInvite,
   MeshNode,
   MeshNodeSummary,
+  MeshNodeType,
   MeshRemoval,
   MeshReview,
   RunningMesh,
@@ -66,30 +68,57 @@ const phone = node("phone", {
   node_type: "device_signer",
   route: "idle",
 });
+const invite = (node_type: MeshNodeType, expiresIn: number): MeshInvite => ({
+  invite_id: "i",
+  node_type,
+  issued_at: ago(0),
+  expires_at: ago(-expiresIn),
+  held_for: null,
+});
 const tablet = summary("tablet", { description: "Ward tablet", node_type: "device_member" });
 
 function show(
   of: (Partial<RunningMesh> | StoppedMesh) & { nodes?: MeshNode[]; removals?: MeshRemoval[] } = {},
-  options: RenderWithSessionOptions = {},
+  fixtures: RenderWithSessionOptions["fixtures"] = {},
+  safetyMode: RenderWithSessionOptions["safetyMode"] = "dangerous",
 ) {
   const { nodes = [backup, facility, phone], removals = [], ...changes } = of;
-  return renderWithSession(<Mesh />, {
-    safetyMode: "dangerous",
-    ...options,
+  const { request } = renderWithSession(<Mesh />, {
+    safetyMode,
     fixtures: {
       "/mesh/status": { ...status, ...changes },
       "/mesh/nodes/list": nodes,
       "/mesh/invites/list": [],
       "/mesh/removals/list": removals,
-      ...options.fixtures,
+      ...fixtures,
     },
   });
+  const sent = (method: string, params: unknown) =>
+    waitFor(() => expect(request).toHaveBeenCalledWith(method, params));
+  /** Opens a dialog that says something, and sees that the request goes only
+   *  once its own button is pressed. */
+  const confirms = async (
+    [opener, said, confirm]: [string, RegExp, string],
+    method: string,
+    params: unknown,
+  ) => {
+    fireEvent.click(button(opener));
+    expect(dialog().getByText(said)).toBeTruthy();
+    expect(request).not.toHaveBeenCalledWith(method, expect.anything());
+    press(confirm);
+    await sent(method, params);
+  };
+  return { request, sent, confirms };
 }
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const rowOf = async (name: string) =>
   (await screen.findByText(name)).closest("tr") as HTMLElement;
 const dialog = () => within(screen.getByRole("dialog"));
+const press = (name: string) => fireEvent.click(dialog().getByRole("button", { name }));
+const type = (label: string, value: string) =>
+  fireEvent.change(dialog().getByLabelText(label), { target: { value } });
+const closed = () => waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
 // spec: UI#mesh
 describe("Mesh", () => {
@@ -150,7 +179,7 @@ describe("Mesh", () => {
   });
 
   it("changes nothing in read mode", async () => {
-    show({}, { safetyMode: "read" });
+    show({}, {}, "read");
     await rowOf("Backup central");
     for (const name of ["New invite", "Rotate", "Leave", "Remove Backup central…"]) {
       expect(button(name).disabled).toBe(true);
@@ -159,15 +188,11 @@ describe("Mesh", () => {
 
   it("says why nothing can be shown, and discards what cannot be read once confirmed", async () => {
     const unreadable = { ...alone, state: "unreadable" as const, problem: "a.key: it is damaged" };
-    const { request } = show(unreadable, { fixtures: { "/mesh/discard": {} } });
+    const { request, confirms } = show(unreadable, { "/mesh/discard": {} });
     expect(await screen.findByText("a.key: it is damaged")).toBeTruthy();
     expect(screen.queryByText("This host")).toBeNull();
     expect(request).not.toHaveBeenCalledWith("/mesh/nodes/list", expect.anything());
-    fireEvent.click(button("Discard"));
-    expect(request).not.toHaveBeenCalledWith("/mesh/discard", expect.anything());
-    expect(dialog().getByText(/as a new node/)).toBeTruthy();
-    fireEvent.click(dialog().getByRole("button", { name: "Discard" }));
-    await waitFor(() => expect(request).toHaveBeenCalledWith("/mesh/discard", {}));
+    await confirms(["Discard", /as a new node/, "Discard"], "/mesh/discard", {});
   });
 
   it("offers no discarding while the mesh process is only out of reach", async () => {
@@ -183,15 +208,9 @@ describe("Mesh invites", () => {
     const { request } = show(
       {},
       {
-        fixtures: {
-          "/mesh/invites/issue": {
-            invite_id: "i",
-            node_type: "host_member",
-            issued_at: ago(0),
-            expires_at: ago(-24 * 7),
-            held_for: null,
-            ticket: "seedling-ticket-1.abc",
-          },
+        "/mesh/invites/issue": {
+          ...invite("host_member", 24 * 7),
+          ticket: "seedling-ticket-1.abc",
         },
       },
     );
@@ -201,11 +220,9 @@ describe("Mesh invites", () => {
     expect(dialog().getByText("seen by other nodes")).toBeTruthy();
     expect(dialog().queryByText(/device/i)).toBeNull();
     fireEvent.click(dialog().getByRole("radio", { name: "Host member" }));
-    fireEvent.change(dialog().getByLabelText("Add an address or name"), {
-      target: { value: "central.example.org" },
-    });
+    type("Add an address or name", "central.example.org");
     fireEvent.click(dialog().getByLabelText("in 7 days"));
-    fireEvent.click(dialog().getByRole("button", { name: "Create ticket" }));
+    press("Create ticket");
     expect(await screen.findByDisplayValue("seedling-ticket-1.abc")).toBeTruthy();
     expect(request).toHaveBeenCalledWith("/mesh/invites/issue", {
       node_type: "host_member",
@@ -213,34 +230,20 @@ describe("Mesh invites", () => {
       days: 7,
     });
     expect(dialog().getByText(/Mesh page within 7 days/)).toBeTruthy();
-    fireEvent.click(dialog().getByRole("button", { name: "Close" }));
+    press("Close");
     await waitFor(() => expect(screen.queryByDisplayValue("seedling-ticket-1.abc")).toBeNull());
   });
 
   it("cancels an invite once that is confirmed", async () => {
-    const { request } = show(
+    const { confirms } = show(
       {},
-      {
-        fixtures: {
-          "/mesh/invites/list": [
-            {
-              invite_id: "i",
-              node_type: "host_signer",
-              issued_at: ago(0),
-              expires_at: ago(-21.5),
-              held_for: null,
-            },
-          ],
-          "/mesh/invites/cancel": {},
-        },
-      },
+      { "/mesh/invites/list": [invite("host_signer", 21.5)], "/mesh/invites/cancel": {} },
     );
     expect(await screen.findByText("in 21h")).toBeTruthy();
-    fireEvent.click(button("Cancel invite"));
-    expect(request).not.toHaveBeenCalledWith("/mesh/invites/cancel", expect.anything());
-    fireEvent.click(dialog().getByRole("button", { name: "Cancel invite" }));
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/invites/cancel", { invite_id: "i" }),
+    await confirms(
+      ["Cancel invite", /no longer lets anyone in/, "Cancel invite"],
+      "/mesh/invites/cancel",
+      { invite_id: "i" },
     );
   });
 });
@@ -252,23 +255,21 @@ describe("Joining", () => {
     const { request } = show(
       {},
       {
-        fixtures: {
-          "/mesh/join": (params: unknown) => {
-            const { confirmed } = params as { confirmed: string[] };
-            const outcome = confirmed.length > 0 ? "joined" : "unconfirmed";
-            return { outcome, node: backup, hosts: [facility], devices: 2, removed: [] };
-          },
+        "/mesh/join": (params: unknown) => {
+          const { confirmed } = params as { confirmed: string[] };
+          const outcome = confirmed.length > 0 ? "joined" : "unconfirmed";
+          return { outcome, node: backup, hosts: [facility], devices: 2, removed: [] };
         },
       },
     );
     await rowOf("Backup central");
     fireEvent.click(button("Join with a ticket"));
-    fireEvent.change(dialog().getByLabelText("Ticket"), { target: { value: " ticket\n" } });
-    fireEvent.click(dialog().getByRole("button", { name: "Join" }));
+    type("Ticket", " ticket\n");
+    press("Join");
     expect(await screen.findByText("Join Backup central?")).toBeTruthy();
     expect(dialog().getByText("Facility C")).toBeTruthy();
     expect(dialog().getByText("2 devices come with them.")).toBeTruthy();
-    fireEvent.click(dialog().getByRole("button", { name: "Join" }));
+    press("Join");
     expect(await screen.findByText("Joined")).toBeTruthy();
     expect(request).toHaveBeenCalledWith("/mesh/join", {
       ticket: "ticket",
@@ -281,13 +282,11 @@ describe("Joining", () => {
     show(
       {},
       {
-        fixtures: {
-          "/mesh/status": () => (joined ? status : alone),
-          "/mesh/nodes/list": () => (joined ? [backup] : []),
-          "/mesh/join": () => {
-            joined = true;
-            return { outcome: "joined", node: backup, hosts: [], devices: 0, removed: [facility] };
-          },
+        "/mesh/status": () => (joined ? status : alone),
+        "/mesh/nodes/list": () => (joined ? [backup] : []),
+        "/mesh/join": () => {
+          joined = true;
+          return { outcome: "joined", node: backup, hosts: [], devices: 0, removed: [facility] };
         },
       },
     );
@@ -296,8 +295,8 @@ describe("Joining", () => {
     expect(await screen.findByText(/had removed these/)).toBeTruthy();
     expect(await screen.findByRole("table", { name: "Host nodes", hidden: true })).toBeTruthy();
     expect(dialog().getByText("Facility C")).toBeTruthy();
-    fireEvent.click(dialog().getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    press("Close");
+    await closed();
   });
 });
 
@@ -330,9 +329,9 @@ function reviewed(params: unknown): MeshReview {
 // spec: UI#mesh
 describe("Removing", () => {
   it("has the operator choose what became of a signer, and shows what follows", async () => {
-    const { request } = show(
+    const { request, sent } = show(
       {},
-      { fixtures: { "/mesh/removals/review": reviewed, "/mesh/removals/add": {} } },
+      { "/mesh/removals/review": reviewed, "/mesh/removals/add": {} },
     );
     await rowOf("Front desk phone");
     fireEvent.click(button("Remove Front desk phone…"));
@@ -346,21 +345,16 @@ describe("Removing", () => {
     fireEvent.click(dialog().getByRole("radio", { name: "Lost or stolen" }));
     const letIn = await screen.findByRole("table", { name: "Nodes it let in" });
     expect(within(letIn).getByText("removed")).toBeTruthy();
-    fireEvent.click(dialog().getByRole("button", { name: "Keep all" }));
+    press("Keep all");
     expect(await within(letIn).findByText("stays")).toBeTruthy();
-    fireEvent.click(dialog().getByRole("button", { name: "Undo the removal of Pharmacy tablet" }));
+    press("Undo the removal of Pharmacy tablet");
     expect(await dialog().findByText("comes back")).toBeTruthy();
 
     expect(request).not.toHaveBeenCalledWith("/mesh/removals/add", expect.anything());
     fireEvent.click(remove);
     const choices = { node: "phone", reason: "revoked", keep: ["tablet"], undo: ["lost"] };
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/removals/add", {
-        ...choices,
-        review: JSON.stringify(choices),
-      }),
-    );
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await sent("/mesh/removals/add", { ...choices, review: JSON.stringify(choices) });
+    await closed();
   });
 
   it("says that a server is cut off elsewhere only as its operators confirm", async () => {
@@ -375,15 +369,13 @@ describe("Removing", () => {
     show(
       { nodes: [node("member", { node_type: "host_member" })] },
       {
-        fixtures: {
-          "/mesh/removals/review": () => ({
-            ...reviewed({ keep: [], undo: [] }),
-            review: `${version}`,
-          }),
-          "/mesh/removals/add": () => {
-            version = 1;
-            return { ok: false, error: { code: "requirements_invalid", message: "stale" } };
-          },
+        "/mesh/removals/review": () => ({
+          ...reviewed({ keep: [], undo: [] }),
+          review: `${version}`,
+        }),
+        "/mesh/removals/add": () => {
+          version = 1;
+          return { ok: false, error: { code: "requirements_invalid", message: "stale" } };
         },
       },
     );
@@ -398,26 +390,22 @@ describe("Removing", () => {
 
   // spec: MTRU#removing-a-host-node
   it("asks about another server's removal, starting from what was chosen there", async () => {
-    const { request } = show(
+    const { sent } = show(
       { removals: [pending] },
-      { fixtures: { "/mesh/removals/review": reviewed, "/mesh/removals/dismiss": {} } },
+      { "/mesh/removals/review": reviewed, "/mesh/removals/dismiss": {} },
     );
     expect(await screen.findByText("Backup central has removed Facility C.")).toBeTruthy();
     fireEvent.click(button("Remove…"));
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/removals/review", {
-        node: "facility",
-        reason: "revoked",
-        keep: ["tablet"],
-        undo: [],
-      }),
-    );
-    fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await sent("/mesh/removals/review", {
+      node: "facility",
+      reason: "revoked",
+      keep: ["tablet"],
+      undo: [],
+    });
+    press("Cancel");
+    await closed();
     fireEvent.click(button("Keep it"));
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/removals/dismiss", { node: "facility" }),
-    );
+    await sent("/mesh/removals/dismiss", { node: "facility" });
   });
 });
 
@@ -428,11 +416,9 @@ describe("Leaving", () => {
     [[], /none could be reached/],
     [null, /another machine uses the same identity/],
   ])("says who heard: %#", async (told, said) => {
-    const { request } = show({}, { fixtures: { "/mesh/leave": { told } } });
+    const { confirms } = show({}, { "/mesh/leave": { told } });
     await rowOf("Backup central");
-    fireEvent.click(button("Leave"));
-    expect(request).not.toHaveBeenCalledWith("/mesh/leave", expect.anything());
-    fireEvent.click(dialog().getByRole("button", { name: "Leave" }));
+    await confirms(["Leave", /cut off from the whole mesh/, "Leave"], "/mesh/leave", {});
     expect(await screen.findByText(said)).toBeTruthy();
     expect(screen.queryByText(/remove it/i)).toBeNull();
   });
@@ -441,72 +427,58 @@ describe("Leaving", () => {
 // spec: UI#mesh
 describe("The host's own settings", () => {
   it("sets the description and the DNS names", async () => {
-    const { request } = show({}, { fixtures: { "/mesh/describe": {}, "/mesh/names": {} } });
+    const { sent } = show({}, { "/mesh/describe": {}, "/mesh/names": {} });
     await rowOf("Backup central");
     fireEvent.click(button("Edit description"));
-    fireEvent.change(dialog().getByLabelText("Description"), { target: { value: " " } });
-    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/describe", { description: null }),
-    );
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    type("Description", " ");
+    press("Save");
+    await sent("/mesh/describe", { description: null });
+    await closed();
     fireEvent.click(button("Edit DNS names"));
-    fireEvent.change(dialog().getByLabelText("DNS names"), {
-      target: { value: "a.example\nb.example" },
-    });
-    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/names", { names: ["a.example", "b.example"] }),
-    );
+    type("DNS names", "a.example\nb.example");
+    press("Save");
+    await sent("/mesh/names", { names: ["a.example", "b.example"] });
   });
 
   it("shows which nodes may lack the current secret before it drops the old one", async () => {
-    const { request } = show(
+    const { confirms } = show(
       { secret_behind: [facility, backup], former_secrets: 1 },
-      { fixtures: { "/mesh/secret/end-former": { ended: 1 } } },
+      { "/mesh/secret/end-former": { ended: 1 } },
     );
     await rowOf("Backup central");
-    fireEvent.click(button("Drop old secret"));
-    expect(
-      dialog().getByText(/Facility C and Backup central may not have the current one/),
-    ).toBeTruthy();
-    fireEvent.click(dialog().getByRole("button", { name: "Drop" }));
-    await waitFor(() => expect(request).toHaveBeenCalledWith("/mesh/secret/end-former", {}));
+    const said = /Facility C and Backup central may not have the current one/;
+    await confirms(["Drop old secret", said, "Drop"], "/mesh/secret/end-former", {});
   });
 
   // spec: MSHM#identities
   it("shows each other identity, and gives one up once confirmed", async () => {
     const other = { ...status.identities[0], node_id: "o", mesh_name: "o.mesh.internal", primary: false };
-    const { request } = show(
+    const { sent, confirms } = show(
       { identities: [status.identities[0], other] },
-      { fixtures: { "/mesh/identities/give-up": { told: [backup] }, "/mesh/identities/add": { node_id: "n" } } },
+      { "/mesh/identities/give-up": { told: [backup] }, "/mesh/identities/add": { node_id: "n" } },
     );
     expect(await screen.findByText("o.mesh.internal")).toBeTruthy();
-    fireEvent.click(button("Give up"));
-    fireEvent.click(dialog().getByRole("button", { name: "Give up" }));
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/identities/give-up", { node_id: "o" }),
-    );
+    await confirms(["Give up", /stops working for good/, "Give up"], "/mesh/identities/give-up", {
+      node_id: "o",
+    });
     expect(await screen.findByText(/knows that this server gave an identity up/)).toBeTruthy();
     fireEvent.click(button("Add"));
-    await waitFor(() => expect(request).toHaveBeenCalledWith("/mesh/identities/add", {}));
+    await sent("/mesh/identities/add", {});
   });
 
   // spec: MSHM#identities
   it("has a member add an identity with a ticket", async () => {
-    const { request } = show(
+    const { sent } = show(
       { node_type: "host_member" },
-      { fixtures: { "/mesh/identities/add": { node_id: "n" } } },
+      { "/mesh/identities/add": { node_id: "n" } },
     );
     await rowOf("Backup central");
     fireEvent.click(button("Add"));
     const add = dialog().getByRole("button", { name: "Add" }) as HTMLButtonElement;
-    fireEvent.change(dialog().getByLabelText("Ticket"), { target: { value: " \n" } });
+    type("Ticket", " \n");
     expect(add.disabled).toBe(true);
-    fireEvent.change(dialog().getByLabelText("Ticket"), { target: { value: " ticket\n" } });
+    type("Ticket", " ticket\n");
     fireEvent.click(add);
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith("/mesh/identities/add", { ticket: "ticket" }),
-    );
+    await sent("/mesh/identities/add", { ticket: "ticket" });
   });
 });
