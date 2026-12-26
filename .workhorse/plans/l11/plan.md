@@ -360,3 +360,24 @@ Estimates are net product lines unless tests are named.
 The reuse survey found several places where the branch's version is better than the one already in the repository: `CopyField`, `formatUntil`, the CLI escaping every string it prints from the server, `shown()` giving write errors context, and the mesh store refusing a database a later version wrote.
 Conforming the new code down to the older pattern would be a regression, so none of these is in scope.
 Spreading the better version to the older callers is separate work and is recorded as needing a card.
+
+### Round 1 result
+
+| package | product | tests | report and review |
+| --- | --- | --- | --- |
+| 1, the events seam | -143 | +3 | `p1-report.md`, `p1-review.md`: nothing above a nit |
+| 2, grove | -284 | +13 | `p2-report.md`, `p2-review.md`: nothing above a nit |
+| 3, the mesh process | -139 | +21 | `p3-report.md`, `p3-review.md`: nothing above a nit |
+| 4, the CLI | -13 | +4 | `p4-report.md`, `p45-review.md` |
+| 5, the console | -97 | -10 | `p5-report.md`, `p45-review.md` |
+
+Over the branch, against the base, product code went from +19,963 / -1,681 to +19,685 / -1,999, and tests from +6,729 / -315 to +6,737 / -351.
+That is 596 lines of product code and 28 of tests fewer, counted the same way before and after.
+
+The estimates came to more, for three reasons that the next round's briefs should carry.
+The surveys counted the lines that go and not the ones that come: a shared helper costs its signature, its doc and its imports.
+Golden vectors and guard tests took back what the shared fixtures saved.
+Several shared pieces of the console turned out to differ in looks or words, and were left apart.
+
+Bugs found on the way, each fixed in its own commit: the mesh process took a request without the params its method defines (740cdaacf), a peer not trusted yet read as a device member (f06c27100), and a ticket stayed after its dialog was cancelled (c95c3fdbe).
+Two older ones are recorded as needing a card.
