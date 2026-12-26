@@ -1,5 +1,5 @@
 ---
-status: draft
+status: complete
 ---
 
 # Migrations named by timestamp
@@ -113,7 +113,7 @@ Branches still carrying a numbered migration when this lands rename it to a time
 
 ## Open questions
 
-- [ ] **Whether the package repository keeps old releases**, which the removal release depends on.
+- [x] **Whether the package repository keeps old releases.** It does: on 2026-12-27 it listed all 45 releases back to 0.1.0, so the transition release stays installable.
 
 ## Trade-offs
 
