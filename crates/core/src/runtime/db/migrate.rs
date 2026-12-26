@@ -49,7 +49,8 @@ pub enum MigrateError {
     Unreadable { source: rusqlite::Error },
 
     #[snafu(display(
-        "database migration {name} failed, and the database was left as it was: {source}"
+        "database migration {name} failed, and the database was left as it was: {}",
+        cause(source)
     ))]
     Failed {
         name: String,
@@ -70,6 +71,14 @@ pub enum MigrateError {
 
     #[snafu(context(false), display("{source}"))]
     Database { source: rusqlite::Error },
+}
+
+/// What went wrong, without the whole of the SQL that it went wrong in.
+fn cause(error: &rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqlInputError { msg, .. } => msg.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn describe(received: &[Received]) -> String {

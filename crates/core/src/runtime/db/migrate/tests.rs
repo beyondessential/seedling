@@ -142,10 +142,8 @@ fn a_failure_undoes_every_migration_of_the_run_and_is_named() {
     let before = contents(&conn);
     let error = apply(&conn, &[EXISTING, FIRST, BROKEN], OnUnknown::Refuse).unwrap_err();
     assert!(error.to_string().contains(BROKEN.name), "{error}");
-    assert!(
-        error.to_string().contains("no such table: nowhere"),
-        "{error}"
-    );
+    let said = error.to_string();
+    assert!(said.ends_with(": no such table: nowhere"), "{said}");
     assert_eq!(contents(&conn), before);
 }
 
