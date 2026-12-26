@@ -315,7 +315,7 @@ It MUST fail the run once Canopy has refused it this way for an hour.
 
 The runtime MUST file each backup source's snapshots under one snapshot source that is the same for every run of the source on the host, as BAK's [snapshot sources](https://github.com/beyondessential/canopy/blob/main/.workhorse/specs/public-server/backup.md#snapshot-sources) give it, so that Canopy and its retention policies see the source's snapshots as one series.
 A snapshot MUST name as its user `canopy`, and as its host the [registration](canopy.md#registration)'s server identifier.
-An app backup's snapshot source MUST name as its path `apps/<app>/<type>`, with the app's name and the backup type.
+An app backup's snapshot source MUST name a path ending in `apps/<app>/<type>`, with the app's name and the backup type.
 A snapshot MUST carry the tags `canopy-type`, the backup type, `canopy-run`, the run identifier, and `canopy-device`, the registration's device identifier, and for a source with an instance, `canopy-instance`, the instance.
 
 > [!NOTE]
