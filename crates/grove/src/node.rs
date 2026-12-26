@@ -340,13 +340,8 @@ impl Node {
         let count = {
             let mut changing = self.inner.changing.lock().unwrap();
             ensure!(changing.is_host_signer(), NotHostSignerSnafu);
-            let secrets: Vec<_> = changing
-                .book
-                .secrets()
-                .iter()
-                .skip(1)
-                .map(|held| held.secret.id())
-                .collect();
+            let former = changing.book.former();
+            let secrets: Vec<_> = former.map(|held| held.secret.id()).collect();
             if secrets.is_empty() {
                 return Ok(0);
             }

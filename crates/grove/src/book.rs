@@ -439,6 +439,11 @@ impl Book {
         &self.saved.secrets
     }
 
+    /// The secrets but the current one.
+    pub(crate) fn former(&self) -> impl Iterator<Item = &HeldSecret> {
+        self.secrets().iter().skip(1)
+    }
+
     /// Hold a stealth secret, and say whether that changed anything.
     pub(crate) fn hold_secret(
         &mut self,
@@ -484,16 +489,11 @@ impl Book {
     /// one is never retired.
     // spec: MCON#rotation
     pub(crate) fn retire(&mut self, listed: &[SecretId]) -> Result<usize, StateError> {
-        let former: Vec<_> = self
-            .secrets()
-            .iter()
-            .skip(1)
-            .map(|held| held.secret.id())
-            .filter(|id| listed.contains(id))
-            .collect();
-        let changes: Vec<_> = former.iter().copied().map(Change::Retired).collect();
+        let former = self.former().map(|held| held.secret.id());
+        let retired = former.filter(|id| listed.contains(id));
+        let changes: Vec<_> = retired.map(Change::Retired).collect();
         self.commit(&changes, None)?;
-        Ok(former.len())
+        Ok(changes.len())
     }
 
     fn endings(&self) -> impl Iterator<Item = (StatementId, &Vec<SecretId>)> {
@@ -553,9 +553,7 @@ impl Book {
     /// known to hold a later one than.
     // spec: MCON#rotation
     pub(crate) fn outdated(&self) -> Vec<SecretId> {
-        self.secrets()
-            .iter()
-            .skip(1)
+        self.former()
             .filter(|former| {
                 self.others()
                     .filter(|(node, _)| !self.dormant.contains(node))
