@@ -14,7 +14,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
-import type { MeshIssuedInvite, MeshNodeType, MeshStatus } from "../../lib/types";
+import type { MeshIssuedInvite, MeshNodeType, RunningMesh } from "../../lib/types";
 import { ActionDialog } from "../ActionDialog";
 import { CopyField } from "../CopyField";
 import { mono, TYPE_NAMES } from "./nodes";
@@ -61,7 +61,7 @@ export function InviteDialog({
   onIssued,
   onClose,
 }: {
-  status: MeshStatus;
+  status: RunningMesh;
   onIssued: () => void;
   onClose: () => void;
 }) {
@@ -126,7 +126,7 @@ export function InviteDialog({
       <Box component="fieldset" sx={plainFieldset}>
         <Legend>Addresses</Legend>
         <Box component="ul" sx={{ listStyle: "none", p: 0, mt: 0.5, mb: 1.5 }}>
-          {(status.addresses ?? []).map(({ address, learned }) => (
+          {status.addresses.map(({ address, learned }) => (
             <Typography component="li" variant="body2" key={address}>
               <Box component="span" sx={mono}>
                 {address}
@@ -138,7 +138,7 @@ export function InviteDialog({
               )}
             </Typography>
           ))}
-          {(status.names ?? []).map((name) => (
+          {status.names.map((name) => (
             <Typography component="li" variant="body2" key={name} sx={mono}>
               {name}
             </Typography>

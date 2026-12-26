@@ -5,7 +5,8 @@ import type {
   MeshNodeSummary,
   MeshRemoval,
   MeshReview,
-  MeshStatus,
+  RunningMesh,
+  StoppedMesh,
 } from "../lib/types";
 import { renderWithSession, type RenderWithSessionOptions } from "../test/harness";
 import Mesh from "./Mesh";
@@ -33,9 +34,8 @@ const node = (id: string, members: Partial<MeshNode> = {}): MeshNode => ({
   ...members,
 });
 
-const status: MeshStatus = {
+const status: RunningMesh = {
   state: "running",
-  problem: null,
   description: "Tamanu central",
   alone: false,
   node_type: "host_signer",
@@ -58,7 +58,7 @@ const status: MeshStatus = {
   former_secrets: 0,
   secret_changed_at: ago(49),
 };
-const alone: MeshStatus = { ...status, alone: true };
+const alone: RunningMesh = { ...status, alone: true };
 const facility = node("facility", { description: "Facility C" });
 const backup = node("backup", { description: "Backup central" });
 const phone = node("phone", {
@@ -69,7 +69,7 @@ const phone = node("phone", {
 const tablet = summary("tablet", { description: "Ward tablet", node_type: "device_member" });
 
 function show(
-  of: Partial<MeshStatus> & { nodes?: MeshNode[]; removals?: MeshRemoval[] } = {},
+  of: (Partial<RunningMesh> | StoppedMesh) & { nodes?: MeshNode[]; removals?: MeshRemoval[] } = {},
   options: RenderWithSessionOptions = {},
 ) {
   const { nodes = [backup, facility, phone], removals = [], ...changes } = of;
@@ -476,9 +476,9 @@ describe("The host's own settings", () => {
 
   // spec: MSHM#identities
   it("shows each other identity, and gives one up once confirmed", async () => {
-    const other = { ...status.identities![0], node_id: "o", mesh_name: "o.mesh.internal", primary: false };
+    const other = { ...status.identities[0], node_id: "o", mesh_name: "o.mesh.internal", primary: false };
     const { request } = show(
-      { identities: [status.identities![0], other] },
+      { identities: [status.identities[0], other] },
       { fixtures: { "/mesh/identities/give-up": { told: [backup] }, "/mesh/identities/add": { node_id: "n" } } },
     );
     expect(await screen.findByText("o.mesh.internal")).toBeTruthy();

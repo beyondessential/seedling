@@ -3,7 +3,7 @@ import { Box, Paper, TextField, Typography } from "@mui/material";
 import { useState, type ReactNode } from "react";
 import { useOiAction } from "../../hooks/useOiAction";
 import { formatRelative } from "../../lib/relative";
-import type { MeshIdentity, MeshLeaveResult, MeshStatus } from "../../lib/types";
+import type { MeshIdentity, MeshLeaveResult, RunningMesh } from "../../lib/types";
 import { IconActionButton, OutlinedActionButton } from "../ActionButton";
 import { ActionDialog } from "../ActionDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -88,11 +88,11 @@ function Edit({ what, onClick }: { what: string; onClick: () => void }) {
 
 /** When the stealth secret last changed, and what still goes by the old one. */
 // spec: UI#mesh
-function secretState(status: MeshStatus): string {
+function secretState(status: RunningMesh): string {
   const changed = status.secret_changed_at
     ? `Changed ${formatRelative(status.secret_changed_at)}`
     : "Changed at an unknown time";
-  const behind = status.secret_behind ?? [];
+  const behind = status.secret_behind;
   if (behind.length > 0) {
     return `${changed}, ${listOf(behind)} still ${behind.length === 1 ? "has" : "have"} the old one`;
   }
@@ -106,7 +106,7 @@ export function HostPanel({
   onChanged,
   onDeparted,
 }: {
-  status: MeshStatus;
+  status: RunningMesh;
   onChanged: () => void;
   onDeparted: (departed: Departed) => void;
 }) {
@@ -138,11 +138,8 @@ export function HostPanel({
   };
 
   const isSigner = status.node_type === "host_signer";
-  const identities = status.identities ?? [];
-  const primary = identities.find((identity) => identity.primary);
-  const others = identities.filter((identity) => !identity.primary);
-  const environments = status.canopy_nodes ?? [];
-  const names = status.names ?? [];
+  const primary = status.identities.find((identity) => identity.primary);
+  const others = status.identities.filter((identity) => !identity.primary);
   const giveUp = typeof open === "object" ? open?.giveUp : undefined;
   const request = { loading: dialog.loading, error: dialog.error, onClose: close };
 
@@ -187,14 +184,16 @@ export function HostPanel({
             </Box>
           </Row>
           <Row term="Node type">{status.node_type ? TYPE_NAMES[status.node_type] : "unknown"}</Row>
-          {environments.length > 0 && <Row term="Environment">{listOf(environments)}</Row>}
+          {status.canopy_nodes.length > 0 && (
+            <Row term="Environment">{listOf(status.canopy_nodes)}</Row>
+          )}
           <Row
             term="DNS names"
-            action={<Edit what="DNS names" onClick={() => show("names", names.join("\n"))} />}
+            action={<Edit what="DNS names" onClick={() => show("names", status.names.join("\n"))} />}
           >
-            {names.length > 0 ? (
+            {status.names.length > 0 ? (
               <Box component="span" sx={mono}>
-                {names.join(", ")}
+                {status.names.join(", ")}
               </Box>
             ) : (
               "—"
@@ -214,7 +213,7 @@ export function HostPanel({
                     >
                       Rotate
                     </OutlinedActionButton>
-                    {!!status.former_secrets && (
+                    {status.former_secrets > 0 && (
                       <OutlinedActionButton
                         safety="dangerous"
                         size="small"
@@ -360,7 +359,7 @@ export function HostPanel({
           safety="dangerous"
           // spec: MSHM#rotating-the-stealth-secret
           consequence={
-            status.secret_behind?.length
+            status.secret_behind.length > 0
               ? `${listOf(status.secret_behind)} may not have the current one. A node that has not got it by then needs a new invite to come back.`
               : "Every node has the current one."
           }

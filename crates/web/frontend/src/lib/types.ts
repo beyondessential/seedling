@@ -599,21 +599,28 @@ export interface MeshIdentity {
   primary: boolean;
 }
 
-/** `/mesh/status`. Everything but the first three is `null` unless the state
- *  is `running`. */
-export interface MeshStatus {
-  state: "running" | "unreadable" | "unavailable";
-  problem: string | null;
+/** `/mesh/status`. */
+export type MeshStatus = RunningMesh | StoppedMesh;
+
+export interface RunningMesh {
+  state: "running";
   description: string | null;
-  alone: boolean | null;
+  alone: boolean;
   node_type: MeshNodeType | null;
-  identities: MeshIdentity[] | null;
-  addresses: { address: string; learned: boolean; seen_at: string | null }[] | null;
-  names: string[] | null;
-  secret_behind: MeshNodeSummary[] | null;
-  canopy_nodes: MeshNodeSummary[] | null;
-  former_secrets: number | null;
+  identities: MeshIdentity[];
+  addresses: { address: string; learned: boolean; seen_at: string | null }[];
+  names: string[];
+  secret_behind: MeshNodeSummary[];
+  canopy_nodes: MeshNodeSummary[];
+  former_secrets: number;
   secret_changed_at: string | null;
+}
+
+/** A host with no node to show. Every other member but its description comes
+ *  as `null`. */
+export interface StoppedMesh {
+  state: "unreadable" | "unavailable";
+  problem: string;
 }
 
 /** An entry of `/mesh/nodes/list`. */

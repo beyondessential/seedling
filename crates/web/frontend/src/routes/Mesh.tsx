@@ -34,7 +34,9 @@ import type {
   MeshNodeSummary,
   MeshRemoval,
   MeshStatus,
+  RunningMesh,
   SeedlingEvent,
+  StoppedMesh,
 } from "../lib/types";
 
 /** Routes come and go without an event. */
@@ -108,7 +110,7 @@ function Page({
 /** What the page shows in place of everything else while there is no node to
  *  show. */
 // spec: UI#mesh
-function NotRunning({ status, refetch }: { status: MeshStatus; refetch: () => void }) {
+function NotRunning({ status, refetch }: { status: StoppedMesh; refetch: () => void }) {
   const { execute, loading, error, clearError } = useOiAction();
   const [discarding, setDiscarding] = useState(false);
   const isUnreadable = status.state === "unreadable";
@@ -178,7 +180,7 @@ function Running({
   departed,
   onDeparted,
 }: {
-  status: MeshStatus;
+  status: RunningMesh;
   loading: boolean;
   error: ReturnType<typeof useOiQuery>["error"];
   refetchStatus: () => void;
