@@ -656,6 +656,22 @@ describe("Backups", () => {
   );
 
   // spec: UI#backups
+  it("moves focus to the heading from a button that unenrolment removes", async () => {
+    let registration = enrolled;
+    renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: { "/backups/status": quiet, "/canopy/status": () => registration },
+    });
+    const button = await backUpNow("seedling-logs");
+    button.focus();
+    registration = notEnrolled;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText(/not enrolled in Canopy/);
+    expect(button.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "seedling-logs" }));
+  });
+
+  // spec: UI#backups
   it("leaves Refresh usable and a lasting error in place while it polls", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let failing = false;

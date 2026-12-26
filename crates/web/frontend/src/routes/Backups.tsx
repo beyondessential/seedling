@@ -179,10 +179,10 @@ function BackupPanel({
       buttonHadFocus.current = holder.contains(document.activeElement);
     };
   }, []);
-  // A run started elsewhere removes the button, which would drop its focus to
-  // the document.
+  // A run started elsewhere or the host being unenrolled removes the button,
+  // which would drop its focus to the document.
   useLayoutEffect(() => {
-    if (buttonHadFocus.current && running) heading.current?.focus();
+    if (buttonHadFocus.current) heading.current?.focus();
     buttonHadFocus.current = false;
   });
   return (
