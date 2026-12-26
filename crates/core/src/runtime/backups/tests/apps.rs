@@ -166,6 +166,33 @@ async fn the_app_backups_are_registered_with_their_app_and_again_when_they_chang
 }
 
 // spec: BKP#registration
+#[tokio::test(start_paused = true)]
+async fn a_registration_whose_answer_is_lost_is_made_again_once_the_sources_are_back_as_they_were()
+{
+    let h = Harness::enrolled().await;
+    h.phase("clinic", true);
+    h.declare("clinic", &[("media", covering(&["data"], &[]))]);
+    h.backups.tick().await;
+    assert_eq!(h.registered().len(), 1);
+
+    // Canopy may have taken this one though its answer never arrived.
+    h.declare("clinic", &[]);
+    h.answers.lock().capabilities = 500;
+    h.backups.tick().await;
+    assert_eq!(h.registered().len(), 2);
+
+    // What is registered is now anyone's guess, so the sources going back to
+    // the set that was registered before is still sent.
+    h.declare("clinic", &[("media", covering(&["data"], &[]))]);
+    h.answers.lock().capabilities = 200;
+    h.advance(MINUTE).await;
+    h.backups.tick().await;
+    assert_eq!(h.registered().len(), 3);
+    h.backups.tick().await;
+    assert_eq!(h.registered().len(), 3, "taken, so no more");
+}
+
+// spec: BKP#registration
 // spec: BKP#failure-fault
 #[tokio::test(start_paused = true)]
 async fn nothing_is_registered_or_cleared_while_the_app_backups_cannot_be_read() {

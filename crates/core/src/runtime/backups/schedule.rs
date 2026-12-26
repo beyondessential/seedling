@@ -106,7 +106,7 @@ impl Backups {
     async fn register(&self, session: &Session, sources: BTreeSet<BackupSource>) {
         let registration = session.active().registration_id().to_owned();
         {
-            let live = self.live.lock();
+            let mut live = self.live.lock();
             if live
                 .registered
                 .as_ref()
@@ -120,6 +120,10 @@ impl Backups {
             {
                 return;
             }
+            // A request whose answer is lost may still have been applied, so
+            // while one is out nothing is believed registered: what the next
+            // pass finds is sent, however it compares to what was sent here.
+            live.registered = None;
         }
         // Named as sources alone: `types` would add nothing to them.
         let args = BackupCapabilitiesArgs::builder()
