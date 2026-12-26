@@ -207,7 +207,6 @@ A node's announcement of its [addresses](connections.md#finding-peers), and of t
 | 6 | the number of the latest stealth secret the node holds | unsigned integer |
 | 7 | the secret ID of that secret | byte string |
 | 9 | the [learned addresses](connections.md#learned-addresses) | array of addresses |
-
 | 10 | the [DNS names](connections.md#finding-peers) an operator gave the node to announce | array of names |
 
 An address is an array of a byte string and an unsigned integer: the 4 bytes of an IPv4 address or the 16 bytes of an IPv6 address, and then the UDP port.

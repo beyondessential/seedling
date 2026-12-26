@@ -1,4 +1,4 @@
-//! Node IDs and mesh IDs.
+//! Node IDs, mesh IDs and statement IDs.
 
 use std::{fmt, str::FromStr};
 
@@ -64,6 +64,22 @@ id!(
     MeshId,
     16
 );
+
+// spec: MWIR#keys-and-identifiers
+id!(
+    /// Which signed statement a statement is: the SHA-256 digest of its body.
+    StatementId,
+    32
+);
+
+impl StatementId {
+    /// As much of the ID as two nodes name a statement by when they compare
+    /// what they hold.
+    // spec: MWIR#held-statements
+    pub(crate) fn prefix(&self) -> [u8; 16] {
+        *self.0.first_chunk().expect("an ID is longer than its prefix")
+    }
+}
 
 fn parse_hex<const N: usize>(text: &str) -> Result<[u8; N], ParseIdError> {
     let error = ParseIdError { digits: N * 2 };

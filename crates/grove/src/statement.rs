@@ -7,15 +7,18 @@ use std::{
     sync::Arc,
 };
 
-use minicbor::{Decoder, data::Int};
+use aws_lc_rs::digest;
+use minicbor::{Decoder, Encoder, data::Int};
 use rustls::SignatureScheme;
 use snafu::Snafu;
 
 use crate::{
+    address::{Description, MAX_LEARNED, MAX_NAMES, NamedPort},
     cbor,
-    id::{MeshId, NodeId},
+    id::{MeshId, NodeId, StatementId},
     key::{Algorithm, IdentityKey, PublicKey, Usage},
     secret::{SecretId, StealthSecret},
+    trust::NodeType,
 };
 
 // spec: MWIR#signed-statements
@@ -42,6 +45,30 @@ mod field {
     pub(super) const ADDRESSES: i64 = 5;
     pub(super) const LATEST_NUMBER: i64 = 6;
     pub(super) const LATEST_ID: i64 = 7;
+    pub(super) const DESCRIPTION: i64 = 8;
+    pub(super) const LEARNED: i64 = 9;
+    pub(super) const NAMES: i64 = 10;
+
+    // spec: MWIR#approvals
+    pub(super) const APPROVED: i64 = 4;
+    pub(super) const HOST: i64 = 5;
+    pub(super) const CAN_ADMIT: i64 = 6;
+    pub(super) const ADMITTED_BY: i64 = 7;
+
+    // spec: MWIR#distrust-entries
+    pub(super) const DISTRUSTED: i64 = 4;
+    pub(super) const ENTRIES_KEPT: i64 = 5;
+    pub(super) const APPROVALS_KEPT: i64 = 6;
+    pub(super) const LAST_HEARD: i64 = -1;
+
+    // spec: MWIR#departures
+    pub(super) const APPROVALS_MADE: i64 = 4;
+
+    // spec: MWIR#confirmations
+    pub(super) const ENTRY: i64 = 4;
+
+    // spec: MWIR#secret-endings
+    pub(super) const ENDED: i64 = 4;
 }
 
 // spec: MWIR#signed-statements
@@ -49,6 +76,11 @@ mod kind {
     pub(super) const MESH_KEY: u64 = 1;
     pub(super) const STEALTH_SECRET: u64 = 2;
     pub(super) const ANNOUNCEMENT: u64 = 3;
+    pub(super) const APPROVAL: u64 = 4;
+    pub(super) const DISTRUST: u64 = 5;
+    pub(super) const DEPARTURE: u64 = 6;
+    pub(super) const CONFIRMATION: u64 = 7;
+    pub(super) const SECRET_ENDING: u64 = 8;
 }
 
 /// Why a statement is to be disregarded.
@@ -56,8 +88,6 @@ mod kind {
 pub enum Invalid {
     #[snafu(display("not encoded as a statement is"))]
     Encoding,
-    #[snafu(display("a statement of a kind not known here"))]
-    UnknownKind,
     #[snafu(display("a field is missing, or is of the wrong type or length"))]
     Field,
     #[snafu(display("the key it came with is not its signer's"))]
@@ -97,6 +127,11 @@ pub struct AnnouncementNumber {
 pub struct Announcement {
     pub number: AnnouncementNumber,
     pub addresses: Vec<SocketAddr>,
+    /// Addresses that others have seen the node at, and it does not know as its
+    /// own.
+    pub learned: Vec<SocketAddr>,
+    pub names: Vec<NamedPort>,
+    pub description: Option<Description>,
     pub latest_secret: LatestSecret,
 }
 
@@ -107,17 +142,88 @@ pub struct LatestSecret {
     pub id: SecretId,
 }
 
+/// That a node belongs to the mesh.
+// spec: MTRU#approvals
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Approval {
+    pub node: NodeId,
+    pub node_type: NodeType,
+    pub admitted_by: NodeId,
+}
+
+/// That a node is not to be trusted.
+// spec: MTRU#distrust-entries
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DistrustEntry {
+    pub node: NodeId,
+    /// The entries by that node that stay in force.
+    pub entries_kept: Vec<StatementId>,
+    /// The approvals by that node that go on counting.
+    pub approvals_kept: Vec<StatementId>,
+    /// The latest announcement heard from a device that has been silent for a
+    /// year, which is given only where that is the reason for the entry.
+    pub last_heard: Option<AnnouncementNumber>,
+}
+
+/// That the signer has left the mesh for good.
+// spec: MTRU#departure
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Departure {
+    /// Every approval the signer made.
+    pub approvals: Vec<StatementId>,
+}
+
+/// That the signer applies a distrust entry against a host node.
+// spec: MWIR#confirmations
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Confirmation {
+    pub entry: StatementId,
+}
+
+/// That former stealth secrets are no longer to be accepted.
+// spec: MWIR#secret-endings
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretEnding {
+    pub secrets: Vec<SecretId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     MeshKey(MeshKeyStatement),
     Secret(SecretStatement),
     Announcement(Announcement),
+    Approval(Approval),
+    Distrust(DistrustEntry),
+    Departure(Departure),
+    Confirmation(Confirmation),
+    SecretEnding(SecretEnding),
+    /// A kind not known here, which is only to be passed on.
+    // spec: MWIR#unknown-kinds
+    Unknown,
+}
+
+impl Content {
+    /// Whether nodes decide from it whom they trust.
+    // spec: MWIR#trust-statement
+    pub fn is_about_trust(&self) -> bool {
+        match self {
+            Self::Approval(_) | Self::Distrust(_) | Self::Departure(_) | Self::Confirmation(_) => {
+                true
+            }
+            Self::MeshKey(_)
+            | Self::Secret(_)
+            | Self::Announcement(_)
+            | Self::SecretEnding(_)
+            | Self::Unknown => false,
+        }
+    }
 }
 
 /// A statement whose signature has been checked.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Statement {
     encoded: Arc<[u8]>,
+    id: StatementId,
     mesh: MeshId,
     signer: NodeId,
     content: Content,
@@ -129,6 +235,7 @@ pub struct Statement {
 impl fmt::Debug for Statement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Statement")
+            .field("id", &self.id)
             .field("mesh", &self.mesh)
             .field("signer", &self.signer)
             .field("content", &self.content)
@@ -148,6 +255,7 @@ impl Statement {
         });
         Self {
             encoded: encoded.into(),
+            id: statement_id(&body),
             mesh,
             signer: identity.node_id(),
             content,
@@ -166,6 +274,11 @@ impl Statement {
         &self.encoded
     }
 
+    // spec: MWIR#statement-id
+    pub fn id(&self) -> StatementId {
+        self.id
+    }
+
     pub fn mesh(&self) -> MeshId {
         self.mesh
     }
@@ -174,8 +287,10 @@ impl Statement {
         self.signer
     }
 
-    /// What the statement says, unless it has a field that limits what it says
-    /// in a way not known here. Such a statement is only to be passed on.
+    /// What the statement says, unless it is of a kind not known here or has a
+    /// field that limits what it says in a way not known here. Such a statement
+    /// is only to be passed on.
+    // spec: MWIR#unknown-kinds
     // spec: MWIR#unknown-fields
     pub fn understood(&self) -> Option<&Content> {
         (!self.limited).then_some(&self.content)
@@ -302,11 +417,21 @@ impl<'a> Unverified<'a> {
         if !key.verifies(&[CONTEXT, self.body].concat(), self.signature) {
             return Err(Invalid::Signature);
         }
+        // spec: MWIR#unknown-kinds
         // spec: MWIR#unknown-fields
-        // None of the kinds known here has a negative field of its own.
-        let limited = self.fields.0.keys().any(|field| *field < 0);
+        let own = match content {
+            Content::Distrust(_) => Some(i128::from(field::LAST_HEARD)),
+            _ => None,
+        };
+        let limited = content == Content::Unknown
+            || self
+                .fields
+                .0
+                .keys()
+                .any(|field| *field < 0 && Some(*field) != own);
         Ok(Statement {
             encoded: self.encoded.into(),
+            id: statement_id(self.body),
             mesh,
             signer: self.signer,
             content,
@@ -346,6 +471,35 @@ impl<'a> Fields<'a> {
 
     fn unsigned(&self, field: i64) -> Result<u64, Invalid> {
         self.get(field)?.u64().map_err(|_| Invalid::Field)
+    }
+
+    fn boolean(&self, field: i64) -> Result<bool, Invalid> {
+        self.get(field)?.bool().map_err(|_| Invalid::Field)
+    }
+
+    fn node(&self, field: i64) -> Result<NodeId, Invalid> {
+        self.array(field).map(NodeId::from_bytes)
+    }
+
+    fn statements(&self, field: i64) -> Result<Vec<StatementId>, Invalid> {
+        self.list(field, |item| {
+            decode_array(item).map(StatementId::from_bytes)
+        })
+    }
+
+    // spec: MWIR#announcements
+    fn announcement_number(&self, field: i64) -> Result<AnnouncementNumber, Invalid> {
+        let number = self.list(field, |item| item.u64().map_err(|_| Invalid::Field))?;
+        let [counter, sequence] = number[..] else {
+            return Err(Invalid::Field);
+        };
+        Ok(AnnouncementNumber { counter, sequence })
+    }
+
+    /// One that breaks the rules for a description counts as absent.
+    // spec: MWIR#announcements
+    fn description(&self, field: i64) -> Option<Description> {
+        self.get(field).ok()?.str().ok()?.parse().ok()
     }
 
     fn bytes(&self, field: i64) -> Result<&'a [u8], Invalid> {
@@ -393,28 +547,88 @@ impl<'a> Fields<'a> {
                 secret: StealthSecret::from_bytes(self.array(field::SECRET)?),
             }),
             kind::ANNOUNCEMENT => Content::Announcement(Announcement {
-                number: {
-                    let number = self.list(field::ANNOUNCEMENT_NUMBER, |item| {
-                        item.u64().map_err(|_| Invalid::Field)
-                    })?;
-                    let [counter, sequence] = number[..] else {
-                        return Err(Invalid::Field);
-                    };
-                    AnnouncementNumber { counter, sequence }
-                },
+                number: self.announcement_number(field::ANNOUNCEMENT_NUMBER)?,
                 addresses: self.list(field::ADDRESSES, decode_address)?,
+                learned: {
+                    let mut learned = self.list(field::LEARNED, decode_address)?;
+                    learned.truncate(MAX_LEARNED);
+                    learned
+                },
+                names: {
+                    let mut names = self.list(field::NAMES, decode_name)?;
+                    names.truncate(MAX_NAMES);
+                    names.into_iter().flatten().collect()
+                },
+                description: self.description(field::DESCRIPTION),
                 latest_secret: LatestSecret {
                     number: self.unsigned(field::LATEST_NUMBER)?,
                     id: SecretId::from_bytes(self.array(field::LATEST_ID)?),
                 },
             }),
-            _ => return Err(Invalid::UnknownKind),
+            // spec: MWIR#approvals
+            kind::APPROVAL => Content::Approval(Approval {
+                node: self.node(field::APPROVED)?,
+                node_type: NodeType {
+                    host: self.boolean(field::HOST)?,
+                    signer: self.boolean(field::CAN_ADMIT)?,
+                },
+                admitted_by: self.node(field::ADMITTED_BY)?,
+            }),
+            // spec: MWIR#distrust-entries
+            kind::DISTRUST => Content::Distrust(DistrustEntry {
+                node: self.node(field::DISTRUSTED)?,
+                entries_kept: self.statements(field::ENTRIES_KEPT)?,
+                approvals_kept: self.statements(field::APPROVALS_KEPT)?,
+                last_heard: self
+                    .0
+                    .contains_key(&field::LAST_HEARD.into())
+                    .then(|| self.announcement_number(field::LAST_HEARD))
+                    .transpose()?,
+            }),
+            // spec: MWIR#departures
+            kind::DEPARTURE => Content::Departure(Departure {
+                approvals: self.statements(field::APPROVALS_MADE)?,
+            }),
+            // spec: MWIR#confirmations
+            kind::CONFIRMATION => Content::Confirmation(Confirmation {
+                entry: StatementId::from_bytes(self.array(field::ENTRY)?),
+            }),
+            // spec: MWIR#secret-endings
+            kind::SECRET_ENDING => Content::SecretEnding(SecretEnding {
+                secrets: self.list(field::ENDED, |item| {
+                    decode_array(item).map(SecretId::from_bytes)
+                })?,
+            }),
+            // spec: MWIR#unknown-kinds
+            _ => Content::Unknown,
         })
     }
 }
 
+// spec: MWIR#statement-id
+fn statement_id(body: &[u8]) -> StatementId {
+    let digest = digest::digest(&digest::SHA256, body);
+    StatementId::from_bytes(digest.as_ref().try_into().expect("SHA-256 gives 32 bytes"))
+}
+
+fn decode_array<const N: usize>(decoder: &mut Decoder<'_>) -> Result<[u8; N], Invalid> {
+    let bytes = decoder.bytes().map_err(|_| Invalid::Field)?;
+    bytes.try_into().map_err(|_| Invalid::Field)
+}
+
+/// A name of the right type, or nothing where what it holds is no DNS name.
 // spec: MWIR#announcements
-fn decode_address(decoder: &mut Decoder<'_>) -> Result<SocketAddr, Invalid> {
+pub(crate) fn decode_name(decoder: &mut Decoder<'_>) -> Result<Option<NamedPort>, Invalid> {
+    if !matches!(decoder.array(), Ok(Some(2))) {
+        return Err(Invalid::Field);
+    }
+    let name = decoder.str().map_err(|_| Invalid::Field)?;
+    let port = decoder.u16().map_err(|_| Invalid::Field)?;
+    Ok(name.parse().ok().map(|name| NamedPort { name, port }))
+}
+
+// spec: MWIR#announcements
+pub(crate) fn decode_address(decoder: &mut Decoder<'_>) -> Result<SocketAddr, Invalid> {
     if !matches!(decoder.array(), Ok(Some(2))) {
         return Err(Invalid::Field);
     }
@@ -430,12 +644,62 @@ fn decode_address(decoder: &mut Decoder<'_>) -> Result<SocketAddr, Invalid> {
     Ok(SocketAddr::new(ip, port))
 }
 
+type Encoding = Result<(), minicbor::encode::Error<std::convert::Infallible>>;
+
+// spec: MWIR#announcements
+pub(crate) fn encode_addresses(
+    out: &mut Encoder<&mut Vec<u8>>,
+    addresses: &[SocketAddr],
+) -> Encoding {
+    out.array(addresses.len() as u64)?;
+    for address in addresses {
+        out.array(2)?;
+        match address.ip() {
+            IpAddr::V4(ip) => out.bytes(&ip.octets())?,
+            IpAddr::V6(ip) => out.bytes(&ip.octets())?,
+        };
+        out.u16(address.port())?;
+    }
+    Ok(())
+}
+
+// spec: MWIR#announcements
+pub(crate) fn encode_names(out: &mut Encoder<&mut Vec<u8>>, names: &[NamedPort]) -> Encoding {
+    out.array(names.len() as u64)?;
+    for named in names {
+        out.array(2)?.str(named.name.as_str())?.u16(named.port)?;
+    }
+    Ok(())
+}
+
+fn encode_number(out: &mut Encoder<&mut Vec<u8>>, number: AnnouncementNumber) -> Encoding {
+    out.array(2)?.u64(number.counter)?.u64(number.sequence)?;
+    Ok(())
+}
+
+fn encode_statements(out: &mut Encoder<&mut Vec<u8>>, statements: &[StatementId]) -> Encoding {
+    out.array(statements.len() as u64)?;
+    for statement in statements {
+        out.bytes(statement.as_bytes())?;
+    }
+    Ok(())
+}
+
 // spec: MWIR#signed-statements
 fn encode_body(signer: NodeId, mesh: MeshId, content: &Content) -> Vec<u8> {
     let (kind, own_fields) = match content {
         Content::MeshKey(_) => (kind::MESH_KEY, 4),
         Content::Secret(_) => (kind::STEALTH_SECRET, 2),
-        Content::Announcement(_) => (kind::ANNOUNCEMENT, 4),
+        Content::Announcement(said) => (
+            kind::ANNOUNCEMENT,
+            6 + u64::from(said.description.is_some()),
+        ),
+        Content::Approval(_) => (kind::APPROVAL, 4),
+        Content::Distrust(said) => (kind::DISTRUST, 3 + u64::from(said.last_heard.is_some())),
+        Content::Departure(_) => (kind::DEPARTURE, 1),
+        Content::Confirmation(_) => (kind::CONFIRMATION, 1),
+        Content::SecretEnding(_) => (kind::SECRET_ENDING, 1),
+        Content::Unknown => unreachable!("a node signs no kind that it does not know"),
     };
     cbor::encode(|out| {
         out.map(3 + own_fields)?;
@@ -461,25 +725,47 @@ fn encode_body(signer: NodeId, mesh: MeshId, content: &Content) -> Vec<u8> {
                 out.i64(field::SECRET)?.bytes(said.secret.as_bytes())?;
             }
             Content::Announcement(said) => {
-                out.i64(field::ANNOUNCEMENT_NUMBER)?
-                    .array(2)?
-                    .u64(said.number.counter)?
-                    .u64(said.number.sequence)?;
-                out.i64(field::ADDRESSES)?
-                    .array(said.addresses.len() as u64)?;
-                for address in &said.addresses {
-                    out.array(2)?;
-                    match address.ip() {
-                        IpAddr::V4(ip) => out.bytes(&ip.octets())?,
-                        IpAddr::V6(ip) => out.bytes(&ip.octets())?,
-                    };
-                    out.u16(address.port())?;
-                }
+                encode_number(out.i64(field::ANNOUNCEMENT_NUMBER)?, said.number)?;
+                encode_addresses(out.i64(field::ADDRESSES)?, &said.addresses)?;
                 out.i64(field::LATEST_NUMBER)?
                     .u64(said.latest_secret.number)?;
                 out.i64(field::LATEST_ID)?
                     .bytes(said.latest_secret.id.as_bytes())?;
+                if let Some(description) = &said.description {
+                    out.i64(field::DESCRIPTION)?.str(description.as_str())?;
+                }
+                encode_addresses(out.i64(field::LEARNED)?, &said.learned)?;
+                encode_names(out.i64(field::NAMES)?, &said.names)?;
             }
+            Content::Approval(said) => {
+                out.i64(field::APPROVED)?.bytes(said.node.as_bytes())?;
+                out.i64(field::HOST)?.bool(said.node_type.host)?;
+                out.i64(field::CAN_ADMIT)?.bool(said.node_type.signer)?;
+                out.i64(field::ADMITTED_BY)?
+                    .bytes(said.admitted_by.as_bytes())?;
+            }
+            Content::Distrust(said) => {
+                out.i64(field::DISTRUSTED)?.bytes(said.node.as_bytes())?;
+                encode_statements(out.i64(field::ENTRIES_KEPT)?, &said.entries_kept)?;
+                encode_statements(out.i64(field::APPROVALS_KEPT)?, &said.approvals_kept)?;
+                // Deterministic encoding puts negative keys after the others.
+                if let Some(number) = said.last_heard {
+                    encode_number(out.i64(field::LAST_HEARD)?, number)?;
+                }
+            }
+            Content::Departure(said) => {
+                encode_statements(out.i64(field::APPROVALS_MADE)?, &said.approvals)?;
+            }
+            Content::Confirmation(said) => {
+                out.i64(field::ENTRY)?.bytes(said.entry.as_bytes())?;
+            }
+            Content::SecretEnding(said) => {
+                out.i64(field::ENDED)?.array(said.secrets.len() as u64)?;
+                for secret in &said.secrets {
+                    out.bytes(secret.as_bytes())?;
+                }
+            }
+            Content::Unknown => {}
         }
         Ok(())
     })
@@ -508,7 +794,7 @@ mod tests {
         IdentityKey::from_seed(&[1; 32])
     }
 
-    fn contents() -> [Content; 3] {
+    fn contents() -> [Content; 9] {
         [
             Content::MeshKey(MeshKeyStatement {
                 counter: 70_000,
@@ -529,10 +815,51 @@ mod tests {
                     "10.1.2.3:6374".parse().unwrap(),
                     "[2001:db8::1]:6374".parse().unwrap(),
                 ],
+                learned: vec!["192.0.2.1:6374".parse().unwrap()],
+                names: vec![NamedPort {
+                    name: "central.example.org".parse().unwrap(),
+                    port: 7000,
+                }],
+                description: Some("Central, Suva".parse().unwrap()),
                 latest_secret: LatestSecret {
                     number: 1,
                     id: SecretId::from_bytes([9; 16]),
                 },
+            }),
+            Content::Approval(Approval {
+                node: NodeId::from_bytes([7; 32]),
+                node_type: NodeType {
+                    host: false,
+                    signer: true,
+                },
+                admitted_by: NodeId::from_bytes([8; 32]),
+            }),
+            Content::Distrust(DistrustEntry {
+                node: NodeId::from_bytes([7; 32]),
+                entries_kept: vec![StatementId::from_bytes([1; 32])],
+                approvals_kept: vec![
+                    StatementId::from_bytes([2; 32]),
+                    StatementId::from_bytes([3; 32]),
+                ],
+                last_heard: None,
+            }),
+            Content::Distrust(DistrustEntry {
+                node: NodeId::from_bytes([7; 32]),
+                entries_kept: vec![],
+                approvals_kept: vec![],
+                last_heard: Some(AnnouncementNumber {
+                    counter: 70_000,
+                    sequence: 3,
+                }),
+            }),
+            Content::Departure(Departure {
+                approvals: vec![StatementId::from_bytes([2; 32])],
+            }),
+            Content::Confirmation(Confirmation {
+                entry: StatementId::from_bytes([1; 32]),
+            }),
+            Content::SecretEnding(SecretEnding {
+                secrets: vec![SecretId::from_bytes([9; 16])],
             }),
         ]
     }
@@ -541,6 +868,11 @@ mod tests {
     // spec: MWIR#mesh-key-statements
     // spec: MWIR#stealth-secret-statements
     // spec: MWIR#announcements
+    // spec: MWIR#approvals
+    // spec: MWIR#distrust-entries
+    // spec: MWIR#departures
+    // spec: MWIR#confirmations
+    // spec: MWIR#secret-endings
     #[test]
     fn a_statement_reads_back_as_it_was_signed() {
         let identity = identity();
@@ -587,7 +919,7 @@ mod tests {
     fn odd(
         skip: Option<i64>,
         extra: u64,
-        more: impl FnOnce(&mut Out<'_>) -> Result<(), minicbor::encode::Error<std::convert::Infallible>>,
+        more: impl FnOnce(&mut Out<'_>) -> Encoding,
     ) -> Result<Statement, Invalid> {
         let identity = identity();
         let fields: [(i64, Vec<u8>); 5] = [
@@ -660,21 +992,99 @@ mod tests {
         }
     }
 
-    // spec: MWIR#signed-statements
-    #[test]
-    fn a_kind_not_known_here_is_disregarded() {
+    /// A statement with these fields after the three that every kind has.
+    fn made(
+        kind: u64,
+        fields: u64,
+        more: impl FnOnce(&mut Out<'_>) -> Encoding,
+    ) -> Result<Statement, Invalid> {
         let identity = identity();
         let body = cbor::encode(|out| {
-            out.map(3)?;
-            out.i64(1)?.u64(99)?;
+            out.map(3 + fields)?;
+            out.i64(1)?.u64(kind)?;
             out.i64(2)?.bytes(MESH.as_bytes())?;
             out.i64(3)?.bytes(identity.node_id().as_bytes())?;
-            Ok(())
+            more(out)
         });
-        assert_eq!(
-            Statement::verify(&sign_body(&identity, &body), identity.public()),
-            Err(Invalid::UnknownKind)
-        );
+        Statement::verify(&sign_body(&identity, &body), identity.public())
+    }
+
+    // spec: MWIR#unknown-kinds
+    #[test]
+    fn a_kind_not_known_here_can_only_be_passed_on() {
+        let statement = made(99, 0, |_| Ok(())).unwrap();
+        assert_eq!(statement.understood(), None);
+        assert_eq!(statement.unlimited(), &Content::Unknown);
+    }
+
+    // spec: MWIR#distrust-entries
+    #[test]
+    fn an_entry_against_a_silent_device_is_understood_and_one_limited_otherwise_is_not() {
+        let entry = |limit: i64| {
+            made(5, 4, |out| {
+                out.i64(4)?.bytes(&[7; 32])?;
+                out.i64(5)?.array(0)?;
+                out.i64(6)?.array(0)?;
+                out.i64(limit)?.array(2)?.u64(1)?.u64(2)?;
+                Ok(())
+            })
+            .unwrap()
+        };
+        assert!(entry(-1).understood().is_some());
+        assert_eq!(entry(-2).understood(), None);
+    }
+
+    fn announced(
+        fields: u64,
+        more: impl FnOnce(&mut Out<'_>) -> Encoding,
+    ) -> Result<Announcement, Invalid> {
+        made(3, 4 + fields, |out| {
+            out.i64(4)?.array(2)?.u64(1)?.u64(2)?;
+            out.i64(5)?.array(0)?;
+            out.i64(6)?.u64(0)?;
+            out.i64(7)?.bytes(&[9; 16])?;
+            more(out)
+        })
+        .map(|statement| match statement.understood() {
+            Some(Content::Announcement(said)) => said.clone(),
+            other => panic!("an announcement, not {other:?}"),
+        })
+    }
+
+    // spec: MWIR#announcements
+    #[test]
+    fn what_an_announcement_gives_wrongly_is_left_out_of_it() {
+        let empty = |out: &mut Out<'_>| {
+            out.i64(9)?.array(0)?;
+            out.i64(10)?.array(0)?;
+            Ok(())
+        };
+        assert!(announced(2, empty).unwrap().addresses.is_empty());
+        for bad in ["", "two\nlines", &"a".repeat(129)] {
+            let said = announced(3, |out| {
+                out.i64(8)?.str(bad)?;
+                empty(out)
+            });
+            assert_eq!(said.unwrap().description, None, "{bad:?}");
+        }
+
+        let said = announced(2, |out| {
+            out.i64(9)?.array(9)?;
+            for last in 0..9 {
+                out.array(2)?.bytes(&[192, 0, 2, last])?.u16(6374)?;
+            }
+            out.i64(10)?.array(10)?;
+            for name in ["a", "not a name", "b", "c", "d", "e", "f", "g", "h", "i"] {
+                out.array(2)?.str(name)?.u16(6374)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(said.learned.len(), 8);
+        let names: Vec<_> = said.names.iter().map(|named| named.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e", "f", "g"]);
+
+        assert_eq!(announced(0, |_| Ok(())), Err(Invalid::Field));
     }
 
     // spec: MWIR#algorithms
