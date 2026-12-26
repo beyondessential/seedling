@@ -511,7 +511,10 @@ async fn a_run_that_gets_no_further_for_an_hour_fails_and_the_next_has_its_turn(
             "not within the hour"
         );
         h.advance(MINUTE).await;
-        // The run that waited has been waiting for longer than that already.
+        h.until("the run was not ended within the hour", || {
+            h.status(OwnType::Logs).last_run.is_some()
+        })
+        .await;
         h.runner.held().await;
 
         let status = h.status(OwnType::Logs);
@@ -566,6 +569,9 @@ async fn an_upload_that_gets_on_at_all_within_each_hour_is_not_stalled() {
         settled().await;
         assert!(h.status(OwnType::Logs).running.is_some(), "before {line}");
     }
+    h.advance(50 * MINUTE).await;
+    settled().await;
+    assert!(h.status(OwnType::Logs).running.is_some());
     h.runner.release();
     h.idle().await;
     assert_eq!(
