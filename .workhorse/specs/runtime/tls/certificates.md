@@ -134,12 +134,13 @@ The runtime MUST refuse a policy whose exact hostname is an internal name and wh
 
 ### Conflicting pins
 
-A site ingress pins its hostname when its [TLS provisioning mode](../site-resources.md#tls-provisioning-modes) is a strategy.
-The runtime MUST refuse, changing nothing, a request that would leave two pins of one hostname naming different strategies, where each pin is an exact policy or a site ingress that pins its hostname.
-The refusal MUST name the other pin.
+A site ingress pins its hostname while its [TLS provisioning mode](../site-resources.md#tls-provisioning-modes) is a strategy and it [declares](#managed-hostname) the hostname.
+The runtime MUST refuse, changing nothing, a request that would leave two of these naming different strategies for one hostname: the exact policies, and the modes of the site ingresses with that hostname, whether or not each declares it at the time.
+The refusal MUST name the policy or site ingress it conflicts with.
 
 > [!NOTE]
 > A hostname has one certificate however many ingresses serve it, so two strategies chosen for the same hostname cannot both be meant.
+> Counting a site ingress that declares nothing yet means that attaching to it later cannot bring a conflict about.
 > A wildcard policy is not a conflict, since a choice made for one hostname is the more specific.
 
 ### Policy changes
