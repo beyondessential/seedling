@@ -12,7 +12,7 @@ use std::{
 
 use futures_util::FutureExt;
 use ipnet::IpNet;
-use jiff::Timestamp;
+use parking_lot::RwLock;
 use seedling_protocol::{
     actor::Actor,
     error::{ErrorCode, OiError},
@@ -22,7 +22,7 @@ use seedling_protocol::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::{
-    sync::{Mutex, Notify, watch},
+    sync::{Mutex, Notify},
     time::{sleep, timeout},
 };
 use tracing::{error, info, warn};
@@ -89,21 +89,6 @@ pub trait MeshProcess: Send + Sync + 'static {
     fn ask<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Value, AskError>>;
 }
 
-/// Whether the runtime has the mesh process answering it.
-#[derive(Debug, Clone)]
-enum Reached {
-    /// It doesn't, and this is why.
-    No(String),
-    Yes(Hello),
-}
-
-/// The mesh process that is running.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Running {
-    pub version: String,
-    pub started_at: Timestamp,
-}
-
 pub struct Mesh {
     process: Arc<dyn MeshProcess>,
     db: DbHandle,
@@ -111,7 +96,8 @@ pub struct Mesh {
     /// Whether the secret key is kept sealed, and so whether these keys are.
     sealed: bool,
     own_networks: Vec<IpNet>,
-    reached: watch::Sender<Reached>,
+    /// The mesh process as it was when reached, or why there's none that answers.
+    reached: RwLock<Result<Hello, String>>,
     /// What this mesh process was last told. Held while telling it, so that
     /// nothing said earlier arrives later.
     told: Mutex<Option<Told>>,
@@ -134,14 +120,13 @@ impl Mesh {
         sealed: bool,
         own_networks: Vec<IpNet>,
     ) -> Arc<Self> {
-        let reached = Reached::No("the daemon has yet to reach it".into());
         Arc::new(Self {
             process,
             db,
             events,
             sealed,
             own_networks,
-            reached: watch::Sender::new(reached),
+            reached: RwLock::new(Err("the daemon has yet to reach it".into())),
             told: Mutex::default(),
             again: Notify::new(),
         })
@@ -186,7 +171,7 @@ impl Mesh {
         if let Err(e) = filed {
             error!("cannot hold mesh_unavailable: {e}");
         }
-        self.reached.send_replace(Reached::No(why));
+        *self.reached.write() = Err(why);
     }
 
     /// Start and direct the mesh process, and record what it reports, until
@@ -329,7 +314,7 @@ impl Mesh {
             if let Some(hello) = hello.take() {
                 info!(version = hello.version, "directing the mesh process");
                 *reached = true;
-                self.reached.send_replace(Reached::Yes(hello));
+                *self.reached.write() = Ok(hello);
             }
             for report in watched.reports {
                 let taken = Taken {
@@ -430,14 +415,8 @@ impl Mesh {
     }
 
     /// The mesh process that is running, or why there's none that answers.
-    pub fn running(&self) -> Result<Running, String> {
-        match &*self.reached.borrow() {
-            Reached::No(why) => Err(why.clone()),
-            Reached::Yes(hello) => Ok(Running {
-                version: hello.version.clone(),
-                started_at: hello.started_at,
-            }),
-        }
+    pub fn running(&self) -> Result<Hello, String> {
+        self.reached.read().clone()
     }
 
     /// The libraries the mesh process uses that have been replaced since it
@@ -538,30 +517,23 @@ impl Mesh {
 
     // spec: MSHM#replacing-the-mesh-process
     pub async fn replace(&self, actor: &Arc<Actor>) -> Result<Value, OiError> {
-        let former = match &*self.reached.borrow() {
-            Reached::Yes(hello) => Some(hello.clone()),
-            Reached::No(_) => None,
-        };
         let replaced = async {
-            // One that isn't being followed may be running all the same.
-            let running = match former {
-                Some(former) => Some(former),
-                None => self.ask_for::<Hello>(HELLO, &(), TRY_EVERY).await.ok(),
+            let former = match self.running() {
+                Ok(former) => Some(former),
+                // One that isn't being followed may be running all the same.
+                Err(_) => self.ask_for::<Hello>(HELLO, &(), TRY_EVERY).await.ok(),
             };
             if let Err(e) = self.process.replace().await {
                 return Err(e.to_string());
             }
             loop {
                 self.again.notify_one();
-                match &*self.reached.borrow() {
-                    Reached::Yes(new)
-                        if running
-                            .as_ref()
-                            .is_none_or(|former| former.started_at != new.started_at) =>
-                    {
-                        return Ok((new.clone(), running));
-                    }
-                    _ => {}
+                if let Ok(new) = self.running()
+                    && former
+                        .as_ref()
+                        .is_none_or(|f| f.started_at != new.started_at)
+                {
+                    return Ok((new, former));
                 }
                 sleep(TRY_EVERY).await;
             }
