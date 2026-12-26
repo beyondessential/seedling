@@ -13,6 +13,16 @@ import type { ReactNode } from "react";
 import type { MeshNodeSummary, MeshNodeType } from "../../lib/types";
 
 export const mono = { fontFamily: "monospace" };
+export const secondary = { color: "text.secondary" };
+
+/** A name or an address within other text. */
+export function Mono({ children }: { children: ReactNode }) {
+  return (
+    <Box component="span" sx={mono}>
+      {children}
+    </Box>
+  );
+}
 
 export const TYPE_NAMES: Record<MeshNodeType, string> = {
   host_signer: "Host signer",
@@ -86,16 +96,12 @@ export function TableSection({
 // spec: MADR#descriptions
 export function NodeName({ node }: { node: MeshNodeSummary }) {
   if (node.description === null) {
-    return (
-      <Box component="span" sx={mono}>
-        {node.mesh_name}
-      </Box>
-    );
+    return <Mono>{node.mesh_name}</Mono>;
   }
   return (
     <>
       {node.description}
-      <Typography variant="caption" sx={{ ...mono, display: "block", color: "text.secondary" }}>
+      <Typography variant="caption" sx={{ ...mono, ...secondary, display: "block" }}>
         {node.mesh_name}
       </Typography>
     </>
@@ -107,9 +113,7 @@ export function NodeInText({ node }: { node: MeshNodeSummary }) {
   return (
     <>
       {node.description !== null && <strong>{node.description} </strong>}
-      <Box component="span" sx={mono}>
-        {node.mesh_name}
-      </Box>
+      <Mono>{node.mesh_name}</Mono>
     </>
   );
 }

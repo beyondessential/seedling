@@ -20,7 +20,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { HostPanel, type Departed } from "../components/mesh/HostPanel";
 import { InviteDialog } from "../components/mesh/InviteDialog";
 import { JoinDialog, JoinOutcome, JoinPanel, useJoin } from "../components/mesh/JoinDialog";
-import { listOf, mono, nameOf } from "../components/mesh/nodes";
+import { listOf, Mono, mono, nameOf } from "../components/mesh/nodes";
 import { InvitesTable, NodeTables } from "../components/mesh/NodeTables";
 import { RemoveDialog } from "../components/mesh/RemoveDialog";
 import { OiErrorAlert } from "../components/OiErrorAlert";
@@ -329,9 +329,7 @@ function PendingRemoval({
         </strong>
         <div>
           This server still trusts{" "}
-          <Box component="span" sx={mono}>
-            {node.mesh_name}
-          </Box>
+          <Mono>{node.mesh_name}</Mono>
           . Remove it here too?
         </div>
       </Alert>

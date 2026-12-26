@@ -9,7 +9,7 @@ import { IconActionButton, OutlinedActionButton } from "../ActionButton";
 import { ActionDialog } from "../ActionDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { OiErrorAlert } from "../OiErrorAlert";
-import { listOf, mono, TYPE_NAMES } from "./nodes";
+import { listOf, Mono, mono, TYPE_NAMES } from "./nodes";
 
 type Open =
   | "description"
@@ -168,9 +168,7 @@ export function HostPanel({
             {status.description ?? "—"}
           </Row>
           <Row term="Mesh name">
-            <Box component="span" sx={mono}>
-              {primary?.mesh_name}
-            </Box>
+            <Mono>{primary?.mesh_name}</Mono>
           </Row>
           <Row term="Node type">{status.node_type ? TYPE_NAMES[status.node_type] : "unknown"}</Row>
           {status.canopy_nodes.length > 0 && (
@@ -181,9 +179,7 @@ export function HostPanel({
             action={<Edit what="DNS names" onClick={() => show("names", status.names.join("\n"))} />}
           >
             {status.names.length > 0 ? (
-              <Box component="span" sx={mono}>
-                {status.names.join(", ")}
-              </Box>
+              <Mono>{status.names.join(", ")}</Mono>
             ) : (
               "—"
             )}
@@ -244,9 +240,7 @@ export function HostPanel({
                 </>
               }
             >
-              <Box component="span" sx={mono}>
-                {identity.mesh_name}
-              </Box>
+              <Mono>{identity.mesh_name}</Mono>
               {identity.node_type !== status.node_type && identity.node_type && (
                 <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
                   {TYPE_NAMES[identity.node_type]}
@@ -373,9 +367,7 @@ export function HostPanel({
           safety="dangerous"
           consequence={
             <>
-              <Box component="span" sx={mono}>
-                {giveUp.mesh_name}
-              </Box>{" "}
+              <Mono>{giveUp.mesh_name}</Mono>{" "}
               stops working for good.
             </>
           }

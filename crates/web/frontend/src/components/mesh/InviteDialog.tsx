@@ -17,7 +17,7 @@ import { useOiAction } from "../../hooks/useOiAction";
 import type { MeshIssuedInvite, MeshNodeType, RunningMesh } from "../../lib/types";
 import { ActionDialog } from "../ActionDialog";
 import { CopyField } from "../CopyField";
-import { mono, TYPE_NAMES } from "./nodes";
+import { Mono, mono, secondary, TYPE_NAMES } from "./nodes";
 import { RadioCard } from "./RadioCard";
 
 const HOST_TYPES = [
@@ -27,7 +27,6 @@ const HOST_TYPES = [
 
 const DAYS = [1, 7, 30];
 
-const secondary = { color: "text.secondary" };
 const plainFieldset = { border: 0, p: 0, m: 0, minWidth: 0 };
 
 interface Issued {
@@ -128,9 +127,7 @@ export function InviteDialog({
         <Box component="ul" sx={{ listStyle: "none", p: 0, mt: 0.5, mb: 1.5 }}>
           {status.addresses.map(({ address, learned }) => (
             <Typography component="li" variant="body2" key={address}>
-              <Box component="span" sx={mono}>
-                {address}
-              </Box>{" "}
+              <Mono>{address}</Mono>{" "}
               {learned && (
                 <Typography component="span" variant="caption" sx={secondary}>
                   seen by other nodes

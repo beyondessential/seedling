@@ -6,9 +6,7 @@ import { formatRelative, formatUntil } from "../../lib/relative";
 import type { MeshInvite, MeshNode, MeshNodeSummary } from "../../lib/types";
 import { IconActionButton } from "../ActionButton";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { isDevice, isSigner, nameOf, NodeName, TableSection, TYPE_NAMES } from "./nodes";
-
-const secondary = { color: "text.secondary" };
+import { isDevice, isSigner, nameOf, NodeName, secondary, TableSection, TYPE_NAMES } from "./nodes";
 
 function At({ at, as = formatRelative }: { at: string; as?: (at: string) => string }) {
   return <span title={new Date(at).toLocaleString()}>{as(at)}</span>;
