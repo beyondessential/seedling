@@ -246,7 +246,7 @@ session mounts](#shell-session-mounts)).
 ## Metadata endpoint
 
 The runtime serves pods an HTTP endpoint of its own at
-`fd5e:XXYY:ZZWW:fffe::2`, port 80, which every pod container and shell
+`fd5e:XXYY:ZZWW:fffe::2`, port 7895, which every pod container and shell
 session container resolves as `localmeta` (injected with `--add-host`
 beside `localmount`). It is where a pod obtains a Canopy identity token
 for its app; see [`pod.canopy_oidc`](bsl-scripting.md#identity-tokens-podcanopy_oidc).
@@ -262,7 +262,7 @@ host](#pod-traffic-to-the-host) for it:
 
     iifname != "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 drop
     ...
-    iifname "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 tcp dport 80 accept
+    iifname "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 tcp dport 7895 accept
 
 The first rule keeps the uplinks, and the host itself over loopback,
 away from it; the second lets every pod bridge reach it. Every pod can
@@ -1088,7 +1088,7 @@ having already met the pod sources chain.
     iifname "sdp-*" ct state { established, related } accept
     iifname "sdp-*" ct mark & 0x04000000 == 0x04000000 accept
     iifname "sdp-*" icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
-    iifname "sdp-*" ip6 daddr <metadata endpoint> tcp dport 80 accept
+    iifname "sdp-*" ip6 daddr <metadata endpoint> tcp dport 7895 accept
     iifname "sdp-*" drop
     iifname "sdl-nat64" ct state { established, related } accept
     iifname "sdl-nat64" ip saddr 192.0.0.2 drop

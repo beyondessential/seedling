@@ -104,10 +104,11 @@ adds these rules on install and on every upgrade, whether or not ufw is enabled:
 | --- | --- | --- |
 | `ufw allow in on sdl-proxy to any port 7892 proto tcp` | certificates for the proxy | apps do not answer over HTTPS unless the proxy already holds their certificate |
 | `ufw allow in on sdl-resolver to any port 53` | DNS for the resolver | containers cannot resolve names outside the host |
-| `ufw allow in on sdp-+ to any port 80 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
+| `ufw allow in on sdp-+ to any port 7895 proto tcp` | the metadata endpoint for pods | apps cannot use the metadata endpoint |
 
 Each carries a comment beginning `Seedling:`, which `ufw status` shows. Removing
-the package deletes them.
+the package deletes them. An upgrade also deletes a rule an earlier release added
+that is no longer needed, such as the one for the metadata endpoint at port 80.
 
 - **After `ufw reset`, or where ufw was installed after Seedling**, run
   `sudo dpkg-reconfigure seedling` to add them. It restarts the daemon, as an

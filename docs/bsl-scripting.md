@@ -1044,10 +1044,10 @@ app.deployment("health").image("registry.example.com/health:1").reports_checks()
 - The app must declare a [Canopy type](#reporting-to-canopy-appcanopy_type), as for `canopy_oidc`.
 - A pod of the app's current definition is held to its current declaration; a job started inside an action keeps the one it started with.
 
-The container reports from `localmeta`, with a session token as for identity tokens, by `PUT /checks`:
+The container reports to `localmeta:7895`, with a session token as for identity tokens, by `PUT /checks`:
 
 ```sh
-curl -sf -X PUT -H "Metadata-Token: $session" -H 'Content-Type: application/json' http://localmeta/checks -d '{
+curl -sf -X PUT -H "Metadata-Token: $session" -H 'Content-Type: application/json' http://localmeta:7895/checks -d '{
   "valid_for": 300,
   "checks": [
     { "source": "alertd", "check": "tamanu-central:sync", "result": "passed" },
@@ -1084,12 +1084,12 @@ Behaviour:
 - Canopy grants relying parties to the app as a whole. A list narrows what one pod may ask for below that; it cannot widen it.
 - A pod of the app's current definition is held to the declaration that definition makes, so narrowing or withdrawing it takes effect without a restart. A Job started inside an action, and a shell session's job, keep the declaration they were started with.
 
-The container fetches a token from the metadata endpoint at `localmeta`, in two requests: one for a session token, then one for the identity token, which comes back as the bare token:
+The container fetches a token from the metadata endpoint at `localmeta:7895`, in two requests: one for a session token, then one for the identity token, which comes back as the bare token:
 
 ```sh
-session=$(curl -sf -X PUT -H 'Metadata-Token-TTL: 300' http://localmeta/session)
+session=$(curl -sf -X PUT -H 'Metadata-Token-TTL: 300' http://localmeta:7895/session)
 token=$(curl -sf -H "Metadata-Token: $session" \
-    'http://localmeta/identity-token?audience=https://reports.example.com')
+    'http://localmeta:7895/identity-token?audience=https://reports.example.com')
 ```
 
 A session token lasts the seconds asked for (at most 21600) and works for any number of requests from the same pod until it is refused, after which the container asks for a new one. Each identity token carries its own expiry; ask for a new one once it lapses.

@@ -19,7 +19,7 @@ use nftables::{
 };
 
 use seedling_core::system::{
-    POD_BRIDGE_PREFIX, PROXY_BRIDGE,
+    POD_BRIDGE_PREFIX, PROXY_BRIDGE, metadata_endpoint,
     translate::proxy::node_metadata_addr,
     types::{ForwardProto, IngressRule, MountRule, ServiceDnatRule},
 };
@@ -187,9 +187,12 @@ pub(super) fn match_metadata_endpoint(host_prefix: &Ipv6Net) -> Statement<'stati
     )
 }
 
-/// `tcp dport 80`, the metadata endpoint's port.
+/// `tcp dport <port>`, the metadata endpoint's port.
 pub(super) fn match_metadata_port() -> Statement<'static> {
-    match_eq(payload_expr("tcp", "dport"), Expression::Number(80))
+    match_eq(
+        payload_expr("tcp", "dport"),
+        Expression::Number(metadata_endpoint::PORT.into()),
+    )
 }
 
 /// A connection to the metadata endpoint leaves the translation table

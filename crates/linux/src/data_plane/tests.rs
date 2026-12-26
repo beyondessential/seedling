@@ -501,7 +501,7 @@ fn to_metadata_endpoint() -> serde_json::Value {
 }
 
 fn metadata_port() -> serde_json::Value {
-    json!({"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 80}})
+    json!({"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 7895}})
 }
 
 // spec: INFRA#pod-traffic-to-the-host
