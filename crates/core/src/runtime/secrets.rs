@@ -190,6 +190,11 @@ impl From<orion::errors::UnknownCryptoError> for Error {
 }
 
 impl Cipher {
+    /// A cipher under a key that is kept some other way than the secret key.
+    pub fn under(key: &key_file::Key) -> Result<Self, Error> {
+        Self::from_key(aead::SecretKey::try_from(&key.expose_secret()[..])?)
+    }
+
     fn from_key(key: aead::SecretKey) -> Result<Self, Error> {
         let subkey = |context: &[u8]| -> Result<auth::SecretKey, Error> {
             let mut bytes = [0u8; 32];

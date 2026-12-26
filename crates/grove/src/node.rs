@@ -30,7 +30,7 @@ use crate::{
     id::{MeshId, NodeId},
     key::{Accepted, IdentityKey, MeshKey},
     secret::{SecretId, StealthSecret},
-    state::{Asker, HeldSecret, State, StateError},
+    state::{Asker, Change, Happening, HeldSecret, State, StateError},
     statement::{
         Announcement, AnnouncementNumber, Content, MeshKeyStatement, SecretEnding, SecretStatement,
         Signed, Statement,
@@ -113,6 +113,27 @@ pub struct Announces {
 // spec: MJN#meshes-of-one
 pub fn begin(state: &dyn State, identity: &IdentityKey) -> Result<MeshId, StateError> {
     let (mesh, changes) = mesh_of_one(identity);
+    state.save(&changes)?;
+    Ok(mesh)
+}
+
+/// Begin a mesh of one in place of a node whose state or keys can't be read,
+/// saying that somebody asked for it.
+// spec: MPRC#unreadable-state
+pub fn begin_again(
+    state: &dyn State,
+    identity: &IdentityKey,
+    asked_by: &Asker,
+) -> Result<MeshId, StateError> {
+    let (mesh, mut changes) = mesh_of_one(identity);
+    changes.push(Change::Happened {
+        what: Happening::Left {
+            mesh,
+            previous: None,
+            node: identity.node_id(),
+        },
+        asked_by: asked_by.clone(),
+    });
     state.save(&changes)?;
     Ok(mesh)
 }

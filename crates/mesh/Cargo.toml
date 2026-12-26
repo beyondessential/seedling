@@ -1,0 +1,40 @@
+[package]
+name = "seedling-mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The process that keeps a host's place in a mesh"
+
+[lib]
+name = "seedling_mesh"
+
+[[bin]]
+name = "seedling-mesh"
+path = "src/main.rs"
+
+[dependencies]
+grove = { path = "../grove" }
+seedling-core = { path = "../core" }
+seedling-licences = { path = "../licences" }
+seedling-linux = { path = "../linux" }
+seedling-protocol = { path = "../protocol" }
+
+clap.workspace = true
+jiff.workspace = true
+lloggs.workspace = true
+noq.workspace = true
+rand.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+snafu.workspace = true
+socket2 = { version = "0.6.5", features = ["all"] }
+tokio.workspace = true
+tracing.workspace = true
+secrecy = "0.10.3"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"

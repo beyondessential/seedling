@@ -102,12 +102,17 @@ impl Cipher {
                     sealed: files.sealed.clone(),
                 });
             }
-            let generated = aead::SecretKey::generate()?;
-            key_from(generated.unprotected_as_ref()).ok_or(Error::BadEncoding)
+            generate()
         })?;
         let key = aead::SecretKey::try_from(&key.expose_secret()[..])?;
         Ok((Self::from_key(key)?, form))
     }
+}
+
+/// A new key, from the system's random source.
+pub fn generate() -> Result<Key, Error> {
+    let generated = aead::SecretKey::generate()?;
+    key_from(generated.unprotected_as_ref()).ok_or(Error::BadEncoding)
 }
 
 /// The two files a key can be in, one for each form.
@@ -123,6 +128,33 @@ impl KeyFiles {
             plain: dir.join(name),
             sealed: dir.join(format!("{name}.sealed")),
         }
+    }
+
+    /// Whether the key is there in either form, readable or not.
+    pub fn exist(&self) -> Result<bool, Error> {
+        Ok(exists(&self.plain)? || exists(&self.sealed)?)
+    }
+
+    /// The file a problem with the key is about: the one that is there, or the
+    /// plain one where neither is.
+    pub fn at_fault(&self) -> &Path {
+        match exists(&self.sealed) {
+            Ok(true) => &self.sealed,
+            _ => &self.plain,
+        }
+    }
+
+    /// Discard the key, in whichever form it is.
+    pub fn remove(&self) -> Result<(), Error> {
+        for path in [&self.plain, &self.sealed] {
+            for path in [private_files::temporary_path(path), path.clone()] {
+                if exists(&path)? {
+                    private_files::remove_durably(&path)
+                        .map_err(|source| Error::KeyFile { path, source })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Load a key that is to be there already, keeping it in the form the host

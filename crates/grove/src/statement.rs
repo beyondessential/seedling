@@ -313,7 +313,7 @@ pub struct Signed {
 }
 
 impl Signed {
-    pub(crate) fn by(identity: &IdentityKey, mesh: MeshId, content: Content) -> Self {
+    pub fn by(identity: &IdentityKey, mesh: MeshId, content: Content) -> Self {
         Self {
             key: identity.public().clone(),
             statement: Statement::sign(identity, mesh, content),

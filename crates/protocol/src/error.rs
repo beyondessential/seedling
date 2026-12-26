@@ -1,7 +1,7 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 // spec: WIRE#error-codes
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     NotFound,
@@ -33,6 +33,12 @@ pub enum ErrorCode {
     CanopyRefused,
     // spec: WIRE#error-codes
     CanopyUnreachable,
+    // spec: WIRE#error-codes
+    MeshUnavailable,
+    // spec: WIRE#error-codes
+    MeshRefused,
+    // spec: WIRE#error-codes
+    MeshUnreachable,
 }
 
 impl ErrorCode {
@@ -63,11 +69,14 @@ impl ErrorCode {
             Self::NotEnrolled => "not_enrolled",
             Self::CanopyRefused => "canopy_refused",
             Self::CanopyUnreachable => "canopy_unreachable",
+            Self::MeshUnavailable => "mesh_unavailable",
+            Self::MeshRefused => "mesh_refused",
+            Self::MeshUnreachable => "mesh_unreachable",
         }
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OiError {
     pub code: ErrorCode,
     pub message: String,
@@ -128,10 +137,15 @@ mod tests {
             (ErrorCode::NotEnrolled, "not_enrolled"),
             (ErrorCode::CanopyRefused, "canopy_refused"),
             (ErrorCode::CanopyUnreachable, "canopy_unreachable"),
+            (ErrorCode::MeshUnavailable, "mesh_unavailable"),
+            (ErrorCode::MeshRefused, "mesh_refused"),
+            (ErrorCode::MeshUnreachable, "mesh_unreachable"),
         ];
         for (code, expected) in cases {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(expected));
             assert_eq!(code.wire_name(), expected);
+            let read: ErrorCode = serde_json::from_value(json!(expected)).unwrap();
+            assert_eq!(read, code);
         }
     }
 }

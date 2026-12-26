@@ -5824,6 +5824,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "seedling-mesh"
+version = "0.26.1"
+dependencies = [
+ "clap",
+ "grove",
+ "jiff 1.1.1",
+ "lloggs",
+ "noq",
+ "rand 0.10.4",
+ "rusqlite",
+ "secrecy",
+ "seedling-core",
+ "seedling-licences",
+ "seedling-linux",
+ "seedling-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "snafu",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "seedling-protocol"
 version = "0.26.1"
 dependencies = [

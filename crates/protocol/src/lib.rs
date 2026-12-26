@@ -9,6 +9,7 @@ pub mod events;
 pub mod host;
 pub mod infra;
 pub mod keys;
+pub mod mesh;
 pub mod metrics;
 pub mod names;
 pub mod relay;

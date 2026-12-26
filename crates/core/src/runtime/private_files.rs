@@ -28,7 +28,7 @@ pub(crate) fn exposed_mode(_path: &Path) -> io::Result<Option<u32>> {
 /// Ready the database file at `path` for opening: create it empty and private
 /// when it does not exist, and refuse it when it does and is exposed.
 // spec: INFRA#file-permissions
-pub(crate) fn prepare_private_database(path: &Path) -> io::Result<()> {
+pub fn prepare_private_database(path: &Path) -> io::Result<()> {
     if !path.try_exists()? {
         // SQLite creates the journal, WAL and shared-memory files with the
         // database file's own mode, so creating it owner-only here makes them
@@ -79,7 +79,7 @@ pub(crate) fn open_private_append(_path: &Path) -> io::Result<File> {
 /// Create the directory at `path`, and any above it that is missing, readable
 /// and writable by its owner alone.
 #[cfg(unix)]
-pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -88,7 +88,7 @@ pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn create_private_dir_all(_path: &Path) -> io::Result<()> {
+pub fn create_private_dir_all(_path: &Path) -> io::Result<()> {
     todo!("private directory modes on a platform without Unix permissions")
 }
 
