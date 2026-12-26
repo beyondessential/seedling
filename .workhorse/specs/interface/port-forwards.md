@@ -39,7 +39,7 @@ A client requests a [port forward](#port-forward) by sending `/forwards/start` o
 | `service` | string | yes | the name of a service the app's definition declares |
 | `proto` | string | yes | `"tcp"` or `"udp"` |
 
-A service carries `tcp` when a pod in the app binds it with [`pod.tcp()`](../language/pod.md#port-bindings) or [`pod.http()`](../language/pod.md#port-bindings), and `udp` when a pod binds it with [`pod.udp()`](../language/pod.md#port-bindings).
+A service carries `tcp` when it is an [HTTP service](../language/http-service.md#http-service) or a pod in the app binds it with [`pod.tcp()`](../language/pod.md#port-bindings), and `udp` when a pod binds it with [`pod.udp()`](../language/pod.md#port-bindings).
 
 The server MUST reject a `proto` other than `"tcp"` or `"udp"` with `requirements_invalid`.
 The server MUST reject a request naming an app that is not registered with `not_found`.

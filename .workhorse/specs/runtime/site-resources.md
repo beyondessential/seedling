@@ -238,7 +238,7 @@ A `tcp` or `udp` forward target's traffic is delivered to the target service, an
 
 The runtime MUST leave out of the proxy configuration a forward attachment that any of these describes:
 
-- no pod of the target app binds its target service;
+- no pod of the target app binds its target service, and the service declares no [redirect route](../language/http-service.md#route-redirects);
 - its protocol is `http` and its target service is not an HTTP service;
 - its protocol is `udp` and its target service is an HTTP service.
 

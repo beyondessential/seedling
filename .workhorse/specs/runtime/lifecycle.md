@@ -89,12 +89,12 @@ The lifecycle states of a service instance have these meanings.
 | state | meaning |
 | --- | --- |
 | `Scheduled` | The service's network plumbing exists. |
-| `Ready` | At least one of the service's [routing pools](#routing-pool) holds a backend, and traffic can be routed. |
+| `Ready` | Traffic can be answered: at least one of the service's [routing pools](#routing-pool) holds a backend, or the service has no routing pool and declares a [redirect route](../language/http-service.md#route-redirects). |
 | `Terminated` | The service's network plumbing has been torn down. |
 | `Unscheduled` | The service's network plumbing has been cleaned up. |
 
-A `Ready` service whose routing pools have all become empty MUST return to `Scheduled`.
-A later observation of a backend in any of them MUST return it to `Ready`.
+A `Ready` service that comes to meet neither condition of `Ready` MUST return to `Scheduled`.
+A later observation that it meets either MUST return it to `Ready`.
 
 > [!NOTE]
 > A route bound only by a Job has a backend only while the Job runs, so waiting on every pool would leave such a service short of `Ready`.
