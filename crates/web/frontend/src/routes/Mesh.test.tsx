@@ -298,6 +298,28 @@ describe("Joining", () => {
     press("Close");
     await closed();
   });
+
+  it("forgets a ticket that was typed and not used", async () => {
+    let left = false;
+    const { confirms } = show(
+      {},
+      {
+        "/mesh/status": () => (left ? alone : status),
+        "/mesh/leave": () => {
+          left = true;
+          return { told: [] };
+        },
+      },
+    );
+    await rowOf("Backup central");
+    fireEvent.click(button("Join with a ticket"));
+    type("Ticket", "ticket");
+    press("Cancel");
+    await closed();
+    await confirms(["Leave", /cut off from the whole mesh/, "Leave"], "/mesh/leave", {});
+    const ticket = (await screen.findByLabelText("Ticket")) as HTMLInputElement;
+    expect(ticket.value).toBe("");
+  });
 });
 
 const pending: MeshRemoval = {

@@ -88,8 +88,7 @@ export function useJoin(onChanged: () => void) {
     error,
     open,
     start: () => reset(true),
-    cancel: () => setOpen(false),
-    finish: () => reset(false),
+    close: () => reset(false),
   };
 }
 
@@ -100,7 +99,7 @@ type Joining = ReturnType<typeof useJoin>;
 // spec: UI#mesh
 // spec: MSHM#joining
 export function JoinOutcome({ joining, result }: { joining: Joining; result: MeshJoinResult }) {
-  const { join, finish, loading, error } = joining;
+  const { join, close, loading, error } = joining;
   const { outcome, node, hosts, devices, removed } = result;
   if (outcome === "unconfirmed") {
     return (
@@ -111,7 +110,7 @@ export function JoinOutcome({ joining, result }: { joining: Joining; result: Mes
         loading={loading}
         error={error}
         onSubmit={() => void join(hosts)}
-        onClose={finish}
+        onClose={close}
       >
         <Typography variant="body2">
           <NodeInText node={node} /> comes with these servers, which this server and those it is
@@ -127,7 +126,7 @@ export function JoinOutcome({ joining, result }: { joining: Joining; result: Mes
     );
   }
   return (
-    <Dialog open onClose={finish} fullWidth maxWidth="sm">
+    <Dialog open onClose={close} fullWidth maxWidth="sm">
       <DialogTitle>{outcome === "joined" ? "Joined" : "Already joined"}</DialogTitle>
       <DialogContent>
         <Stack spacing={2}>
@@ -154,7 +153,7 @@ export function JoinOutcome({ joining, result }: { joining: Joining; result: Mes
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={finish}>Close</Button>
+        <Button onClick={close}>Close</Button>
       </DialogActions>
     </Dialog>
   );
@@ -171,7 +170,7 @@ export function JoinDialog({ joining }: { joining: Joining }) {
       loading={joining.loading}
       error={joining.error}
       onSubmit={() => void joining.join([])}
-      onClose={joining.cancel}
+      onClose={joining.close}
     >
       <TicketField value={joining.ticket} onChange={joining.setTicket} />
     </ActionDialog>
