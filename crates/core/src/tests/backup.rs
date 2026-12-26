@@ -67,6 +67,18 @@ fn a_backup_type_outside_the_rules_throws() {
     assert!(err.contains("must be a string"), "{err}");
 }
 
+// spec: BKD#declaration
+#[test]
+fn a_backup_type_is_at_most_63_characters_long() {
+    let longest = "m".repeat(63);
+    let backups = declared(&format!(
+        r#"app.backup("{longest}").volume(app.volume("data"));"#
+    ));
+    assert!(backups.contains_key(&longest));
+    let err = run_test_script_err(&format!(r#"app.backup("{longest}m");"#)).to_string();
+    assert!(err.contains("longer than 63 characters"), "{err}");
+}
+
 // spec: BKD#builder-methods
 #[test]
 fn a_tmpfs_volume_is_refused_whether_it_is_made_one_before_or_after() {

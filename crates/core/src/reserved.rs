@@ -126,6 +126,9 @@ pub fn check_external_volume_name(name: &ExternalVolumeName) -> Result<(), Reser
 }
 
 /// Reject a backup type the daemon claims, for an app declaring a backup.
+///
+/// This is the one answer to whether a type is an app's: a backup source keyed
+/// by an app's name is that app's backup only where this accepts its type.
 // spec: BKD#declaration
 pub fn check_backup_type(backup_type: &str) -> Result<(), ReservedName> {
     let reason = if backup_type == POSTGRES_TYPE {
@@ -201,6 +204,17 @@ mod tests {
     fn the_reporting_app_name_is_reserved() {
         let reserved = AppName::new("seedling").unwrap();
         assert!(check_app_name(&reserved).is_err());
+    }
+
+    // spec: BKD#declaration
+    #[test]
+    fn a_backup_type_another_kind_of_source_holds_is_not_an_apps() {
+        assert!(check_backup_type("media").is_ok());
+        assert!(check_backup_type("seedling-media").is_ok());
+        let own = OwnType::ALL.map(OwnType::as_str);
+        for ty in own.iter().chain(RESERVED_BACKUP_TYPES).chain(&[POSTGRES_TYPE]) {
+            assert!(check_backup_type(ty).is_err(), "{ty}");
+        }
     }
 
     // spec: IDN#reserved-names

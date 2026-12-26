@@ -1045,13 +1045,13 @@ app.backup("media")
     .volume(archive);
 ```
 
-- A backup type is lowercase letters and digits in hyphen-separated segments, beginning with a letter. `seedling-config`, `seedling-logs` and `postgres` are refused, since the runtime uses them itself. Canopy sets one schedule and retention policy for a type across every machine, so apps that need different ones declare different types, and apps that declare the same type share them.
+- A backup type is lowercase letters and digits in hyphen-separated segments, beginning with a letter, and at most 63 characters long. `seedling-config`, `seedling-logs`, `bestool-sql-audit-logs` and `postgres` are refused, since the runtime uses them itself. Canopy sets one schedule and retention policy for a type across every machine, so apps that need different ones declare different types, and apps that declare the same type share them.
 - Calling `app.backup` again with the same type returns the same backup, so volumes can be added to it from anywhere in the definition. A volume can be in more than one backup.
 - A backup that covers no volume, or a tmpfs volume, fails the evaluation.
 - It is declared at the top level only, never inside an action.
 - An external volume is backed up as whatever it is mapped to when the backup runs: a managed or snapshot site volume, or another app's exported volume. A run fails if it is unmapped, or mapped to a bind site volume, which is a path on the host that the operator looks after.
 
-The app goes on running while it is backed up. Each volume is frozen in a snapshot at the start of the run, one after another, so a volume is consistent within itself as it would be after a power cut, but two volumes of the same backup can differ by a moment. Files that have to agree with each other belong in one volume. A database kept with [`app.postgres`](#postgres-databases) is not in a volume of the app's, so these backups do not hold it.
+The app goes on running while it is backed up. Where the host's storage can snapshot every volume the backup covers, each is frozen in a snapshot at the start of the run, one after another, so a volume is consistent within itself as it would be after a power cut, but two volumes of the same backup can differ by a moment. Otherwise the volumes are read as they stand while the app runs. Files that have to agree with each other belong in one volume. A database kept with [`app.postgres`](#postgres-databases) is not in a volume of the app's, so these backups do not hold it.
 
 Backups need the host to be enrolled in Canopy; until it is, an app that declares one carries a `canopy_not_enrolled` fault, which leaves it `degraded` and does not stop it running. A backup that fails files `backup_failed` on the app. [Deploying](deploying.md#backing-up-apps) covers enabling a backup in Canopy, running one by hand and restoring it.
 

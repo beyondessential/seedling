@@ -338,13 +338,10 @@ fn only_the_faults_of_app_backups_that_are_gone_are_let_go_of() {
         app: clinic.clone(),
         backup_type: "tamanu-files".to_owned(),
     };
-    // As a source of another kind, keyed by its own thing, would hold it.
-    let cluster = FaultKey::new(
-        &clinic,
-        BACKUP_FAILED,
-        crate::runtime::backups::POSTGRES_TYPE,
-    );
-    for key in [held.fault_key(), gone.fault_key(), cluster] {
+    let since_reserved = FaultKey::new(&clinic, BACKUP_FAILED, "bestool-sql-audit-logs");
+    // A Postgres cluster's is held against the runtime, under its instance.
+    let cluster = FaultKey::new(&seedling_app(), BACKUP_FAILED, "main");
+    for key in [held.fault_key(), gone.fault_key(), since_reserved, cluster] {
         faults::file_once(&db, &key, &FaultMeta::default(), "the run failed").unwrap();
     }
     record(
@@ -366,7 +363,7 @@ fn only_the_faults_of_app_backups_that_are_gone_are_let_go_of() {
         active,
         [
             ("clinic".to_owned(), "media".to_owned()),
-            ("clinic".to_owned(), "postgres".to_owned()),
+            ("seedling".to_owned(), "main".to_owned()),
             ("seedling".to_owned(), "seedling-logs".to_owned()),
         ]
     );

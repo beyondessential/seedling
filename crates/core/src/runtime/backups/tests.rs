@@ -367,6 +367,23 @@ async fn a_registration_that_is_refused_is_tried_again_until_it_is_accepted() {
     );
 }
 
+// spec: BKP#registration
+#[tokio::test(start_paused = true)]
+async fn a_host_enrolled_again_registers_without_waiting_for_the_last_enrolments_pause() {
+    let h = Harness::enrolled().await;
+    h.answers.lock().capabilities = 500;
+    h.backups.tick().await;
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 1, "it is waiting");
+
+    h.link.unenrol().await.unwrap();
+    h.backups.tick().await;
+    h.answers.lock().capabilities = 200;
+    h.enrol(OTHER).await;
+    h.backups.tick().await;
+    assert_eq!(h.requests("/backup-capabilities").len(), 2);
+}
+
 // spec: BKP#starting-a-run
 #[tokio::test(start_paused = true)]
 async fn a_listed_own_type_starts_one_run_and_another_type_is_ignored() {
@@ -885,6 +902,20 @@ async fn staging_left_behind_by_a_killed_daemon_is_removed_when_it_starts() {
     h.backups.sweep_staging().await;
     assert!(!left.exists());
     assert!(!h.paths.staging.join("stray").exists());
+}
+
+// spec: BKP#freezing-app-volumes
+#[tokio::test(start_paused = true)]
+async fn a_staging_folder_of_no_known_source_is_left_as_it_is_when_the_daemon_starts() {
+    let h = Harness::new().await;
+    let view = h.paths.staging.join("clusters/main/data");
+    std::fs::create_dir_all(&view).unwrap();
+    std::fs::write(view.join("table"), "live").unwrap();
+    let own = h.paths.staging.join("seedling-logs");
+    std::fs::create_dir_all(&own).unwrap();
+    h.backups.sweep_staging().await;
+    assert_eq!(std::fs::read_to_string(view.join("table")).unwrap(), "live");
+    assert!(!own.exists());
 }
 
 /// Every file under `dir`, by its path within it, with its contents.

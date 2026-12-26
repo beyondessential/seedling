@@ -160,7 +160,14 @@ impl VolumeStorage for HostVolumeStorage {
             // whatever this storage creates. A volume created on BTRFS must be
             // removed by deleting the subvolume even if seedling was restarted
             // with --without-btrfs.
-            if is_btrfs_subvolume(path).await? {
+            //
+            // A symlink is looked at as itself: `btrfs subvolume delete`
+            // follows one, and would delete the subvolume behind it.
+            // spec: ACTU#storage-confinement
+            let subvolume = blocking([path], |[path]| {
+                is_btrfs_subvolume(&path, &std::fs::symlink_metadata(&path)?)
+            });
+            if subvolume.await? {
                 btrfs_delete_subvolume(path).await
             } else {
                 tokio::fs::remove_dir_all(path).await
@@ -170,7 +177,10 @@ impl VolumeStorage for HostVolumeStorage {
     }
 
     fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>> {
-        is_btrfs_subvolume(path).boxed()
+        blocking([path], |[path]| {
+            is_btrfs_subvolume(&path, &std::fs::metadata(&path)?)
+        })
+        .boxed()
     }
 
     // spec: LINUX#volume-storage
@@ -334,22 +344,19 @@ pub fn is_btrfs(path: &Path) -> std::io::Result<bool> {
     Ok(stat.f_type as u64 == BTRFS_SUPER_MAGIC)
 }
 
-/// Whether a subvolume stands at `path`, which a symlink to one is not. An
-/// `Err` is an answer that could not be had, never a "no".
+/// Whether what `found` describes, which was found at `path`, is a subvolume.
+/// Whether a symlink to one counts is the caller's to say, by how it looked.
+/// An `Err` is an answer that could not be had, never a "no".
 ///
 /// The `btrfs` command is not asked: it exits the same way for a path that is
 /// not a subvolume as for one it was not permitted to look at.
-async fn is_btrfs_subvolume(path: &Path) -> std::io::Result<bool> {
+fn is_btrfs_subvolume(path: &Path, found: &std::fs::Metadata) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
 
     /// The inode number of every subvolume's root directory, and of nothing
     /// else on the filesystem (`BTRFS_FIRST_FREE_OBJECTID`).
     const SUBVOLUME_ROOT_INODE: u64 = 256;
-    blocking([path], |[path]| {
-        let found = std::fs::symlink_metadata(&path)?;
-        Ok(found.is_dir() && found.ino() == SUBVOLUME_ROOT_INODE && is_btrfs(&path)?)
-    })
-    .await
+    Ok(found.is_dir() && found.ino() == SUBVOLUME_ROOT_INODE && is_btrfs(path)?)
 }
 
 async fn blocking<const N: usize, T: Send + 'static>(
@@ -363,11 +370,13 @@ async fn blocking<const N: usize, T: Send + 'static>(
 }
 
 /// Bind the directory at `source` over the one at `dest`, read-only in this
-/// mount namespace. Nothing is left mounted where it fails.
+/// mount namespace and with no symlink within it followed. Nothing is left
+/// mounted where it fails.
 ///
 /// Where the mount holding `dest` is shared, each of its peers in another
 /// namespace gets a bind of `source` there too, which is as writable as
-/// `source` is. Unmounting this one takes those away with it.
+/// `source` is and follows symlinks as `source` does. Unmounting this one
+/// takes those away with it.
 fn mount_read_only(source: &Path, dest: &Path) -> std::io::Result<()> {
     use rustix::mount::{
         MountFlags, MountPropagationFlags, mount_bind, mount_change, mount_remount,
@@ -383,7 +392,12 @@ fn mount_read_only(source: &Path, dest: &Path) -> std::io::Result<()> {
                 | MountFlags::RDONLY
                 | MountFlags::NOSUID
                 | MountFlags::NODEV
-                | MountFlags::NOEXEC,
+                | MountFlags::NOEXEC
+                // The app is still running, and could swap a file for a
+                // symlink between the reader's look at it and its open, which
+                // would have a file of the host's read as the volume's.
+                // spec: BKP#freezing-app-volumes
+                | MountFlags::NOSYMFOLLOW,
             "",
         )
     });
@@ -523,7 +537,50 @@ mod tests {
         assert!(!storage.is_snapshottable(&within).await.unwrap());
         let link = data.path().join("link");
         std::os::unix::fs::symlink(&subvolume, &link).unwrap();
+        assert!(storage.is_snapshottable(&link).await.unwrap());
+    }
+
+    // spec: LINUX#volume-storage
+    #[tokio::test]
+    async fn a_link_to_a_plain_directory_is_not_snapshottable_and_a_dangling_one_is_no_answer() {
+        let data = tempfile::tempdir().unwrap();
+        let storage = HostVolumeStorage::new(true);
+        let (plain, link) = (data.path().join("plain"), data.path().join("link"));
+        std::fs::create_dir(&plain).unwrap();
+        std::os::unix::fs::symlink(&plain, &link).unwrap();
         assert!(!storage.is_snapshottable(&link).await.unwrap());
+
+        std::fs::remove_dir(&plain).unwrap();
+        let error = storage.is_snapshottable(&link).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    // spec: ACTU#storage-confinement
+    // spec: BKP#freezing-app-volumes
+    #[tokio::test]
+    async fn removing_a_link_leaves_the_subvolume_it_points_at() {
+        let data = tempfile::tempdir().unwrap();
+        let storage = HostVolumeStorage::new(true);
+        let subvolume = data.path().join("subvolume");
+        if !is_btrfs(data.path()).unwrap() || storage.create(&subvolume).await.is_err() {
+            eprintln!("skipped: no subvolume can be made in the temporary directory");
+            return;
+        }
+        let kept = subvolume.join("kept");
+        std::fs::write(&kept, "live").unwrap();
+        let link = data.path().join("link");
+        std::os::unix::fs::symlink(&subvolume, &link).unwrap();
+
+        store(data.path())
+            .remove_view(&link)
+            .await
+            .expect_err("a link is not a view");
+        assert!(link.is_symlink(), "the link was taken for a view");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "live");
+
+        storage.remove(&link).await.unwrap();
+        assert!(!link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "live");
     }
 
     /// Whether this is the run of `test` that is root of a mount namespace of
@@ -587,6 +644,44 @@ mod tests {
             std::fs::read_to_string(volume.join("kept")).unwrap(),
             "live"
         );
+    }
+
+    // spec: BKP#freezing-app-volumes
+    #[test]
+    fn a_live_view_follows_no_symlink() {
+        if !in_a_mount_namespace("volume_storage::tests::a_live_view_follows_no_symlink") {
+            return;
+        }
+        let data = tempfile::tempdir().unwrap();
+        let (volume, view) = (data.path().join("volume"), data.path().join("view"));
+        let outside = data.path().join("outside");
+        for made in [&volume, &view, &outside] {
+            std::fs::create_dir(made).unwrap();
+        }
+        let secret = outside.join("secret");
+        std::fs::write(&secret, "the host's").unwrap();
+        std::fs::write(volume.join("ordinary"), "live").unwrap();
+        std::os::unix::fs::symlink(&secret, volume.join("file")).unwrap();
+        std::os::unix::fs::symlink(&outside, volume.join("folder")).unwrap();
+
+        mount_read_only(&volume, &view).unwrap();
+        for through in ["file", "folder/secret"] {
+            assert_eq!(
+                std::fs::read_to_string(volume.join(through)).unwrap(),
+                "the host's"
+            );
+            let error = std::fs::read(view.join(through)).expect_err("a symlink was followed");
+            assert_eq!(
+                error.raw_os_error(),
+                Some(rustix::io::Errno::LOOP.raw_os_error())
+            );
+        }
+        assert_eq!(std::fs::read_link(view.join("file")).unwrap(), secret);
+        assert_eq!(
+            std::fs::read_to_string(view.join("ordinary")).unwrap(),
+            "live"
+        );
+        unmount_all(&view).unwrap();
     }
 
     // spec: BKP#freezing-app-volumes

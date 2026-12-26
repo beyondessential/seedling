@@ -137,11 +137,13 @@ pub trait VolumeStorage: Send + Sync + 'static {
     /// otherwise. Fails when anything already stands at `path`.
     fn create<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
 
-    /// Remove the storage at `path`, whichever way it was created.
+    /// Remove the storage at `path`, whichever way it was created. A symlink
+    /// there is never followed to what it points at.
     fn remove<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>>;
 
-    /// Whether the storage at `path` is a snapshottable volume. An `Err` is an
-    /// answer that could not be had, never a "no".
+    /// Whether the storage at `path`, or that a symlink there points at, is a
+    /// snapshottable volume. An `Err` is an answer that could not be had, never
+    /// a "no".
     fn is_snapshottable<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<bool>>;
 
     /// Snapshot the snapshottable volume at `source` to `dest`, read-only or
@@ -154,7 +156,7 @@ pub trait VolumeStorage: Send + Sync + 'static {
     ) -> BoxFuture<'a, std::io::Result<()>>;
 
     /// Mount the directory at `source` over the empty directory at `dest`,
-    /// read-only.
+    /// read-only, so that nothing is read through a symlink within it.
     fn mount_read_only<'a>(
         &'a self,
         source: &'a Path,
@@ -1104,16 +1106,17 @@ impl VolumeStore {
         // First, since the volume beneath a live view may itself be a
         // snapshottable volume.
         self.storage.unmount(path).await?;
-        // Asked of the path itself rather than taken from the unmount, which
-        // reports an unmount it was refused the same way as a path nothing was
-        // mounted on.
+        // Asked of the path itself as well, so that nothing is removed on the
+        // unmount's word alone.
         if self.storage.is_mounted(path).await? {
             return Err(std::io::Error::other(format!(
                 "{} is still mounted, so nothing of it is removed",
                 path.display()
             )));
         }
-        if self.storage.is_snapshottable(path).await? {
+        // A symlink is no view of ours, and asking whether it is snapshottable
+        // would answer for what it points at.
+        if owned_dir_async(path).await? && self.storage.is_snapshottable(path).await? {
             self.storage.remove(path).await
         } else {
             tokio::fs::remove_dir(path).await

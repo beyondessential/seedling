@@ -229,8 +229,6 @@ Such a run has no snapshot moment.
 The runtime MUST NOT report a snapshot moment for such a run.
 The runtime MUST NOT record a snapshot moment on such a run's snapshot.
 
-A run MUST fail, naming the volume, where the runtime cannot tell how a volume the backup covers is stored.
-
 > [!NOTE]
 > A host runs without a snapshotting volume store only where it was started with the platform's opt-out, as for development, so a backup read live is better than none there.
 > A live read has no single moment its data describes, and Canopy dates a run that reports none by when it received the run's report.
@@ -245,6 +243,8 @@ Where the runtime cannot confirm that a view is gone, it MUST fail rather than r
 > [!NOTE]
 > What is in a view is the volume itself, so removing a view's contents, or removing a view that is still there, destroys the data the backup is of.
 > Were a view to follow symbolic links, an app writing to its volume during the upload could have the run back up a file of the host's.
+
+A run MUST fail, naming the volume, where the runtime cannot tell how a volume the backup covers is stored.
 
 The app's workloads MUST go on running while a run freezes and uploads its volumes.
 

@@ -35,6 +35,10 @@ pub struct Backup {
     pub def: Holder<BackupDef>,
 }
 
+/// The most characters a backup type has.
+// spec: BKD#declaration
+const MAX_TYPE_LENGTH: usize = 63;
+
 /// The backup type a script's argument names, or the throw for one no app may
 /// declare.
 // spec: BKD#declaration
@@ -44,6 +48,12 @@ pub(super) fn take_backup_type(value: Dynamic) -> Result<String, Box<EvalAltResu
         return Err(format!(
             "backup type {backup_type:?} must be lowercase letters and digits in \
              hyphen-separated segments, beginning with a letter"
+        )
+        .into());
+    }
+    if backup_type.chars().count() > MAX_TYPE_LENGTH {
+        return Err(format!(
+            "backup type {backup_type:?} is longer than {MAX_TYPE_LENGTH} characters"
         )
         .into());
     }

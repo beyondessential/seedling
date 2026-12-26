@@ -101,8 +101,12 @@ fn entries(dir: &Path) -> Option<std::fs::ReadDir> {
 impl Backups {
     // spec: BKP#configuration-secrets
     // spec: BKP#freezing-app-volumes
-    /// Remove whatever a run that did not get to end left in the staging
-    /// folder. To be done before any run starts.
+    /// Remove what a run that did not get to end left in the staging folder.
+    /// To be done before any run starts.
+    ///
+    /// A folder no source of this version stages into is left where it is, as
+    /// another version may have put views of volumes in it, and deleting what
+    /// is in a view deletes the volume's own data.
     pub async fn sweep_staging(&self) {
         let Some(entries) = entries(&self.paths.staging) else {
             return;
@@ -114,7 +118,16 @@ impl Backups {
                 continue;
             }
             let removed = match entry.file_type() {
-                Ok(t) if t.is_dir() => remove(&path),
+                Ok(t) if t.is_dir() => {
+                    if entry.file_name().to_str().and_then(OwnType::parse).is_none() {
+                        tracing::error!(
+                            "left the unknown folder {} in the backup staging folder, as it may hold views of volumes",
+                            path.display()
+                        );
+                        continue;
+                    }
+                    remove(&path)
+                }
                 _ => std::fs::remove_file(&path),
             };
             if let Err(e) = removed {

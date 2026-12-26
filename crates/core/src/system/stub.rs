@@ -1670,8 +1670,8 @@ fn copy_tree(source: &std::path::Path, dest: &std::path::Path) -> std::io::Resul
 pub const UNMAPPABLE_COMPONENT: &str = "stub-unmappable";
 
 /// A path component marking stub storage whose mount is one that cannot be
-/// taken away, which the stub reports as a mount that is gone, as the host
-/// does.
+/// taken away, though unmounting it reports no error. A host's storage reports
+/// one; this is for what is done where an unmount wrongly says it worked.
 pub const STUCK_MOUNT_COMPONENT: &str = "stub-stuck-mount";
 
 /// Whether `path` carries `marker` as one of its components.

@@ -18,7 +18,7 @@ use rusqlite::{OptionalExtension as _, params};
 use seedling_protocol::names::AppName;
 
 use super::BackupSource;
-use crate::{defs::backup::BackupDef, runtime::db::Db};
+use crate::{defs::backup::BackupDef, reserved, runtime::db::Db};
 
 /// An app that is in the `Installed` install phase.
 // spec: BKP#app-backups
@@ -90,7 +90,7 @@ pub fn delete_app(db: &Db, app: &AppName) -> rusqlite::Result<()> {
             .collect::<rusqlite::Result<_>>()?;
         drop(stmt);
         for (id, backup_type) in keyed {
-            if BackupSource::is_app_backup_type(&backup_type) {
+            if reserved::check_backup_type(&backup_type).is_ok() {
                 db.conn
                     .execute("DELETE FROM backup_sources WHERE id = ?1", [id])?;
             }
@@ -257,13 +257,19 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        // A source of another kind whose key is the app's name as well.
-        db.conn
-            .execute(
-                "INSERT INTO backup_sources (type, instance) VALUES (?1, 'here')",
-                [crate::runtime::backups::POSTGRES_TYPE],
-            )
-            .unwrap();
+        // Sources of other kinds whose key is the app's name as well.
+        let others = [
+            crate::runtime::backups::POSTGRES_TYPE,
+            "bestool-sql-audit-logs",
+        ];
+        for backup_type in others {
+            db.conn
+                .execute(
+                    "INSERT INTO backup_sources (type, instance) VALUES (?1, 'here')",
+                    [backup_type],
+                )
+                .unwrap();
+        }
 
         delete_app(&db, &app("here")).unwrap();
         let kept: Vec<(String, String)> = db
@@ -274,6 +280,6 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(kept, [("postgres".to_owned(), "here".to_owned())]);
+        assert_eq!(kept, others.map(|ty| (ty.to_owned(), "here".to_owned())));
     }
 }

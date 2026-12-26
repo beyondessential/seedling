@@ -39,32 +39,6 @@ impl OwnType {
 }
 
 // spec: BKP#backup-sources
-/// What the type of a source says the source is, and so what keys it. Every
-/// kind has a [`BackupSource`] variant, bar the one whose sources the runtime
-/// does not keep yet, so adding a variant is answering one arm of each match
-/// on a source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// One of the runtime's own types, of which the host has the one source.
-    Own(OwnType),
-    /// The reserved type of the backups of Postgres clusters, each keyed by
-    /// its cluster. The runtime keeps no such source yet.
-    Postgres,
-    /// Any other type is one an app declares, keyed by the app.
-    App,
-}
-
-impl Kind {
-    fn of(backup_type: &str) -> Self {
-        match OwnType::parse(backup_type) {
-            Some(ty) => Self::Own(ty),
-            None if backup_type == POSTGRES_TYPE => Self::Postgres,
-            None => Self::App,
-        }
-    }
-}
-
-// spec: BKP#backup-sources
 /// A backup type and what it is a backup of, which Canopy schedules and the
 /// runtime runs one run at a time.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,32 +69,10 @@ impl BackupSource {
     }
 
     // spec: BKP#backup-sources
-    /// The source of `backup_type` and `instance`, where that pair is one the
-    /// runtime keeps. What the type says the source is decides how it is
-    /// read; the shape of the instance never does.
-    pub fn of(backup_type: &str, instance: Option<&str>) -> Option<Self> {
-        match Kind::of(backup_type) {
-            Kind::Own(ty) => instance.is_none().then_some(Self::Own(ty)),
-            // The runtime registers no cluster source yet, so one named to it
-            // is none of its own rather than an app backup of a like-named app.
-            Kind::Postgres => None,
-            Kind::App => Some(Self::App {
-                app: AppName::new(instance?).ok()?,
-                backup_type: backup_type.to_owned(),
-            }),
-        }
-    }
-
-    /// Whether a source of `backup_type` is an app backup, rather than one the
-    /// runtime or another subsystem keeps under a type of its own.
-    pub fn is_app_backup_type(backup_type: &str) -> bool {
-        matches!(Kind::of(backup_type), Kind::App)
-    }
-
-    /// The source Canopy names, where it is one the runtime could register.
-    /// An app backup it names may be of an app that declares none.
-    pub fn named(source: &BackupSourceRef) -> Option<Self> {
-        Self::of(&source.type_, source.instance.as_deref())
+    /// Whether `named` is this source as Canopy names it, by its type and
+    /// instance alike.
+    pub fn is_named_by(&self, named: &BackupSourceRef) -> bool {
+        named.type_ == self.backup_type() && named.instance.as_deref() == self.instance()
     }
 
     /// The source as Canopy names it.
@@ -162,44 +114,27 @@ impl fmt::Display for BackupSource {
 mod tests {
     use super::*;
 
-    fn named(backup_type: &str, instance: Option<&str>) -> Option<BackupSource> {
-        BackupSource::named(
-            &BackupSourceRef::builder()
+    // spec: BKP#backup-sources
+    #[test]
+    fn a_source_is_named_by_its_type_and_instance_together() {
+        let named = |backup_type: &str, instance: Option<&str>| {
+            BackupSourceRef::builder()
                 .type_(backup_type.to_owned())
                 .maybe_instance(instance.map(str::to_owned))
-                .build(),
-        )
-    }
+                .build()
+        };
+        let logs = BackupSource::Own(OwnType::Logs);
+        assert!(logs.is_named_by(&logs.to_ref()));
+        assert!(!logs.is_named_by(&named("seedling-logs", Some("clinic"))));
+        assert!(!logs.is_named_by(&named("seedling-config", None)));
 
-    // spec: BKP#backup-sources
-    #[test]
-    fn what_a_source_is_follows_from_its_type_and_not_from_its_instance() {
-        assert_eq!(
-            named("seedling-logs", None),
-            Some(BackupSource::Own(OwnType::Logs))
-        );
-        assert_eq!(
-            named("media", Some("clinic")),
-            Some(BackupSource::App {
-                app: AppName::new_unchecked("clinic"),
-                backup_type: "media".to_owned(),
-            })
-        );
-        // An instance that reads as an app name is no app backup where the
-        // type is not an app's.
-        assert_eq!(named(POSTGRES_TYPE, Some("clinic")), None);
-        assert_eq!(named("seedling-logs", Some("clinic")), None);
-        assert_eq!(named("media", None), None);
-        assert_eq!(named("media", Some("Not An App Name")), None);
-    }
-
-    // spec: BKP#backup-sources
-    #[test]
-    fn a_type_another_kind_of_source_holds_is_not_an_app_backups() {
-        assert!(BackupSource::is_app_backup_type("media"));
-        assert!(!BackupSource::is_app_backup_type(POSTGRES_TYPE));
-        for ty in OwnType::ALL {
-            assert!(!BackupSource::is_app_backup_type(ty.as_str()));
-        }
+        let media = BackupSource::App {
+            app: AppName::new_unchecked("clinic"),
+            backup_type: "media".to_owned(),
+        };
+        assert!(media.is_named_by(&media.to_ref()));
+        assert!(!media.is_named_by(&named("media", None)));
+        assert!(!media.is_named_by(&named("media", Some("lab"))));
+        assert!(!media.is_named_by(&named(POSTGRES_TYPE, Some("clinic"))));
     }
 }

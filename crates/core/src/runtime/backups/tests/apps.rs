@@ -228,11 +228,11 @@ async fn canopy_starts_the_app_backup_it_names_and_no_other() {
         source("clinic", "media").to_ref(),
         source("clinic", "undeclared").to_ref(),
         source("stranger", "media").to_ref(),
+        source("Not An App Name", "media").to_ref(),
+        source("clinic", POSTGRES_TYPE).to_ref(),
+        source("clinic", "seedling-logs").to_ref(),
         named("media"),
-        BackupSourceRef::builder()
-            .type_("seedling-logs".into())
-            .instance("clinic".into())
-            .build(),
+        source("clinic", "media").to_ref(),
     ];
     h.backups.host_reported(&h.session(), &listed);
     h.idle().await;
@@ -245,6 +245,33 @@ async fn canopy_starts_the_app_backup_it_names_and_no_other() {
     );
     assert_eq!(h.requests("/backup-report")[0]["instance"], "clinic");
     assert_eq!(h.requests("/backup-report")[0]["type"], "media");
+}
+
+// spec: BKP#starting-a-run
+// spec: BKP#outcome
+#[tokio::test(start_paused = true)]
+async fn canopy_starts_nothing_while_the_sources_cannot_be_read_and_kept_reports_are_still_sent() {
+    let h = Harness::enrolled().await;
+    h.answers.lock().report = 503;
+    h.ask(&["seedling-logs"]).await;
+    let unsent = |h: &Harness| {
+        h.db.call(|db| store::unsent_after(db, 0, i64::MAX).unwrap())
+            .len()
+    };
+    assert_eq!((h.runner.started().len(), unsent(&h)), (1, 1));
+
+    h.db.call(|db| {
+        db.conn
+            .execute_batch("ALTER TABLE app_backups RENAME TO unreadable")
+            .unwrap()
+    });
+    h.answers.lock().report = 200;
+    h.backups
+        .host_reported(&h.session(), &[named("seedling-logs")]);
+    h.until("the kept report was not sent", || unsent(&h) == 0)
+        .await;
+    h.idle().await;
+    assert_eq!(h.runner.started().len(), 1);
 }
 
 // spec: BKPM#running-a-backup

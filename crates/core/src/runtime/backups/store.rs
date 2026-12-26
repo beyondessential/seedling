@@ -333,9 +333,8 @@ pub fn record_outcome(
 
 // spec: BKP#failure-fault
 /// Clear the failure fault of every app backup that is not one of `sources`,
-/// and of nothing else: an app backup's fault is held against its app under
-/// its type as the subject, so a fault held under any other key is another
-/// source's to clear.
+/// and of nothing else. An app backup's is the only one held against an app:
+/// every other source's is held against `seedling`, and is not cleared here.
 pub fn clear_faults_of_gone(db: &Db, sources: &BTreeSet<BackupSource>) -> rusqlite::Result<()> {
     let own = seedling_app();
     let held: BTreeSet<FaultKey> = sources.iter().map(BackupSource::fault_key).collect();
@@ -343,8 +342,7 @@ pub fn clear_faults_of_gone(db: &Db, sources: &BTreeSet<BackupSource>) -> rusqli
         faults::list_active_faults_in_scope(db, &FaultScope::Kind(BACKUP_FAILED.to_owned()))?
     {
         let key = FaultKey::new(&fault.app, fault.kind, fault.subject);
-        let of_an_app_backup = key.app != own && BackupSource::is_app_backup_type(&key.subject);
-        if of_an_app_backup && !held.contains(&key) {
+        if key.app != own && !held.contains(&key) {
             faults::clear_fault_by_key(db, &key)?;
         }
     }

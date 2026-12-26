@@ -456,7 +456,15 @@ impl Backups {
     /// not be sent before, since Canopy has just been reached. A source that is
     /// running or backing off is left alone.
     pub fn host_reported(self: &Arc<Self>, session: &Session, listed: &[BackupSourceRef]) {
-        for source in listed.iter().filter_map(BackupSource::named) {
+        // Only a source the host has is started, so with those unknown none is.
+        let sources = self.db.call(|db| sources(db)).unwrap_or_else(|e| {
+            tracing::error!("cannot read what the host backs up, so no backup Canopy asked for was started: {e}");
+            BTreeSet::new()
+        });
+        let asked_for = sources
+            .into_iter()
+            .filter(|source| listed.iter().any(|named| source.is_named_by(named)));
+        for source in asked_for {
             match self.start(source.clone(), Trigger::Canopy, session.clone(), None) {
                 Ok(run_id) => {
                     tracing::info!(backup_type = source.backup_type(), instance = source.instance(), %run_id, "Canopy asked for a backup")

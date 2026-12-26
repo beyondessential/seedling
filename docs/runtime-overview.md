@@ -244,7 +244,8 @@ A run that fails holds the type back for a growing pause of up to an hour and fi
 
 An app's definition can declare backups of its volumes, which run on the same path.
 Canopy knows each by its type and the app's name.
-The run freezes the volumes in read-only snapshots and uploads those, so the app keeps running throughout.
+Where the host's storage can snapshot the volumes, the run freezes them in read-only snapshots and uploads those, and otherwise it reads them as they stand while the app runs.
+The app keeps running throughout.
 A failure is filed against the app rather than the host.
 
 ## Resource Identity

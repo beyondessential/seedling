@@ -13,7 +13,7 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { IconActionButton, SolidActionButton } from "../components/ActionButton";
 import { OiErrorAlert } from "../components/OiErrorAlert";
@@ -51,6 +51,18 @@ const OUTCOME_CHIPS: Record<
 const tableSx = { "& tr:last-child td": { borderBottom: 0 } };
 const keyCellSx = { width: 160 };
 const monoSx = { fontFamily: "monospace" };
+const srOnlySx = {
+  position: "absolute",
+  width: "1px",
+  height: "1px",
+  overflow: "hidden",
+  clipPath: "inset(50%)",
+  whiteSpace: "nowrap",
+} as const;
+
+function panelTitle(target: { type: string; app?: string }): string {
+  return target.app === undefined ? target.type : `${target.app} / ${target.type}`;
+}
 
 function formatTime(at: string | null | undefined): string {
   return at ? new Date(at).toLocaleString() : "—";
@@ -137,7 +149,8 @@ function BackupPanel({
   starting: boolean;
   onRun: () => void;
 }) {
-  const title = "app" in status ? `${status.app} / ${status.type}` : status.type;
+  const title = panelTitle(status);
+  const heading = useRef<HTMLHeadingElement>(null);
   const running = status.running;
   const own = "app" in status ? null : status;
   const behind = daysOutOfDate(own?.staging ?? null, Date.now());
@@ -145,7 +158,12 @@ function BackupPanel({
   return (
     <Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600, ...monoSx }}>
+        <Typography
+          ref={heading}
+          tabIndex={-1}
+          variant="subtitle1"
+          sx={{ fontWeight: 600, ...monoSx }}
+        >
           {title}
         </Typography>
         {running && <Chip size="small" color="primary" label="running" />}
@@ -163,7 +181,12 @@ function BackupPanel({
             safety="write"
             size="small"
             disabled={starting}
-            onClick={onRun}
+            onClick={() => {
+              // The press disables this button and the run then removes it,
+              // either of which would drop keyboard focus to the document.
+              heading.current?.focus();
+              onRun();
+            }}
             aria-label={`Back up now: ${title}`}
           >
             Back up now
@@ -216,7 +239,7 @@ function BackupPanel({
 
 // spec: UI#backups
 export default function Backups() {
-  const { data, loading, error, refetch } = useOiQuery<BackupsStatus>(
+  const { data, loading, error, refetch, refetchInBackground } = useOiQuery<BackupsStatus>(
     "/backups/status",
     {},
   );
@@ -230,19 +253,27 @@ export default function Backups() {
 
   const run = useOiAction();
   const [starting, setStarting] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  // A daemon older than this console, mid-upgrade, answers without `apps`.
+  const apps = data?.apps ?? [];
 
   // Progress has no event of its own, so a run in flight is polled for.
-  const inFlight = !!data && [...data.types, ...data.apps].some((b) => b.running);
+  const inFlight = !!data && [...data.types, ...apps].some((b) => b.running);
   useEffect(() => {
     if (!inFlight) return;
-    const timer = setInterval(refetch, POLL_MS);
+    const timer = setInterval(refetchInBackground, POLL_MS);
     return () => clearInterval(timer);
-  }, [inFlight, refetch]);
+  }, [inFlight, refetchInBackground]);
 
   const startRun = async (target: { type: string; app?: string }) => {
     setStarting(true);
+    // Emptied so that a second run of the same backup is announced again.
+    setAnnouncement("");
     try {
-      if ((await run.execute("/backups/run", target)) !== null) refetch();
+      if ((await run.execute("/backups/run", target)) !== null) {
+        setAnnouncement(`${panelTitle(target)} backup started`);
+        refetch();
+      }
     } finally {
       setStarting(false);
     }
@@ -268,6 +299,10 @@ export default function Backups() {
         >
           <RefreshIcon />
         </IconActionButton>
+      </Box>
+
+      <Box role="status" aria-live="polite" sx={srOnlySx}>
+        {announcement}
       </Box>
 
       {error && <OiErrorAlert error={error} />}
@@ -299,7 +334,7 @@ export default function Backups() {
               onRun={() => startRun({ type: t.type })}
             />
           ))}
-          {data.apps.map((b) => (
+          {apps.map((b) => (
             <BackupPanel
               key={`${b.app}/${b.type}`}
               status={b}

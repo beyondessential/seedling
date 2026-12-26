@@ -55,11 +55,19 @@ impl Backups {
     /// configuration if a change has settled.
     pub(super) async fn tick(self: &Arc<Self>) {
         let sources = self.current_sources();
-        let Standing::Enrolled(active) = self.link.standing() else {
-            let mut live = self.live.lock();
-            live.registered = None;
-            live.settle = None;
-            return;
+        let active = match self.link.standing() {
+            Standing::Enrolled(active) => active,
+            standing => {
+                let mut live = self.live.lock();
+                live.registered = None;
+                live.settle = None;
+                // The failures were of a registration that is gone, and say
+                // nothing of the next. One that cannot be read may be the same.
+                if matches!(standing, Standing::NotEnrolled) {
+                    live.registration_gate.record_success();
+                }
+                return;
+            }
         };
         let Ok(session) = self.link.session() else {
             return;

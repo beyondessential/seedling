@@ -460,6 +460,103 @@ describe("Backups", () => {
   });
 
   // spec: UI#backups
+  it("keeps focus on the panel of a run started, and announces it", async () => {
+    let status: BackupsStatus = quiet;
+    renderWithSession(<Backups />, {
+      safetyMode: "write",
+      fixtures: {
+        "/backups/status": () => status,
+        "/canopy/status": enrolled,
+        "/backups/run": () => {
+          status = {
+            types: [
+              idle("seedling-config"),
+              idle("seedling-logs", {
+                running: {
+                  run_id: RUN,
+                  started_at: "2026-11-30T10:00:00Z",
+                  trigger: "operator",
+                  progress: { bytes_uploaded: null, bytes_estimated: null },
+                },
+              }),
+            ],
+            apps: [],
+          };
+          return { run_id: RUN };
+        },
+      },
+    });
+    const button = await backUpNow("seedling-logs");
+    const announced = screen.getByRole("status");
+    expect(announced.getAttribute("aria-live")).toBe("polite");
+    expect(announced.textContent).toBe("");
+    button.focus();
+    fireEvent.click(button);
+
+    await screen.findByText("running");
+    expect(announced.textContent).toBe("seedling-logs backup started");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "seedling-logs" }));
+  });
+
+  // spec: UI#backups
+  it("leaves Refresh usable and a lasting error in place while it polls", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let failing = false;
+    let answer: (() => void) | null = null;
+    const { client, request } = renderWithSession(<Backups />, {
+      fixtures: {
+        "/backups/status": {
+          types: [
+            idle("seedling-config"),
+            idle("seedling-logs", {
+              running: {
+                run_id: RUN,
+                started_at: "2026-11-30T10:00:00Z",
+                trigger: "canopy",
+                progress: { bytes_uploaded: null, bytes_estimated: null },
+              },
+            }),
+          ],
+          apps: [],
+        },
+        "/canopy/status": enrolled,
+      },
+    });
+    await screen.findByText("running");
+    const answered = request.getMockImplementation()!;
+    vi.mocked(client.request).mockImplementation(async (method, params) => {
+      if (method !== "/backups/status") return answered(method, params);
+      if (failing) await new Promise<void>((resolve) => (answer = resolve));
+      failing = true;
+      return { ok: false, error: { code: "internal", message: "cannot read the backups" } };
+    });
+    const refresh = () => screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    const alert = screen.getByRole("alert");
+    expect(refresh().disabled).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(answer).not.toBeNull();
+    expect(refresh().disabled).toBe(false);
+    expect(screen.getByRole("alert")).toBe(alert);
+    await act(async () => answer!());
+    expect(screen.getByRole("alert")).toBe(alert);
+  });
+
+  // spec: UI#backups
+  it("shows the types of a daemon whose answer has no app backups", async () => {
+    renderWithSession(<Backups />, {
+      fixtures: { "/backups/status": { types: quiet.types }, "/canopy/status": enrolled },
+    });
+    expect(await screen.findByText("seedling-logs")).toBeTruthy();
+  });
+
+  // spec: UI#backups
   it("shows why a run was refused", async () => {
     renderWithSession(<Backups />, {
       safetyMode: "write",
