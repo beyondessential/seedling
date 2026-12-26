@@ -182,12 +182,16 @@ A node MAY try to reach a dormant host node less often than others, and MUST sti
 ### Devices not heard from for a year
 
 A node MUST NOT trust a device node that it has not heard from for 365 days.
+It MUST take such a device off the result of [the steps](#trusted-nodes), rather than leave the device out of them.
+What that device signed MUST go on counting until the device is removed.
 It MUST trust the device again once a peer that it trusts passes on a later announcement by the device.
 It MUST NOT count an announcement that the device itself brings as having been heard from.
 The runtime MUST emit an [event](../interface/events.md) when its node stops trusting a device in this way.
 
 > [!NOTE]
 > A forgotten phone would otherwise be a way into the mesh for whoever finds it.
+> A device signer left in a drawer stops being trusted, and the phones it let in, which are in daily use, go on working.
+> Only a removal takes the signer's work with it, and then a host takes over.
 > Someone who comes back after more than a year joins again.
 > A facility cut off for that long has gone on hearing from its own devices, and the other sites trust them again once it is back in reach.
 > Nobody signs anything for this: each node judges it for itself.
