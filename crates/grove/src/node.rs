@@ -54,6 +54,7 @@ pub use self::{
     invites::{InviteError, Offer},
     lookup::{Looking, Resolver, SystemResolver},
     trusting::{ChangeError, Left},
+    view::{About, HeldEntry, Peer, Route},
 };
 
 mod admission;
@@ -66,6 +67,7 @@ mod invites;
 mod lookup;
 mod streams;
 mod trusting;
+mod view;
 
 #[cfg(test)]
 mod tests;
@@ -456,6 +458,12 @@ impl Node {
     pub fn announced(&self, node: NodeId) -> Option<Announcement> {
         let changing = self.inner.changing.lock().unwrap();
         changing.book.announced(node).cloned()
+    }
+
+    /// Goes off when anything a program could show of this node may have
+    /// changed.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.inner.stirred.subscribe()
     }
 
     /// Every connection now open with a node that is trusted.

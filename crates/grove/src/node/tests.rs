@@ -17,6 +17,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 mod finding;
 mod joining;
 mod lists;
+mod viewing;
 
 const MESH: MeshId = MeshId::from_bytes([5; 16]);
 

@@ -61,7 +61,9 @@ The mesh process MUST begin a new mesh of one there, with a new identity key, on
 ## Direction
 
 The mesh process MUST offer the control interface as a local socket in the mesh directory, and MUST refuse a connection to it from a process of any user but its own.
-Each request and response on it MUST have the form of a [control request](../interface/wire.md#control-requests) and its response, without an actor.
+Each request and response on it MUST have the form of a [control request](../interface/wire.md#control-requests) and its response.
+Where an operator asked for what a request does, the request MUST carry that operator as its [actor](../interface/wire.md#actor-attribution).
+The mesh process MUST NOT act on the actor of a request, other than to give it back in the [reports](#reports) of what the request did.
 
 Each time the runtime connects to the mesh process, and whenever any of it changes, the runtime MUST tell the mesh process the whole of the following:
 
@@ -81,10 +83,12 @@ The mesh process MUST NOT send a beacon on an interface that is the runtime's ow
 
 ### Reports
 
-The mesh process MUST report to the runtime each change that the runtime files a [fault](../runtime/faults.md#mesh-faults) or emits an [event](../interface/events.md#mesh-events) for, including those made while the runtime was away.
-It MUST keep each report in the mesh state until the runtime has taken it.
-The runtime MUST have recorded what a report asks for before it takes the report.
+The mesh process MUST report to the runtime each change that the runtime emits an [event](../interface/events.md#mesh-events) for, including those made while the runtime was away.
+It MUST save each report together with the change it is of, and MUST keep it in the mesh state until the runtime has taken it.
+The runtime MUST have recorded the event a report asks for before it takes the report.
+An event recorded from a report MUST carry the actor of the request that made the change, and none where no request did.
 
+The mesh process MUST tell the runtime which conditions it finds that the runtime holds a [fault](../runtime/faults.md#mesh-faults) for, as they stand each time the runtime connects to it and whenever they change.
 While the runtime cannot reach the mesh process, it MUST leave every mesh fault other than `mesh_unavailable` as it was.
 
 > [!NOTE]
