@@ -193,13 +193,9 @@ pub(super) enum IdentitiesCommand {
     },
 }
 
-/// Go no further with what an operator hasn't confirmed, saying what it would
-/// do.
 // spec: CLI#mesh
 fn needs_yes(yes: bool, consequence: &str) {
-    if !yes {
-        refuse(&format!("{consequence} Run again with --yes to do it."));
-    }
+    super::needs_yes(yes, consequence, "do it");
 }
 
 /// Make a request whose answer says only that it was done.

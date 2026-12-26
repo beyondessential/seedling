@@ -533,6 +533,14 @@ fn refuse(notice: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Go no further with what an operator hasn't confirmed, saying what it would
+/// do.
+fn needs_yes(yes: bool, consequence: &str, doing: &str) {
+    if !yes {
+        refuse(&format!("{consequence} Run again with --yes to {doing}."));
+    }
+}
+
 fn exit_on_error(result: Result<(), String>) {
     if let Err(e) = result {
         eprintln!("error: {e}");
