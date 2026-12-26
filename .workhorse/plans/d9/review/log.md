@@ -61,3 +61,9 @@ Found: 3 critical, 7 suggestions, 2 nits. Not clean.
 - **Wrong**: `backup_view_left` was said to keep its first failure. `file_once` re-describes an active fault, so it never did; a test now pins it.
 - **Skipped**: a limit on how many backups an app declares, since definitions are the operator's to install and nothing else in one is limited.
 - **Needing a card**: bestool-kopia goes on sending progress for a run that was dropped.
+
+## Round 4
+
+One reviewer (Opus) over what round 3's fixes changed, for correctness, conventions and accessibility. The original run's cap was 3; the second run Workhorse started for the same loop left room for this one.
+
+Found: no critical, 1 suggestion, 1 nit. Clean, so the loop ends. The reviewer rated the suggestion critical; it is an error alert announced too often, so it was taken down. Nothing was found in the Rust code. Both are fixed, and those last console fixes were not reviewed again.
