@@ -203,6 +203,40 @@ That gain is only there if the link's target is Tamanu's plain HTTP port. A targ
 
 The ratio also means the bytes an app sends and the bytes on the wire differ widely. The connection log counts the app's bytes, since that's what a security team asks about. Relay rates and limits count what's on the wire, which is all a relay can see.
 
+## HTTP over the mesh
+
+Félix's idea, from 26 December 2026, for after the core work. An exposed service could be marked as HTTP. Both hosts then terminate HTTP, as the proxy does for ingresses, and each request and its response travel on a stream of their own inside the mesh connection. The app at each end sees ordinary HTTP. Nothing has been built or measured.
+
+**What it gains over forwarding the TCP connection:**
+
+- **Idle connections cost nothing.** Apps keep HTTP connections open between requests. Forwarded as TCP, each one keeps the mesh connection in use, so a phone could never close it. Here the idle connection ends at the app's own host.
+- **Upgrades hardly show.** Most requests finish in seconds, so a mesh process being replaced can finish the ones it has while the new one takes the rest. The connections that outlast a drain are left as WebSockets, long downloads and services that aren't HTTP.
+- **A lost packet holds up one request.** This helps HTTP/2, which puts every request on one TCP connection. Over HTTP/1.1 each connection already has its own stream, so there is little to gain in speed. An HTTP/3 service would otherwise run its own QUIC inside the mesh's.
+- **Requests can be retried,** where the method is safe to repeat or the far end says it never started the request.
+- **The two apps needn't speak the same version of HTTP.**
+- **The service can be told which node is asking** in a header, with any such header from the client removed.
+
+**What it costs:**
+
+- Both hosts read the requests. Relays still can't. The exposing host's proxy already does this for ingresses, but the mesh process holds the node's keys and would gain an HTTP parser that peers can reach.
+- It only works where the client speaks plain HTTP to the link. HTTPS passes through as TCP, as with [compression](#compression).
+- WebSockets, server-sent events, uploads of any size, trailers and cancelling a request all have to go on working.
+
+**The format on the stream.** HTTP/3 already gives each request its own stream, but it expects to own the whole QUIC connection, with control streams and settings of its own. Two ways to have only the part we want:
+
+- One HTTP/1.1 exchange on each stream. The libraries exist, WebSockets work as they are, and the stream's compression covers the headers. With one request to a stream, the two ends can't disagree about where a request ends.
+- HTTP/3's framing of a request, without its connection. It is cleaner for traffic that flows both ways at once, as gRPC's can, but needs its header compression too, or something in its place.
+
+The first looks like the smaller job, and two-way streaming is what could rule it out. The card tries both before choosing.
+
+**How it fits what is specified:**
+
+- `http` joins `tcp` and `udp` as an exposed service's protocol. Site services have it already.
+- It takes a new kind of stream. A node refuses a kind it doesn't know without closing the connection, so with an older peer the service goes on as TCP, and nothing has to change in the wire formats now.
+- A service sees the calling node's mesh address as its source, so connections to the service are shared only between requests from the same node.
+- A client's connection still completes only once the service has accepted one.
+- The connection log records nothing of a connection's contents. Whether it records requests, and how much of each, is a decision for the card. Query strings stay out, since they can hold patient identifiers.
+
 ## Firewalls
 
 Sites are required to allow UDP 6374 between the hosts of a mesh. We can ask for that and will, so the design doesn't depend on what any firewall does by default. A firewall sees only the hosts' ordinary addresses, never mesh addresses, so the rule is by port and those addresses.
