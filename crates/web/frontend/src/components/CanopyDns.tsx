@@ -86,10 +86,12 @@ export function CanopyDnsSection({
   dns,
   registration,
   onChanged,
+  onPoll,
 }: {
   dns: CanopyDnsStatus;
   registration: CanopyStatus["state"];
   onChanged: () => void;
+  onPoll: () => void;
 }) {
   const host = useOiQuery<HostStatus>("/server/host", {});
   const toggle = useOiAction();
@@ -105,9 +107,9 @@ export function CanopyDnsSection({
 
   // spec: UI#canopy-dns-names
   useEffect(() => {
-    const timer = setInterval(onChanged, REFRESH_MS);
+    const timer = setInterval(onPoll, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [onChanged]);
+  }, [onPoll]);
 
   const editTier = dns.enabled ? "dangerous" : "write";
   const accepted = acceptedHostnames(dns);

@@ -353,3 +353,27 @@ describe("PerLabelGraphs", () => {
     expect(await screen.findByText(/no store/)).toBeTruthy();
   });
 });
+
+// spec: UI#metric-graphs
+describe("PerLabelGraphs", () => {
+  it("leaves a lasting error's alert in place when it renders again", async () => {
+    function Rerendering() {
+      const [renders, setRenders] = useState(0);
+      return (
+        <>
+          <button onClick={() => setRenders(renders + 1)}>render again {renders}</button>
+          <PerLabelGraphs metric="busy" label="device" render={() => []} />
+        </>
+      );
+    }
+    mount(
+      [],
+      { "/metrics/query": { ok: false, error: { code: "internal", message: "no metrics" } } },
+      <Rerendering />,
+    );
+    const alert = await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "render again 0" }));
+    expect(screen.getByRole("button", { name: "render again 1" })).toBeTruthy();
+    expect(screen.getByRole("alert")).toBe(alert);
+  });
+});

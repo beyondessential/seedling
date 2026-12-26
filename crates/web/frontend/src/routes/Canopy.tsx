@@ -380,7 +380,12 @@ export default function Canopy() {
 
           {dns.error && <OiErrorAlert error={dns.error} />}
           {dns.data && (
-            <CanopyDnsSection dns={dns.data} registration={data.state} onChanged={dns.refetch} />
+            <CanopyDnsSection
+              dns={dns.data}
+              registration={data.state}
+              onChanged={dns.refetch}
+              onPoll={dns.refetchInBackground}
+            />
           )}
         </Stack>
       )}

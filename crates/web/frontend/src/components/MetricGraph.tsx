@@ -142,9 +142,12 @@ export function useLabelValues(
     to: new Date(range.toMs).toISOString(),
     step: Math.ceil((range.toMs - range.fromMs) / 1000),
   });
-  if (query.error) {
-    return { values: null, error: { ...query.error, message: `${metric}: ${query.error.message}` } };
-  }
+  // Held across renders: a new object would be announced as a new error.
+  const error = useMemo(
+    () => query.error && { ...query.error, message: `${metric}: ${query.error.message}` },
+    [query.error, metric],
+  );
+  if (error) return { values: null, error };
   if (!query.data) return { values: null, error: null };
   const values = [
     ...new Set(

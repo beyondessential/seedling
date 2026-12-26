@@ -160,7 +160,10 @@ function ComponentRows({ id, label, component }: { id: InfraComponentKey; label:
 
 // spec: UI#infrastructure
 export default function Infrastructure() {
-  const { data, loading, error, refetch } = useOiQuery<InfraStatus>("/infra/status", {});
+  const { data, loading, error, refetch, refetchInBackground } = useOiQuery<InfraStatus>(
+    "/infra/status",
+    {},
+  );
   const [metricsRefresh, setMetricsRefresh] = useState(0);
 
   const refresh = useCallback(() => {
@@ -169,9 +172,12 @@ export default function Infrastructure() {
   }, [refetch]);
 
   useEffect(() => {
-    const id = setInterval(refresh, REFRESH_MS);
+    const id = setInterval(() => {
+      refetchInBackground();
+      setMetricsRefresh((n) => n + 1);
+    }, REFRESH_MS);
     return () => clearInterval(id);
-  }, [refresh]);
+  }, [refetchInBackground]);
 
   return (
     <Box sx={{ p: 3, maxWidth: 1100, mx: "auto" }}>
