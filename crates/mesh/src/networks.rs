@@ -1,9 +1,9 @@
 //! Keeping up with the addresses that the host has.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ipnet::IpNet;
-use seedling_core::runtime::retry::RetryGate;
+use seedling_core::runtime::retry::Backoff;
 use seedling_linux::mesh_networks::{Changes, HeldAddress, read};
 use tokio::{
     sync::watch,
@@ -31,15 +31,14 @@ const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs
 /// as the runtime's. Nothing is taken to have changed while they can't be read.
 // spec: MPRC#network-changes
 pub async fn follow(mut own: watch::Receiver<Vec<IpNet>>, held: watch::Sender<Option<Held>>) {
-    let mut gate = RetryGate::new(AGAIN.0, AGAIN.1);
+    let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
     loop {
         let problem = match Changes::follow() {
-            Ok(changes) => follow_with(changes, &mut own, &held, &mut gate).await,
+            Ok(changes) => follow_with(changes, &mut own, &held, &mut backoff).await,
             Err(problem) => problem,
         };
         error!("lost track of the host's networks, and will try again: {problem}");
-        gate.record_failure(Instant::now());
-        sleep(gate.delay()).await;
+        sleep(backoff.failed()).await;
     }
 }
 
@@ -47,7 +46,7 @@ async fn follow_with(
     mut changes: Changes,
     own: &mut watch::Receiver<Vec<IpNet>>,
     held: &watch::Sender<Option<Held>>,
-    gate: &mut RetryGate,
+    backoff: &mut Backoff,
 ) -> String {
     loop {
         let besides = own.borrow_and_update().clone();
@@ -55,7 +54,7 @@ async fn follow_with(
             Ok(addresses) => Some(Held { besides, addresses }),
             Err(problem) => return problem,
         };
-        gate.record_success();
+        backoff.reset();
         held.send_if_modified(|held| {
             let changed = *held != found;
             *held = found;

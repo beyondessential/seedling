@@ -17,7 +17,7 @@ use grove::{
 };
 use ipnet::IpNet;
 use jiff::Timestamp;
-use seedling_core::runtime::{mesh::control::Told, retry::RetryGate};
+use seedling_core::runtime::{mesh::control::Told, retry::Backoff};
 use tokio::sync::{RwLock, watch};
 use tracing::{debug, error, info, warn};
 
@@ -509,17 +509,16 @@ impl Process {
     /// with may only have been out of reach.
     async fn look_again(self: &Arc<Self>) {
         let mut state = self.state.subscribe();
-        let mut gate = RetryGate::new(AGAIN.0, AGAIN.1);
+        let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
         loop {
             if !matches!(&*state.borrow_and_update(), State::Unreadable(_)) {
-                gate.record_success();
+                backoff.reset();
                 if state.changed().await.is_err() {
                     return;
                 }
                 continue;
             }
-            gate.record_failure(std::time::Instant::now());
-            tokio::time::sleep(gate.delay()).await;
+            tokio::time::sleep(backoff.failed()).await;
             self.look().await;
         }
     }
@@ -554,19 +553,18 @@ impl Process {
 
     async fn keep_port(&self) {
         let mut stirred = self.stirred.subscribe();
-        let mut gate = RetryGate::new(AGAIN.0, AGAIN.1);
+        let mut backoff = Backoff::new(AGAIN.0, AGAIN.1);
         loop {
             match self.settle_port() {
                 Ok(()) => {
-                    gate.record_success();
+                    backoff.reset();
                     if stirred.changed().await.is_err() {
                         return;
                     }
                 }
                 Err(error) => {
                     error!("cannot listen on the mesh port, and will try again: {error}");
-                    gate.record_failure(std::time::Instant::now());
-                    tokio::time::sleep(gate.delay()).await;
+                    tokio::time::sleep(backoff.failed()).await;
                 }
             }
         }
