@@ -70,6 +70,30 @@ On first install the daemon starts immediately with sensible defaults
 (`--data-dir /var/lib/seedling`). Workloads keep running while the daemon is
 restarted, so upgrades (`apt-get upgrade`) are non-disruptive.
 
+### Going back to an earlier version
+
+`apt-get install seedling=<version>` installs an earlier version. Every release
+stays in the repository, and `apt-cache madison seedling` lists them.
+
+The daemon keeps its state in a database, and some versions change that
+database's structure the first time they start. An earlier version refuses to
+start on a database a later one has changed. Its log
+(`journalctl -u seedling`) names the change and the version that made it:
+
+    cannot open database /var/lib/seedling/seedling.db: the database has
+    received migrations that Seedling 0.28.0 does not have:
+    20270103160212-cert-owners (applied by Seedling 0.29.0)
+
+Install that version again, or a later one. Apps keep running meanwhile, and
+nothing in the database is lost.
+
+If a change fails while upgrading, the daemon undoes it and does not start. The
+version you upgraded from still works on that database, so go back to it and
+report the error in the log.
+
+Versions that predate this check fail to start with a less helpful error, such
+as `duplicate column name`. The answer is the same.
+
 ### Host firewall
 
 Seedling's own containers connect to the daemon on the host, so a firewall that

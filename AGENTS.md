@@ -31,7 +31,9 @@
 - Do not cite runtime behaviours in BSL definition code when there is no corresponding BSL-facing implementation at all.
 - When we log errors to tracing in the server, we should consider also filing a fault. Also the reverse: wherever we file a fault, we probably also want to log an error.
 - There are agent skills available in docs/skill.
-- NEVER edit or delete an existing migration block in `crates/core/src/runtime/db.rs`. Once a migration has shipped, its schema_version row exists in real databases and that block will never run again. Editing it silently diverges the live schema from what the version number promises. Always add a new `version < N` block at the bottom.
+- To change the database schema, run `just migration <name>` and write SQL in the file it creates under `crates/core/src/runtime/db/migrations/`. Put a `<same name>.rs` beside it with `pub fn run(conn: &Connection) -> rusqlite::Result<()>` where Rust has to run after the SQL. The build collects the files, so there is no list to add to.
+- A migration runs once per database, by name. Editing a merged one does not reach databases that already ran it. Never delete or rename a merged one, since releases refuse a database holding a migration they do not have: undo it with a new migration.
+- Name columns in queries rather than relying on their order, which differs between databases when two migrations add a column to one table.
 - Unless explicitly excluded, everything available in the OI and the web UI should have a CLI command.
 - Update docs and guides in docs/ when making changes.
 - docs/failure-modes.md lists the ways this codebase has repeatedly gone wrong, each with the rule that prevents it. Read it before working on the reconciler, the fault store, replay, or anything that retries. The rules below are its short form.

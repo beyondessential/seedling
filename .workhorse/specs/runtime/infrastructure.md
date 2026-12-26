@@ -35,6 +35,10 @@ The address at which a pod reaches the runtime itself, to ask it for what the ru
 
 An address on the host at which containers connect to the runtime itself: the certificate endpoint, the DNS relay or the [metadata endpoint](#metadata-endpoint).
 
+### Database migration
+
+A named change to the runtime's own database, which each database receives once.
+
 ## Unavailable backends
 
 If the container runtime or the process supervisor cannot be reached when the runtime starts, the runtime MUST NOT exit or restart repeatedly.
@@ -62,6 +66,28 @@ It MUST leave every other field as it was, including fields added to the record 
 
 The runtime MUST wait for a database write that is blocked by a concurrent writer, rather than failing it immediately.
 It SHOULD wait at least five seconds before failing such a write.
+
+## Database migrations
+
+The runtime MUST carry every [database migration](#database-migration) it needs to create a new database, and to bring one last used by an earlier release up to date.
+Before it uses its database, the runtime MUST apply each migration it carries that the database has not received, without any action by the operator.
+It MUST apply them in the order they were created, including one created earlier than a migration the database has already received.
+
+The runtime MUST apply all the outstanding migrations or none of them.
+If one fails, the runtime MUST leave the database as it was, MUST NOT start, and MUST report an error naming the migration and the cause.
+
+The database MUST record each migration it has received by name, with the time and the runtime version that applied it.
+If the runtime cannot read that record, it MUST NOT start.
+
+If the database has received a migration the runtime does not carry, a released build of the runtime MUST NOT start.
+It MUST report an error naming the migration, the version that applied it and its own version.
+A development build SHOULD log the same as a warning and start.
+
+> [!NOTE]
+> Going back to an earlier release works when no migration came between the two.
+> When one did, the earlier release would misread the database, so it leaves the database for the later release to use.
+>
+> Development builds from many branches share one database, and a branch often lacks a migration that another has applied.
 
 ## Host prefix derivation
 
