@@ -71,7 +71,7 @@ expect_warning() {
 
 proxy="allow in on sdl-proxy to any port 7892 proto tcp comment 'Seedling: certificates for the proxy'"
 resolver="allow in on sdl-resolver to any port 53 comment 'Seedling: DNS for the resolver'"
-metadata="allow in on sdp-+ to any port 80 proto tcp comment 'Seedling: metadata endpoint for pods'"
+metadata="allow in on sdp-+ to any port 7895 proto tcp comment 'Seedling: metadata endpoint for pods'"
 
 reset
 install_deb old.deb
@@ -82,7 +82,7 @@ if ! grep -qx 'ENABLED=no' /etc/ufw/ufw.conf; then
   echo "FAILED: installing the package enabled ufw" >&2
   failed=1
 fi
-"$real_ufw" delete allow in on sdp-+ to any port 80 proto tcp > /dev/null 2>&1
+"$real_ufw" delete allow in on sdp-+ to any port 7895 proto tcp > /dev/null 2>&1
 install_deb new.deb
 expect "an upgrade adds a missing rule and repeats none" <<< "$proxy
 $resolver
@@ -94,7 +94,7 @@ expect "a removal deletes the package's rules alone" <<< "allow 443/tcp"
 reset
 "$real_ufw" deny in on sdl-proxy to any port 7892 proto tcp comment 'no certificates' > /dev/null 2>&1
 "$real_ufw" allow in on sdl-resolver to any port 53 > /dev/null 2>&1
-"$real_ufw" deny in on sdp-+ log to any port 80 proto tcp > /dev/null 2>&1
+"$real_ufw" deny in on sdp-+ log to any port 7895 proto tcp > /dev/null 2>&1
 operators="$(rules)"
 if [ "$(wc -l <<< "$operators")" -ne 3 ]; then
   printf 'FAILED: ufw did not take the operator'"'"'s rules:\n%s\n' "$operators" >&2
@@ -110,7 +110,7 @@ expect "a removal leaves the operator's rules for the same traffic" <<< "$operat
 reset
 # A deny of the operator's that names Seedling in its comment, so only the rule
 # being an allow tells ours from theirs.
-"$real_ufw" deny in on sdp-+ to any port 80 proto tcp comment 'Seedling: blocked on purpose' > /dev/null 2>&1
+"$real_ufw" deny in on sdp-+ to any port 7895 proto tcp comment 'Seedling: blocked on purpose' > /dev/null 2>&1
 theirs="$(rules)"
 install_deb old.deb
 # The resolver rule as an earlier release worded its comment.
@@ -118,6 +118,33 @@ install_deb old.deb
 "$real_ufw" allow in on sdl-resolver to any port 53 comment 'Seedling: DNS for containers' > /dev/null 2>&1
 remove_deb
 expect "a removal deletes a rule an earlier release worded differently and keeps the operator's deny" <<< "$theirs"
+
+reset
+superseded="allow in on sdp-+ to any port 80 proto tcp"
+install_deb old.deb
+# The metadata endpoint's rule as earlier releases added it, at the port they
+# served it at.
+# shellcheck disable=SC2086
+"$real_ufw" $superseded comment 'Seedling: metadata endpoint for pods' > /dev/null 2>&1
+if ! grep -qF "$superseded" <<< "$(rules)"; then
+  echo "FAILED: ufw did not take the earlier release's rule" >&2
+  failed=1
+fi
+install_deb new.deb
+expect "an upgrade deletes a rule only an earlier release needed" <<< "$proxy
+$resolver
+$metadata"
+# shellcheck disable=SC2086
+"$real_ufw" $superseded comment 'Seedling: metadata endpoint for pods' > /dev/null 2>&1
+remove_deb
+expect "a removal deletes a rule only an earlier release needed" < /dev/null
+# shellcheck disable=SC2086
+"$real_ufw" $superseded > /dev/null 2>&1
+theirs="$(rules)"
+install_deb old.deb
+install_deb new.deb
+remove_deb
+expect "the operator's rule for the same traffic as a superseded one is kept" <<< "$theirs"
 
 # A ufw that fails at the command named in /tmp/ufw-fails, and works otherwise.
 cat > /usr/local/sbin/ufw << STUB

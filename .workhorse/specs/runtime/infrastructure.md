@@ -172,7 +172,7 @@ The runtime MUST have those translations in place before the session's container
 
 The metadata endpoint MUST be the address `<host prefix>:fffe::2`, the same for every pod on the host.
 The runtime MUST resolve the hostname `localmeta` to the metadata endpoint in every pod, and in the container of every shell session.
-The runtime MUST make the metadata endpoint reachable from every pod network at TCP port 80, and from nowhere else.
+The runtime MUST make the metadata endpoint reachable from every pod network at TCP port 7895, and from nowhere else.
 The runtime MUST have the metadata endpoint reachable from a pod network before the first container on it starts, and MUST keep it reachable while any container on it runs, including across a restart of the runtime.
 These requirements do not extend to a host firewall that blocks pods from the endpoint, which the runtime reports through its [endpoint checks](#runtime-endpoint-checks).
 
@@ -182,6 +182,7 @@ While the runtime cannot serve the metadata endpoint, it MUST file a [`metadata_
 > Unlike the mount endpoint, the metadata endpoint is the runtime's own, so it is one of the host's own addresses and [pod traffic to the host](#pod-traffic-to-the-host) excepts it.
 > Workloads hold off starting while it cannot be served, as they do for the rules that keep pod networks apart, so no container finds it missing at start-up.
 > A connection made while the runtime restarts is answered once the runtime is back, rather than refused.
+> The port is one that neither an ingress nor other software on the host is likely to use, as software listening at it on every address of the host would keep the runtime from serving the endpoint.
 
 ## Service addresses
 
@@ -219,13 +220,13 @@ An ingress, redirect or site ingress attachment that is left out of the proxy co
 The runtime MUST redirect IPv6 traffic to the proxy's IPv6 address.
 The runtime MUST redirect IPv4 traffic to the proxy's IPv4 address.
 The runtime MUST NOT redirect the ports of an app that is uninstalling.
-The runtime MUST NOT redirect traffic addressed to the [metadata endpoint](#metadata-endpoint-addressing).
+The runtime MUST NOT redirect traffic addressed to the [metadata endpoint](#metadata-endpoint-addressing), at any port and wherever it comes from.
 
 ## Host-originated traffic
 
 The runtime MUST redirect traffic originating on the host and addressed to an ingress port on any of the host's own addresses to the proxy, as it [redirects](#ingress-redirection) traffic arriving from the network.
 The redirection MUST cover the same ports and protocols as the redirection of traffic from the network.
-It MUST apply only to traffic addressed to a local address.
+It MUST apply only to traffic addressed to a local address other than the [metadata endpoint](#metadata-endpoint-addressing).
 
 The host's loopback addresses `::1` and `127.0.0.1` count as its own addresses here.
 The runtime MUST NOT redirect traffic addressed to any other address within `127.0.0.0/8`.
@@ -272,7 +273,7 @@ The runtime MUST drop packets arriving from a pod network and addressed to any o
 
 - packets of a connection already accepted, or related to one;
 - packets of a connection whose destination [mount translation](#mount-endpoint-addressing) rewrote;
-- packets addressed to the [metadata endpoint](#metadata-endpoint-addressing) at TCP port 80;
+- packets addressed to the [metadata endpoint](#metadata-endpoint-addressing) at TCP port 7895;
 - neighbour discovery messages.
 
 The runtime MUST count as the host's own addresses every address the host holds when the packet arrives, on any interface, including the multicast addresses it listens on.
@@ -296,7 +297,7 @@ The runtime MUST listen at these addresses:
 | --- | --- | --- | --- |
 | certificate endpoint, for [certificate lookups](tls/certificates.md#serving) | the proxy | the IPv6 host side of the [proxy network](proxy.md#proxy-addresses) | TCP 7892 |
 | DNS relay, to the [system resolver](resolver.md#upstreams) | the resolver | the IPv6 host side of the [resolver network](resolver.md#resolver-addresses), while the resolver forwards to the system resolver | TCP and UDP 53 |
-| metadata endpoint | pods | as [metadata endpoint addressing](#metadata-endpoint-addressing) sets | TCP 80 |
+| metadata endpoint | pods | as [metadata endpoint addressing](#metadata-endpoint-addressing) sets | TCP 7895 |
 
 > [!NOTE]
 > These connections end at the host, so a host firewall that denies incoming traffic drops them unless it has rules for them, whatever the runtime's own packet rules accept.

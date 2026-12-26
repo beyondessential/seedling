@@ -246,7 +246,7 @@ session mounts](#shell-session-mounts)).
 ## Metadata endpoint
 
 The runtime serves pods an HTTP endpoint of its own at
-`fd5e:XXYY:ZZWW:fffe::2`, port 80, which every pod container and shell
+`fd5e:XXYY:ZZWW:fffe::2`, port 7895, which every pod container and shell
 session container resolves as `localmeta` (injected with `--add-host`
 beside `localmount`). It is where a pod obtains a Canopy identity token
 for its app; see [`pod.canopy_oidc`](bsl-scripting.md#identity-tokens-podcanopy_oidc).
@@ -262,7 +262,7 @@ host](#pod-traffic-to-the-host) for it:
 
     iifname != "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 drop
     ...
-    iifname "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 tcp dport 80 accept
+    iifname "sdp-*" ip6 daddr fd5e:XXYY:ZZWW:fffe::2 tcp dport 7895 accept
 
 The first rule keeps the uplinks, and the host itself over loopback,
 away from it; the second lets every pod bridge reach it. Every pod can
@@ -465,10 +465,20 @@ connections](#loopback-connections) sets out.
 
 The kernel counts the whole of `127.0.0.0/8` as local, and host services
 listen at other addresses in it, such as systemd-resolved at
-`127.0.0.53`. The output chain starts with a rule that leaves them alone,
-so an ingress on port 53 doesn't take the host's own DNS:
+`127.0.0.53`. The output chain carries a rule that leaves them alone,
+ahead of its redirects, so an ingress on port 53 doesn't take the host's
+own DNS:
 
     ip daddr 127.0.0.0/8 ip daddr != 127.0.0.1 return
+
+Both chains begin with a rule that takes the [metadata
+endpoint](#metadata-endpoint) out of all of these, at every port, since
+its address is local too:
+
+    ip6 daddr <metadata endpoint> return
+
+Without it, an ingress would send connections to the endpoint at its port
+to Caddy, instead of leaving them to the isolation table.
 
 The `fib daddr type local` guard is essential: without it, the
 prerouting dport rule would catch Caddy's own upstream traffic to
@@ -974,6 +984,7 @@ In outline:
       }
       chain output {
         type nat hook output priority dstnat; policy accept;
+        # leave the metadata endpoint alone
         # leave 127.0.0.0/8 alone, but for 127.0.0.1
         # ingress DNAT (IPv6 and IPv4)
         # service DNAT
@@ -1077,6 +1088,13 @@ check is on the route rather than the device's name, so a host's own
 traffic. With no translator up, a default route covers the prefix and
 nothing is dropped, as there is nothing to forge.
 
+It also keeps the proxy network away from the host's loopback addresses,
+which [loopback connections](#loopback-connections) would otherwise open
+to it:
+
+    iifname "sdl-proxy" ip daddr 127.0.0.0/8 drop
+    iifname "sdl-proxy" ip saddr 127.0.0.0/8 drop
+
 The chain runs at raw priority, ahead of every DNAT (-100) and of the
 route to the translator. Every other rule that scopes traffic by source prefix, mount
 translations above all, relies on it.
@@ -1120,7 +1138,7 @@ having already met the pod sources chain.
     iifname "sdp-*" ct state { established, related } accept
     iifname "sdp-*" ct mark & 0x04000000 == 0x04000000 accept
     iifname "sdp-*" icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
-    iifname "sdp-*" ip6 daddr <metadata endpoint> tcp dport 80 accept
+    iifname "sdp-*" ip6 daddr <metadata endpoint> tcp dport 7895 accept
     iifname "sdp-*" drop
     iifname "sdl-nat64" ct state { established, related } accept
     iifname "sdl-nat64" ip saddr 192.0.0.2 drop

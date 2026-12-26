@@ -19,7 +19,7 @@ use nftables::{
 };
 
 use seedling_core::system::{
-    POD_BRIDGE_PREFIX, PROXY_BRIDGE,
+    POD_BRIDGE_PREFIX, PROXY_BRIDGE, metadata_endpoint,
     translate::proxy::node_metadata_addr,
     types::{ForwardProto, IngressRule, MountRule, ServiceDnatRule},
 };
@@ -187,19 +187,22 @@ pub(super) fn match_metadata_endpoint(host_prefix: &Ipv6Net) -> Statement<'stati
     )
 }
 
-/// `tcp dport 80`, the metadata endpoint's port.
+/// `tcp dport <port>`, the metadata endpoint's port.
 pub(super) fn match_metadata_port() -> Statement<'static> {
-    match_eq(payload_expr("tcp", "dport"), Expression::Number(80))
+    match_eq(
+        payload_expr("tcp", "dport"),
+        Expression::Number(metadata_endpoint::PORT.into()),
+    )
 }
 
-/// A pod's connection to the metadata endpoint leaves the translation table
-/// untranslated. The endpoint is one of the host's own addresses, so without
-/// this an ingress at port 80 would redirect it to the proxy.
+/// A connection to the metadata endpoint leaves the translation table
+/// untranslated, whatever its port and wherever it comes from. The endpoint is
+/// one of the host's own addresses, so without this an ingress would redirect
+/// connections at its port to the proxy, rather than leaving the isolation
+/// table to decide on them.
 pub(super) fn metadata_untranslated_stmts(host_prefix: &Ipv6Net) -> Vec<Statement<'static>> {
     vec![
-        match_pod_bridge(MetaKey::Iifname),
         match_metadata_endpoint(host_prefix),
-        match_metadata_port(),
         Statement::Return(None),
     ]
 }

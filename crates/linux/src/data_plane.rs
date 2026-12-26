@@ -223,12 +223,15 @@ fn translation_batch(
         batch.add_cmd(cmd);
     }
 
-    // spec: INFRA#metadata-endpoint-addressing
-    batch.add(nft::rule_obj(
-        nft::TABLE,
-        nft::CHAIN_PRE,
-        nft::metadata_untranslated_stmts(host_prefix),
-    ));
+    // spec: INFRA#ingress-redirection
+    // spec: INFRA#host-originated-traffic
+    for chain in [nft::CHAIN_PRE, nft::CHAIN_OUT] {
+        batch.add(nft::rule_obj(
+            nft::TABLE,
+            chain,
+            nft::metadata_untranslated_stmts(host_prefix),
+        ));
+    }
 
     // spec: INFRA#host-originated-traffic
     batch.add(nft::rule_obj(

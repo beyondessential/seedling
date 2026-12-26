@@ -58,11 +58,14 @@ fn the_hosts_own_traffic_is_redirected_as_the_networks_is_but_for_other_loopback
         ..Default::default()
     };
     let daddr = json!({"payload": {"protocol": "ip", "field": "daddr"}});
-    let mut expected = vec![json!([
+    let mut expected = vec![
+        json!([to_metadata_endpoint(), {"return": null}]),
+        json!([
         {"match": {"op": "==", "left": daddr, "right": {"prefix": {"addr": "127.0.0.0", "len": 8}}}},
         {"match": {"op": "!=", "left": daddr, "right": "127.0.0.1"}},
         {"return": null},
-    ])];
+        ]),
+    ];
     let redirects: Vec<_> = ingress_rule_stmts(&rule)
         .iter()
         .map(|r| rule_json(r))
@@ -443,7 +446,7 @@ fn to_metadata_endpoint() -> serde_json::Value {
 }
 
 fn metadata_port() -> serde_json::Value {
-    json!({"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 80}})
+    json!({"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 7895}})
 }
 
 // spec: INFRA#pod-traffic-to-the-host
@@ -1085,25 +1088,26 @@ fn every_translation_the_runtime_makes_marks_its_connection() {
     );
 }
 
-// spec: INFRA#metadata-endpoint-addressing
 // spec: INFRA#ingress-redirection
+// spec: INFRA#host-originated-traffic
 #[test]
-fn a_pods_connection_to_the_metadata_endpoint_leaves_the_translation_table_before_any_redirect() {
+fn a_connection_to_the_metadata_endpoint_leaves_either_chain_before_any_redirect() {
     let rules = seedling_core::system::types::DataPlaneRules {
         ingress: vec![test_rule(80, ForwardProto::Tcp)],
         ..Default::default()
     };
-    let prerouting = translation_chain(&rules, "prerouting");
-    assert_eq!(
-        prerouting[0],
-        json!([iifname_pods(), to_metadata_endpoint(), metadata_port(), {"return": null}])
-    );
-    assert!(
-        prerouting[1..]
-            .iter()
-            .any(|r| r.to_string().contains("dnat")),
-        "the ingress at port 80 is redirected after it"
-    );
+    for chain in ["prerouting", "output"] {
+        let rules = translation_chain(&rules, chain);
+        assert_eq!(
+            rules[0],
+            json!([to_metadata_endpoint(), {"return": null}]),
+            "{chain}"
+        );
+        assert!(
+            rules[1..].iter().any(|r| r.to_string().contains("dnat")),
+            "the ingress at port 80 is redirected after it in {chain}"
+        );
+    }
 }
 
 fn loopback_address(
