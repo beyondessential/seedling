@@ -180,7 +180,7 @@ Other than the enrolment exchange, the runtime MUST NOT contact Canopy while the
 
 ## Not-enrolled fault
 
-While the host is not enrolled, the runtime MUST hold a [`canopy_not_enrolled`](faults.md#app-faults) fault against each app [relying on Canopy](canopy-reporting.md#relying-on-canopy), and MUST log each such fault when it files it.
+While the host is not enrolled, the runtime MUST hold a [`canopy_not_enrolled`](faults.md#app-faults) fault against each app that is [relying on Canopy](canopy-reporting.md#relying-on-canopy) or whose current definition declares an [app backup](../language/backup.md#app-backup), and MUST log each such fault when it files it.
 
 ## Unreachable fault
 
