@@ -26,6 +26,7 @@ How the runtime registers and runs an app backup is specified in [app backups](.
 
 An app backup is declared only in the [static context](app.md#static-context).
 `app.backup` MUST throw when called in the action context.
+`app.backup` MUST throw when called in the [validator context](app.md#validator-context).
 
 A backup type MUST begin with a lowercase ASCII letter, and MUST consist of one or more segments of lowercase ASCII letters and digits joined by single hyphens, as the regular expression `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` gives.
 `app.backup` MUST throw when given any other value.
@@ -40,6 +41,7 @@ A backup type MUST begin with a lowercase ASCII letter, and MUST consist of one 
 Adding a volume the backup already covers MUST leave the backup as it was.
 `backup.volume` MUST throw when given a [tmpfs](volume.md#storage-options) volume.
 `backup.volume` MUST throw when called in the [action context](app.md#action-context).
+`backup.volume` MUST throw when called in the [validator context](app.md#validator-context).
 A definition in which a volume a backup covers is a tmpfs volume MUST fail to evaluate, with an error naming the volume, whichever of the two was declared first.
 
 A backup covering an [external volume](volume.md#external-volume) covers whatever the external volume is mapped to when a run freezes it, as [app backup contents](../runtime/backups.md#app-backup-contents) specifies.

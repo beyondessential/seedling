@@ -115,3 +115,32 @@ fn a_backup_is_not_declared_or_changed_in_an_action() {
     );
     assert!(err.contains("backup.volume"), "{err}");
 }
+
+// spec: BKD#declaration
+// spec: BKD#builder-methods
+#[test]
+fn a_backup_is_not_declared_or_changed_by_a_validator() {
+    let (engine, mut scope, _app, _ast) = run_test_script(
+        r#"
+        let data = app.volume("data");
+        let attached = app.external_volume("shared");
+        let media = app.backup("media").volume(data);
+    "#,
+    );
+    let _frame = crate::defs::app::ValidatorFrame::enter();
+
+    for statement in [
+        r#"app.backup("media")"#,
+        r#"app.backup("other")"#,
+        r#"media.volume(data)"#,
+        r#"media.volume(attached)"#,
+    ] {
+        let err = engine
+            .eval_with_scope::<rhai::Dynamic>(&mut scope, statement)
+            .expect_err(statement);
+        assert!(
+            err.to_string().contains("a validator must not change"),
+            "{statement}: {err}"
+        );
+    }
+}
