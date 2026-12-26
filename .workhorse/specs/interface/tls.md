@@ -112,7 +112,12 @@ Its result is `{ policies }`, an array with one object per policy, ordered by pa
 The runtime MUST refuse the request with `requirements_invalid` if `hostname` is not a hostname pattern, if `strategy` is not one of those listed, if `dns_provider` is given for a strategy other than `acme`, or if no provider is named `dns_provider`.
 It MUST refuse a policy that the [policy rules](../runtime/tls/certificates.md#policies) refuse with `requirements_invalid`, naming any other pin the policy [conflicts](../runtime/tls/certificates.md#conflicting-pins) with.
 Setting a policy MUST NOT by itself replace a usable certificate a matching hostname already holds.
-That certificate serves until its renewal point or an operator [retry](#operator-driven-issuance).
+The strategy the policy names takes over at that certificate's renewal point or at an operator [retry](#operator-driven-issuance).
+
+> [!NOTE]
+> A certificate the runtime stores is served ahead of any the ingress proxy holds, as [served certificate](../runtime/tls/certificates.md#served-certificate) defines.
+> Under `http01` or `internal`, a stored certificate therefore goes on being served until it expires or an operator deletes it.
+
 The result is `{ "ok": true }`.
 
 > [!NOTE]
