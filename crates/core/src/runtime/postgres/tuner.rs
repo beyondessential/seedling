@@ -2,7 +2,10 @@
 //! reads, a reload of the ones running, the memory its resource-control group
 //! reserves, and the fault for a cluster short of its connections.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    num::NonZeroU64,
+};
 
 use seedling_protocol::names::{AppName, PostgresClusterName};
 
@@ -117,6 +120,8 @@ pub struct Tuned {
     pub count: u32,
     /// How many connections its databases can have.
     pub sustainable: u32,
+    /// The most shared memory its container is to hold, in bytes.
+    pub shared_memory: NonZeroU64,
     /// Its configuration file.
     pub conf: String,
 }
@@ -160,6 +165,7 @@ pub fn tune(host: HostResources, inputs: &Inputs) -> BTreeMap<PostgresClusterNam
                 connections,
                 count,
                 sustainable: tuning::sustainable(part, overridden),
+                shared_memory: tuning::shared_memory_limit(part),
                 conf: tuning::render(&computed, overrides),
             };
             (cluster.name.clone(), tuned)
@@ -365,14 +371,17 @@ impl Tuner {
             .map(|rules| hba::render(&rules))
     }
 
-    /// Write the configuration file of the cluster `name` before it starts.
+    /// Write the configuration file of the cluster `name` before it starts,
+    /// and return the shared memory limit its container is to start with, from
+    /// the same tuning.
     // spec: PGCL#settings
+    // spec: PGCL#shared-memory
     pub async fn prepare(
         &self,
         db: &DbHandle,
         vol_store: &VolumeStore,
         name: &PostgresClusterName,
-    ) -> Result<(), String> {
+    ) -> Result<NonZeroU64, String> {
         let _pass = self.pass.lock().await;
         let host = host_resources().ok_or("the host's memory and processors cannot be read")?;
         let inputs = db
@@ -393,7 +402,7 @@ impl Tuner {
         vol_store
             .write_postgres_conf_file(name, paths::HBA_FILE, &hba)
             .await
-            .map(drop)
+            .map(|_| t.shared_memory)
             .map_err(|e| format!("writing cluster {name}'s authentication rules: {e}"))
     }
 }
@@ -545,6 +554,20 @@ mod tests {
         assert_eq!(tuned.count, 40);
         assert!(tuned.conf.contains("max_connections = '40'"));
         assert_eq!(tuned.sustainable, 40 - tuning::KEPT_CONNECTIONS);
+    }
+
+    // spec: PGCL#shared-memory
+    #[test]
+    fn an_override_of_shared_buffers_leaves_the_shared_memory_limit() {
+        let mut with = inputs(&[("alpha", 1.0)]);
+        let before = tune(HOST, &with)[&name("alpha")].shared_memory;
+        with.overrides.insert(
+            name("alpha"),
+            BTreeMap::from([("shared_buffers".to_owned(), "8GB".to_owned())]),
+        );
+        let tuned = &tune(HOST, &with)[&name("alpha")];
+        assert!(tuned.conf.contains("shared_buffers = '8GB'"));
+        assert_eq!(tuned.shared_memory, before);
     }
 
     /// Record `app`'s declarations of the databases named, each with its

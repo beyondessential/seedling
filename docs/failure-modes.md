@@ -93,8 +93,9 @@ something that predates the reservation — and their destructive consumers addi
 recorded ownership, because reservation cannot repair a collision that already exists.
 
 Derivation is not allocation. Deriving a pod subnet from eight bits of an instance id gave
-every static Job the same one, because their ids are nil. If uniqueness matters, allocate and
-record the allocation.
+every static Job the same one, because their ids were nil at the time. The nil ids themselves then
+let only one static Job on a host be recorded. If uniqueness matters, allocate and record the
+allocation.
 
 Spec: [TRD#uninstall-scope](../.workhorse/specs/runtime/app-teardown.md#uninstall-scope), [IDN#reserved-names](../.workhorse/specs/runtime/identity.md#reserved-names), [INFRA#pod-networks](../.workhorse/specs/runtime/infrastructure.md#pod-networks).
 

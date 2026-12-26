@@ -5,7 +5,10 @@
 //! Every method answers what it found as well as what it did, so that a pass
 //! changes nothing on a database that is already as it should be.
 
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -147,6 +150,41 @@ fn failed(what: &str, e: tokio_postgres::Error) -> String {
         Some(db) => format!("{what}: {}", db.message()),
         None => format!("{what}: {e}"),
     }
+}
+
+/// Why a statement whose outcome matters did not report success.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The server refused it, and rolled back the transaction it was in.
+    Refused(String),
+    /// The connection ended before the server answered, so it may have
+    /// committed or not.
+    Lost(String),
+}
+
+impl Failure {
+    fn of(what: &str, e: tokio_postgres::Error) -> Self {
+        // Class 57P is the server ending the session, which it can do on
+        // either side of a commit.
+        let answered = e
+            .as_db_error()
+            .is_some_and(|db| !db.code().code().starts_with("57P"));
+        let reason = failed(what, e);
+        if answered {
+            Self::Refused(reason)
+        } else {
+            Self::Lost(reason)
+        }
+    }
+}
+
+/// A database with its roles, and the names to give them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rename {
+    /// The database's name, and its new one.
+    pub database: (String, String),
+    /// Each role's name, and its new one.
+    pub roles: Vec<(String, String)>,
 }
 
 impl Session {
@@ -530,6 +568,162 @@ $adopt$"#,
             )
             .await
             .map_err(|e| failed("listing the databases a role owns", e))?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
+    /// The names of every database on the cluster, those that take no
+    /// connections included.
+    pub async fn every_database(&self) -> Result<BTreeSet<String>> {
+        let rows = self
+            .client
+            .query("SELECT datname FROM pg_database", &[])
+            .await
+            .map_err(|e| failed("listing a cluster's databases", e))?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
+    /// Every role on the cluster, with whether it can log in.
+    pub async fn every_role(&self) -> Result<BTreeMap<String, bool>> {
+        let rows = self
+            .client
+            .query("SELECT rolname, rolcanlogin FROM pg_roles", &[])
+            .await
+            .map_err(|e| failed("listing a cluster's roles", e))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect())
+    }
+
+    /// The process of this session's server side.
+    pub async fn backend_pid(&self) -> Result<i32> {
+        let row = self
+            .client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .map_err(|e| failed("reading the session's process", e))?;
+        Ok(row.get(0))
+    }
+
+    /// End the session `pid`, and say whether it is gone.
+    pub async fn end_session(&self, pid: i32) -> Result<bool> {
+        self.client
+            .query("SELECT pg_terminate_backend($1, 5000)", &[&pid])
+            .await
+            .map_err(|e| failed("ending a session", e))?;
+        self.flag(
+            "looking for a session",
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)",
+            &[&pid],
+        )
+        .await
+    }
+
+    /// Let each of `roles` log in, or stop it from doing so, all or none.
+    // spec: PGDA#held-databases
+    pub async fn set_logins(&self, roles: &[String], login: bool) -> Result<()> {
+        if roles.is_empty() {
+            return Ok(());
+        }
+        let clause = if login { "LOGIN" } else { "NOLOGIN" };
+        let sql: String = roles
+            .iter()
+            .map(|role| format!("ALTER ROLE {} {clause};", ident(role)))
+            .collect();
+        self.run("changing whether roles can log in", &sql).await
+    }
+
+    /// End every session connected to `dbname`.
+    // spec: PGDA#held-databases
+    pub async fn end_sessions(&self, dbname: &str) -> Result<()> {
+        self.client
+            .query(
+                "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity \
+                 WHERE datname = $1 AND pid <> pg_backend_pid()",
+                &[&dbname],
+            )
+            .await
+            .map_err(|e| failed("ending a database's sessions", e))?;
+        Ok(())
+    }
+
+    /// Whether any session is connected to `dbname`.
+    pub async fn has_sessions(&self, dbname: &str) -> Result<bool> {
+        self.flag(
+            "looking for a database's sessions",
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = $1)",
+            &[&dbname],
+        )
+        .await
+    }
+
+    /// Give a database and its roles new names, all of them or none.
+    ///
+    /// The statements are sent as one query, which the server runs as one
+    /// transaction.
+    // spec: PGDA#held-databases
+    pub async fn rename(&self, rename: &Rename) -> std::result::Result<(), Failure> {
+        let (from, to) = &rename.database;
+        let mut sql = format!("ALTER DATABASE {} RENAME TO {};", ident(from), ident(to));
+        for (from, to) in &rename.roles {
+            sql.push_str(&format!(
+                "ALTER ROLE {} RENAME TO {};",
+                ident(from),
+                ident(to)
+            ));
+        }
+        self.client
+            .batch_execute(&sql)
+            .await
+            .map_err(|e| Failure::of("renaming a database and its roles", e))
+    }
+
+    /// Drop `dbname` where the cluster holds it, ending its sessions.
+    // spec: PGDA#held-databases
+    pub async fn drop_database(&self, dbname: &str) -> Result<()> {
+        self.run(
+            "dropping a database",
+            &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", ident(dbname)),
+        )
+        .await
+    }
+
+    /// Drop each of `roles` the cluster holds, all or none.
+    // spec: PGDA#held-databases
+    pub async fn drop_roles(&self, roles: &[String]) -> Result<()> {
+        if roles.is_empty() {
+            return Ok(());
+        }
+        let sql: String = roles
+            .iter()
+            .map(|role| format!("DROP ROLE IF EXISTS {};", ident(role)))
+            .collect();
+        self.run("dropping roles", &sql).await
+    }
+
+    /// What on the cluster depends on `role` other than `dbname` and what is
+    /// in it, as phrases naming where. Any of it stops the role from being
+    /// dropped.
+    pub async fn dependents_outside(&self, role: &str, dbname: &str) -> Result<Vec<String>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT DISTINCT CASE \
+                     WHEN s.dbid <> 0 THEN 'objects in database ' || coalesce(i.datname, s.dbid::text) \
+                     WHEN o.datname IS NOT NULL THEN 'database ' || o.datname \
+                     ELSE 'objects the whole cluster shares' END \
+                 FROM pg_shdepend s \
+                 JOIN pg_roles r ON r.oid = s.refobjid \
+                 LEFT JOIN pg_database i ON i.oid = s.dbid \
+                 LEFT JOIN pg_database o \
+                   ON s.classid = 'pg_database'::regclass AND o.oid = s.objid \
+                 WHERE s.refclassid = 'pg_authid'::regclass AND r.rolname = $1 \
+                   AND i.datname IS DISTINCT FROM $2 AND o.datname IS DISTINCT FROM $2 \
+                 ORDER BY 1",
+                &[&role, &dbname],
+            )
+            .await
+            .map_err(|e| failed("listing what depends on a role", e))?;
         Ok(rows.into_iter().map(|row| row.get(0)).collect())
     }
 

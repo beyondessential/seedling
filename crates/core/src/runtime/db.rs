@@ -205,6 +205,8 @@ const SQL_V98: &str = include_str!("db/migrations/v98.sql");
 const SQL_V99: &str = include_str!("db/migrations/v99.sql");
 const SQL_V100: &str = include_str!("db/migrations/v100.sql");
 const SQL_V101: &str = include_str!("db/migrations/v101.sql");
+// spec: PGDA#held-databases
+const SQL_V102: &str = include_str!("db/migrations/v102.sql");
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -712,6 +714,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 101,
         sql: SQL_V101,
+        custom_run: None,
+    },
+    // spec: PGDA#held-databases
+    Migration {
+        version: 102,
+        sql: SQL_V102,
         custom_run: None,
     },
 ];

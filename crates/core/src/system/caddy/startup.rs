@@ -799,6 +799,7 @@ mod addr_tests {
             spec_hash: None,
             version: None,
             id_range: None,
+            shm_size: None,
         }
     }
 

@@ -69,3 +69,10 @@ The runtime MUST record an ingress whose desired state is not `Unscheduled` as c
 For a resource whose desired state is `Unscheduled`, the runtime MUST record that it was sent the stop, and the removal and cleanup of its network or ingress.
 The runtime MUST record these of an ingress only after a proxy configuration that leaves it out has been applied successfully.
 The setting up of a Service's network or of an ingress and its removal each differ from the fact last recorded when they follow one another, so the runtime MUST record each of them every time the instance goes from one to the other.
+
+When the host accepts the start of a Deployment or Job instance, the runtime MUST record the start against the instance, and MUST record it after the facts it observed of that instance in the same iteration.
+The runtime MUST record every such start, and MUST record afresh whatever it next observes of the instance, whether or not it differs from what was recorded before the start.
+
+> [!NOTE]
+> The facts observed in that iteration describe the host before the start.
+> Recorded after it, they would read as the end of the [run](lifecycle.md#runs) it began.
