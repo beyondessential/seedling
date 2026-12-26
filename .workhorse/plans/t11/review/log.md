@@ -47,3 +47,13 @@ Six reviewers again, briefed with round 1's fixes and the four rejections, and t
 - Specs, docs and citations: the bounded apply is in no criterion, the withholding criterion does not name the proxy's address, networking.md and debugging-runtime.md miss the new behaviour, citations went back onto internal fields, and the held-back warning has a run of spaces.
 
 Checkpoint after round 1 was green: clippy, fmt, the three spec scripts, 4192 core tests and 213 linux tests.
+
+### Round 2 fixes
+
+All seventeen fixed, as two reworks and a docs pass.
+
+- What the proxy serves (95f4d0352, 90f2b0ceb, 55be6d4e9, 4388334ae). One decision was being re-derived from different inputs in four places. The ledger now records what the proxy was given rather than inferring it from the applied listeners, and keeps every listener the rules in force may still name whatever this tick would stop serving it for. The claimed ports and the held-back ingresses are decided before the configuration is built, so the configuration, the ready observations and the DTLS owners follow one decision. The cached row has one reader, and the proxy's startup says whether it was given that configuration or was already running; where it was already running and the row cannot be read, it is given a configuration serving nothing, so the hold ends without an operator. The record is written as soon as the proxy takes the configuration, before the rules.
+- An app whose record cannot be read (4c495d409, 173f87b3d, 4ad42f010, dd74c9bf9, d29d2f673). The state is now explicit on the entry, saying why and whether the definition itself is among what could not be read. Parameter changes are refused while the declarations are unknown, and whether a parameter is secret no longer collapses "not declared" into "could not read". A reload keeps the original error rather than evaluating the stand-in. Showing the app reports the definition as unreadable. A bundle's contents are written over a stored row of the same hash. The cluster rebuild's write no longer stops the daemon.
+- Specs, docs and citations (9d066150b, be7699799, ba02575ce, 7b6829141, 39f045562). The bounded apply is now required in PRX and FLT, and the apply that gives the proxy a configuration serving nothing gained a bound it lacked. INFRA names the proxy's address and the host's routes. networking.md and debugging-runtime.md carry the new behaviour. Citations came off internal data again.
+
+Image discovery, which the second rework flagged as another instance, was checked: it returns the evaluation error before it would probe the stand-in, so nothing was needed.
