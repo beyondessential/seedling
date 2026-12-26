@@ -293,7 +293,7 @@ Estimates are net product lines unless tests are named.
 | Grove's test fixtures gather in `testing.rs` | Do | 35 tests | `identity`, `id`, `admission` and the one-admission `Membership` are written out in four test modules and change together. |
 | One handshake helper for the seven call sites | Do | 15 | AGENTS.md names several call sites implementing one wire contract as the bug itself. |
 | End invites one way, not two | Do | 18 | `use_up` and `drop_expired` do the same job, and `cancelling` rebuilds what `end_invite` builds. |
-| Work out dormancy when asked, rather than caching a set | Do | 15 | A set patched up from two places and swept hourly, where the answer is a subtraction. A node then turns dormant on crossing 30 days rather than at the next tick, which still meets MTRU#dormant-nodes. |
+| Work out dormancy when asked, rather than caching a set | Leave | 15 | A node would turn dormant on crossing 30 days instead of at the hourly look, and that look is also what tells the rest of the node. That is a change of behaviour, small as it is. |
 | `Book::other_hosts()` for the four sites that filter and map it | Do | 8 | |
 | Small merges: wire-number tables, the CBOR array prologue, `took_in`, `Admission::new`, `open_uni` with its kind, `encode_byte_list`, `identities_change`, `mesh_of_one_after`, the counter-recovery loop, the two `select!` arms in `call_out`, the refusal closure in `establish`, former-secret ids, live connections | Do | 95 | Each is the same job written two to five times. |
 | Dead weight: `Node::connect` and `local_addr` (test-only), the `Events` pass-through, `Node`'s second `inner`, `note_apart`'s `was_open`, `hold_invite`'s `issued`, `Book::plan`, `Book::hear`, `Position.me`, `Inner.revision`, `Book::first_held`'s visibility | Do | 50 | Nothing reads them, or they only pass a value on. |
@@ -336,7 +336,7 @@ Estimates are net product lines unless tests are named.
 | `needs_yes` folds into `main::refuse` | Do | 9 | A third copy; postgres has the better wording. |
 | One `written()` test helper for the crate | Do | 15 tests | An exact copy of `events/tests.rs`, with near copies in five more modules. |
 | `UNDETERMINED`, the time format and `one_line` move to a neutral module | Do | 6 | Defined twice and written inline in three more places. |
-| Type the replace answer as `ReplaceResult` | Do | 3 | The server already builds the typed answer; the CLI reads it back out of a `Value`. |
+| Type the replace answer as `ReplaceResult` | Leave | 3 | An answer that cannot be read would become an error where it now shows the version as undetermined, which is a change of behaviour. |
 
 #### Package 5: the console
 
