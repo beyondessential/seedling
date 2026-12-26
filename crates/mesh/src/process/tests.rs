@@ -464,6 +464,19 @@ async fn a_removal_is_reviewed_and_then_made() {
         })
         .await;
 
+    // Neither announces an address, so each is told where the other is.
+    for (host, other, port) in [(&one, &third, three.port), (&three, &first, one.port)] {
+        let place = SocketAddr::new(ip, port).to_string();
+        let told = json!({"sealed": false, "begun": true, "addresses": {other: [place]}});
+        host.tell(told).await;
+        host.until("the first and third are connected", async |host| {
+            let nodes = host.nodes().await;
+            let node = nodes.iter().find(|node| node.node.node_id == *other);
+            node.is_some_and(|node| node.route == mesh::Route::Direct)
+        })
+        .await;
+    }
+
     let review: mesh::Review = one
         .ask("/mesh/distrust/review", json!({"node": second}))
         .await;
