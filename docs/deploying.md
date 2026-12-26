@@ -187,6 +187,11 @@ such as libc then reaches the mesh process only once you replace it, so the
 Infrastructure page and `seedling-ctl infra status` name any library that was
 updated since it started.
 
+**A server that missed a new stealth secret.** A server that was away for more
+than 30 days while the secret was rotated, or that was restored from a copy made
+before the rotation, cannot reach the others and is shown as unreachable. Join it
+again with a ticket from another server of its mesh. It stays the same node.
+
 A `mesh_port_blocked` fault names a server that can be reached but whose mesh port
 does not answer, which is nearly always a firewall. The other mesh faults say what
 to do in their descriptions.
