@@ -7811,7 +7811,7 @@ mod tests {
             .unwrap()
             .ingresses
             .into_iter()
-            .map(|(def, _)| def.hostname)
+            .map(|(def, ..)| def.hostname)
             .collect::<Vec<_>>()
         };
         assert!(routed(&running.app_def).is_empty());
@@ -7907,6 +7907,16 @@ mod tests {
             .unwrap();
             reconciler.persist_obs(route_obs);
             reconciler.persist_obs(proxy.observations);
+            // spec: OBS#recording
+            // An ingress served is recorded ready by the build, once the
+            // configuration holding it has been applied.
+            reconciler.persist_obs(
+                proxy
+                    .ingresses
+                    .into_iter()
+                    .map(|(_, _, instance)| (instance, "ingress_ready", serde_json::json!({})))
+                    .collect(),
+            );
             reconciler.persist_obs(proxy.ready_observations);
         };
         let history = |instance: &crate::runtime::identity::ResourceInstance| {
@@ -9610,7 +9620,7 @@ mod tests {
                 .iter()
                 .filter(|route| !route.backends.is_empty())
                 .count();
-            let (def, upstream) = proxy::collect(
+            let (def, upstream, _) = proxy::collect(
                 &app.declarations,
                 &app.desired,
                 &reconciler.node_prefix,
@@ -9818,6 +9828,57 @@ mod tests {
                 .service_listeners
                 .iter()
                 .any(|l| l.port == port)
+        );
+    }
+
+    // spec: PRX#http-service-serving
+    // spec: OBS#recording
+    // spec: FLT#ingress-and-service-faults
+    // An ingress held back is not served, so it is not observed ready and its
+    // refused sessions are not held as faults: which ingresses this tick
+    // serves is one decision, and everything the build reports follows it.
+    #[test]
+    fn an_ingress_held_back_for_a_listener_s_port_is_served_in_no_respect() {
+        let app = |script: &str| {
+            [snapshot_with_priorities(
+                "shop",
+                AppPriority::default(),
+                script,
+            )]
+        };
+        let mut ledger = listeners::Ledger::default();
+        let first = proxy_config_for(&app(r#"app.service("web", 80).http();"#), &ledger);
+        let port = first.config.service_listeners[0].port;
+        ledger.proxy_took(&first.config, &first.service_ports);
+        ledger.rules_took(
+            first
+                .service_ports
+                .iter()
+                .map(|(service, port)| (service.clone(), *port))
+                .collect(),
+        );
+
+        let claiming = format!(
+            r#"app.service("web", 80).http();
+               let raw = app.service("raw", 5684);
+               raw.ingress("voip.example.com", {port}).tls(Terminate.Dtls, Output.Udp);"#
+        );
+        let held = proxy_config_for(&app(&claiming), &ledger);
+        assert!(
+            !held.config.dtls_routes.iter().any(|r| r.port == port),
+            "the proxy is not given the ingress"
+        );
+        assert_eq!(
+            held.dtls_ingresses,
+            Some(Vec::new()),
+            "so its refusals are not held as faults"
+        );
+        assert!(
+            !held
+                .ready_observations
+                .iter()
+                .any(|(_, kind, _)| *kind == "ingress_ready"),
+            "nor is it recorded ready"
         );
     }
 

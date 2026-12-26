@@ -30,6 +30,7 @@ use crate::{
 /// app set + registry. Entries that couldn't be resolved (e.g. their target
 /// app/service doesn't exist) appear in `missing_targets`; the reconciler
 /// files faults from that set so operators see a clear error.
+#[derive(Default)]
 pub(super) struct SiteProxyData {
     pub forwards: Vec<(SiteIngressName, IngressDef, ServiceUpstream)>,
     pub redirects: Vec<(SiteIngressName, IngressDef, RedirectTarget)>,
@@ -372,12 +373,15 @@ pub(super) enum AppServe {
 }
 
 /// An app ingress, carrying its app so it can take part in conflict
-/// resolution whatever it is served as.
+/// resolution whatever it is served as, and the instance it is recorded
+/// against so that only one this tick serves is recorded ready.
 // spec: ING#claims-across-apps
+// spec: OBS#recording
 pub(super) struct AppIngress {
     pub app: AppName,
     pub def: IngressDef,
     pub serve: AppServe,
+    pub instance: crate::runtime::identity::ResourceInstance,
 }
 
 impl AppIngress {
@@ -795,6 +799,53 @@ pub(super) fn detect_conflicts(apps: &[AppIngress], site: &SiteProxyData) -> Con
 /// conflicts keeps being served without it.
 // spec: SITE#ingress-conflicts
 // spec: PRX#shared-ports
+/// The ports the proxy binds for the ingresses served: what each app ingress
+/// and its HTTP redirect claim, and what each site ingress attachment claims.
+// spec: PRX#shared-ports
+pub(super) fn claimed_ports(apps: &[AppIngress], site: &SiteProxyData) -> BTreeSet<u16> {
+    apps.iter()
+        .flat_map(|ingress| {
+            ingress
+                .def
+                .claims()
+                .into_iter()
+                .chain(ingress.def.redirect_claim())
+        })
+        .chain(site.entries().into_iter().flat_map(|entry| entry.claims))
+        .map(|claim| claim.port)
+        .collect()
+}
+
+/// Leave out every ingress claiming a port in `held`, as [`drop_conflicting`]
+/// leaves out one whose claim was lost, and leave out an HTTP redirect alone
+/// where only the port it answers on is held.
+// spec: PRX#http-service-serving
+pub(super) fn hold_back(
+    apps: Vec<AppIngress>,
+    mut site: SiteProxyData,
+    held: &BTreeSet<u16>,
+) -> (Vec<AppIngress>, SiteProxyData) {
+    if held.is_empty() {
+        return (apps, site);
+    }
+    let apps = apps
+        .into_iter()
+        .filter(|i| !held.contains(&i.def.port.get()))
+        .map(|mut i| {
+            i.def.redirect.take_if(|r| held.contains(&r.port.get()));
+            i
+        })
+        .collect();
+    let dropped: BTreeSet<SiteEntry> = site
+        .entries()
+        .into_iter()
+        .filter(|claimant| claimant.claims.iter().any(|c| held.contains(&c.port)))
+        .map(|claimant| claimant.entry)
+        .collect();
+    site.retain_entries(|entry| !dropped.contains(&entry));
+    (apps, site)
+}
+
 pub(super) fn drop_conflicting(
     apps: Vec<AppIngress>,
     mut site: SiteProxyData,
@@ -990,6 +1041,11 @@ mod tests {
         };
         AppIngress {
             app: app.clone(),
+            instance: crate::runtime::identity::ResourceInstance::new_singleton(
+                app.clone(),
+                ResourceKind::Ingress,
+                ingress_resource_name(&def),
+            ),
             def,
             serve,
         }

@@ -28,11 +28,13 @@ use super::{
 };
 
 pub(super) struct ProxyBuildOutput {
-    /// Each ingress that is not stopped, with what the proxy serves for it. No
-    /// other is left out yet: conflicts between ingresses are resolved over
-    /// every app's, which only the caller holds.
+    /// Each ingress that is not stopped, with what the proxy serves for it and
+    /// the instance it is recorded against. No other is left out yet:
+    /// conflicts between ingresses are resolved over every app's, which only
+    /// the caller holds, and so is which of them a kept listener holds the
+    /// port of.
     // spec: ING#claims-across-apps
-    pub ingresses: Vec<(IngressDef, AppServe)>,
+    pub ingresses: Vec<(IngressDef, AppServe, ResourceInstance)>,
     /// Hostnames of ingresses that terminate TLS or DTLS without terminating
     /// HTTP, and of stopped ones terminating any of them. They have no virtual
     /// host for the proxy to acquire a certificate through, so each is handed
@@ -42,8 +44,9 @@ pub(super) struct ProxyBuildOutput {
     pub certificate_hostnames: Vec<String>,
     /// Observations to persist regardless of apply outcome (ingress_configured).
     pub observations: Vec<(ResourceInstance, &'static str, serde_json::Value)>,
-    /// Observations to persist only after successful apply (ingress_ready, and
-    /// a stopped ingress's teardown).
+    /// Observations to persist only after a successful apply: a stopped
+    /// ingress's teardown. An ingress served is recorded ready by the caller,
+    /// which alone knows whether the configuration built holds it.
     // spec: OBS#recording
     pub ready_observations: Vec<(ResourceInstance, &'static str, serde_json::Value)>,
 }
@@ -61,7 +64,7 @@ pub(super) fn collect(
     let mut observations: Vec<(ResourceInstance, &'static str, serde_json::Value)> = Vec::new();
     let mut ready_observations: Vec<(ResourceInstance, &'static str, serde_json::Value)> =
         Vec::new();
-    let mut ingresses: Vec<(IngressDef, AppServe)> = Vec::new();
+    let mut ingresses: Vec<(IngressDef, AppServe, ResourceInstance)> = Vec::new();
     let mut certificate_hostnames: Vec<String> = Vec::new();
 
     for resource in snapshot.resources.values() {
@@ -95,7 +98,6 @@ pub(super) fn collect(
             "ingress_configured",
             serde_json::json!({}),
         ));
-        ready_observations.push((ingress_instance, "ingress_ready", serde_json::json!({})));
 
         if def.http_terminate.is_none() {
             if def.tls || def.dtls {
@@ -145,7 +147,7 @@ pub(super) fn collect(
                     hostname: def.tls.then(|| def.hostname.clone()),
                 })
             };
-            ingresses.push((def, serve));
+            ingresses.push((def, serve, ingress_instance));
 
             continue;
         }
@@ -154,7 +156,7 @@ pub(super) fn collect(
             .get(&ingress.service.id())
             .map(|service| service_upstream(app_name, service))
             .unwrap_or_default();
-        ingresses.push((def, AppServe::Http(Box::new(upstream))));
+        ingresses.push((def, AppServe::Http(Box::new(upstream)), ingress_instance));
     }
 
     for dr in &desired.resources {
@@ -416,7 +418,7 @@ impl ProxyBuildOutput {
     fn http(&self) -> Vec<(&IngressDef, &ServiceUpstream)> {
         self.ingresses
             .iter()
-            .filter_map(|(def, serve)| match serve {
+            .filter_map(|(def, serve, _)| match serve {
                 AppServe::Http(upstream) => Some((def, &**upstream)),
                 _ => None,
             })
@@ -426,7 +428,7 @@ impl ProxyBuildOutput {
     fn tcp(&self) -> Vec<&L4Route> {
         self.ingresses
             .iter()
-            .filter_map(|(_, serve)| match serve {
+            .filter_map(|(_, serve, _)| match serve {
                 AppServe::Tcp(route) => Some(route),
                 _ => None,
             })
@@ -436,7 +438,7 @@ impl ProxyBuildOutput {
     fn dtls(&self) -> Vec<&DtlsRoute> {
         self.ingresses
             .iter()
-            .filter_map(|(_, serve)| match serve {
+            .filter_map(|(_, serve, _)| match serve {
                 AppServe::Dtls(route) => Some(route),
                 _ => None,
             })
@@ -569,7 +571,7 @@ mod stopped_ingress_tests {
         )
         .expect("collects");
 
-        let served: Vec<_> = out.ingresses.iter().map(|(d, _)| &d.hostname).collect();
+        let served: Vec<_> = out.ingresses.iter().map(|(d, ..)| &d.hostname).collect();
         assert_eq!(served, ["kept.example.com"]);
         let mut hostnames = out.certificate_hostnames;
         hostnames.sort();
@@ -593,9 +595,10 @@ mod stopped_ingress_tests {
             ["stop_sent", "ingress_removed", "ingress_cleaned_up"],
             "it is stopped only once a configuration without it is applied"
         );
-        assert_eq!(
-            recorded(&out.ready_observations, "kept.example.com:443"),
-            ["ingress_ready"]
+        assert!(
+            recorded(&out.ready_observations, "kept.example.com:443").is_empty(),
+            "a served ingress is recorded ready from the configuration built, \
+             which only the caller holds"
         );
     }
 }
