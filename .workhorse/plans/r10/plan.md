@@ -205,7 +205,7 @@ The ratio also means the bytes an app sends and the bytes on the wire differ wid
 
 ## HTTP over the mesh
 
-Félix's idea, from 26 December 2026, for after the core work. An exposed service could be marked as HTTP. Both hosts then terminate HTTP, as the proxy does for ingresses, and each request and its response travel on a stream of their own inside the mesh connection. The app at each end sees ordinary HTTP. Nothing has been built or measured.
+Félix's idea, from 26 December 2026, for after the core work. An exposed service could be marked as HTTP. HTTP is then terminated before it enters the mesh, as the proxy does for ingresses, and each request and its response travel on a stream of their own inside the mesh connection. The app at each end sees ordinary HTTP. Nothing has been built or measured.
 
 **What it gains over forwarding the TCP connection:**
 
@@ -214,30 +214,35 @@ Félix's idea, from 26 December 2026, for after the core work. An exposed servic
 - **A lost packet holds up one request.** This helps HTTP/2, which puts every request on one TCP connection. Over HTTP/1.1 each connection already has its own stream, so there is little to gain in speed. An HTTP/3 service would otherwise run its own QUIC inside the mesh's.
 - **It makes more of several paths.** Every stream on a mesh connection gets multipath, forwarded TCP included. With several paths in use, `noq` puts each packet on whichever path has room, so packets arrive out of order wherever the paths' delays differ, and a stream waits for its missing ones. With a stream for each request, only that request waits.
 - **Each request can go to a different node,** where a link has endpoints on several. TCP forwarding chooses once for each connection, and apps keep those for a long time.
-- **Requests can be retried,** where the method is safe to repeat or the far end says it never started the request.
+- **Requests can be retried,** where the method is safe to repeat or the request never reached the service.
 - **The two apps needn't speak the same version of HTTP.**
-- **The service can be told which node is asking** in a header, with any such header from the client removed.
 
-**What it costs:**
+**Where HTTP is parsed.** Not in the mesh process, which holds the node's keys and which peers can reach. Félix suggested the daemon instead, but the mesh process is separate so that connections outlive a daemon restart, and HTTP passing through the daemon would end with each one. The daemon also holds more than the mesh process does.
 
-- Both hosts read the requests. Relays still can't. The exposing host's proxy already does this for ingresses, but the mesh process holds the node's keys and would gain an HTTP parser that peers can reach.
-- It only works where the client speaks plain HTTP to the link. HTTPS passes through as TCP, as with [compression](#compression).
-- WebSockets, server-sent events, uploads of any size, trailers and cancelling a request all have to go on working.
+The proxy fits better. It parses HTTP from strangers already, runs in a container with no mesh keys, balances and retries requests, and is upgraded by running two instances side by side.
 
-**The format on the stream.** HTTP/3 already gives each request its own stream, but it expects to own the whole QUIC connection, with control streams and settings of its own. Two ways to have only the part we want:
+**The likely design,** with no HTTP in the mesh process and no new wire format:
 
-- One HTTP/1.1 exchange on each stream. The libraries exist, WebSockets work as they are, and the stream's compression covers the headers. With one request to a stream, the two ends can't disagree about where a request ends.
-- HTTP/3's framing of a request, without its connection. It is cleaner for traffic that flows both ways at once, as gRPC's can, but needs its header compression too, or something in its place.
+- The app's connection to a link marked as HTTP goes to its own host's proxy
+- The proxy sends each request on a new TCP connection to the link, as HTTP/1.1 and with no reuse
+- The mesh process forwards each of those as it does any TCP connection, on a stream of its own, so each request has a stream
+- The exposing host forwards the stream to the service as it does today, and needs neither changes nor a newer version
 
-The first looks like the smaller job, and two-way streaming is what could rule it out. The card tries both before choosing.
+The proxy at the exposing end is needed only where a service wants something HTTP/1.1 can't give it. A phone app has no proxy, and could divide requests with a small HTTP library, since what crosses the mesh is the same.
 
-**How it fits what is specified:**
+**HTTP/2 to the service (h2c)** doesn't help the mesh. On the mesh hop it would put many requests back on one TCP connection, and between the exposing host and its service the distance is too short to matter. It is for services that speak nothing else, and the proxy already does it for ingresses. gRPC mostly needs HTTP/2 the whole way, so it stays a TCP link.
 
-- `http` joins `tcp` and `udp` as an exposed service's protocol. Site services have it already.
-- It takes a new kind of stream. A node refuses a kind it doesn't know without closing the connection, so with an older peer the service goes on as TCP, and nothing has to change in the wire formats now.
-- A service sees the calling node's mesh address as its source, so connections to the service are shared only between requests from the same node.
-- A client's connection still completes only once the service has accepted one.
-- The connection log records nothing of a connection's contents. Whether it records requests, and how much of each, is a decision for the card. Query strings stay out, since they can hold patient identifiers.
+**What has to be worked out:**
+
+- **A round trip for each request.** A link completes a TCP connection only once the service has accepted it, and the proxy sends nothing until then. Completing it at once for HTTP avoids the wait, but the proxy then can't tell a service that is down from one that failed partway, which is what makes a retry safe. Keeping a stream or two open in advance is another way.
+- **Mounts go around the proxy.** An app's external service reaches its endpoint with no HTTP proxy in the path, so an HTTP link needs a way in to the proxy, and the proxy a way out to mesh addresses.
+- **A service that is down** answers the app with an HTTP error, where a TCP link refuses the connection.
+- **Both hosts still see the requests,** as the ends of any plaintext link do. Relays can't.
+- **Only plain HTTP can be divided.** HTTPS passes through as TCP, as with [compression](#compression).
+- **WebSockets, server-sent events, large uploads, trailers and cancelled requests** all have to go on working.
+- **The connection log** would have an entry for each request, with no address or contents. Query strings stay out of any log, since they can hold patient identifiers.
+
+The other way is a stream format of our own, or HTTP/3's framing of a request, parsed at both ends. It would save connections and carry two-way streaming, at the cost of a parser and a format to look after. It is worth it only if the proxy turns out not to be enough.
 
 ## Firewalls
 
