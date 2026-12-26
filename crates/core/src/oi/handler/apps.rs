@@ -1313,6 +1313,20 @@ pub(crate) fn dry_run_plan(state: &OiState, params: PlanParams, ctx: &RequestCtx
         origin: None,
     };
 
+    // spec: PRM#change-planning
+    // spec: APPS#unreadable-records
+    // Without a proposed definition the plan evaluates the app's own, and
+    // what stands in the registry for one that could not be read is not it.
+    if proposed_definition.is_empty()
+        && let Some(why) = state
+            .registry
+            .read()
+            .get(name)
+            .and_then(|e| e.definition_unread().map(ToString::to_string))
+    {
+        return Ok(json!({ "errors": [why] }));
+    }
+
     // Empty input → empty diff.
     // spec: PRM#change-planning
     if proposed_definition.is_empty() && params.proposed_params.is_none() {

@@ -625,13 +625,22 @@ impl AppRegistry {
         // Checked before evaluating: an unregistered app has no definition to
         // replace, and reporting `Applied` for one would tell a caller the
         // registry reflects values it never stored.
-        let Some((bundle, seed, generation)) = self
-            .entries
-            .get(name.as_str())
-            .map(|e| (Arc::clone(&e.bundle), e.seed.clone(), e.current_generation))
-        else {
+        let Some(entry) = self.entries.get(name.as_str()) else {
             return Reevaluated::Done(ReloadOutcome::NotRegistered);
         };
+        // spec: APPS#unreadable-records
+        // The entry's bundle stands in for a definition that was never read:
+        // evaluating it would report how empty the stand-in is in place of
+        // what could not be read, and send the operator after the wrong
+        // thing.
+        if let Some(why) = entry.definition_unread().cloned() {
+            return Reevaluated::Done(self.keep_previous(name, why));
+        }
+        let (bundle, seed, generation) = (
+            Arc::clone(&entry.bundle),
+            entry.seed.clone(),
+            entry.current_generation,
+        );
         let (app, raw_error) = evaluate(name, &bundle, params, &seed, allocations, limits);
         let entry = self.entries.get(name.as_str()).expect("checked just above");
         // spec: PGDA#allocation
@@ -1244,6 +1253,17 @@ pub fn reload(
     params: &BTreeMap<String, String>,
     limits: &crate::ScriptLimits,
 ) -> ReloadOutcome {
+    // spec: APPS#unreadable-records
+    // Nothing of a reload runs on a definition that was never read: not the
+    // evaluation, and not the breaker record that would report the run as
+    // one the runtime made.
+    let unread = registry
+        .read()
+        .get(name.as_str())
+        .and_then(|e| e.definition_unread().cloned());
+    if let Some(why) = unread {
+        return registry.write().keep_previous(name, why);
+    }
     // spec: LIM#breakers
     let Some((bundle, seed, generation)) = registry
         .read()

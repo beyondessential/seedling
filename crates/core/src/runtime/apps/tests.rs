@@ -1419,11 +1419,24 @@ fn an_app_whose_definition_could_not_be_loaded_stays_unevaluated_on_reload() {
         &crate::ScriptLimits::default(),
     );
 
+    // spec: APPS#unreadable-records
+    // The error is what could not be read, not what evaluating the stand-in
+    // for the definition would report of the stand-in.
+    let ReloadOutcome::KeptPrevious(why) = &outcome else {
+        panic!("{outcome:?}");
+    };
     assert!(
-        matches!(outcome, ReloadOutcome::KeptPrevious(_)),
-        "{outcome:?}"
+        why.to_string().contains("definition could not be read"),
+        "{why}"
     );
-    assert!(registry.read().get("myapp").unwrap().provisional);
+    let registry = registry.read();
+    let entry = registry.get("myapp").unwrap();
+    assert!(entry.provisional);
+    assert!(entry.declarations_unknown().is_some());
+    assert_eq!(
+        entry.script_error.as_ref().map(|(e, _)| e.to_string()),
+        Some(why.to_string())
+    );
 }
 
 // spec: PGCL#clusters

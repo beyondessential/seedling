@@ -104,6 +104,7 @@ It MUST NOT change any stored definition, parameter value or other state.
 
 A request MUST carry at most one of `proposed_script`, `proposed_bundle` and `proposed_reference`, and the server MUST refuse one that carries more with `requirements_invalid`.
 Without a proposed definition, the server MUST evaluate the app's current one.
+Where the app's definition is an [unreadable record](apps.md#unreadable-records) and the request gives no proposed definition, the server MUST evaluate nothing and MUST report what could not be read in `errors`.
 A parameter that `proposed_params` has no member for keeps its stored value.
 A `proposed_params` with no members is the same as none.
 
