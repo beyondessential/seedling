@@ -121,6 +121,10 @@ fn invalid(message: impl Into<String>) -> OiError {
 }
 
 fn read<T: DeserializeOwned>(params: Value) -> Result<T, OiError> {
+    let params = match params {
+        Value::Null => json!({}),
+        given => given,
+    };
     serde_json::from_value(params).map_err(|e| invalid(e.to_string()))
 }
 

@@ -123,6 +123,12 @@ fn what_the_mesh_process_refuses_is_refused_as_it_says() {
     oi.call("/mesh/join", json!({ "ticket": TICKET })).unwrap();
 }
 
+#[test]
+fn a_request_without_params_takes_every_default() {
+    let oi = TestOi::with_mesh();
+    oi.call("/mesh/invites/issue", Value::Null).unwrap();
+}
+
 // spec: MSHM#setting-the-description
 // spec: MSHM#setting-the-names-the-host-announces
 // spec: MSHM#setting-a-peers-addresses
