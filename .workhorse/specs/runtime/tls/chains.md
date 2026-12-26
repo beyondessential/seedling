@@ -32,37 +32,74 @@ The moment responsibility passes from a strategy to the next one in its chain.
 
 An answer from a strategy's issuing authority declining to issue for the hostname.
 
+### Admission
+
+Whether a strategy can supply a certificate for a hostname, as far as the runtime can tell without asking the strategy's issuing authority.
+
+### Pinned hostname
+
+A hostname for which an [operator](../../overview.md#operator) has chosen one strategy, by a [policy](certificates.md#policies) or by the [TLS provisioning mode](../site-resources.md#tls-provisioning-modes) of a site ingress.
+
 ## Strategy identifiers
 
 | identifier | strategy |
 | --- | --- |
+| `tailscale` | a certificate from the host's Tailscale facility, per [Tailscale certificates](certificates.md#tailscale-certificates) |
+| `internal` | a certificate from the ingress proxy's internal CA |
 | `canopy` | Canopy, per [TCAN](canopy.md) |
-| `acme_http01` | a public certificate the ingress proxy obtains through ACME HTTP-01 |
-| `internal_ca` | a certificate from the ingress proxy's internal CA |
+| `acme` | a public certificate the runtime obtains through ACME DNS-01, per [ACME DNS-01 issuance](certificates.md#acme-dns-01-issuance) |
+| `http01` | a public certificate the ingress proxy obtains through ACME HTTP-01 |
+
+## Strategy admission
+
+| strategy | admits a hostname when |
+| --- | --- |
+| `tailscale` | it is a [tailnet name](certificates.md#tailnet-name) |
+| `internal` | it is an [internal name](certificates.md#internal-name), or is [pinned](#pinned-hostname) to `internal` |
+| `canopy` | [Canopy applies to it](canopy.md#applicability-and-availability) |
+| `acme` | it is neither a tailnet name nor an internal name, and a [DNS provider](certificates.md#dns-providers) holds a zone covering it |
+| `http01` | it is neither a tailnet name nor an internal name |
+
+The admission of a strategy is undetermined while the runtime cannot read what it rests on.
+The runtime MUST NOT treat an undetermined admission as the strategy not admitting the hostname.
+The runtime MUST NOT ask a strategy about a hostname while the strategy's admission is undetermined.
+
+> [!NOTE]
+> The [runtime](../../overview.md#runtime) cannot tell beforehand whether an HTTP-01 challenge would reach the host, so `http01` admits every public name and comes last.
+> A certificate from the internal CA is one that clients elsewhere reject, so a public name is given one only where an operator asks for it.
 
 ## Default chain
 
-The [runtime](../../overview.md#runtime) MUST give the default chain to every managed hostname that no [policy](certificates.md#policy) matches, except one that takes a [Tailscale certificate](certificates.md#tailscale-certificates):
+The runtime MUST give the default chain to every managed hostname that is not pinned.
+The default chain is the strategies that admit the hostname, or whose admission of it is undetermined, in the order of [strategy identifiers](#strategy-identifiers).
 
-- for an [internal name](certificates.md#internal-name), `internal_ca` alone;
-- for any other hostname that [Canopy applies to](canopy.md#applicability-and-availability), `canopy` then `acme_http01`;
-- for any other hostname, `acme_http01` alone.
+> [!NOTE]
+> A tailnet name's chain is therefore `tailscale` alone and an internal name's is `internal` alone, while a public name's is as many of `canopy`, `acme` and `http01` as admit it.
 
-The runtime MUST NOT ask Canopy about an internal name.
+The runtime MUST NOT ask Canopy or a public certificate authority about an internal name or a tailnet name.
 A certificate from the internal CA MUST be obtained without contacting any external authority.
-
-The [Canopy-only policy](canopy.md#canopy-only-policy) gives a hostname the chain `canopy` alone.
-An ACME DNS-01 policy puts a hostname on no chain.
-A hostname that takes a Tailscale certificate is on no chain, whatever policy matches it.
 
 A stored certificate covering the hostname is not a step in a chain.
 It serves for as long as [certificate selection](certificates.md#certificate-selection) picks it, and the chain runs when it needs replacing.
+
+## Pinned chains
+
+The chain of a pinned hostname is the strategy it is pinned to, alone.
+A pinned hostname MUST NOT pass to any other strategy, including while the strategy it is pinned to does not admit it, is not available for it, or refuses it.
+
+Where several pins apply to one hostname, the runtime MUST take the strategy from the first of these that gives one:
+
+1. the TLS provisioning mode of a site ingress declaring the hostname;
+2. the policy that [matches](certificates.md#policies) the hostname.
+
+> [!NOTE]
+> The runtime refuses an exact policy that disagrees with a site ingress's mode, as [conflicting pins](certificates.md#conflicting-pins) specifies, so for a mode an operator chose the order only ever sets it above a wildcard policy.
 
 ## Cycles
 
 The runtime MUST start a cycle for a hostname when it has no usable certificate, and when the certificate serving it, of whatever origin, reaches its [renewal point](certificates.md#renewal-point).
 The runtime MUST leave alone a hostname whose serving certificate is usable and has not reached its renewal point, whatever its chain would now resolve to.
-A change in which strategies are available, such as the host enrolling in Canopy, an app gaining a Canopy type or a policy being set, MUST NOT start a cycle.
+A change in which strategies are available, such as the host enrolling in Canopy, an app gaining a Canopy type, a DNS provider being added or a hostname being pinned, MUST NOT start a cycle.
 
 > [!NOTE]
 > Replacing a working certificate early spends the issuing authority's capacity for no gain, and leaves no fallback if the new source then fails.
@@ -90,17 +127,22 @@ The last strategy in a chain has no fall-through point.
 
 Each strategy MUST become responsible at the moment its predecessor's fall-through point passed, not at the moment the runtime notices.
 
+When the responsible strategy stops being in the hostname's chain during a cycle, the first strategy still in the chain that comes after it MUST become responsible at once, or, where none does, the first strategy in the chain.
+For a hostname that has a certificate to replace, a strategy that joins the chain ahead of the responsible one MUST NOT become responsible until the next cycle.
+
 ## Refusal handling
 
 When a strategy refuses a hostname that has a certificate to replace, the next strategy MUST become responsible at once, without waiting for the fall-through point.
 
 The runtime MUST treat as a refusal only an answer the strategy's issuing authority gave.
 A failure, a timeout, an authority that could not be reached, and a strategy that could not be asked MUST NOT be treated as a refusal, and the responsible strategy MUST be tried again until its fall-through point.
+The runtime learns only whether the ingress proxy holds a certificate, so it MUST NOT treat a strategy the ingress proxy carries out as having refused.
 
 ## Hostnames with no certificate
 
 A hostname has no certificate to replace when it has never had one, or when its last one has expired.
 The runtime MUST NOT make such a hostname wait for a fall-through point.
+The strategy responsible for it is the first in its chain that is available for it, so a strategy that joins the chain ahead of that one becomes responsible at once.
 
 A certificate revoked by its issuer, while its `notAfter` lies ahead, MUST still count as the certificate being replaced, and [Canopy revocation](canopy.md#revocation) applies.
 
@@ -109,6 +151,13 @@ For a hostname with no certificate to replace:
 - a strategy that is available for it and refuses or fails MUST be asked again no sooner than the [after-failure interval](certificates.md#after-failure-interval), and the hostname MUST NOT pass to the next strategy;
 - a strategy that is not available for it MUST be skipped at once, and the next strategy made responsible;
 - a hostname with an order open with a strategy MUST stay with that strategy until the order resolves or is [discarded](canopy.md#registration-changes), even if the strategy stops being available meanwhile.
+
+A strategy other than Canopy is available for every hostname it admits.
+A strategy whose [admission](#strategy-admission) is undetermined is not one that is not available, so the hostname MUST wait at it without a request being made until the admission is determined.
+
+> [!NOTE]
+> A hostname with no certificate therefore stays with the first strategy that admits it until that strategy delivers, whether it is waiting for an administrator to authorise a name in Canopy or for an operator to correct a DNS provider's credentials.
+> An operator who wants another strategy pins the hostname to it.
 
 Canopy is not available for a hostname while the host is not [enrolled](../canopy.md#enrolled), except as the only strategy in its chain.
 A host whose [registration cannot be read](../canopy.md#unreadable-registration) is not one that is not enrolled, so Canopy stays responsible for such a hostname, and it waits without a request being made until the registration is read, replaced or discarded.
@@ -123,22 +172,26 @@ An operator retry of the hostname, per [retries](certificates.md#retry-blocks-an
 
 ## Proxy strategies
 
-The ingress proxy MUST NOT order or renew a certificate through `acme_http01` for a hostname unless `acme_http01` is the responsible strategy, or no strategy precedes it in the hostname's chain.
-The proxy's own renewal schedule therefore MUST NOT start a cycle, and the proxy MUST NOT give a hostname whose chain begins with `canopy` an HTTP-01 certificate while Canopy is its responsible strategy.
+The ingress proxy carries out `http01` and `internal`.
+The ingress proxy MUST NOT order or renew a certificate through `http01` for a hostname unless `http01` is the responsible strategy, or no strategy precedes it in the hostname's chain.
+The proxy's own renewal schedule therefore MUST NOT start a cycle, and the proxy MUST NOT give a hostname an HTTP-01 certificate while an earlier strategy in its chain is responsible for it.
 
-The ingress proxy MUST NOT order a certificate for a hostname on [no chain](#default-chain).
+The ingress proxy MUST NOT order a certificate for a hostname whose chain holds no strategy the proxy carries out.
 Such a hostname is served the runtime-managed certificate a [lookup](certificates.md#serving) answers with, once the runtime holds one.
 
-The runtime MUST NOT take a certificate the proxy holds out of service to enforce this.
-For a hostname whose proxy-held certificate needs holding back, the runtime MUST instead set the proxy's renewal to begin no earlier than the moment the strategies before `acme_http01` reach their fall-through points.
+The ingress proxy MUST obtain the certificate of a hostname whose chain is `internal` from its internal CA, whatever the hostname, and MUST NOT request one for it from a public certificate authority.
 
-Where no fall-through point says when `acme_http01` becomes responsible, as for a hostname under the Canopy-only policy, the runtime MUST hold the proxy's renewal back until one ten-thousandth of the held certificate's validity window remains, and no further.
+The runtime MUST NOT take a certificate the proxy holds out of service to enforce this.
+For a hostname whose proxy-held certificate needs holding back, the runtime MUST instead set the proxy's renewal to begin no earlier than the moment the strategies before `http01` reach their fall-through points.
+
+Where no fall-through point says when `http01` becomes responsible, as for a hostname pinned to a strategy the proxy does not carry out, the runtime MUST hold the proxy's renewal back until one ten-thousandth of the held certificate's validity window remains, and no further.
 
 > [!NOTE]
 > The proxy cannot be told never to renew, so the least window it accepts is the bound.
 
-For a hostname the proxy holds no certificate for, the runtime MUST withhold the proxy's own ordering while a strategy before `acme_http01` is responsible, and at all times for a hostname on no chain.
+For a hostname the proxy holds no certificate for, the runtime MUST withhold the proxy's own ordering while a strategy before `http01` is responsible, and at all times for a hostname whose chain holds no strategy the proxy carries out.
 If the runtime cannot decide whether to withhold, it MUST let the proxy order.
+The runtime MUST withhold the proxy's ordering for a hostname waiting at a strategy whose admission is undetermined, since that strategy is responsible for it.
 
 > [!NOTE]
 > Letting the proxy order early costs one certificate ordered sooner than the chain would like; withholding wrongly leaves the hostname served nothing.

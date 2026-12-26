@@ -26,7 +26,7 @@ The server MUST refuse a request whose `name` breaks the [name rules](../languag
 | `source` | string | the site ingress's [source](../runtime/site-resources.md#sources), `"manual"` or `"discovered"` |
 | `discovered_provider` | string | the name of the discovery provider that maintains the site ingress, present only where `source` is `"discovered"` |
 | `discovered_key` | string | the provider key, present only where `source` is `"discovered"` |
-| `tls_provider` | string | the [TLS provisioning mode](../runtime/site-resources.md#tls-provisioning-modes), `"acme"`, `"tailscale"`, `"internal"` or `"none"` |
+| `tls_provider` | string | the [TLS provisioning mode](../runtime/site-resources.md#tls-provisioning-modes), `"auto"`, `"tailscale"`, `"canopy"`, `"acme"`, `"http01"`, `"internal"` or `"none"` |
 | `stale` | boolean | whether the site ingress is stale |
 | `created_at` | string | when the site ingress was created, as an [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) timestamp |
 | `attachments` | array of objects | the site ingress's attachments, ordered by port in ascending order and then by protocol in ascending byte order |
@@ -70,9 +70,10 @@ Neither method emits an event.
 | `name` | string | yes | the site ingress's name |
 | `hostname` | string | yes | the hostname the site ingress serves |
 | `description` | string or null | no | a description for operators |
-| `tls_provider` | string | no, default `"acme"` | the TLS provisioning mode, `"acme"`, `"internal"` or `"none"` |
+| `tls_provider` | string | no, default `"auto"` | the TLS provisioning mode, `"auto"`, `"canopy"`, `"acme"`, `"http01"`, `"internal"` or `"none"` |
 
 The server MUST refuse the request with `requirements_invalid` if `name` is a [reserved name](../runtime/identity.md#reserved-names), or if a site ingress of either source already has that name.
+The server MUST refuse with `requirements_invalid` a mode that [TLS provisioning modes](../runtime/site-resources.md#tls-provisioning-modes) refuses for the hostname, naming any other pin it conflicts with.
 The server MUST refuse a `hostname` that breaks the rules for an [app ingress's hostname](../language/ingress.md#hostnames) with `requirements_invalid`.
 The server MUST refuse any other `tls_provider` with `requirements_invalid`.
 
@@ -93,11 +94,11 @@ The server MUST emit a `SiteIngressCreated` [event](events.md#site-resource-even
 | --- | --- | --- | --- |
 | `name` | string | yes | the site ingress's name |
 | `description` | string or null | no | a string sets the description, `null` clears it, and an absent member leaves it as it is |
-| `tls_provider` | string | no | the new TLS provisioning mode, `"acme"`, `"internal"` or `"none"`; an absent member leaves it as it is |
+| `tls_provider` | string | no | the new TLS provisioning mode, `"auto"`, `"canopy"`, `"acme"`, `"http01"`, `"internal"` or `"none"`; an absent member leaves it as it is |
 
 The server MUST refuse the request with `not_found` if no site ingress has that name.
 The server MUST refuse the request with `requirements_invalid` if the site ingress is discovered.
-The server MUST refuse any other `tls_provider` with `requirements_invalid`.
+The server MUST refuse any other `tls_provider` with `requirements_invalid`, and a mode refused for the hostname as for [creation](#creation).
 
 On success the result is `{ "updated": true }`.
 When the update changes the description or the TLS provisioning mode, the server MUST emit a `SiteIngressUpdated` event carrying the site ingress's hostname, TLS provisioning mode and description as they stand after the update.

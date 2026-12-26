@@ -207,10 +207,18 @@ Deleting a site ingress MUST delete its attachments.
 
 | mode | certificate for the hostname |
 | --- | --- |
-| `acme` | issued by a public certificate authority over ACME |
-| `internal` | issued by the runtime's internal certificate authority |
-| `tailscale` | obtained from the discovery provider's own certificate facility; valid only on a site ingress discovered by the [Tailscale discovery provider](#tailscale-discovery) |
+| `auto` | obtained through the hostname's [strategy chain](tls/chains.md#default-chain) |
+| `canopy`, `acme`, `http01` or `internal` | obtained through that [strategy](tls/chains.md#strategy-identifiers) alone, to which the site ingress [pins](tls/chains.md#pinned-chains) the hostname |
+| `tailscale` | obtained through the `tailscale` strategy; the mode of every site ingress discovered by the [Tailscale discovery provider](#tailscale-discovery), and of no other |
 | `none` | none; no attachment terminates TLS |
+
+A manual site ingress is `auto` unless its operator chooses another mode.
+
+> [!NOTE]
+> The mode `none` says that a site ingress has no TLS, and says nothing about the hostname's certificate, which another ingress on the same hostname may need.
+
+The runtime MUST refuse a manual site ingress whose hostname is an [internal name](tls/certificates.md#internal-name) and whose mode is `canopy`, `acme` or `http01`.
+The runtime MUST refuse a mode that [conflicts](tls/certificates.md#conflicting-pins) with another pin of the same hostname.
 
 An `http` or `http2` attachment on a site ingress whose mode is `none` is a [plaintext ingress](proxy.md#plaintext-ingresses).
 
@@ -281,7 +289,8 @@ In an iteration that cannot compute the ingresses of every contributing app, the
 While the runtime cannot read the site ingresses or their attachments, it MUST hold a [`site_ingresses_unreadable`](faults.md#host-faults) fault.
 In an iteration that cannot read them, the runtime MUST NOT apply the proxy configuration or the packet-filtering rules, as for an app whose contribution it cannot compute when [applying absolute state](reconciliation.md#applying-absolute-state).
 In such an iteration, the runtime MUST NOT file or clear an [`ingress_conflict`](faults.md#ingress-and-service-faults) or `site_ingress_target_missing` fault.
-In such an iteration, the runtime MUST NOT clear a [`cert_issue_failed`](faults.md#certificate-faults) fault on the ground that no ingress needs a certificate for its hostname.
+In such an iteration, the runtime MUST NOT clear a [certificate fault](faults.md#certificate-faults) on the ground that no ingress or site ingress needs a certificate for its hostname.
+While it cannot read them, the runtime MUST NOT conclude that a hostname is not a [managed hostname](tls/certificates.md#managed-hostname) or not a [candidate](canopy-dns.md#candidate) for publishing.
 
 > [!NOTE]
 > A site ingress that cannot be read and one that has been deleted look the same once applied, so the proxy and the redirected ports stay as last applied until the site ingresses can be read again.
