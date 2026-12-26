@@ -195,9 +195,14 @@ describe("Mesh", () => {
     await confirms(["Discard", /as a new node/, "Discard"], "/mesh/discard", {});
   });
 
-  it("offers no discarding while the mesh process is only out of reach", async () => {
-    show({ state: "unavailable", problem: "it does not answer" });
-    expect(await screen.findByText("The mesh process cannot be reached")).toBeTruthy();
+  it.each([
+    ["unavailable", "The mesh process cannot be reached"],
+    ["unusable", "This version of Seedling cannot use the host’s mesh state"],
+  ] as const)("offers no discarding while it is %s, and says why", async (state, title) => {
+    show({ state, problem: "what is wrong" });
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(screen.getByText("what is wrong")).toBeTruthy();
+    expect(screen.queryByText("This host")).toBeNull();
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
   });
 });

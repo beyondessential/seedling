@@ -34,7 +34,7 @@ impl Process {
                     }
                     blocked(silent).await
                 }
-                State::Waiting | State::Unreadable(_) => BTreeMap::new(),
+                State::Waiting | State::Stopped(_) => BTreeMap::new(),
             };
             let before = std::mem::replace(&mut *self.blocked.lock().unwrap(), found.clone());
             for (node, address) in &found {

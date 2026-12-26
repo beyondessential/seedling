@@ -36,6 +36,8 @@ pub fn can_direct(revision: u32) -> bool {
 pub const DIRECTORY: &str = "mesh";
 /// The socket it answers on, within that directory.
 pub const SOCKET: &str = "mesh.sock";
+/// The database it keeps its state in, within that directory.
+pub const STATE: &str = "mesh.db";
 
 /// Ask the mesh process what it is. Every version answers this one.
 pub const HELLO: &str = "/process/hello";
@@ -149,6 +151,11 @@ pub enum Standing {
     Unreadable {
         /// The name of the file at fault.
         file: String,
+        problem: String,
+    },
+    /// Its state is undamaged, and it is of a version that can't use it.
+    // spec: MPRC#mesh-state-migrations
+    Unusable {
         problem: String,
     },
 }

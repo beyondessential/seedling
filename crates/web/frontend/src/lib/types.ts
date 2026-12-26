@@ -619,7 +619,7 @@ export interface RunningMesh {
 /** A host with no node to show. Every other member but its description comes
  *  as `null`. */
 export interface StoppedMesh {
-  state: "unreadable" | "unavailable";
+  state: "unreadable" | "unusable" | "unavailable";
   problem: string;
 }
 

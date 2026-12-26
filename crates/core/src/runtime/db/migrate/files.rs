@@ -57,7 +57,7 @@ fn is_name(name: &str) -> bool {
 fn misnamed(file: &str) -> String {
     format!(
         "{file} is not named as a migration, such as 20261227101500-mesh-settings.sql; \
-         `just migration <name>` creates one"
+         `just migration <name>` creates one, or `just mesh-migration <name>` for the mesh"
     )
 }
 

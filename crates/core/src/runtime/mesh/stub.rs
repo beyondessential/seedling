@@ -314,12 +314,16 @@ impl StubMesh {
         }
         match method {
             "/mesh/status" => {
-                if let Standing::Unreadable { file, problem } = &so.standing {
-                    let problem = format!("{file}: {problem}");
+                let stopped = match &so.standing {
+                    Standing::Unreadable { file, problem } => {
+                        Some((MeshState::Unreadable, format!("{file}: {problem}")))
+                    }
+                    Standing::Unusable { problem } => Some((MeshState::Unusable, problem.clone())),
+                    Standing::Waiting | Standing::Running => None,
+                };
+                if let Some((state, problem)) = stopped {
                     let description = so.told.as_ref().and_then(|told| told.description.clone());
-                    let status =
-                        StatusResult::without_a_node(MeshState::Unreadable, problem, description);
-                    return to_answer(status);
+                    return to_answer(StatusResult::without_a_node(state, problem, description));
                 }
                 let own = so.itself();
                 to_answer(StatusResult {
@@ -505,8 +509,8 @@ impl StubMesh {
                 if left && so.nodes.is_empty() {
                     return Err(OiError::invalid("this server is alone in its mesh"));
                 }
-                if !left && so.standing == Standing::Running {
-                    return Err(OiError::invalid("this server can read its keys and state"));
+                if !left && !matches!(so.standing, Standing::Unreadable { .. }) {
+                    return Err(OiError::invalid("nothing here is damaged"));
                 }
                 let told = so.nodes.iter().filter(|n| n.route == Route::Direct);
                 let told = told.map(|n| n.node.clone()).collect();

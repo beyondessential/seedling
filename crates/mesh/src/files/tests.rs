@@ -1,5 +1,8 @@
 use secrecy::SecretSlice;
-use seedling_core::runtime::secrets::key_file::{KeyStore, KeyStoreError, KeyStoreProbe};
+use seedling_core::runtime::{
+    db::migrate::{Migration, OnUnknown, begin_record, bring_up_to_date},
+    secrets::key_file::{KeyStore, KeyStoreError, KeyStoreProbe},
+};
 
 use super::*;
 
@@ -53,6 +56,14 @@ fn node(found: Result<Option<Kept>, Fault>) -> Kept {
 
 fn fault(found: Result<Option<Kept>, Fault>) -> Fault {
     found.err().expect("found nothing, or a node")
+}
+
+/// The file at fault, and what is wrong with it.
+fn unreadable(found: Result<Option<Kept>, Fault>) -> (String, String) {
+    match fault(found) {
+        Fault::Unreadable { file, problem } => (file, problem),
+        Fault::Unusable { problem } => panic!("found the state unusable: {problem}"),
+    }
 }
 
 // spec: MPRC#mesh-directory-contents
@@ -114,16 +125,16 @@ fn what_is_missing_or_unreadable_is_named_and_left_alone() {
 
     // The same files on another machine.
     let moved = directory(at.path(), Some(2));
-    let wrong = fault(moved.open(None));
-    assert_eq!(wrong.file, "mesh.db.key.sealed");
+    let (wrong, _) = unreadable(moved.open(None));
+    assert_eq!(wrong, "mesh.db.key.sealed");
     assert_eq!(names(&found), before);
 
     let hide = |name: &str| {
         let path = found.path.join(name);
         fs::rename(&path, at.path().join(name)).unwrap();
-        let found = fault(found.open(None));
+        let found = unreadable(found.open(None));
         fs::rename(at.path().join(name), &path).unwrap();
-        (found.file, found.problem)
+        found
     };
     let missing = |file: &str| (file.to_owned(), "it is missing".to_owned());
     assert_eq!(hide("mesh.db"), missing("mesh.db"));
@@ -139,7 +150,7 @@ fn what_is_missing_or_unreadable_is_named_and_left_alone() {
         "nonsense, and quite a lot of it",
     )
     .unwrap();
-    assert_eq!(fault(found.open(None)).file, "mesh.db");
+    assert_eq!(unreadable(found.open(None)).0, "mesh.db");
 }
 
 // spec: MPRC#unreadable-state
@@ -155,6 +166,65 @@ fn a_node_that_cannot_be_read_is_discarded_for_another() {
     drop(begun);
     assert_eq!(names(&moved).len(), 3);
     assert_eq!(node(moved.open(None)).keys[0].node_id(), next);
+}
+
+/// What opening the state comes to where its migrations come to `source`.
+fn of_migrating(source: MigrateError) -> Fault {
+    Fault::of_opening(StoreError::Migrate { source })
+}
+
+fn sqlite(code: std::ffi::c_int) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
+}
+
+// spec: MPRC#mesh-state-migrations
+// spec: FLT#mesh-faults
+#[test]
+fn a_state_of_a_later_version_is_unusable_and_says_which() {
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    let later = Migration {
+        name: "20990101000000-later",
+        sql: "",
+        run: None,
+    };
+    let apply = |migrations: &[Migration]| {
+        bring_up_to_date(&connection, migrations, OnUnknown::Refuse, begin_record)
+    };
+    apply(&[later]).unwrap();
+    connection
+        .execute("UPDATE migrations SET applied_by = '99.1.2'", [])
+        .unwrap();
+    let Fault::Unusable { problem } = of_migrating(apply(&[]).unwrap_err()) else {
+        panic!("took a later version's state for a damaged one");
+    };
+    for part in ["20990101000000-later", "99.1.2", RUNNING, "install"] {
+        assert!(problem.contains(part), "{part} should be in: {problem}");
+    }
+}
+
+// spec: MPRC#mesh-state-migrations
+#[test]
+fn a_migration_that_fails_on_a_damaged_database_leaves_it_unreadable() {
+    use rusqlite::ffi::{SQLITE_CORRUPT, SQLITE_FULL, SQLITE_NOTADB};
+    let failed = |code| {
+        of_migrating(MigrateError::Failed {
+            name: "20990101000000-later".into(),
+            source: sqlite(code),
+        })
+    };
+    for damaged in [SQLITE_CORRUPT, SQLITE_NOTADB] {
+        assert!(matches!(failed(damaged), Fault::Unreadable { file, .. } if file == "mesh.db"));
+    }
+    let Fault::Unusable { problem } = failed(SQLITE_FULL) else {
+        panic!("took a full disk for a damaged database");
+    };
+    for part in ["20990101000000-later", RUNNING, "full"] {
+        assert!(problem.contains(part), "{part} should be in: {problem}");
+    }
+    let unread = of_migrating(MigrateError::Unreadable {
+        source: sqlite(SQLITE_FULL),
+    });
+    assert!(matches!(unread, Fault::Unreadable { .. }));
 }
 
 // spec: MPRC#unreadable-state

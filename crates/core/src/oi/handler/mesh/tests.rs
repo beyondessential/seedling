@@ -103,6 +103,28 @@ fn an_unreadable_node_can_only_be_discarded_or_replaced() {
 }
 
 // spec: MSHM#refusals
+// spec: MSHM#discarding-an-unreadable-node
+#[test]
+fn an_unusable_node_can_only_be_replaced() {
+    let oi = TestOi::with_mesh();
+    oi.mesh_process.change(|so| {
+        so.standing = Standing::Unusable {
+            problem: "a later version wrote it".into(),
+        };
+    });
+    for method in THROUGH_IT {
+        let expected = match method {
+            "/mesh/discard" => "requirements_invalid",
+            _ => "mesh_unavailable",
+        };
+        assert_eq!(code(oi.call(method, json!({}))), expected, "{method}");
+    }
+    let unusable = status(&oi);
+    assert_eq!(unusable.state, MeshState::Unusable);
+    assert!(unusable.problem.unwrap().contains("a later version"));
+}
+
+// spec: MSHM#refusals
 #[test]
 fn what_the_mesh_process_refuses_is_refused_as_it_says() {
     let oi = TestOi::with_mesh();

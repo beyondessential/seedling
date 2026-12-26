@@ -35,6 +35,7 @@ use super::{
     },
 };
 use crate::{
+    files::Fault,
     forms::{self, Named, entry_of, stands_for, summary},
     libraries,
 };
@@ -180,7 +181,12 @@ impl Process {
         let problem = match self.state() {
             State::Running(live) => return Ok(live),
             State::Waiting => "the mesh process is starting".into(),
-            State::Unreadable(fault) => format!("the mesh process cannot read {fault}"),
+            State::Stopped(fault @ Fault::Unreadable { .. }) => {
+                format!("the mesh process cannot read {fault}")
+            }
+            State::Stopped(fault @ Fault::Unusable { .. }) => {
+                format!("the mesh process cannot use {fault}")
+            }
         };
         Err(OiError::new(ErrorCode::MeshUnavailable, problem))
     }
@@ -213,8 +219,12 @@ impl Process {
             State::Waiting => {
                 return without(MeshState::Unavailable, "the mesh process is starting");
             }
-            State::Unreadable(fault) => {
-                return without(MeshState::Unreadable, &fault.to_string());
+            State::Stopped(fault) => {
+                let state = match fault {
+                    Fault::Unreadable { .. } => MeshState::Unreadable,
+                    Fault::Unusable { .. } => MeshState::Unusable,
+                };
+                return without(state, &fault.to_string());
             }
         };
         let node = &live.node;
@@ -655,9 +665,19 @@ impl Process {
     async fn discard(self: &Arc<Self>, asked_by: &Asker) -> Answer<()> {
         let _changing = self.alone().await?;
         let _starting = self.starting.lock().await;
-        let State::Unreadable(_) = self.state() else {
-            return Err(OiError::invalid("this server can read its keys and state"));
-        };
+        match self.state() {
+            State::Stopped(Fault::Unreadable { .. }) => {}
+            // spec: MPRC#mesh-state-migrations
+            State::Stopped(Fault::Unusable { .. }) => {
+                return Err(OiError::invalid(
+                    "this server's mesh state is undamaged, and another version of Seedling can \
+                     use it",
+                ));
+            }
+            State::Waiting | State::Running(_) => {
+                return Err(OiError::invalid("this server can read its keys and state"));
+            }
+        }
         let told = self.told();
         let (sealed, asked_by) = (self.is_sealed(), asked_by.clone());
         let begun = self.blocking(move |own| own.directory.begin_again(sealed, &asked_by));

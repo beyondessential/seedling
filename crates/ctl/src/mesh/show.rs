@@ -32,6 +32,7 @@ pub(super) fn status(status: &StatusResult, out: &mut impl Write) -> io::Result<
     let state = match status.state {
         MeshState::Running => "running",
         MeshState::Unreadable => "unreadable",
+        MeshState::Unusable => "unusable",
         MeshState::Unavailable => "unavailable",
     };
     writeln!(out, "State           {state}")?;

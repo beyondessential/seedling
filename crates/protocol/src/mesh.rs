@@ -64,6 +64,7 @@ impl NodeSummary {
 pub enum MeshState {
     Running,
     Unreadable,
+    Unusable,
     Unavailable,
 }
 

@@ -1,8 +1,10 @@
-//! Bringing the runtime's own database up to date as it is opened.
+//! Bringing a database up to date as it is opened.
 //!
-//! Each file in `migrations/` is one migration, named by when it was created
-//! and what it does. The build collects them, so adding one edits nothing
-//! another branch would also edit.
+//! Each file in `migrations/` is one migration of the runtime's own database,
+//! named by when it was created and what it does. The build collects them, so
+//! adding one edits nothing another branch would also edit. The mesh process
+//! has migrations of its own for its own database, and applies them with
+//! [`bring_up_to_date`] as the runtime does.
 
 use std::sync::Once;
 
@@ -15,12 +17,14 @@ use super::numbered;
 mod files;
 #[cfg(test)]
 mod order;
+#[cfg(test)]
+mod order_tests;
 
-struct Migration {
-    name: &'static str,
-    sql: &'static str,
+pub struct Migration {
+    pub name: &'static str,
+    pub sql: &'static str,
     /// What the SQL alone cannot do, run after it.
-    run: Option<fn(&Connection) -> SqlResult<()>>,
+    pub run: Option<fn(&Connection) -> SqlResult<()>>,
 }
 
 // `MIGRATIONS`, in the order they are applied.
@@ -29,7 +33,8 @@ include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 /// What the numbered migrations left, as one migration.
 const BASELINE: &str = "00000000000000-baseline";
 
-const RUNNING: &str = env!("CARGO_PKG_VERSION");
+/// The version of Seedling that is running.
+pub const RUNNING: &str = env!("CARGO_PKG_VERSION");
 
 /// A migration the database has received.
 #[derive(Debug, Clone)]
@@ -77,7 +82,7 @@ fn describe(received: &[Received]) -> String {
 
 /// What to do with a database holding a migration this build does not have.
 #[derive(Clone, Copy)]
-enum OnUnknown {
+pub enum OnUnknown {
     Refuse,
     Warn,
 }
@@ -85,7 +90,7 @@ enum OnUnknown {
 // spec: INFRA#database-migrations
 /// Development builds from many branches share one database, and a branch often
 /// lacks a migration another has applied.
-const ON_UNKNOWN: OnUnknown = if cfg!(debug_assertions) {
+pub const ON_UNKNOWN: OnUnknown = if cfg!(debug_assertions) {
     OnUnknown::Warn
 } else {
     OnUnknown::Refuse
@@ -109,20 +114,40 @@ fn apply(
     migrations: &[Migration],
     on_unknown: OnUnknown,
 ) -> Result<(), MigrateError> {
+    bring_up_to_date(conn, migrations, on_unknown, convert_numbered)
+}
+
+/// Apply every one of `migrations` that the database has not received, or none
+/// of them. `unrecorded` makes the record of them in a database that has none,
+/// and gives what is then in it.
+pub fn bring_up_to_date(
+    conn: &Connection,
+    migrations: &[Migration],
+    on_unknown: OnUnknown,
+    unrecorded: fn(&Connection) -> Result<Vec<Received>, MigrateError>,
+) -> Result<(), MigrateError> {
     // Most opens find nothing to do, and take no write lock to learn it.
-    if let Some(received) = received(conn)? {
-        check_known(&received, migrations, on_unknown)?;
-        if outstanding(&received, migrations).next().is_none() {
-            return Ok(());
-        }
+    let known = received(conn)?;
+    if let Some(received) = &known {
+        check_known(received, migrations, on_unknown)?;
     }
+    let names: Vec<_> = outstanding(known.as_deref().unwrap_or_default(), migrations)
+        .map(|m| m.name)
+        .collect();
+    if known.is_some() && names.is_empty() {
+        return Ok(());
+    }
+    let all = || FailedSnafu {
+        name: names.join(", "),
+    };
 
     // Read again under the lock, since another connection may have applied
     // them in between.
-    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).with_context(|_| all())?;
     let received = match received(&tx)? {
         Some(received) => received,
-        None => convert_numbered(&tx)?,
+        None => unrecorded(&tx)?,
     };
     check_known(&received, migrations, on_unknown)?;
     // spec: INFRA#database-migrations
@@ -133,7 +158,7 @@ fn apply(
             .context(FailedSnafu { name: m.name })?;
         tracing::info!(migration = m.name, "applied database migration");
     }
-    tx.commit()?;
+    tx.commit().with_context(|_| all())?;
     Ok(())
 }
 
@@ -199,18 +224,24 @@ fn check_known(
     }
 }
 
-/// Finish the numbered migrations and record what they left as the baseline.
-fn convert_numbered(conn: &Connection) -> Result<Vec<Received>, MigrateError> {
-    numbered::apply(conn, None)?;
-    numbered::verify(conn)?;
+/// Give a database with no record of migrations an empty one.
+pub fn begin_record(conn: &Connection) -> Result<Vec<Received>, MigrateError> {
     conn.execute_batch(
-        "DROP TABLE schema_version;
-         CREATE TABLE migrations (
+        "CREATE TABLE migrations (
              name       TEXT PRIMARY KEY NOT NULL,
              applied_at TEXT NOT NULL,
              applied_by TEXT NOT NULL
          );",
     )?;
+    Ok(Vec::new())
+}
+
+/// Finish the numbered migrations and record what they left as the baseline.
+fn convert_numbered(conn: &Connection) -> Result<Vec<Received>, MigrateError> {
+    numbered::apply(conn, None)?;
+    numbered::verify(conn)?;
+    conn.execute_batch("DROP TABLE schema_version;")?;
+    begin_record(conn)?;
     record(conn, BASELINE)?;
     Ok(vec![Received {
         name: BASELINE.to_owned(),

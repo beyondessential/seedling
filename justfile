@@ -36,8 +36,13 @@ test *args:
     fi
     cargo test --doc
 
-# Create an empty database migration, named for what it does (e.g. mesh-settings)
-migration name:
+# Create an empty migration of the daemon's database, named for what it does (e.g. mesh-settings)
+migration name: (_migration "crates/core/src/runtime/db/migrations" name)
+
+# Create an empty migration of the mesh process's database
+mesh-migration name: (_migration "crates/mesh/src/store/migrations" name)
+
+_migration dir name:
     #!/usr/bin/env bash
     set -euo pipefail
     name={{ quote(name) }}
@@ -45,7 +50,7 @@ migration name:
         echo "error: name it in lowercase words joined by hyphens, like add-host-notes" >&2
         exit 1
     fi
-    file="crates/core/src/runtime/db/migrations/$(date -u +%Y%m%d%H%M%S)-$name.sql"
+    file={{ quote(dir) }}"/$(date -u +%Y%m%d%H%M%S)-$name.sql"
     set -o noclobber
     : > "$file"
     echo "$file"

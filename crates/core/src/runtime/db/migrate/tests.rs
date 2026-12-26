@@ -30,21 +30,9 @@ fn connect(path: &Path) -> Connection {
 /// A database past the numbered migrations that has received `migrations`.
 fn database(migrations: &[Migration]) -> Connection {
     let conn = Connection::open_in_memory().unwrap();
-    begin(&conn);
+    begin_record(&conn).unwrap();
     apply(&conn, migrations, OnUnknown::Refuse).unwrap();
     conn
-}
-
-/// Give an empty database its record of migrations, with nothing in it.
-fn begin(conn: &Connection) {
-    conn.execute_batch(
-        "CREATE TABLE migrations (
-             name       TEXT PRIMARY KEY NOT NULL,
-             applied_at TEXT NOT NULL,
-             applied_by TEXT NOT NULL
-         );",
-    )
-    .unwrap();
 }
 
 /// The names recorded, in the order they were applied.

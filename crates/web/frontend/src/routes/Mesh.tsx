@@ -108,6 +108,12 @@ function Page({
   );
 }
 
+const STOPPED: Record<StoppedMesh["state"], string> = {
+  unreadable: "This host’s mesh identity cannot be read",
+  unusable: "This version of Seedling cannot use the host’s mesh state",
+  unavailable: "The mesh process cannot be reached",
+};
+
 /** What the page shows in place of everything else while there is no node to
  *  show. */
 // spec: UI#mesh
@@ -132,9 +138,7 @@ function NotRunning({ status, refetch }: { status: StoppedMesh; refetch: () => v
         }
       >
         <AlertTitle>
-          {isUnreadable
-            ? "This host’s mesh identity cannot be read"
-            : "The mesh process cannot be reached"}
+          {STOPPED[status.state]}
         </AlertTitle>
         <Box component="span" sx={{ ...mono, overflowWrap: "anywhere" }}>
           {status.problem}
