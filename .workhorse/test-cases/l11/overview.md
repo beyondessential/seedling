@@ -75,4 +75,4 @@ What needs a real host, site or TPM is a manual test case on the card.
 - [x] A removal reviewed before the mesh changed is not made, and the operator looks again (verifies spec: MSHM)
 - [x] The mesh commands change something only when told to, and say in words what would become of each node (verifies spec: CLI)
 - [x] A description from another node cannot drive the terminal (verifies spec: CLI)
-- [ ] A library replaced on the host beneath the mesh process is named wherever a newer version is shown, with the same offer to replace, and one that cannot be told is shown as unknown (verifies spec: STS, CLI, UI, MPRC)
+- [x] A library replaced on the host beneath the mesh process is named wherever a newer version is shown, with the same offer to replace, and one that cannot be told is shown as unknown (verifies spec: STS, CLI, UI, MPRC)
