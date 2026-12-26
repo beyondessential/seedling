@@ -15,7 +15,7 @@ use crate::{
         decode_retired,
     },
     secret::StealthSecret,
-    statement::{Statement, sign_body},
+    statement::{Statement, encode_passed, sign_body},
     ticket::Ticket,
     transport::inspect_first_packet,
 };
@@ -97,11 +97,7 @@ pub fn certificate_extension(data: &[u8]) {
     };
     read(data.to_vec());
     if let Some(signed) = signed(data) {
-        read(cbor::encode(|out| {
-            out.array(2)?.bytes(IDENTITY.public().encoded())?;
-            out.writer_mut().extend_from_slice(&signed);
-            Ok(())
-        }));
+        read(encode_passed(Some(IDENTITY.public().encoded()), &signed));
     }
 }
 

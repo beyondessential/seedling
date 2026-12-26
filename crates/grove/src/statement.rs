@@ -355,7 +355,7 @@ impl Signed {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        encode_passed(Some(&self.key), &self.statement)
+        encode_passed(Some(self.key.encoded()), self.statement.encoded())
     }
 
     pub fn decode(encoded: &[u8]) -> Result<Self, Invalid> {
@@ -368,17 +368,19 @@ impl Signed {
     }
 }
 
-/// One array of a statement stream: the signer's key, left out where the stream
-/// has already had it, and the statement.
+/// A signer's key and its statement, as a statement stream and a node
+/// certificate both hold them. A stream leaves the key out where it has already
+/// had it.
 // spec: MWIR#statement-streams
-pub(crate) fn encode_passed(key: Option<&PublicKey>, statement: &Statement) -> Vec<u8> {
+// spec: MWIR#node-certificates
+pub(crate) fn encode_passed(key: Option<&[u8]>, statement: &[u8]) -> Vec<u8> {
     cbor::encode(|out| {
         out.array(2)?;
         match key {
-            Some(key) => out.bytes(key.encoded())?,
+            Some(key) => out.bytes(key)?,
             None => out.null()?,
         };
-        out.writer_mut().extend_from_slice(statement.encoded());
+        out.writer_mut().extend_from_slice(statement);
         Ok(())
     })
 }
@@ -398,18 +400,10 @@ pub(crate) fn decode_passed(encoded: &[u8]) -> Option<(Option<&[u8]>, &[u8])> {
         }
         _ => Some(decoder.bytes().ok()?),
     };
-    let start = decoder.position();
+    let statement = &encoded[decoder.position()..];
     // The head and key have to be in deterministic encoding too, which writing
     // them again shows.
-    let again = cbor::encode(|out| {
-        out.array(2)?;
-        match key {
-            Some(key) => out.bytes(key)?,
-            None => out.null()?,
-        };
-        Ok(())
-    });
-    (encoded[..start] == again).then_some((key, &encoded[start..]))
+    (encoded == encode_passed(key, statement)).then_some((key, statement))
 }
 
 /// A statement whose signature has yet to be checked.

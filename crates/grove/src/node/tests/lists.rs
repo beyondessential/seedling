@@ -81,14 +81,16 @@ async fn nothing_but_membership_statements_is_taken_from_a_node_not_yet_trusted(
     let departure = Membership::departure(id(2), HOST_SIGNER);
     let departure = Statement::sign(&identity(2), Content::Membership(departure));
     let vouching = admission(9, 7, HOST_SIGNER);
-    let key = |seed| identity(seed).public().clone();
+    let passed = |seed, statement: &Statement| {
+        encode_passed(Some(identity(seed).public().encoded()), statement.encoded())
+    };
     let _stream = send_stream(
         &connection,
         &[
             vec![2],
-            encode_passed(Some(&key(1)), &signed_secret(1, 1)),
-            encode_passed(Some(&key(2)), &departure),
-            encode_passed(Some(&key(9)), &vouching.statement),
+            passed(1, &signed_secret(1, 1)),
+            passed(2, &departure),
+            passed(9, &vouching.statement),
         ],
     )
     .await;

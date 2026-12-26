@@ -1000,11 +1000,6 @@ async fn one_bad_statement_does_not_stop_the_rest() {
     let good = signed_secret(2, 1);
     let mut altered = signed_secret(2, 2).encoded().to_vec();
     *altered.last_mut().unwrap() ^= 1;
-    let altered = cbor::encode(|out| {
-        out.array(2)?.null()?;
-        out.writer_mut().extend_from_slice(&altered);
-        Ok(())
-    });
     let unknown = sign_body(
         &identity(2),
         &cbor::encode(|out| {
@@ -1013,21 +1008,16 @@ async fn one_bad_statement_does_not_stop_the_rest() {
             Ok(())
         }),
     );
-    let unknown = cbor::encode(|out| {
-        out.array(2)?.bytes(key.encoded())?;
-        out.writer_mut().extend_from_slice(&unknown);
-        Ok(())
-    });
     let not_a_statement = cbor::encode(|out| out.array(2)?.null()?.u8(7).map(drop));
 
     let stream = send_stream(
         &connection,
         &[
             vec![2],
-            unknown,
-            altered,
+            encode_passed(Some(key.encoded()), &unknown),
+            encode_passed(None, &altered),
             not_a_statement,
-            encode_passed(None, &good),
+            encode_passed(None, good.encoded()),
         ],
     )
     .await;
@@ -1076,7 +1066,8 @@ async fn a_stream_that_cannot_be_read_is_refused_and_the_connection_goes_on() {
     assert!(!connection.is_closed());
     let good = signed_secret(2, 1);
     let key = identity(2).public().clone();
-    let _stream = send_stream(&connection, &[vec![2], encode_passed(Some(&key), &good)]).await;
+    let passed = encode_passed(Some(key.encoded()), good.encoded());
+    let _stream = send_stream(&connection, &[vec![2], passed]).await;
     settle().await;
     assert_eq!(one.holds(), 2);
 }

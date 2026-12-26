@@ -249,8 +249,8 @@ impl Passed {
 
     pub(super) async fn write(&mut self, signed: &Signed) -> io::Result<()> {
         let first = self.named.insert(signed.statement.signer());
-        let key = first.then_some(&signed.key);
-        let passed = encode_passed(key, &signed.statement);
+        let key = first.then(|| signed.key.encoded());
+        let passed = encode_passed(key, signed.statement.encoded());
         self.stream.write_all(&passed).await?;
         Ok(())
     }

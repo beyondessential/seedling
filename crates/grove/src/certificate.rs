@@ -1,6 +1,5 @@
 //! The certificate by which a node carries its mesh key statement in TLS.
 
-use minicbor::Decoder;
 use rcgen::{CertificateParams, CustomExtension, DistinguishedName, DnType};
 use rustls::pki_types::CertificateDer;
 use snafu::{OptionExt, ResultExt, Snafu};
@@ -12,7 +11,7 @@ use x509_parser::{
 use crate::{
     cbor,
     key::{MeshKey, PublicKey, Usage},
-    statement::{Content, Invalid, MeshKeyStatement, Statement},
+    statement::{Content, Invalid, MeshKeyStatement, Statement, decode_passed, encode_passed},
 };
 
 /// A private enterprise number of BES's own takes the place of this one, which
@@ -48,11 +47,7 @@ pub(crate) fn make(
 ) -> CertificateDer<'static> {
     holding(
         key,
-        cbor::encode(|out| {
-            out.array(2)?.bytes(identity.encoded())?;
-            out.writer_mut().extend_from_slice(statement.encoded());
-            Ok(())
-        }),
+        encode_passed(Some(identity.encoded()), statement.encoded()),
     )
 }
 
@@ -107,16 +102,10 @@ pub(crate) fn read(certificate: &[u8]) -> Result<Shown, CertificateError> {
     if !cbor::is_deterministic(extension.value) {
         return ContentsSnafu.fail();
     }
-    let mut decoder = Decoder::new(extension.value);
-    if !matches!(decoder.array(), Ok(Some(2))) {
-        return ContentsSnafu.fail();
-    }
-    let identity = decoder
-        .bytes()
-        .ok()
+    let (key, statement) = decode_passed(extension.value).context(ContentsSnafu)?;
+    let identity = key
         .and_then(|key| PublicKey::decode(Usage::Identity, key).ok())
         .context(ContentsSnafu)?;
-    let statement = cbor::raw(&mut decoder).context(ContentsSnafu)?;
 
     let statement = Statement::verify(statement, &identity).context(StatementSnafu)?;
     let Content::MeshKey(mesh_key) = statement.understood().context(LimitedSnafu)? else {
